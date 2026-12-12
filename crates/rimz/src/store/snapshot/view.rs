@@ -44,14 +44,14 @@ pub use layout::{AgentWorktreeGroup, group_live_agents_by_worktree};
 pub(crate) use layout::{HeldRank, group_partition};
 use model::cohort_team;
 pub use model::{
-    DailyBudgetView, NeedsYou, PipelinePosition, PrStack, PresenceSample, ProviderPlan,
-    RedeemForecast, RemoteControlBadge, SidebarCohortEffort, SidebarInactive, SidebarLinkFreshness,
-    SidebarLinkHealth, SidebarPipeline, SidebarPlace, SidebarPresence, SidebarProviderPanel,
-    SidebarSeatEffort, SidebarStallItem, SidebarStallPhase, SidebarStallResource,
-    SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow, SidebarWorkflowStep,
-    SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice, UnitStatus, WorktreeCi,
-    WorktreePrQueue, WorktreePrState, WorktreeTrunkSync, agent_idle_since, card_status,
-    lead_unread_row, needs_you,
+    DailyBudgetView, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PipelinePosition, PrStack,
+    PresenceSample, ProviderPlan, RedeemForecast, RemoteControlBadge, SidebarCohortEffort,
+    SidebarInactive, SidebarLinkFreshness, SidebarLinkHealth, SidebarPipeline, SidebarPlace,
+    SidebarPresence, SidebarProviderPanel, SidebarSeatEffort, SidebarStallItem, SidebarStallPhase,
+    SidebarStallResource, SidebarStatusCount, SidebarUnitKey, SidebarUpload, SidebarWorkflow,
+    SidebarWorkflowStep, SidebarWorktreeGroup, SidebarWorktreeKind, StackPr, ThrottleNotice,
+    UnitStatus, WaitClock, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState,
+    WorktreeTrunkSync, agent_idle_since, card_status, inbox_key, lead_unread_row, needs_you,
 };
 pub(crate) use model::{actionable_unread_count, triage_key};
 pub use reap::RuntimeReapInputs;

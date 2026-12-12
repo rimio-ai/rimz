@@ -3,14 +3,15 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agents::{AgentState, AgentStatus, ParkDemotion, TurnPhase};
+use crate::agents::{AgentState, AgentStatus, AskKind, ParkDemotion, TurnPhase};
 use crate::agents::{
     Entitlement, ExtraCredits, ProviderAccountScope, RateLimitWindow, ResetCredits, SpendTally,
     WalletBalance,
 };
-use crate::config::PaletteRole;
+use crate::config::{GlyphRole, PaletteRole};
 use crate::ids::LinkTier;
 use crate::store::snapshot::row::{SidebarRow, SidebarSubAgent};
+use crate::theme::{Palette, Tone};
 
 /// The card's displayed idle origin, or real activity for a rowless child.
 pub fn agent_idle_since(agent: &AgentState, row: Option<&SidebarRow>) -> jiff::Timestamp {
@@ -34,12 +35,78 @@ pub fn card_status(
     agent.rowless_status(demotion, now)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitClock {
+    Asked,
+    Raised,
+    ReviewShown,
+    NoRequest,
+    Activity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NeedsYouAsk {
+    Kind(AskKind),
+    Delegated { child: String },
+}
+
 /// An actionable card, shared by the agent and team command scenes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NeedsYou {
     pub status: AgentStatus,
     pub reason: Option<String>,
     pub since: jiff::Timestamp,
+    pub clock: WaitClock,
+    pub ask: Option<NeedsYouAsk>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InboxTier {
+    NeedsYou,
+    Unread,
+    Rest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct InboxKey {
+    tier: InboxTier,
+    status_rank: u8,
+    since: Option<jiff::Timestamp>,
+    ordinal: usize,
+}
+
+impl InboxKey {
+    pub fn tier(&self) -> InboxTier {
+        self.tier
+    }
+}
+
+pub fn inbox_key(row: &SidebarRow, needs: Option<&NeedsYou>, ordinal: usize) -> InboxKey {
+    if let Some(status) = row
+        .attention_status()
+        .filter(|status| status.is_actionable())
+    {
+        return InboxKey {
+            tier: InboxTier::NeedsYou,
+            status_rank: u8::from(status != AgentStatus::Waiting),
+            since: Some(needs.map_or(row.last_activity, |needs| needs.since)),
+            ordinal,
+        };
+    }
+    if row.unread {
+        return InboxKey {
+            tier: InboxTier::Unread,
+            status_rank: 0,
+            since: None,
+            ordinal,
+        };
+    }
+    InboxKey {
+        tier: InboxTier::Rest,
+        status_rank: 0,
+        since: None,
+        ordinal,
+    }
 }
 
 /// Project attention using the sidebar's displayed status (including waiting-subagent
@@ -99,11 +166,23 @@ pub fn needs_you(
             status,
             reason: Some(wait.label()),
             since: row.map_or(agent.last_activity, |row| row.last_activity),
+            clock: WaitClock::Activity,
+            ask: Some(NeedsYouAsk::Delegated {
+                child: wait.handle.clone(),
+            }),
         });
     }
     if card.status == AgentStatus::Waiting
         && let Some(since) = card.overlay_raised_at
     {
+        let (clock, ask) = if card.projects_raised_ask() {
+            (
+                WaitClock::Raised,
+                Some(NeedsYouAsk::Kind(AskKind::Question)),
+            )
+        } else {
+            (WaitClock::NoRequest, None)
+        };
         return Some(NeedsYou {
             status,
             reason: card
@@ -111,6 +190,8 @@ pub fn needs_you(
                 .clone()
                 .or_else(|| card.turn_error_label.clone()),
             since,
+            clock,
+            ask,
         });
     }
     let ask = agent.attention_ask(now);
@@ -122,13 +203,26 @@ pub fn needs_you(
             | CardDescription::Activity(text) => Some(text),
             CardDescription::None => None,
         });
+    let (since, clock, ask) = match ask {
+        Some(ask) => {
+            let (since, clock) = match agent.permission_review_until() {
+                Some(until) => (until, WaitClock::ReviewShown),
+                None => (ask.since, WaitClock::Asked),
+            };
+            (since, clock, Some(NeedsYouAsk::Kind(ask.kind)))
+        }
+        None => (
+            row.map_or(agent.last_activity, |row| row.last_activity),
+            WaitClock::Activity,
+            None,
+        ),
+    };
     Some(NeedsYou {
         status,
         reason,
-        since: ask.map_or_else(
-            || row.map_or(agent.last_activity, |row| row.last_activity),
-            |ask| agent.permission_review_until().unwrap_or(ask.since),
-        ),
+        since,
+        clock,
+        ask,
     })
 }
 
@@ -407,6 +501,65 @@ pub enum WorktreeCi {
     Pending,
     Passing,
     Failing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeMarker {
+    Reconciling,
+    PrDequeued,
+    PrConflict,
+    PrQueued,
+    PrOpen,
+    PrMerged,
+    PrClosed,
+    TrunkMerged,
+    TrunkPristine,
+    TrunkDiverged,
+}
+
+impl WorktreeMarker {
+    pub fn glyph(self) -> GlyphRole {
+        match self {
+            Self::Reconciling => GlyphRole::WorktreeReconciling,
+            Self::PrDequeued | Self::PrQueued => GlyphRole::WorktreePrQueue,
+            Self::PrConflict => GlyphRole::WorktreePrConflict,
+            Self::PrOpen => GlyphRole::WorktreePrOpen,
+            Self::PrMerged | Self::TrunkMerged => GlyphRole::WorktreeTrunkMerge,
+            Self::PrClosed => GlyphRole::WorktreePrClosed,
+            Self::TrunkPristine => GlyphRole::WorktreeTrunkEqual,
+            Self::TrunkDiverged => GlyphRole::WorktreeTrunkBranch,
+        }
+    }
+
+    pub fn tone(self, palette: &Palette) -> Tone {
+        match self {
+            Self::Reconciling => palette.warn,
+            Self::PrDequeued | Self::PrClosed => palette.alarm,
+            Self::PrConflict => palette.caution,
+            Self::PrQueued | Self::PrOpen => palette.cool,
+            Self::PrMerged | Self::TrunkMerged => palette.muted,
+            Self::TrunkPristine => palette.faint,
+            Self::TrunkDiverged => palette.body,
+        }
+    }
+}
+
+impl WorktreeCi {
+    pub fn glyph(self) -> GlyphRole {
+        match self {
+            Self::Pending => GlyphRole::WorktreeCiPending,
+            Self::Passing => GlyphRole::WorktreeCiPassing,
+            Self::Failing => GlyphRole::WorktreeCiFailing,
+        }
+    }
+
+    pub fn tone(self, palette: &Palette) -> Tone {
+        match self {
+            Self::Pending => palette.warn,
+            Self::Passing => palette.good,
+            Self::Failing => palette.alarm,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -838,6 +991,31 @@ impl SidebarWorktreeGroup {
     /// Process-only groups stay open.
     pub fn collapses(&self) -> bool {
         self.inactive.is_some() && self.rows.iter().any(SidebarRow::is_agent)
+    }
+
+    pub fn trunk_marker(&self) -> Option<WorktreeMarker> {
+        let sync = self.trunk_sync?;
+        if sync == WorktreeTrunkSync::Reconciling {
+            return Some(WorktreeMarker::Reconciling);
+        }
+        if let Some(state) = self.pr_state {
+            return Some(match (state, self.pr_queue) {
+                (WorktreePrState::Open, Some(WorktreePrQueue::Dequeued)) => {
+                    WorktreeMarker::PrDequeued
+                }
+                (WorktreePrState::Open, _) if self.pr_conflicting => WorktreeMarker::PrConflict,
+                (WorktreePrState::Open, Some(WorktreePrQueue::Queued)) => WorktreeMarker::PrQueued,
+                (WorktreePrState::Open, None) => WorktreeMarker::PrOpen,
+                (WorktreePrState::Merged, _) => WorktreeMarker::PrMerged,
+                (WorktreePrState::Closed, _) => WorktreeMarker::PrClosed,
+            });
+        }
+        match sync {
+            WorktreeTrunkSync::Reconciling => Some(WorktreeMarker::Reconciling),
+            WorktreeTrunkSync::Merged => Some(WorktreeMarker::TrunkMerged),
+            WorktreeTrunkSync::Pristine => Some(WorktreeMarker::TrunkPristine),
+            WorktreeTrunkSync::Diverged => Some(WorktreeMarker::TrunkDiverged),
+        }
     }
 }
 

@@ -189,3 +189,548 @@ fn attention_membership_and_rowless_fallback() {
         state.rowless_status(&Default::default(), epoch()).0,
     );
 }
+
+#[test]
+fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
+    use crate::agents::state::{CardAlert, RaisedAsk, RaisedAskState};
+    use crate::agents::{AskKind, OpenAsk, PermissionMode};
+    use crate::store::snapshot::view::model::{NeedsYouAsk, WaitClock};
+
+    let parent = agent("claude", "parent", AgentStatus::Idle, 50).worktree("/repo/main");
+    let delegated_child = child_state("parent", "child", AgentStatus::Waiting, 10);
+    let delegated_snapshot = room_with_agent_panes(vec![parent.clone(), delegated_child]);
+    let parent_row = row(&delegated_snapshot, "parent");
+    let delegated_handle = parent_row
+        .delegated_wait()
+        .expect("delegated wait")
+        .handle
+        .clone();
+    let delegated = needs_you(
+        rollup_agent(&delegated_snapshot, "parent"),
+        Some(parent_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("delegated wait needs you");
+    assert_eq!(
+        (
+            delegated.status,
+            delegated.clock,
+            delegated.ask,
+            delegated.since
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            Some(NeedsYouAsk::Delegated {
+                child: delegated_handle,
+            }),
+            parent_row.last_activity,
+        )
+    );
+
+    let raised_with_detail = RaisedAsk {
+        ask_id: crate::ids::AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: ago(25),
+        basis_at: ago(30),
+        opened_at: Some(ago(25)),
+        text: Some("Which option?".into()),
+        raised_by: Some("@lead".into()),
+        brief: None,
+    };
+    let mut raised_state =
+        agent("claude", "raised_detail", AgentStatus::Success, 40).worktree("/repo/main");
+    raised_state.raised_ask = Some(raised_with_detail);
+    let raised_snapshot = room_with_agent_panes(vec![raised_state]);
+    let raised_row = row(&raised_snapshot, "raised_detail");
+    let raised_expected_since = raised_row
+        .as_agent()
+        .and_then(|card| card.overlay_raised_at)
+        .expect("raised overlay clock");
+    let raised_attention = needs_you(
+        rollup_agent(&raised_snapshot, "raised_detail"),
+        Some(raised_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("raised ask with detail");
+    assert_eq!(
+        (
+            raised_attention.status,
+            raised_attention.clock,
+            raised_attention.ask,
+            raised_attention.since,
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Raised,
+            Some(NeedsYouAsk::Kind(AskKind::Question)),
+            raised_expected_since,
+        )
+    );
+
+    let raised_without_detail = RaisedAsk {
+        ask_id: crate::ids::AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: ago(20),
+        basis_at: ago(30),
+        opened_at: Some(ago(20)),
+        text: None,
+        raised_by: None,
+        brief: None,
+    };
+    let mut bare_raised_state =
+        agent("claude", "raised_bare", AgentStatus::Idle, 40).worktree("/repo/main");
+    bare_raised_state.raised_ask = Some(raised_without_detail.clone());
+    let bare_raised_snapshot = room_with_agent_panes(vec![bare_raised_state]);
+    let bare_raised_row = row(&bare_raised_snapshot, "raised_bare");
+    assert_eq!(bare_raised_row.as_agent().unwrap().ask_detail, None);
+    let bare_raised = needs_you(
+        rollup_agent(&bare_raised_snapshot, "raised_bare"),
+        Some(bare_raised_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("raised ask without detail");
+    assert_eq!(
+        (bare_raised.clock, bare_raised.ask),
+        (
+            WaitClock::Raised,
+            Some(NeedsYouAsk::Kind(AskKind::Question)),
+        )
+    );
+
+    let mut rowless_child_state = agent("claude", "rowless_raised", AgentStatus::Success, 40);
+    rowless_child_state.raised_ask = Some(raised_without_detail.clone());
+    let mut rowless_child = sub_agent_from_state(
+        &rowless_child_state,
+        epoch(),
+        false,
+        default_stall_secs() as u32,
+    );
+    rowless_child.status = AgentStatus::Waiting;
+    let rowless_raised = needs_you(
+        &rowless_child_state,
+        None,
+        Some(&rowless_child),
+        &Default::default(),
+        epoch(),
+    )
+    .expect("rowless raised ask");
+    assert_eq!(
+        (
+            rowless_raised.clock,
+            rowless_raised.ask,
+            rowless_raised.since
+        ),
+        (
+            WaitClock::Raised,
+            Some(NeedsYouAsk::Kind(AskKind::Question)),
+            ago(20),
+        )
+    );
+
+    let no_req_state = super::status::records_request_starts(
+        agent("claude", "no_req", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .active_ago(61)
+            .turn_started_ago(61),
+    );
+    let mut no_req_with_undisplayed_raised = super::status::records_request_starts(
+        agent("claude", "no_req_raised", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .active_ago(61)
+            .turn_started_ago(61),
+    );
+    no_req_with_undisplayed_raised.raised_ask = Some(raised_without_detail);
+    let no_req_snapshot = room_with_agent_panes(vec![no_req_state, no_req_with_undisplayed_raised]);
+    for id in ["no_req", "no_req_raised"] {
+        let nr_row = row(&no_req_snapshot, id);
+        let nr = needs_you(
+            rollup_agent(&no_req_snapshot, id),
+            Some(nr_row),
+            None,
+            &Default::default(),
+            epoch(),
+        )
+        .expect("no-request alert");
+        assert_eq!(
+            (nr.status, nr.clock, nr.ask, nr.since),
+            (AgentStatus::Waiting, WaitClock::NoRequest, None, ago(1)),
+            "{id}"
+        );
+    }
+
+    let mut reviewed = agent("codex", "review_shown", AgentStatus::Waiting, 0)
+        .worktree("/repo/main")
+        .active_ago(95);
+    reviewed.mode = Some(PermissionMode::Auto);
+    reviewed.open_ask = Some(OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("run cargo test".into()),
+        native_key: None,
+        since: ago(90),
+        granted_mode: None,
+    });
+    let reviewed_row = row_from_agent(&reviewed, epoch());
+    let reviewed_attention = needs_you(
+        &reviewed,
+        Some(&reviewed_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("auto-reviewed permission past deadline");
+    assert_eq!(
+        (
+            reviewed_attention.status,
+            reviewed_attention.clock,
+            reviewed_attention.ask,
+            reviewed_attention.since,
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::ReviewShown,
+            Some(NeedsYouAsk::Kind(AskKind::Permission)),
+            ago(30),
+        )
+    );
+
+    for kind in [AskKind::Question, AskKind::Permission, AskKind::DiffReview] {
+        let mut asked = agent("claude", "asked", AgentStatus::Waiting, 0).active_ago(150);
+        asked.open_ask = Some(OpenAsk {
+            extra_questions: 0,
+            id: crate::ids::AskId::new(),
+            kind,
+            detail: Some("confirm".into()),
+            native_key: None,
+            since: ago(120),
+            granted_mode: None,
+        });
+        let asked_row = row_from_agent(&asked, epoch());
+        let attention = needs_you(&asked, Some(&asked_row), None, &Default::default(), epoch())
+            .expect("open ask");
+        assert_eq!(
+            (
+                attention.status,
+                attention.clock,
+                attention.ask,
+                attention.since
+            ),
+            (
+                AgentStatus::Waiting,
+                WaitClock::Asked,
+                Some(NeedsYouAsk::Kind(kind)),
+                ago(120),
+            ),
+            "{kind:?}"
+        );
+    }
+
+    let failed = agent("claude", "failed_plain", AgentStatus::Failed, 45).active_ago(45);
+    let failed_row = row_from_agent(&failed, epoch());
+    let failed_attention = needs_you(
+        &failed,
+        Some(&failed_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("failed plain");
+    assert_eq!(
+        (
+            failed_attention.status,
+            failed_attention.clock,
+            failed_attention.ask,
+            failed_attention.since,
+        ),
+        (
+            AgentStatus::Failed,
+            WaitClock::Activity,
+            None,
+            failed_row.last_activity
+        )
+    );
+
+    let mut alerted = agent("claude", "alerted", AgentStatus::Running, 45)
+        .worktree("/repo/main")
+        .active_ago(45);
+    alerted.alert = Some(CardAlert {
+        text: "check output".into(),
+        raised_at: ago(5),
+        raised_by: None,
+    });
+    let alerted_snapshot = room_with_agent_panes(vec![alerted]);
+    let alerted_row = row(&alerted_snapshot, "alerted");
+    let alerted_attention = needs_you(
+        rollup_agent(&alerted_snapshot, "alerted"),
+        Some(alerted_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("alerted failed card");
+    assert_eq!(
+        (
+            alerted_attention.status,
+            alerted_attention.clock,
+            alerted_attention.ask,
+            alerted_attention.since,
+        ),
+        (
+            AgentStatus::Failed,
+            WaitClock::Activity,
+            None,
+            alerted_row.last_activity,
+        )
+    );
+
+    let paused = agent("claude", "paused_plain", AgentStatus::Paused, 45).active_ago(45);
+    let paused_row = row_from_agent(&paused, epoch());
+    let paused_attention = needs_you(
+        &paused,
+        Some(&paused_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("paused");
+    assert_eq!(
+        (
+            paused_attention.status,
+            paused_attention.clock,
+            paused_attention.ask,
+            paused_attention.since,
+        ),
+        (
+            AgentStatus::Paused,
+            WaitClock::Activity,
+            None,
+            paused_row.last_activity
+        )
+    );
+
+    let native_wait = agent("codex", "native_wait", AgentStatus::Running, 0)
+        .worktree("/repo/main")
+        .active_ago(50)
+        .settle(10, TurnSettleOutcome::NativeWait);
+    let native_wait_snapshot = room_with_agent_panes(vec![native_wait]);
+    let native_wait_row = row(&native_wait_snapshot, "native_wait");
+    let native_wait_attention = needs_you(
+        rollup_agent(&native_wait_snapshot, "native_wait"),
+        Some(native_wait_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("native wait marker");
+    assert_eq!(
+        (
+            native_wait_attention.status,
+            native_wait_attention.clock,
+            native_wait_attention.ask,
+            native_wait_attention.since,
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            None,
+            native_wait_row.last_activity,
+        )
+    );
+
+    let nested_no_req_state =
+        agent("claude", "nested_no_req", AgentStatus::Running, 0).active_ago(75);
+    let mut nested_child = sub_agent_from_state(
+        &nested_no_req_state,
+        epoch(),
+        false,
+        default_stall_secs() as u32,
+    );
+    nested_child.status = AgentStatus::Waiting;
+    nested_child.turn_error_label =
+        Some("sent no request to the model 1m after the prompt; look at its pane".into());
+    let nested_attention = needs_you(
+        &nested_no_req_state,
+        None,
+        Some(&nested_child),
+        &Default::default(),
+        epoch(),
+    )
+    .expect("rowless nested child no-request line");
+    assert_eq!(
+        (
+            nested_attention.status,
+            nested_attention.clock,
+            nested_attention.ask,
+            nested_attention.since,
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            None,
+            nested_no_req_state.last_activity,
+        )
+    );
+}
+
+#[test]
+fn inbox_key_ranks_tiers_statuses_ages_and_ordinals() {
+    use crate::store::snapshot::view::model::{InboxTier, NeedsYou, WaitClock, inbox_key};
+
+    let make_row = |id: &str, status: AgentStatus, unread: bool, activity_ago: i64| {
+        let state = agent("claude", id, status, 0).active_ago(activity_ago);
+        let mut r = row_from_agent(&state, epoch());
+        r.as_agent_mut().unwrap().status = status;
+        r.unread = unread;
+        r.last_activity = ago(activity_ago);
+        r
+    };
+    let make_needs = |status: AgentStatus, since_ago: i64| NeedsYou {
+        status,
+        reason: None,
+        since: ago(since_ago),
+        clock: WaitClock::Asked,
+        ask: None,
+    };
+
+    let waiting_read = make_row("w_read", AgentStatus::Waiting, false, 10);
+    let waiting_unread = make_row("w_unread", AgentStatus::Waiting, true, 5);
+    let failed_read = make_row("f_read", AgentStatus::Failed, false, 900);
+    let paused_unread = make_row("p_unread", AgentStatus::Paused, true, 800);
+    let paused_read = make_row("p_read", AgentStatus::Paused, false, 800);
+    let success_unread = make_row("s_unread", AgentStatus::Success, true, 20);
+    let idle_read = make_row("i_read", AgentStatus::Idle, false, 500);
+    let mut process_unread = SidebarRow {
+        checkout: None,
+        id: "proc_u".into(),
+        name: "cargo".into(),
+        pane: None,
+        worktree_path: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread: true,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: ago(300),
+        card: crate::store::snapshot::RowCard::Process(
+            crate::store::snapshot::ProcessCard::default(),
+        ),
+    };
+    let mut process_read = process_unread.clone();
+    process_read.id = "proc_r".into();
+    process_read.unread = false;
+    process_unread.unread = true;
+
+    let mut native_failed_parent = make_row("native_fail_parent", AgentStatus::Idle, false, 15);
+    let failed_child = child_state(
+        "native_fail_parent",
+        "native_child",
+        AgentStatus::Failed,
+        15,
+    );
+    let mut sub = sub_agent_from_state(&failed_child, epoch(), false, default_stall_secs() as u32);
+    sub.provider_native = true;
+    sub.status = AgentStatus::Failed;
+    native_failed_parent
+        .as_agent_mut()
+        .unwrap()
+        .sub_agents
+        .push(sub);
+
+    assert_eq!(
+        inbox_key(&waiting_read, None, 0).tier(),
+        InboxTier::NeedsYou
+    );
+    assert_eq!(
+        inbox_key(&waiting_unread, None, 0).tier(),
+        InboxTier::NeedsYou
+    );
+    assert_eq!(inbox_key(&failed_read, None, 0).tier(), InboxTier::NeedsYou);
+    assert_eq!(
+        inbox_key(&native_failed_parent, None, 0).tier(),
+        InboxTier::NeedsYou
+    );
+    assert_eq!(inbox_key(&paused_unread, None, 0).tier(), InboxTier::Unread);
+    assert_eq!(
+        inbox_key(&success_unread, None, 0).tier(),
+        InboxTier::Unread
+    );
+    assert_eq!(
+        inbox_key(&process_unread, None, 0).tier(),
+        InboxTier::Unread
+    );
+    assert_eq!(inbox_key(&paused_read, None, 0).tier(), InboxTier::Rest);
+    assert_eq!(inbox_key(&idle_read, None, 0).tier(), InboxTier::Rest);
+    assert_eq!(inbox_key(&process_read, None, 0).tier(), InboxTier::Rest);
+
+    let waiting_old_ask = make_needs(AgentStatus::Waiting, 300);
+    let waiting_mid_ask = make_needs(AgentStatus::Waiting, 100);
+    let failed_ancient_ask = make_needs(AgentStatus::Failed, 1000);
+    let paused_ancient_ask = make_needs(AgentStatus::Paused, 2000);
+
+    let mut ranked = vec![
+        ("rest_ord2", inbox_key(&idle_read, None, 2)),
+        (
+            "rest_ord1_paused",
+            inbox_key(&paused_read, Some(&paused_ancient_ask), 1),
+        ),
+        (
+            "unread_ord2_paused",
+            inbox_key(&paused_unread, Some(&paused_ancient_ask), 2),
+        ),
+        ("unread_ord0_success", inbox_key(&success_unread, None, 0)),
+        ("unread_ord1_proc", inbox_key(&process_unread, None, 1)),
+        (
+            "failed_newer_fallback",
+            inbox_key(&native_failed_parent, None, 0),
+        ),
+        (
+            "failed_older",
+            inbox_key(&failed_read, Some(&failed_ancient_ask), 9),
+        ),
+        (
+            "waiting_tie_ord5",
+            inbox_key(&waiting_read, Some(&waiting_mid_ask), 5),
+        ),
+        (
+            "waiting_tie_ord2",
+            inbox_key(&waiting_unread, Some(&waiting_mid_ask), 2),
+        ),
+        (
+            "waiting_oldest_via_needs",
+            inbox_key(&waiting_unread, Some(&waiting_old_ask), 8),
+        ),
+        (
+            "waiting_fallback_activity",
+            inbox_key(&waiting_read, None, 0),
+        ),
+    ];
+    ranked.sort_by_key(|(_, key)| *key);
+    let order: Vec<&str> = ranked.into_iter().map(|(label, _)| label).collect();
+    assert_eq!(
+        order,
+        vec![
+            "waiting_oldest_via_needs",
+            "waiting_tie_ord2",
+            "waiting_tie_ord5",
+            "waiting_fallback_activity",
+            "failed_older",
+            "failed_newer_fallback",
+            "unread_ord0_success",
+            "unread_ord1_proc",
+            "unread_ord2_paused",
+            "rest_ord1_paused",
+            "rest_ord2",
+        ]
+    );
+}
