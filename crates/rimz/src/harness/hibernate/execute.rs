@@ -287,15 +287,21 @@ fn check_unload_holds(
     {
         return Ok(Some(Hold::AlreadyHibernating));
     }
-    let peers = store
-        .snapshot_cached()
-        .map(|snapshot| snapshot.agents)
-        .unwrap_or_default();
-    let reads = RuntimeReads::new(store.runtime_paths());
+    let snapshot = store.snapshot_cached().ok();
+    let peers = snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.agents.as_slice())
+        .unwrap_or(&[]);
+    let reads = RuntimeReads::new(store.runtime_paths()).with_session(
+        snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.pane_session_name.as_deref()),
+        Some(store.paths()),
+    );
     if let Some(hold) = common_holds(
         &reads,
         agent,
-        &peers,
+        peers,
         Some(target.pane_id),
         focused,
         policy,
@@ -1112,10 +1118,16 @@ fn execute_batch_agent(
     let entry = entries
         .iter()
         .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id);
-    let focused = pane_focused(store.runtime_paths(), &snapshot, &request.pane_id);
+    let focused = pane_focused_in(
+        store.runtime_paths(),
+        Some(store.paths()),
+        &snapshot,
+        &request.pane_id,
+    );
     let identity =
         StructuralIdentity::from_agent(agent, &request.pane_id, request.root_pid, build_id);
-    let reads = RuntimeReads::with_verdicts(store.runtime_paths(), verdicts);
+    let reads = RuntimeReads::with_verdicts(store.runtime_paths(), verdicts)
+        .with_session(snapshot.pane_session_name.as_deref(), Some(store.paths()));
     let Some(action) = plan_agent_action(
         agent,
         &snapshot.agents,
@@ -1159,7 +1171,12 @@ fn execute_batch_agent(
         }) {
             return Ok(None);
         }
-        let fresh_focused = pane_focused(store.runtime_paths(), &fresh, &request.pane_id);
+        let fresh_focused = pane_focused_in(
+            store.runtime_paths(),
+            Some(store.paths()),
+            &fresh,
+            &request.pane_id,
+        );
         Ok(Some((fresh_agent.clone(), fresh_focused)))
     };
     let peers = crate::address::addressable_agents(&snapshot);
@@ -1204,7 +1221,8 @@ fn execute_batch_agent(
                 let entry = entries
                     .iter()
                     .find(|entry| entry.kind == request.kind && entry.agent_id == request.agent_id);
-                let swap_reads = RuntimeReads::with_verdicts(store.runtime_paths(), verdicts);
+                let swap_reads = RuntimeReads::with_verdicts(store.runtime_paths(), verdicts)
+                    .with_session(snapshot.pane_session_name.as_deref(), Some(store.paths()));
                 plan_swap_action(
                     agent,
                     &snapshot.agents,
@@ -1828,12 +1846,14 @@ pub(super) fn clear_verdict_slot(
     clear_verdict_in(runtime, &mut verdicts, None, kind, agent_id, slot);
 }
 
-fn pane_focused(
+fn pane_focused_in(
     runtime: &crate::RuntimePaths,
+    paths: Option<&crate::StatePaths>,
     snapshot: &crate::store::snapshot::SidebarSnapshot,
     pane: &PaneId,
 ) -> bool {
-    snapshot.focused_pane.as_ref() == Some(pane) || pane_focus_anchor_active(runtime, pane)
+    snapshot.focused_pane.as_ref() == Some(pane)
+        || pane_focus_anchor_active(runtime, snapshot.pane_session_name.as_deref(), paths, pane)
 }
 
 fn freeze_and_record_with(

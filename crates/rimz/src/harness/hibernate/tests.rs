@@ -3782,6 +3782,49 @@ fn decide_holds_on_active_focus_anchor_without_focused_scope() {
 }
 
 #[test]
+fn decide_ignores_focus_anchor_from_another_session() {
+    let (dir, store, mut agent, policy, scope) = decision_fixture();
+    let resolved = crate::workspace::ResolvedWorkspace {
+        workspace_id: store.paths().workspace_id.clone(),
+        session_name: "rimz-room".into(),
+        project_root: dir.path().to_path_buf(),
+        cwd_project_root: None,
+        worktree_root: dir.path().to_path_buf(),
+        worktree_branch: None,
+        root_class: crate::workspace::RootClass::Repo,
+        mux_hint: None,
+    };
+    crate::workspace::record::write(
+        store.paths(),
+        &crate::workspace::record::WorkspaceRecord::from_resolved(&resolved),
+    )
+    .unwrap();
+    let pane: PaneId = "tmux:%11".parse().unwrap();
+    agent.pane = Some(crate::pane::PaneRef::from_id(pane.clone()));
+    let anchor = crate::mux::focus_anchor::FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-other".into(),
+        pane_id: pane,
+        origin: crate::mux::focus_anchor::FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: None,
+        issued_at_ms: crate::utils::time::unix_now_ms(),
+        applied_at_ms: Some(crate::utils::time::unix_now_ms()),
+        state: crate::mux::focus_anchor::FocusIntentState::Applied,
+        pre_action: Vec::new(),
+        source_pane: None,
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(store.runtime_paths(), &anchor).unwrap();
+
+    assert_eq!(
+        decision(&store, &agent, &policy, &scope, 2_000),
+        Verdict::Hibernate { idle_secs: 1_000 }
+    );
+}
+
+#[test]
 fn transient_backoff_doubles_from_initial_and_caps_at_max() {
     let cases = [
         (0, 60),

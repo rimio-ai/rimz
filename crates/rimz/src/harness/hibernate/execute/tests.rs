@@ -85,9 +85,49 @@ fn current_focus_intent_holds_before_the_published_frame_catches_up() {
     };
     crate::mux::focus_anchor::store(&runtime, &anchor).unwrap();
     assert!(
-        pane_focused(&runtime, &snapshot, &pane),
+        pane_focused_in(&runtime, None, &snapshot, &pane),
         "locked decision must see focus intent absent from the raw store snapshot"
     );
+}
+
+#[test]
+fn foreign_session_focus_anchor_does_not_hold_pane() {
+    use crate::mux::focus_anchor::{FocusAnchor, FocusIntentState, FocusOrigin};
+    let dir = tempfile::tempdir().unwrap();
+    let id = WorkspaceId::from_project_root(dir.path());
+    let runtime = crate::RuntimePaths::under(id.clone(), dir.path()).unwrap();
+    let pane: PaneId = "tmux:%3".parse().unwrap();
+    let now = crate::utils::time::unix_now_ms();
+    let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        id,
+        vec![],
+        jiff::Timestamp::now(),
+    );
+    snapshot.pane_session_name = Some("room".into());
+    let foreign = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "other-room".into(),
+        pane_id: pane.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: None,
+        issued_at_ms: now,
+        applied_at_ms: None,
+        state: FocusIntentState::Requested,
+        pre_action: vec![],
+        source_pane: None,
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&runtime, &foreign).unwrap();
+    assert!(!pane_focused_in(&runtime, None, &snapshot, &pane));
+
+    let same_session = FocusAnchor {
+        session_name: "room".into(),
+        ..foreign
+    };
+    crate::mux::focus_anchor::store(&runtime, &same_session).unwrap();
+    assert!(pane_focused_in(&runtime, None, &snapshot, &pane));
 }
 
 fn fixture() -> (
