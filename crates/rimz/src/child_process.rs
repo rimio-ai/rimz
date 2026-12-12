@@ -7,7 +7,6 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -255,14 +254,20 @@ impl SupervisedChild {
             .inspect_err(|error| tracing::warn!(%error, "could not mask child waiter signals"))
             .ok();
         let status = Arc::new(Mutex::new(None));
-        let waiter = SupervisedWaiter {
-            target: Some(target),
-            status: status.clone(),
-            wake: wake.clone(),
-        };
+        let status_slot = status.clone();
+        let wake_tx = wake.clone();
+        let waiter = WaitGuard::new(target, move |result| {
+            let mut slot = match status_slot.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            *slot = Some(result);
+            drop(slot);
+            let _ = wake_tx.send(());
+        });
         if let Err(err) = std::thread::Builder::new()
             .name("rimz-child-wait".to_owned())
-            .spawn(move || waiter.wait())
+            .spawn(move || drop(waiter))
         {
             tracing::warn!(pid, error = %err, "supervised child waiter could not start; child waited inline");
         }
@@ -317,34 +322,18 @@ fn signal_term_with_scope(
     signal(pid);
 }
 
-struct SupervisedWaiter {
-    target: Option<WaitTarget>,
-    status: Arc<Mutex<Option<io::Result<std::process::ExitStatus>>>>,
-    wake: Sender<()>,
-}
+struct WaitGuard<F: FnOnce(io::Result<std::process::ExitStatus>)>(Option<(WaitTarget, F)>);
 
-impl SupervisedWaiter {
-    fn wait(mut self) {
-        if let Some(target) = self.target.take() {
-            self.finish(target.wait());
-        }
-    }
-
-    fn finish(&self, result: io::Result<std::process::ExitStatus>) {
-        let mut status = match self.status.lock() {
-            Ok(status) => status,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        *status = Some(result);
-        drop(status);
-        let _ = self.wake.send(());
+impl<F: FnOnce(io::Result<std::process::ExitStatus>)> WaitGuard<F> {
+    fn new(target: WaitTarget, finish: F) -> Self {
+        Self(Some((target, finish)))
     }
 }
 
-impl Drop for SupervisedWaiter {
+impl<F: FnOnce(io::Result<std::process::ExitStatus>)> Drop for WaitGuard<F> {
     fn drop(&mut self) {
-        if let Some(target) = self.target.take() {
-            self.finish(target.wait());
+        if let Some((target, finish)) = self.0.take() {
+            finish(target.wait());
         }
     }
 }
@@ -555,17 +544,6 @@ fn apply_user_temp_env(cmd: &mut Command, saved: Option<&str>, temp_root_keys: O
         Some(tmpdir) => cmd.env("TMPDIR", tmpdir),
         None => cmd.env_remove("TMPDIR"),
     };
-}
-
-/// Build a detached `rimz` command with fresh null stdio, anchored to RimZ-owned
-/// shared disk usage so a deleted launch CWD cannot ENOENT the spawn.
-pub(crate) fn detached_rimz_command(exe: PathBuf, runtime: &RuntimePaths) -> Command {
-    let mut cmd = command(exe);
-    anchor_detached_command(&mut cmd, runtime)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    cmd
 }
 
 pub(crate) fn anchor_detached_command<'a>(
@@ -889,11 +867,7 @@ fn reaper_sender() -> io::Result<&'static Sender<Child>> {
         .spawn(move || reaper_loop(rx))?;
     #[cfg(test)]
     REAPER_STARTS.fetch_add(1, Ordering::SeqCst);
-    let _ = REAPER.set(tx);
-
-    REAPER
-        .get()
-        .ok_or_else(|| io::Error::other("child reaper sender unavailable after initialization"))
+    Ok(REAPER.get_or_init(|| tx))
 }
 
 fn reaper_loop(rx: Receiver<Child>) {
@@ -930,14 +904,12 @@ fn spawn_fallback_waiter(child: Child, label: &'static str) {
         .inspect_err(|error| tracing::warn!(%error, "could not mask fallback waiter signals"))
         .ok();
     let pid = child.id();
-    let waiter = WaitOnDrop {
-        child: Some(child),
-        label,
-        pid,
-    };
+    let waiter = WaitGuard::new(WaitTarget::Child(child), move |result| {
+        log_wait_result(result, label, pid);
+    });
     if let Err(err) = std::thread::Builder::new()
         .name("rimz-child-fallback-reaper".to_owned())
-        .spawn(move || waiter.wait())
+        .spawn(move || drop(waiter))
     {
         tracing::warn!(
             label,
@@ -945,28 +917,6 @@ fn spawn_fallback_waiter(child: Child, label: &'static str) {
             error = %err,
             "fallback child waiter could not start; child waited inline"
         );
-    }
-}
-
-struct WaitOnDrop {
-    child: Option<Child>,
-    label: &'static str,
-    pid: u32,
-}
-
-impl WaitOnDrop {
-    fn wait(mut self) {
-        if let Some(mut child) = self.child.take() {
-            log_wait_result(child.wait(), self.label, self.pid);
-        }
-    }
-}
-
-impl Drop for WaitOnDrop {
-    fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            log_wait_result(child.wait(), self.label, self.pid);
-        }
     }
 }
 
@@ -1200,12 +1150,13 @@ mod command_tests {
             ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
             (LAUNCH_ANSWERS_ENV.to_owned(), "99".to_owned()),
         ]);
-        let inside = crate::utils::env::with_frame(frame_env, PathBuf::from("/"), || {
-            command("/bin/sh")
-                .args(["-c", "printf '%s' \"${RIMZ_LAUNCH_ANSWERS-}\""])
-                .output()
-        })
-        .unwrap();
+        let inside =
+            crate::utils::env::with_frame(frame_env, std::path::PathBuf::from("/"), || {
+                command("/bin/sh")
+                    .args(["-c", "printf '%s' \"${RIMZ_LAUNCH_ANSWERS-}\""])
+                    .output()
+            })
+            .unwrap();
         assert!(inside.status.success());
         assert_eq!(String::from_utf8(inside.stdout).unwrap(), "");
 
