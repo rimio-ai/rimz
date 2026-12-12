@@ -163,6 +163,7 @@ These keys follow the general rule, and `set` checks their format:
 | `agents.profiles.*`, `agents.teams.*`, `subagents.profiles.*` | `edit <path>`, naming the Markdown definition file (`agents/<name>.md`, `teams/<name>.md`, or `subagents/<name>.md` under the definitions root); edit that file and run `rimz agents validate`. |
 | A key RimZ does not know | `` unknown config key `KEY` `` |
 | A retired `[resume]` redeem key (`resume.auto_redeem`, `resume.auto_redeem_min_gain`, `resume.spend_order`), for `get` and `unset` too | `` config key `KEY` is retired; set `NEW` under `[harness.auto_redeem]`, or under a provider's subtable such as `[harness.auto_redeem.codex]` `` |
+| A retired `[throttle]` check key (`throttle.check`, `throttle.check-timeout`), for `get` and `unset` too | `` config key `KEY` is retired; delete it from ~/.rimz/config.toml; `[middleware] launch` replaces it `` |
 | A `tiers.display` key whose model name contains a dot, such as `tiers.display.deepseek-v4.1-flash`, for `get` and `unset` too | `` config key `KEY` splits the model name `MODEL` at its dots; write `"MODEL" = "<tier>"` under `[tiers.display]` in ~/.rimz/config.toml instead `` |
 | A whole table, such as `theme.display`, `accounts.use`, or `loop.tasks.<name>`, and any key under `keys.bind` | `` unknown config key `KEY` ``. Set one field inside the table, or edit it in the file. |
 | `notifications`, `palette` | `` config key `KEY` contains the array of tables `TABLE`; edit <path to config.toml> ``, where `TABLE` is `notifications.handler` or `palette.pins` |
@@ -176,6 +177,7 @@ Strict loads (`get`, and the validation inside `set`) refuse a `config.toml` tha
 
 - `harness.idle_compact_after`, or an `idle_compact` value that is not `off` or a token floor (`auto`, `always`, `on`, or a duration such as `25m`): run `rimz setup`, or run `rimz config set harness.idle_compact 100k` and delete `idle_compact_after`. See [setup's repair](../../guide/setup.md) for keeping current preferences.
 - A `[agents.profiles]`, `[agents.teams]`, `[subagents.profiles]`, or `[profiles]` table: move each entry into its Markdown definition file.
+- `[throttle] check` or `[throttle] check-timeout`: refused as removed; delete the key from `~/.rimz/config.toml` (`[middleware] launch` replaces them).
 
 Lenient runtime loads keep the whole-file fallback to built-in defaults when a file is invalid.
 
