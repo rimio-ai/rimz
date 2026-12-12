@@ -380,7 +380,7 @@ fn run_isolated(
     cancelled: &dyn Fn() -> bool,
 ) -> Answer {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runner.run_call(tool, raw_arguments, call, cancelled)
+        runner.run(tool, raw_arguments, call, cancelled)
     }))
     .unwrap_or_else(|panic| {
         let reason = panic

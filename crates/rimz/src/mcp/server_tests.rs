@@ -35,7 +35,13 @@ fn data_and_failures_repeat_their_json_as_text_and_text_stays_text() {
 struct Flaky;
 
 impl Runner for Flaky {
-    fn run(&self, call: Call, _cancelled: &dyn Fn() -> bool) -> Answer {
+    fn run(
+        &self,
+        _tool: &str,
+        _raw_arguments: Value,
+        call: Call,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Answer {
         if let Call::Tasks(_) = call {
             panic!("boom");
         }
