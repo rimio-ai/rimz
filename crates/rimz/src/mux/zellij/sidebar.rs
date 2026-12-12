@@ -274,176 +274,173 @@ impl ZellijBackend {
         replacing: &[PaneId],
         viewed_tabs: &HashSet<u64>,
     ) -> Result<AddedSidebar> {
-        let mut last_error = None;
         let mut fallback_misdocked: Option<u64> = None;
-        let mut lone_anchor_missed = false;
-        for attempt in 0..ADD_DOCK_ATTEMPTS {
-            let before_panes = match self.structural_geometry_listing(
-                &opts.session_name,
-                &opts.workspace_id,
-                viewed_tabs,
-            ) {
-                Ok(listing) => listing.panes,
-                Err(err) => {
-                    if let Some(raw_id) = fallback_misdocked {
-                        let _ = self.cleanup_failed_add(opts, raw_id);
-                    }
-                    return Err(err);
-                }
-            };
-            let before: HashSet<u64> = before_panes
-                .iter()
-                .filter(|pane| !pane.is_plugin)
-                .map(|pane| pane.id)
-                .collect();
-            let tab_position = before_panes
-                .iter()
-                .find(|pane| pane.stable_tab_id == Some(tab_id))
-                .map(|pane| pane.tab_position)
-                .ok_or_else(|| super::output_error(format!("tab {tab_id} is no longer listed")))?;
-            if leftmost_live_work_pane(&before_panes, tab_position).is_none() {
-                return Err(super::output_error(format!(
-                    "tab {tab_id} has no stable work pane to target"
-                )));
-            }
-            let replaced: HashSet<u64> = replacing
-                .iter()
-                .filter_map(ZellijPaneId::terminal_id_of)
-                .collect();
-            let anchor = if lone_anchor_missed || !self.supports_no_focus() {
-                None
-            } else if replacing.is_empty() {
-                let mut work = before_panes.iter().filter(|pane| {
-                    pane.tab_position == tab_position
-                        && pane.is_live_terminal()
-                        && !is_sidebar_pane(pane)
-                });
-                work.next().filter(|_| work.next().is_none())
-            } else {
-                replacing.iter().find_map(|pane| {
-                    let id = ZellijPaneId::terminal_id_of(pane)?;
-                    let candidate = sidebar_pane(&before_panes, tab_id, id)?;
-                    let excluded = replaced
-                        .iter()
-                        .copied()
-                        .filter(|id| *id != candidate.id)
-                        .collect();
-                    (is_sidebar_pane(candidate)
-                        && candidate.pane_columns.is_some_and(|cols| cols >= 10)
-                        && sidebar_dock_verdict(candidate, &before_panes, &excluded)
-                            == Some(SidebarDock::Docked))
-                    .then_some(candidate)
-                })
-            };
-            let (hint, spawn_err) =
-                match self.new_sidebar_pane(opts, tab_id, anchor.map(|pane| pane.id)) {
-                    Ok(hint) => (hint, None),
-                    Err(err) => (None, Some(err)),
-                };
-            let mounted = match self.wait_for_mounted_sidebar(
-                opts,
-                tab_id,
-                &before,
-                hint.as_ref(),
-                anchor,
-                viewed_tabs,
-            ) {
-                Ok(Some(mounted)) => mounted,
-                result => {
-                    let cleanup = self.cleanup_missed_add(opts, tab_id, &before, hint, viewed_tabs);
-                    if let Err(err) = result.map(|_| ()).and(cleanup) {
-                        if let Some(raw_id) = fallback_misdocked {
-                            let _ = self.cleanup_failed_add(opts, raw_id);
-                        }
-                        return Err(err);
-                    }
-                    if let Some(raw_id) = fallback_misdocked {
-                        return Ok(AddedSidebar {
-                            pane: PaneId::from(ZellijPaneId::Terminal(raw_id)),
-                            dock: DockOutcome::Misdocked,
-                        });
-                    }
-                    if anchor.is_some() && !replacing.is_empty() {
-                        return Err(spawn_err.unwrap_or_else(|| {
-                            super::output_error(format!(
-                                "anchored sidebar split never mounted in tab {tab_id}; \
-                                 floating panes being shown can prevent a tiled split"
-                            ))
-                        }));
-                    }
-                    if anchor.is_some() {
-                        lone_anchor_missed = true;
-                    }
-                    last_error = Some(spawn_err.unwrap_or_else(|| {
-                        super::output_error(format!(
-                            "new-pane never mounted a sidebar pane in tab {tab_id}"
-                        ))
-                    }));
-                    continue;
-                }
-            };
-            let raw_id = match mounted {
-                MountOutcome::Intended(raw_id) => raw_id,
-                MountOutcome::WrongTab(raw_id) => {
-                    let _ = self.cleanup_failed_add(opts, raw_id);
-                    if let Some(previous) = fallback_misdocked {
-                        let _ = self.cleanup_failed_add(opts, previous);
-                    }
+        let result = (|| -> Result<AddedSidebar> {
+            let mut last_error = None;
+            let mut lone_anchor_missed = false;
+            for attempt in 0..ADD_DOCK_ATTEMPTS {
+                let before_panes = self
+                    .structural_geometry_listing(
+                        &opts.session_name,
+                        &opts.workspace_id,
+                        viewed_tabs,
+                    )?
+                    .panes;
+                let before: HashSet<u64> = before_panes
+                    .iter()
+                    .filter(|pane| !pane.is_plugin)
+                    .map(|pane| pane.id)
+                    .collect();
+                let tab_position = before_panes
+                    .iter()
+                    .find(|pane| pane.stable_tab_id == Some(tab_id))
+                    .map(|pane| pane.tab_position)
+                    .ok_or_else(|| {
+                        super::output_error(format!("tab {tab_id} is no longer listed"))
+                    })?;
+                if leftmost_live_work_pane(&before_panes, tab_position).is_none() {
                     return Err(super::output_error(format!(
-                        "new-pane mounted sidebar terminal_{raw_id} outside target tab {tab_id}"
+                        "tab {tab_id} has no stable work pane to target"
                     )));
                 }
-            };
-            let pane = PaneId::from(ZellijPaneId::Terminal(raw_id));
-            if let Some(previous) = fallback_misdocked.take() {
-                let _ = self.cleanup_failed_add(opts, previous);
-            }
-            if !replacing.is_empty() && anchor.is_some() {
-                return Ok(AddedSidebar {
-                    pane,
-                    dock: DockOutcome::Misdocked,
-                });
-            }
-            let geometry: Result<_> = (|| {
-                self.converge_sidebar_geometry_with(opts, tab_id, raw_id, true, viewed_tabs)?;
-                let dock = self.sidebar_dock_outcome(
-                    &opts.session_name,
-                    &opts.workspace_id,
+                let replaced: HashSet<u64> = replacing
+                    .iter()
+                    .filter_map(ZellijPaneId::terminal_id_of)
+                    .collect();
+                let anchor = if lone_anchor_missed || !self.supports_no_focus() {
+                    None
+                } else if replacing.is_empty() {
+                    let mut work = before_panes.iter().filter(|pane| {
+                        pane.tab_position == tab_position
+                            && pane.is_live_terminal()
+                            && !is_sidebar_pane(pane)
+                    });
+                    work.next().filter(|_| work.next().is_none())
+                } else {
+                    replacing.iter().find_map(|pane| {
+                        let id = ZellijPaneId::terminal_id_of(pane)?;
+                        let candidate = sidebar_pane(&before_panes, tab_id, id)?;
+                        let excluded = replaced
+                            .iter()
+                            .copied()
+                            .filter(|id| *id != candidate.id)
+                            .collect();
+                        (is_sidebar_pane(candidate)
+                            && candidate.pane_columns.is_some_and(|cols| cols >= 10)
+                            && sidebar_dock_verdict(candidate, &before_panes, &excluded)
+                                == Some(SidebarDock::Docked))
+                        .then_some(candidate)
+                    })
+                };
+                let (hint, spawn_err) =
+                    match self.new_sidebar_pane(opts, tab_id, anchor.map(|pane| pane.id)) {
+                        Ok(hint) => (hint, None),
+                        Err(err) => (None, Some(err)),
+                    };
+                let mounted = match self.wait_for_mounted_sidebar(
+                    opts,
                     tab_id,
-                    raw_id,
+                    &before,
+                    hint.as_ref(),
+                    anchor,
                     viewed_tabs,
-                )?;
-                let retry = dock == DockOutcome::Misdocked
-                    && attempt + 1 < ADD_DOCK_ATTEMPTS
-                    && self.misdocked_add_should_retry(opts, tab_id, raw_id, viewed_tabs)?;
-                Ok((dock, retry))
-            })();
-            let (dock, retry) = match geometry {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    let _ = self.cleanup_failed_add(opts, raw_id);
-                    return Err(err);
+                ) {
+                    Ok(Some(mounted)) => mounted,
+                    result => {
+                        let cleanup =
+                            self.cleanup_missed_add(opts, tab_id, &before, hint, viewed_tabs);
+                        result.map(|_| ()).and(cleanup)?;
+                        if let Some(raw_id) = fallback_misdocked.take() {
+                            return Ok(AddedSidebar {
+                                pane: PaneId::from(ZellijPaneId::Terminal(raw_id)),
+                                dock: DockOutcome::Misdocked,
+                            });
+                        }
+                        if anchor.is_some() && !replacing.is_empty() {
+                            return Err(spawn_err.unwrap_or_else(|| {
+                                super::output_error(format!(
+                                    "anchored sidebar split never mounted in tab {tab_id}; \
+                                     floating panes being shown can prevent a tiled split"
+                                ))
+                            }));
+                        }
+                        if anchor.is_some() {
+                            lone_anchor_missed = true;
+                        }
+                        last_error = Some(spawn_err.unwrap_or_else(|| {
+                            super::output_error(format!(
+                                "new-pane never mounted a sidebar pane in tab {tab_id}"
+                            ))
+                        }));
+                        continue;
+                    }
+                };
+                let raw_id = match mounted {
+                    MountOutcome::Intended(raw_id) => raw_id,
+                    MountOutcome::WrongTab(raw_id) => {
+                        let _ = self.cleanup_failed_add(opts, raw_id);
+                        return Err(super::output_error(format!(
+                            "new-pane mounted sidebar terminal_{raw_id} outside target tab {tab_id}"
+                        )));
+                    }
+                };
+                let pane = PaneId::from(ZellijPaneId::Terminal(raw_id));
+                if let Some(previous) = fallback_misdocked.take() {
+                    let _ = self.cleanup_failed_add(opts, previous);
                 }
-            };
-            if retry {
-                fallback_misdocked = Some(raw_id);
-                continue;
+                if !replacing.is_empty() && anchor.is_some() {
+                    return Ok(AddedSidebar {
+                        pane,
+                        dock: DockOutcome::Misdocked,
+                    });
+                }
+                let geometry: Result<_> = (|| {
+                    self.converge_sidebar_geometry_with(opts, tab_id, raw_id, true, viewed_tabs)?;
+                    let dock = self.sidebar_dock_outcome(
+                        &opts.session_name,
+                        &opts.workspace_id,
+                        tab_id,
+                        raw_id,
+                        viewed_tabs,
+                    )?;
+                    let retry = dock == DockOutcome::Misdocked
+                        && attempt + 1 < ADD_DOCK_ATTEMPTS
+                        && self.misdocked_add_should_retry(opts, tab_id, raw_id, viewed_tabs)?;
+                    Ok((dock, retry))
+                })();
+                let (dock, retry) = match geometry {
+                    Ok(outcome) => outcome,
+                    Err(err) => {
+                        let _ = self.cleanup_failed_add(opts, raw_id);
+                        return Err(err);
+                    }
+                };
+                if retry {
+                    fallback_misdocked = Some(raw_id);
+                    continue;
+                }
+                if dock == DockOutcome::Misdocked {
+                    tracing::warn!(
+                        session = %opts.session_name,
+                        tab = tab_id,
+                        pane = %pane,
+                        "sidebar add mounted a working pane but could not verify a full-height left dock",
+                    );
+                }
+                return Ok(AddedSidebar { pane, dock });
             }
-            if dock == DockOutcome::Misdocked {
-                tracing::warn!(
-                    session = %opts.session_name,
-                    tab = tab_id,
-                    pane = %pane,
-                    "sidebar add mounted a working pane but could not verify a full-height left dock",
-                );
-            }
-            return Ok(AddedSidebar { pane, dock });
+            Err(last_error.unwrap_or_else(|| {
+                super::output_error(format!(
+                    "new-pane never mounted a docked sidebar pane in tab {tab_id}"
+                ))
+            }))
+        })();
+        if result.is_err()
+            && let Some(raw_id) = fallback_misdocked
+        {
+            let _ = self.cleanup_failed_add(opts, raw_id);
         }
-        Err(last_error.unwrap_or_else(|| {
-            super::output_error(format!(
-                "new-pane never mounted a docked sidebar pane in tab {tab_id}"
-            ))
-        }))
+        result
     }
 
     fn wait_for_mounted_sidebar(
