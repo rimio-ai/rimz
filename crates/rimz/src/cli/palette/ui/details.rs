@@ -16,9 +16,11 @@ use super::{
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{
-    CardActionsState, CardPlace, ContinueStatus, TargetActionKind, TeamSeatLoadState,
+    ActionTarget, CardActionsState, CardPlace, ContinueStatus, TargetActionKind, TeamSeatLoadState,
 };
-use crate::cli::palette::launch::{ContinueSeatOutcome, SeatOutcomeKind, root_checkout_name};
+use crate::cli::palette::launch::{
+    ContinuePlan, ContinueSeatOutcome, SeatOutcomeKind, root_checkout_name,
+};
 use crate::cli::palette::model::{
     Candidate, ClosedMute, ClosedRow, CommandGroup, ContinueOutcomeState, Effect, Entry,
     LaunchFailure, PaletteState, RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow,
@@ -489,6 +491,70 @@ fn render_card_actions_details(
             _ => {}
         }
         render_card_kv_fields(buf, cur, card, None, state.now(), None, false, theme);
+        return;
+    }
+
+    if let Some(row) = actions.target.closed_row() {
+        let closed_ago = format_closed_details_ago(row.agent.closed, state.now());
+        cur.kv_single(buf, false, "closed", &closed_ago, theme.body(), theme);
+        if actions.target.cohort().is_some()
+            && let Some(team) = row.agent.team.as_deref().filter(|s| !s.is_empty())
+        {
+            let team_val = match row.agent.role.as_deref().filter(|s| !s.is_empty()) {
+                Some(role) => format!("{team} · {role}"),
+                None => team.to_owned(),
+            };
+            cur.kv_single(buf, false, "team", &team_val, theme.body(), theme);
+            render_action_seats(buf, cur, actions, false, theme);
+        } else {
+            if row.agent.blocked == Some(ClosedBlock::WorktreeGone)
+                && let Some(wt) = row.agent.worktree.as_deref().filter(|s| !s.is_empty())
+            {
+                let wt_text = format!("#{wt}");
+                let segs = [
+                    StyledSeg::plain(&wt_text, theme.body()),
+                    StyledSeg::plain(" (removed)", theme.muted()),
+                ];
+                cur.kv_segments(buf, false, Some("where"), &segs, theme);
+            } else {
+                let mut where_parts = Vec::new();
+                if let Some(wt) = row.agent.worktree.as_deref().filter(|s| !s.is_empty()) {
+                    where_parts.push(format!("#{wt}"));
+                }
+                if let Some(branch) = row.agent.branch.as_deref().filter(|s| !s.is_empty()) {
+                    where_parts.push(format!("branch {branch}"));
+                }
+                if !where_parts.is_empty() {
+                    cur.kv_single(
+                        buf,
+                        false,
+                        "where",
+                        &where_parts.join(" · "),
+                        theme.body(),
+                        theme,
+                    );
+                } else if let Some(path) =
+                    row.agent.worktree_path.as_deref().filter(|s| !s.is_empty())
+                {
+                    let display = rimz::theme::fmt::home_relative(path);
+                    cur.kv_single(buf, false, "where", &display, theme.body(), theme);
+                }
+            }
+            if let Some(parent) = row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
+                cur.kv_single(buf, false, "parent", parent, theme.body(), theme);
+            }
+            if let Some(model) = row.agent.model.as_deref().filter(|s| !s.is_empty()) {
+                let model_val = match row.agent.effort.as_deref().filter(|s| !s.is_empty()) {
+                    Some(effort) => format!("{model} · {effort}"),
+                    None => model.to_owned(),
+                };
+                cur.kv_single(buf, false, "model", &model_val, theme.body(), theme);
+            }
+            let session = row.short_session();
+            if !session.is_empty() {
+                cur.kv_single(buf, false, "session", &session, theme.body(), theme);
+            }
+        }
     }
 }
 
@@ -1176,23 +1242,8 @@ fn render_closed_details(
 
     cur.rule(buf, theme);
     match row.mute() {
-        Some(ClosedMute::WorktreeGone) => {
-            let body = match row.agent.worktree.as_deref().filter(|s| !s.is_empty()) {
-                Some(wt) => format!("Its worktree {wt} is gone; reopen is disabled."),
-                None => "Its worktree is gone; reopen is disabled.".to_owned(),
-            };
-            cur.wrapped(buf, &body, theme.muted(), None);
-        }
-        Some(ClosedMute::BlockedOther) => {
-            cur.wrapped(buf, "This agent cannot be reopened.", theme.muted(), None);
-        }
-        Some(ClosedMute::NoSession) => {
-            cur.wrapped(
-                buf,
-                "No resumable session is saved for this agent.",
-                theme.muted(),
-                None,
-            );
+        Some(mute) => {
+            cur.wrapped(buf, &mute.details_body(row), theme.muted(), None);
         }
         None if row.is_child() => {
             let body = match row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
@@ -1224,8 +1275,7 @@ fn closed_strip_text(row: &ClosedRow, now: Timestamp) -> String {
             Some(wt) if !wt.is_empty() => format!("– closed {age} · its worktree {wt} is gone"),
             _ => format!("– closed {age} · its worktree is gone"),
         },
-        Some(ClosedMute::BlockedOther) => format!("– closed {age} · cannot be reopened"),
-        Some(ClosedMute::NoSession) => format!("– closed {age} · no resumable session"),
+        Some(mute) => format!("– closed {age} · {}", mute.footer_hint()),
         None if row.is_child() => match row.agent.parent.as_deref() {
             Some(parent) if !parent.is_empty() => {
                 format!("↳ under {parent} · reopens in its parent's zone")
@@ -1349,21 +1399,47 @@ fn render_command_details(
     cur.title(buf, &entry.label, suffix_sec, theme);
     cur.rule(buf, theme);
     if entry.group == Some(CommandGroup::Target)
-        && let Some(target) = state.target()
+        && let Some(target) = state.command_target()
     {
-        let mut segments = vec![StyledSeg::plain(&target.label, theme.body())];
-        if !target.kind.is_empty() {
-            segments.push(StyledSeg::plain(" · ", theme.muted()));
-            segments.push(StyledSeg::plain(
-                &target.kind,
-                theme.brand(&target.kind, false),
-            ));
+        match &target {
+            ActionTarget::LiveCard(card) => {
+                let mut segments = vec![StyledSeg::plain(&card.label, theme.body())];
+                if !card.kind.is_empty() {
+                    segments.push(StyledSeg::plain(" · ", theme.muted()));
+                    segments.push(StyledSeg::plain(&card.kind, theme.brand(&card.kind, false)));
+                }
+                cur.kv_segments(buf, false, Some("target"), &segments, theme);
+                cur.kv_continuation(buf, &card.status, theme.body());
+            }
+            ActionTarget::Closed { row, .. } => {
+                let label = row.display_handle();
+                let kind_text = row.agent.kind.as_str();
+                let mut segments = vec![StyledSeg::plain(&label, theme.body())];
+                if !kind_text.is_empty() {
+                    segments.push(StyledSeg::plain(" · ", theme.muted()));
+                    segments.push(StyledSeg::plain(kind_text, theme.brand(kind_text, false)));
+                }
+                cur.kv_segments(buf, false, Some("target"), &segments, theme);
+                let closed_line = format!(
+                    "closed {}",
+                    format_closed_details_ago(row.agent.closed, state.now())
+                );
+                cur.kv_continuation(buf, &closed_line, theme.muted());
+            }
+            ActionTarget::RowlessGroup(_) => {}
         }
-        cur.kv_segments(buf, false, Some("target"), &segments, theme);
-        cur.kv_continuation(buf, &target.status, theme.body());
     }
-    let then_text = if entry.continue_launch.is_some() {
-        "resumes closed seats in background tabs, focuses the first reopened pane and closes"
+    let then_text = if let Some(pending) = entry.continue_launch.as_deref() {
+        if pending
+            .continue_plan()
+            .is_some_and(ContinuePlan::is_reopen_child)
+        {
+            "reopens in its parent's subagent zone, focuses it and closes"
+        } else if pending.continue_plan().is_some_and(ContinuePlan::is_reopen) {
+            "reopens its saved session in a background tab, focuses it and closes"
+        } else {
+            "resumes closed seats in background tabs, focuses the first reopened pane and closes"
+        }
     } else if let Some(action) = entry.action.as_ref() {
         match action.effect {
             Effect::Act => {
@@ -1828,6 +1904,30 @@ pub(super) fn render_strip(
             } else {
                 rowless_group_strip(group)
             }
+        } else if let Some(row) = actions.target.closed_row() {
+            if matches!(
+                selected.kind,
+                TargetActionKind::NewAgentHere | TargetActionKind::Continue
+            ) {
+                actions.cohort_strip_text()
+            } else if selected.kind == TargetActionKind::Reopen
+                && row.mute().is_none()
+                && let Some(cohort) = actions.target.cohort()
+                && let Some(role) = row.agent.role.as_deref().filter(|s| !s.is_empty())
+            {
+                format!(
+                    "{} · {role} closed {}",
+                    cohort.instance_label(),
+                    format_closed_age(row.agent.closed, state.now())
+                )
+            } else {
+                let age = format_closed_age(row.agent.closed, state.now());
+                if selected.right.is_empty() {
+                    format!("– closed {age}")
+                } else {
+                    format!("– closed {age} · {}", selected.right)
+                }
+            }
         } else {
             return;
         };
@@ -2071,8 +2171,17 @@ fn strip_text(
         }
         Mode::Commands => {
             let entry = entries.get(state.selected)?;
-            let suffix = if entry.continue_launch.is_some() {
-                "resumes closed seats in background tabs"
+            let suffix = if let Some(pending) = entry.continue_launch.as_deref() {
+                if pending
+                    .continue_plan()
+                    .is_some_and(ContinuePlan::is_reopen_child)
+                {
+                    "reopens in its parent's subagent zone"
+                } else if pending.continue_plan().is_some_and(ContinuePlan::is_reopen) {
+                    "reopens its saved session in a background tab"
+                } else {
+                    "resumes closed seats in background tabs"
+                }
             } else {
                 match entry.action.as_ref()?.effect {
                     Effect::Act => "closes the palette when it succeeds",
@@ -2081,9 +2190,9 @@ fn strip_text(
                 }
             };
             if entry.group == Some(CommandGroup::Target)
-                && let Some(target) = state.target()
+                && let Some(target) = state.command_target()
             {
-                Some(format!("{} · {suffix}", target.label))
+                Some(format!("{} · {suffix}", target.input_label()))
             } else {
                 Some(suffix.to_owned())
             }

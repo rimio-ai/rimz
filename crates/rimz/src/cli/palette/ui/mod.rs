@@ -1347,11 +1347,18 @@ fn footer_hints(
             }
         }
         Mode::Commands => {
-            if entries
+            if let Some(pending) = entries
                 .get(state.selected)
-                .is_some_and(|entry| entry.continue_launch.is_some())
+                .and_then(|entry| entry.continue_launch.as_deref())
             {
-                hint("⏎", "continue")
+                if pending
+                    .continue_plan()
+                    .is_some_and(super::launch::ContinuePlan::is_reopen)
+                {
+                    hint("⏎", "reopen")
+                } else {
+                    hint("⏎", "continue")
+                }
             } else {
                 let show = entries
                     .get(state.selected)

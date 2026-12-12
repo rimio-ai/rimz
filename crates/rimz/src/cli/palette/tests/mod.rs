@@ -17293,7 +17293,7 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
                 "reviewer".to_owned(),
             ]))),
             2,
-            "forge#forge runs in the room checkout; Continue needs a worktree lane",
+            "forge#forge runs in the room checkout; reopen its seats from CLOSED",
         ),
         (
             "lane-other-checkout",
@@ -17383,6 +17383,14 @@ fn actions_muted_rows_show_verbatim_notices_and_run_nothing() {
             state.card_actions().is_some(),
             "{label}: Enter on muted row must stay in CardActions"
         );
+        if label == "lane-not-worktree" {
+            let rendered =
+                fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+            assert!(
+                rendered.contains("reopen its seats from CLOSED"),
+                "room-checkout Continue details must carry P2 reason:\n{rendered}"
+            );
+        }
         let notice = state
             .active_notice()
             .unwrap_or_else(|| panic!("{label}: expected alarm notice"));
@@ -27523,6 +27531,255 @@ fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
 }
 
 #[test]
+fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
+    const CASE_ENV: &str = "RIMZ_TEST_CLOSED_CONFIG_MUTE";
+    let test_name = concat!(
+        module_path!(),
+        "::load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team"
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let home = rimz::disk::paths::rimz_home();
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(home.join("teams")).unwrap();
+    std::fs::write(
+        home.join("agents/dev.md"),
+        "---\ndescription: Dev\nharness: claude\n---\nDev instructions.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/thin.md"),
+        "---\ndescription: Thin\nharness: claude\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("teams/forge.md"),
+        "---\ndescription: Forge\nlayout: 'coder,scout'\nleader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: dev\n    owns: [Build]\n  - role: scout\n    profile: thin\n---\nForge team prompt.\n",
+    )
+    .unwrap();
+
+    let temp = tempfile::tempdir().unwrap();
+    let project_root = temp.path().join("repo");
+    std::fs::create_dir_all(&project_root).unwrap();
+    let machine = rimz::config::MachineConfig::load().unwrap();
+    let wt_dir =
+        rimz::worktree::worktree_path(&project_root, &machine.agents.worktree, "wt-a").unwrap();
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let transcript = temp.path().join("transcript.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"message\"}\n").unwrap();
+
+    let workspace = test_preview_workspace(&project_root);
+    let state_paths = rimz::StatePaths::under(workspace.workspace_id.clone(), &home).unwrap();
+    let runtime = rimz::RuntimePaths::under(workspace.workspace_id.clone(), &home).unwrap();
+    state_paths.ensure_dirs().unwrap();
+    runtime.ensure_dirs().unwrap();
+    let now = closed_test_now();
+    let record_json = serde_json::json!({
+        "layout": 2,
+        "workspace_id": workspace.workspace_id.as_str(),
+        "project_root": project_root,
+        "session_name": "rimz-test",
+        "pins": {},
+        "updated_at": now.to_string(),
+    });
+    std::fs::write(
+        &state_paths.workspace_record,
+        serde_json::to_vec(&record_json).unwrap(),
+    )
+    .unwrap();
+    let append = |secs_ago: i64, obs: &rimz::agents::AgentLifecycleObservation| {
+        let mut event = rimz::EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            "rimz-test",
+            "claude",
+            "rimz.agent-lifecycle",
+            obs,
+        );
+        event.timestamp = now - jiff::SignedDuration::from_secs(secs_ago);
+        rimz::store::event_log::append(&state_paths.events_log, &event).unwrap();
+    };
+    let record_closed = |session: &str,
+                         name: &str,
+                         profile: Option<&str>,
+                         team: Option<&str>,
+                         role: Option<&str>,
+                         dir: &Path,
+                         secs_ago: i64| {
+        let mut started = rimz::agents::AgentLifecycleObservation::new(
+            Some(session.into()),
+            rimz::agents::LifecycleSignal::Registered,
+        );
+        started.agent_name = Some(name.to_owned());
+        started.worktree_path = Some(dir.to_string_lossy().into_owned());
+        started.worktree_branch = Some("main".to_owned());
+        started.transcript_path = Some(transcript.to_string_lossy().into_owned());
+        started.launch.profile = profile.map(str::to_owned);
+        started.launch.team = team.map(str::to_owned);
+        started.launch.role = role.map(str::to_owned);
+        append(secs_ago + 60, &started);
+        let ended = rimz::agents::AgentLifecycleObservation::new(
+            Some(session.into()),
+            rimz::agents::LifecycleSignal::Ended,
+        );
+        append(secs_ago, &ended);
+    };
+
+    record_closed(
+        "sess-ok-solo",
+        "good-solo",
+        Some("dev"),
+        None,
+        None,
+        &project_root,
+        100,
+    );
+    record_closed(
+        "sess-ok-seat",
+        "good-seat",
+        Some("dev"),
+        Some("forge"),
+        Some("coder"),
+        &wt_dir,
+        200,
+    );
+    record_closed(
+        "sess-bodyless-seat",
+        "thin-seat",
+        Some("thin"),
+        Some("forge"),
+        Some("scout"),
+        &wt_dir,
+        300,
+    );
+    record_closed(
+        "sess-roleless-team",
+        "peer-seat",
+        Some("dev"),
+        Some("peer"),
+        Some("lead"),
+        &wt_dir,
+        400,
+    );
+    record_closed(
+        "sess-missing-team",
+        "ghost-team",
+        Some("dev"),
+        Some("ghost"),
+        Some("scout"),
+        &wt_dir,
+        500,
+    );
+    record_closed(
+        "sess-missing-role",
+        "ghost-role",
+        Some("dev"),
+        Some("forge"),
+        Some("ghost"),
+        &wt_dir,
+        600,
+    );
+    record_closed(
+        "sess-missing-profile",
+        "retired-solo",
+        Some("retired"),
+        None,
+        None,
+        &project_root,
+        700,
+    );
+
+    let live = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+        workspace.workspace_id.clone(),
+        Vec::new(),
+        now,
+    );
+    let rows = super::load_closed_rows(&workspace, &state_paths, &runtime, &live, now)
+        .expect("load_closed_rows");
+    let by_session = |id: &str| {
+        rows.iter()
+            .find(|r| r.agent.session == id)
+            .unwrap_or_else(|| panic!("missing closed row {id}"))
+    };
+
+    assert_eq!(by_session("sess-ok-solo").mute(), None);
+    assert_eq!(by_session("sess-ok-seat").mute(), None);
+    assert_eq!(
+        by_session("sess-bodyless-seat").mute(),
+        Some(ClosedMute::ProfileUnresolved)
+    );
+    assert_eq!(
+        by_session("sess-roleless-team").mute(),
+        Some(ClosedMute::RolelessTeam)
+    );
+    assert_eq!(
+        by_session("sess-missing-team").mute(),
+        Some(ClosedMute::TeamNotDefined)
+    );
+    assert_eq!(
+        by_session("sess-missing-role").mute(),
+        Some(ClosedMute::RoleNotInTeam)
+    );
+    assert_eq!(
+        by_session("sess-missing-profile").mute(),
+        Some(ClosedMute::ProfileUnresolved)
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-test");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(rows));
+    let bodyless_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.id == "closed:sess-bodyless-seat")
+        .expect("bodyless row in entries");
+    state.selected = bodyless_idx;
+    let wide = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 140, 30, true));
+    assert!(
+        wide.contains("Its profile no longer resolves; reopen is disabled."),
+        "details pane must show muted profile reason:\n{wide}"
+    );
+    let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        narrow.contains("profile does not resolve"),
+        "narrow strip must show muted profile hint:\n{narrow}"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Enter on muted bodyless-profile row must not launch"
+    );
+    assert_eq!(
+        state.active_notice().map(|n| n.tone),
+        Some(NoticeTone::Alarm)
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        state.selected_action().is_none(),
+        "ACTIONS Reopen on muted bodyless-profile row must be disabled"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.set_query(">".to_owned());
+    let for_labels: Vec<String> = state
+        .entries()
+        .into_iter()
+        .filter(|e| e.group == Some(CommandGroup::Target))
+        .map(|e| e.label)
+        .collect();
+    assert!(
+        for_labels.is_empty(),
+        "> FOR must omit Reopen for muted bodyless-profile row: {for_labels:?}"
+    );
+}
+
+#[test]
 fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
     use rimz::address::closed::{ClosedClock, Reopen};
 
@@ -28231,5 +28488,447 @@ fn reopen_muted_rows_run_nothing_and_set_alarm_notice() {
     assert!(
         state.selected_action().is_none(),
         "closed rows run through ResumeLaunch, not Activate"
+    );
+}
+
+#[test]
+fn closed_actions_verbs_match_row_kind_and_reopen_dispatches_runner() {
+    use rimz::address::closed::{ClosedBlock, ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let solo = make_closed_row(
+        "sess-solo",
+        "@round-brook",
+        "codex",
+        Some("ralph coverage"),
+        Some("palette-seams"),
+        Some("palette-seams"),
+        None,
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
+        Reopen::Session {
+            reference: "@sess-solo".to_owned(),
+        },
+        None,
+        true,
+    );
+    let gone = make_closed_row(
+        "sess-gone",
+        "@bold-sprout",
+        "codex",
+        Some("emit flake repro"),
+        Some("emit-flake"),
+        Some("emit-flake"),
+        None,
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(5)),
+        Reopen::Session {
+            reference: "@sess-gone".to_owned(),
+        },
+        Some(ClosedBlock::WorktreeGone),
+        true,
+    );
+    let seat = make_closed_row(
+        "sess-seat",
+        "@reviewer",
+        "claude",
+        Some("review palette-seams"),
+        Some("palette-seams"),
+        Some("palette-seams"),
+        Some(("forge", "reviewer")),
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
+        Reopen::Session {
+            reference: "@sess-seat".to_owned(),
+        },
+        None,
+        true,
+    );
+    let mut room_seat = make_closed_row(
+        "sess-room-seat",
+        "@reviewer-root",
+        "claude",
+        Some("review main"),
+        None,
+        Some("main"),
+        Some(("forge", "reviewer")),
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(4)),
+        Reopen::Session {
+            reference: "@sess-room-seat".to_owned(),
+        },
+        None,
+        true,
+    );
+    room_seat.agent.worktree_path = Some("/workspace/main".to_owned());
+    let child = make_closed_row(
+        "sess-child",
+        "@explore-1",
+        "claude",
+        Some("map sidebar consumers"),
+        Some("palette-seams"),
+        Some("palette-seams"),
+        None,
+        Some("@level-kernel"),
+        ClosedClock::Ended(now - jiff::SignedDuration::from_mins(40)),
+        Reopen::Session {
+            reference: "@sess-child".to_owned(),
+        },
+        None,
+        true,
+    );
+
+    let live_coder = actions_test_card(
+        "live-coder",
+        10,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/repo-worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned(), "scout".to_owned()],
+            live_ordinals: vec![0, 1],
+            live_count: 2,
+        }),
+    );
+    let live_root = actions_test_card(
+        "live-root",
+        11,
+        "@main-coder",
+        "main",
+        CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: PathBuf::from("/workspace/main"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("forge".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut roster = RoomRoster::from_cards(vec![live_coder, live_root]);
+    roster.groups[1].root_lane = true;
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(roster, true, now);
+    state.set_closed_state(ClosedState::Ready(vec![
+        solo.clone(),
+        gone,
+        seat.clone(),
+        room_seat,
+        child,
+    ]));
+
+    let select_closed = |state: &mut PaletteState, session: &str| {
+        let entries = state.entries();
+        let target_id = format!("closed:{session}");
+        let idx = entries
+            .iter()
+            .position(|entry| entry.id == target_id)
+            .expect("closed entry present");
+        state.selected = idx;
+    };
+
+    select_closed(&mut state, "sess-solo");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let actions = state
+        .card_actions()
+        .expect("Tab on closed solo must open CardActions");
+    assert_eq!(actions.header_label(), "ACTIONS for @round-brook · closed");
+    assert_eq!(actions.input_label(), "@round-brook");
+    let labels: Vec<String> = actions.rows().into_iter().map(|r| r.label).collect();
+    assert_eq!(labels, vec!["Reopen", "New agent here", "Show", "Logs"]);
+    assert_eq!(
+        state.footer_display().text,
+        "$ rimz agents resume @sess-solo --bg"
+    );
+    let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    match outcome {
+        KeyOutcome::ResumeLaunch(pending) => {
+            let LaunchPlan::ContinueSeats(plan) = &pending.plan else {
+                panic!("expected reopen plan, got {:?}", pending.plan);
+            };
+            assert_eq!(
+                plan.steps[0].resume_args,
+                vec!["agents", "resume", "@sess-solo", "--bg"]
+            );
+            assert!(plan.steps[0].fresh_args.is_none());
+        }
+        other => panic!("Enter on Reopen in ACTIONS must launch runner, got {other:?}"),
+    }
+
+    select_closed(&mut state, "sess-solo");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.selected_action(),
+        Some(Action {
+            args: vec!["agents".into(), "show".into(), "@sess-solo".into()],
+            effect: Effect::Show,
+        })
+    );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.selected_action(),
+        Some(Action {
+            args: vec![
+                "agents".into(),
+                "logs".into(),
+                "@sess-solo".into(),
+                "-n".into(),
+                "40".into(),
+            ],
+            effect: Effect::Show,
+        })
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    select_closed(&mut state, "sess-gone");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let gone_actions = state
+        .card_actions()
+        .expect("Tab on muted closed solo opens CardActions");
+    let gone_labels: Vec<String> = gone_actions.rows().into_iter().map(|r| r.label).collect();
+    assert_eq!(
+        gone_labels,
+        vec!["Reopen", "Show", "Logs"],
+        "worktree-gone closed solo must omit New agent here"
+    );
+    assert!(gone_actions.rows()[0].muted);
+    assert_eq!(gone_actions.rows()[0].right, "worktree gone");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "cannot resume @bold-sprout: worktree gone".to_owned(),
+        })
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    select_closed(&mut state, "sess-seat");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.pending_team_seat_load(), Some("forge"));
+    assert!(state.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ])),
+    ));
+    let seat_actions = state
+        .card_actions()
+        .expect("Tab on closed seat opens CardActions");
+    assert_eq!(
+        seat_actions.header_label(),
+        "ACTIONS for @reviewer · closed"
+    );
+    let seat_rows = seat_actions.rows();
+    let seat_labels: Vec<&str> = seat_rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        seat_labels,
+        vec![
+            "Reopen",
+            "Continue forge#palette-seams",
+            "New agent here",
+            "Show",
+            "Logs",
+        ]
+    );
+    assert_eq!(seat_rows[0].right, "forge.reviewer in palette-seams");
+    assert!(!seat_rows[1].muted);
+    assert_eq!(seat_rows[1].right, "2 of 3 seats live");
+    let narrow_seat =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        narrow_seat.contains("forge#palette-seams · reviewer closed 2h"),
+        "closed-seat ACTIONS strip must summarize cohort and age:\n{narrow_seat}"
+    );
+    let wide_seat =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        wide_seat.contains("ACTIONS for @reviewer · closed")
+            && wide_seat.contains("closed  2h ago")
+            && wide_seat.contains("reviewer  closed"),
+        "closed-seat ACTIONS wide view must render header and seats:\n{wide_seat}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    select_closed(&mut state, "sess-room-seat");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    let room_notice = state
+        .active_notice()
+        .expect("room-checkout Continue must set alarm notice");
+    assert_eq!(room_notice.tone, NoticeTone::Alarm);
+    assert!(
+        room_notice
+            .text
+            .contains("runs in the room checkout; reopen its seats from CLOSED"),
+        "expected P2 notice, got {:?}",
+        room_notice.text
+    );
+    let room_wide =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        room_wide.contains("runs in the room checkout; reopen its seats from CLOSED"),
+        "expected P2 details body:\n{room_wide}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    select_closed(&mut state, "sess-child");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let child_actions = state
+        .card_actions()
+        .expect("Tab on closed child opens CardActions");
+    assert_eq!(
+        child_actions.header_label(),
+        "ACTIONS for ↳ explore-1 · closed"
+    );
+    let child_rows = child_actions.rows();
+    let child_labels: Vec<&str> = child_rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(child_labels, vec!["Reopen", "Show", "Logs"]);
+    assert_eq!(child_rows[0].right, "in @level-kernel's zone");
+}
+
+#[test]
+fn closed_commands_for_rows_share_target_actions_builder() {
+    use rimz::address::closed::{ClosedBlock, ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let seat = make_closed_row(
+        "sess-seat",
+        "@reviewer",
+        "claude",
+        Some("review palette-seams"),
+        Some("palette-seams"),
+        Some("palette-seams"),
+        Some(("forge", "reviewer")),
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
+        Reopen::Session {
+            reference: "@sess-seat".to_owned(),
+        },
+        None,
+        true,
+    );
+    let gone = make_closed_row(
+        "sess-gone",
+        "@bold-sprout",
+        "codex",
+        Some("emit flake repro"),
+        Some("emit-flake"),
+        Some("emit-flake"),
+        None,
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(5)),
+        Reopen::Session {
+            reference: "@sess-gone".to_owned(),
+        },
+        Some(ClosedBlock::WorktreeGone),
+        true,
+    );
+    let live_coder = actions_test_card(
+        "live-coder",
+        10,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/repo-worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned(), "scout".to_owned()],
+            live_ordinals: vec![0, 1],
+            live_count: 2,
+        }),
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![live_coder]), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![seat, gone]));
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.set_query(">".to_owned());
+    assert_eq!(state.pending_team_seat_load(), Some("forge"));
+    assert!(state.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ])),
+    ));
+
+    let entries = state.entries();
+    let for_entries: Vec<&Entry> = entries
+        .iter()
+        .filter(|entry| entry.group == Some(CommandGroup::Target))
+        .collect();
+    let labels: Vec<&str> = for_entries.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "agents resume",
+            "agents forge.reviewer --continue -w palette-seams --bg",
+            "agents show",
+            "agents logs -n 40",
+        ]
+    );
+    assert_eq!(
+        state.footer_display().text,
+        "$ rimz agents resume @sess-seat --bg"
+    );
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        rendered.contains("FOR @reviewer · claude · closed") && rendered.contains("⏎ reopen"),
+        "Commands FOR view for closed target must render header and reopen hint:\n{rendered}"
+    );
+    let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    match outcome {
+        KeyOutcome::ResumeLaunch(pending) => {
+            let LaunchPlan::ContinueSeats(plan) = &pending.plan else {
+                panic!("expected reopen plan, got {:?}", pending.plan);
+            };
+            assert_eq!(
+                plan.steps[0].resume_args,
+                vec!["agents", "resume", "@sess-seat", "--bg"]
+            );
+            assert!(plan.steps[0].fresh_args.is_none());
+        }
+        other => panic!("Enter on > FOR agents resume must launch runner, got {other:?}"),
+    }
+
+    state.set_query(String::new());
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.set_query(">".to_owned());
+    let muted_for: Vec<String> = state
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.group == Some(CommandGroup::Target))
+        .map(|entry| entry.label)
+        .collect();
+    assert_eq!(
+        muted_for,
+        vec!["agents show", "agents logs -n 40"],
+        "muted closed row must omit Reopen from > FOR while keeping Show and Logs"
     );
 }

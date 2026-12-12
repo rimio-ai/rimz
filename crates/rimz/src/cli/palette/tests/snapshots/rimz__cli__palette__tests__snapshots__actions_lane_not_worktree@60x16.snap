@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ✗ forge#forge runs in the room checkout; Continue needs a …
+ ✗ forge#forge runs in the room checkout; reopen its seats …
  nothing to run                                    esc back

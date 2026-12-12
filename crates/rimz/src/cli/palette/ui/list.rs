@@ -12,7 +12,7 @@ use super::{
     put_truncated, wrap_lines,
 };
 use crate::cli::palette::Mode;
-use crate::cli::palette::actions::CardActionsState;
+use crate::cli::palette::actions::{ActionTarget, CardActionsState};
 use crate::cli::palette::launch::{
     ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team,
 };
@@ -265,6 +265,7 @@ fn build_rows<'a>(
     match state.mode() {
         Mode::Cards => build_cards_rows(state, entries, viewport_h),
         Mode::Commands => {
+            let target = state.command_target();
             let mut rows = Vec::new();
             let mut current_group: Option<CommandGroup> = None;
             for (entry_idx, entry) in entries.iter().enumerate() {
@@ -272,7 +273,7 @@ fn build_rows<'a>(
                     current_group = entry.group;
                     if let Some(group) = current_group {
                         rows.push(ListRow::Header {
-                            label: command_group_header(group, state.target()),
+                            label: command_group_header(group, target.as_ref()),
                             right: None,
                         });
                     }
@@ -628,11 +629,23 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
     rows
 }
 
-fn command_group_header(group: CommandGroup, target: Option<&Candidate>) -> String {
+fn command_group_header(group: CommandGroup, target: Option<&ActionTarget>) -> String {
     match group {
         CommandGroup::Target => match target {
-            Some(card) if !card.kind.is_empty() => format!("FOR {} · {}", card.label, card.kind),
-            Some(card) => format!("FOR {}", card.label),
+            Some(ActionTarget::LiveCard(card)) if !card.kind.is_empty() => {
+                format!("FOR {} · {}", card.label, card.kind)
+            }
+            Some(ActionTarget::LiveCard(card)) => format!("FOR {}", card.label),
+            Some(ActionTarget::Closed { row, .. }) => {
+                let label = row.display_handle();
+                let kind = row.agent.kind.as_str();
+                if kind.is_empty() {
+                    format!("FOR {label} · closed")
+                } else {
+                    format!("FOR {label} · {kind} · closed")
+                }
+            }
+            Some(ActionTarget::RowlessGroup(group)) => format!("FOR #{}", group.label),
             None => "FOR TARGET".to_owned(),
         },
         CommandGroup::Room => "ROOM".to_owned(),
