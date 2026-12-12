@@ -82,14 +82,63 @@ fn pricing_fingerprint_shares_an_object_cursor_with_response_timing() {
             .as_ref()
             .is_some_and(serde_json::Value::is_object)
     );
-    assert!(ClaudeAdapter.spend_pricing_is_current(&parsed.cursor));
+    let pricing = ClaudeAdapter.spend_pricing_check().unwrap();
+    assert!(pricing(&parsed.cursor));
     let mut state = parsed
         .cursor
         .state_as::<Option<serde_json::Value>>()
         .unwrap();
     state["pricing_fingerprint"] = serde_json::json!("old-pricing");
     let stale = SpendCursor::with_state(parsed.cursor.offset, &state);
-    assert!(!ClaudeAdapter.spend_pricing_is_current(&stale));
+    assert!(!pricing(&stale));
+}
+
+#[test]
+fn cursor_pricing_fingerprint_borrows_unescaped_and_decodes_escaped_values() {
+    assert_eq!(cursor_pricing_fingerprint(&SpendCursor::default()), None);
+
+    let unescaped = SpendCursor::with_state(
+        10,
+        &serde_json::json!({
+            "current_message": {"message_id": "msg-1", "start_ms": 1000},
+            "latest_user_ms": 1000,
+            "pricing_fingerprint": "/etc/claude-code/managed-settings.json:123:45"
+        }),
+    );
+    assert!(matches!(
+        cursor_pricing_fingerprint(&unescaped),
+        Some(std::borrow::Cow::Borrowed(
+            "/etc/claude-code/managed-settings.json:123:45"
+        ))
+    ));
+
+    let escaped = SpendCursor::with_state(
+        10,
+        &serde_json::json!({
+            "pricing_fingerprint": r"C:\Program Files\ClaudeCode\managed-settings.json:123:45"
+        }),
+    );
+    assert_eq!(
+        cursor_pricing_fingerprint(&escaped).as_deref(),
+        Some(r"C:\Program Files\ClaudeCode\managed-settings.json:123:45")
+    );
+
+    let null_fp = SpendCursor::with_state(10, &serde_json::json!({"pricing_fingerprint": null}));
+    assert_eq!(cursor_pricing_fingerprint(&null_fp), None);
+
+    let decoy = SpendCursor::with_state(
+        10,
+        &serde_json::json!({
+            "current_message": {
+                "message_id": r#""pricing_fingerprint":"fake""#,
+                "start_ms": 1000
+            }
+        }),
+    );
+    assert_eq!(cursor_pricing_fingerprint(&decoy), None);
+
+    let non_object = SpendCursor::with_state(10, &"not-an-object");
+    assert_eq!(cursor_pricing_fingerprint(&non_object), None);
 }
 
 #[test]

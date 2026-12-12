@@ -1681,11 +1681,17 @@ impl crate::agents::capabilities::SpendingCapability for ClaudeAdapter {
         transcripts
     }
 
-    fn spend_pricing_is_current(&self, cursor: &crate::agents::spending::SpendCursor) -> bool {
-        cursor
-            .state_as::<spend::ClaudeSpendState>()
-            .pricing_fingerprint
-            == managed_pricing::fingerprint_current()
+    fn spend_pricing_check(&self) -> Option<crate::agents::capabilities::SpendPricingCheck> {
+        match managed_pricing::fingerprint_current() {
+            None => Some(Box::new(|cursor: &crate::agents::spending::SpendCursor| {
+                spend::cursor_pricing_fingerprint(cursor).is_none()
+            })),
+            Some(expected) => Some(Box::new(
+                move |cursor: &crate::agents::spending::SpendCursor| {
+                    spend::cursor_pricing_fingerprint(cursor).as_deref() == Some(expected.as_str())
+                },
+            )),
+        }
     }
 
     /// Current Claude transcripts log no `costUSD`, so each turn is priced

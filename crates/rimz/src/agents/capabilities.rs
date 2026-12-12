@@ -1760,6 +1760,9 @@ pub trait AccountCapability: CoreCapability {
 }
 
 #[doc(hidden)]
+pub type SpendPricingCheck = Box<dyn Fn(&spending::SpendCursor) -> bool>;
+
+#[doc(hidden)]
 pub trait SpendingCapability: CoreCapability {
     /// The native session a spend file's rows belong to, read from its path
     /// when the rows carry no `thread_id`. Companion files, such as Claude
@@ -1838,11 +1841,8 @@ pub trait SpendingCapability: CoreCapability {
             .collect()
     }
 
-    /// Whether the provider-local pricing inputs captured by a cached parse
-    /// still match the current inputs. A false result forces one cold reparse
-    /// even when the transcript bytes are unchanged.
-    fn spend_pricing_is_current(&self, _cursor: &spending::SpendCursor) -> bool {
-        true
+    fn spend_pricing_check(&self) -> Option<SpendPricingCheck> {
+        None
     }
 
     /// Parse one transcript file into cost entries for the spending pass,
