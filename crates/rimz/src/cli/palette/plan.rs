@@ -22,7 +22,7 @@ use super::ui::{
 };
 use super::{create_capture_file, read_captured_text};
 
-pub(super) const PLAN_ARGV_FOLD_CHARS: usize = 80;
+const PLAN_ARGV_FOLD_CHARS: usize = 80;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(super) struct ExplainProfile {
@@ -69,8 +69,6 @@ pub(super) struct ExplainSandbox {
 pub(super) struct ExplainSkillLinks {
     #[serde(default)]
     pub(super) actions: Vec<serde_json::Value>,
-    #[serde(default)]
-    pub(super) shadowed: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -92,8 +90,6 @@ pub(super) struct ExplainPlan {
     pub(super) mode: Option<String>,
     #[serde(default)]
     pub(super) model: Option<String>,
-    #[serde(default)]
-    pub(super) tier: Option<String>,
     #[serde(default)]
     pub(super) effort: Option<String>,
     #[serde(default)]
@@ -483,21 +479,11 @@ fn split_explain_error(stderr: &str, code: Option<i32>) -> (String, Option<Strin
 const CLOSING_LINE: &str = "where, name, open and prompt do not change a plan";
 const TEAM_CLOSING_LINE: &str = "where, open and prompt do not change a plan";
 
-pub(super) fn format_byte_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
 pub(super) fn fold_provider_argv(argv: &[String]) -> String {
     argv.iter()
         .map(|arg| {
             if arg.chars().count() > PLAN_ARGV_FOLD_CHARS {
-                format!("{{…{}}}", format_byte_size(arg.len() as u64))
+                format!("{{…{}}}", rimz::theme::fmt::fmt_bytes(arg.len() as u64))
             } else {
                 quote_word(arg)
             }
@@ -685,7 +671,10 @@ fn prompt_summary_line(plan: &ExplainPlan, prompt_bytes: Option<usize>) -> Strin
         |text| text.len() as u64,
     );
     if sys_bytes > 0 {
-        parts.push(format!("system prompt {}", format_byte_size(sys_bytes)));
+        parts.push(format!(
+            "system prompt {}",
+            rimz::theme::fmt::fmt_bytes(sys_bytes)
+        ));
     } else {
         parts.push("no system prompt".to_owned());
     }
@@ -693,14 +682,17 @@ fn prompt_summary_line(plan: &ExplainPlan, prompt_bytes: Option<usize>) -> Strin
         if plan.prompt.reminder_delivered {
             parts.push(format!(
                 "reminder {}",
-                format_byte_size(reminder.len() as u64)
+                rimz::theme::fmt::fmt_bytes(reminder.len() as u64)
             ));
         } else {
             parts.push("reminder not delivered".to_owned());
         }
     }
     match prompt_bytes.filter(|&n| n > 0) {
-        Some(n) => parts.push(format!("task prompt {}", format_byte_size(n as u64))),
+        Some(n) => parts.push(format!(
+            "task prompt {}",
+            rimz::theme::fmt::fmt_bytes(n as u64)
+        )),
         None => parts.push("no task prompt".to_owned()),
     }
     parts.join(" · ")

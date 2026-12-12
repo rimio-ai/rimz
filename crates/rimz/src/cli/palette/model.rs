@@ -30,8 +30,8 @@ use super::actions::{
 };
 use super::launch::{
     LaunchDataState, LaunchSetup, Place, PlaceOption, Profile, RecentDisplay, RecentRow, Team,
-    canonicalize_pin_key, opener_place, place_flag_text, recent_display, recent_entry_id,
-    resolve_cwd_path, split_new_query,
+    canonicalize_pin_key, opener_place, recent_display, recent_entry_id, resolve_cwd_path,
+    split_new_query, worktree_flag_text,
 };
 use super::new_draft::{
     DefaultPlace, DraftBlock, DraftParser, DraftSummary, LaunchingSummary, LaunchingVerb,
@@ -303,7 +303,6 @@ pub(super) enum LaunchChildOutcome {
     Declined,
     Refused {
         refusal: LaunchRefusal,
-        stderr: String,
     },
     Failed {
         exit_code: Option<i32>,
@@ -324,14 +323,11 @@ impl LaunchChildOutcome {
         refusal: Option<LaunchRefusal>,
     ) -> Self {
         let declined_code = i32::from(rimz::launcher::LaunchOutcome::DECLINED_EXIT_CODE);
-        match exit_code {
-            Some(0) => Self::Success,
-            Some(code) if code == declined_code => Self::Declined,
-            Some(1) if refusal.is_some() => Self::Refused {
-                refusal: refusal.expect("refusal checked above"),
-                stderr,
-            },
-            other => Self::Failed {
+        match (exit_code, refusal) {
+            (Some(0), _) => Self::Success,
+            (Some(code), _) if code == declined_code => Self::Declined,
+            (Some(1), Some(refusal)) => Self::Refused { refusal },
+            (other, _) => Self::Failed {
                 exit_code: other,
                 stderr,
             },
@@ -1208,16 +1204,14 @@ pub(super) fn strip_existing_flag(raw: &str) -> String {
 
 pub(super) fn add_existing_to_query(raw: &str, name: &str) -> String {
     let cleaned = strip_existing_flag(raw);
-    let place_flag = place_flag_text(&Place::Tree(name.to_owned()))
-        .unwrap_or_else(|| format!("-w {}", quote_word(name)));
+    let place_flag = worktree_flag_text(name);
     let combined = format!("{place_flag} --existing");
     set_flag(&cleaned, Slot::Place, Some(&combined))
 }
 
 pub(super) fn add_existing_to_team_query(raw: &str, name: &str) -> String {
     let cleaned = strip_existing_flag(raw);
-    let place_flag = place_flag_text(&Place::Tree(name.to_owned()))
-        .unwrap_or_else(|| format!("-w {}", quote_word(name)));
+    let place_flag = worktree_flag_text(name);
     let combined = format!("{place_flag} --existing");
     set_team_flag(&cleaned, TeamSlot::Place, Some(&combined))
 }
@@ -2090,7 +2084,7 @@ impl PaletteState {
                 self.prompt_history_deleted_notice = None;
                 self.closed = false;
             }
-            LaunchChildOutcome::Refused { refusal, .. } => {
+            LaunchChildOutcome::Refused { refusal } => {
                 self.launch_exec = LaunchExecState::Idle;
                 self.takeover = Some(BodyTakeover::LaunchRefused(Box::new(
                     LaunchRefusedState::from_refusal(refusal),
@@ -4284,11 +4278,7 @@ impl PaletteState {
                     self.commit_active_text_field();
                     self.field = None;
                     self.input_mode = return_mode;
-                    if active_kind == FormField::Prompt {
-                        KeyOutcome::Activate
-                    } else {
-                        KeyOutcome::Continue
-                    }
+                    KeyOutcome::Continue
                 }
                 (KeyCode::Backspace, _) => {
                     if let Some(active) = self.field.as_mut()

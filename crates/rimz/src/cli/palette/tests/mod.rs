@@ -5271,7 +5271,7 @@ fn detached_launch_child_captures_stderr_isolates_pgid_and_survives_drop_under_l
     use std::os::unix::fs::MetadataExt;
     use std::time::{Duration, Instant};
 
-    let mut capture = create_stderr_capture_file().expect("create stderr capture file");
+    let mut capture = create_capture_file("launch.stderr").expect("create stderr capture file");
     assert_eq!(
         capture.metadata().expect("capture metadata").nlink(),
         0,
@@ -12474,11 +12474,7 @@ fn enter_revalidation_worker_runs_off_thread_even_for_same_key() {
 
 #[test]
 fn plan_view_folds_long_argv_values_and_summarizes_wrappers() {
-    use super::plan::{fold_provider_argv, format_byte_size, summarize_wrapper_via};
-
-    assert_eq!(format_byte_size(512), "512 B");
-    assert_eq!(format_byte_size(3482), "3.4 KB");
-    assert_eq!(format_byte_size(6349), "6.2 KB");
+    use super::plan::{fold_provider_argv, summarize_wrapper_via};
 
     let short = "a".repeat(80);
     let long = "x".repeat(3482);
@@ -12608,7 +12604,6 @@ fn plan_view_enter_counts_loaded_plan_as_fresh_and_revalidates_after_30s() {
         overrides: Vec::new(),
         mode: Some("auto".to_owned()),
         model: Some("opus".to_owned()),
-        tier: None,
         effort: Some("high".to_owned()),
         effort_source: Some("profile brainstormer".to_owned()),
         fast: None,
@@ -12710,7 +12705,6 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
         overrides: vec!["--model neon".to_owned()],
         mode: Some("auto".to_owned()),
         model: Some("neon".to_owned()),
-        tier: None,
         effort: Some("high".to_owned()),
         effort_source: Some("profile".to_owned()),
         fast: None,
@@ -12758,7 +12752,6 @@ fn plan_view_renders_loading_error_and_loaded_sections() {
         }),
         skill_links: Some(ExplainSkillLinks {
             actions: vec![serde_json::json!({"Link": {"name": "a", "target": "/tmp/a"}})],
-            shadowed: Vec::new(),
         }),
         warnings: vec!["`brainstormer`: test warning line".to_owned()],
     };
@@ -16287,10 +16280,7 @@ fn actions_continue_handles_failure_decline_and_refusal_in_cards_mode() {
         ],
         resume: None,
     };
-    state.finish_launch(LaunchChildOutcome::Refused {
-        refusal,
-        stderr: String::new(),
-    });
+    state.finish_launch(LaunchChildOutcome::Refused { refusal });
     assert!(state.launch_refused().is_some());
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     let retry_outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
@@ -17390,7 +17380,6 @@ fn team_per_agent_flags_continue_invalid_worktree_over_cap_and_refusal_retry() {
                 "forge#stage-file".into(),
             ]),
         },
-        stderr: String::new(),
     });
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);

@@ -13,7 +13,7 @@ use super::launch::{
     LaunchSetup, Place, PlaceOption, Profile, Team, fast_flag, fold_model_name, mode_display,
     open_tab_label, place_flag_text, provider_brand_key, resolve_cwd_path,
     resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, strip_launch_prefix,
-    switched_provider, team_open_label,
+    switched_provider, team_open_label, worktree_flag_text,
 };
 use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow, strip_existing_flag};
 use super::new_draft::{
@@ -1887,7 +1887,7 @@ pub(super) fn apply_choice_to_query(
             apply_where_choice(&mut raw, &mut notices, ctx, Some(flag), true, true);
         }
         PickerChoice::WhereNewNamed(name) => {
-            let base = place_flag_text(&Place::Tree(name.clone())).unwrap_or_default();
+            let base = worktree_flag_text(name);
             let flag = format!("{base} --from-trunk");
             apply_where_choice(&mut raw, &mut notices, ctx, Some(&flag), true, true);
         }
@@ -2088,8 +2088,7 @@ fn apply_team_choice_to_query(
             apply_team_where_choice(&mut raw, &mut notices, ctx, None);
         }
         PickerChoice::WhereTree(name) | PickerChoice::WhereNewNamed(name) => {
-            let flag = place_flag_text(&Place::Tree(name.clone()))
-                .unwrap_or_else(|| format!("-w {}", quote_word(name)));
+            let flag = worktree_flag_text(name);
             apply_team_where_choice(&mut raw, &mut notices, ctx, Some(&flag));
         }
         PickerChoice::WhereNewUnnamed => {

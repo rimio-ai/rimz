@@ -299,7 +299,7 @@ fn record_last_launch_if_succeeded(path: &Path, args: &[String], outcome: &Launc
 }
 
 fn extract_prompt_and_target(args: &[String]) -> Option<(String, String)> {
-    let [cmd, sub, target, rest @ ..] = args else {
+    let [cmd, sub, ..] = args else {
         return None;
     };
     if cmd == "teams" && sub == "launch" {
@@ -310,31 +310,15 @@ fn extract_prompt_and_target(args: &[String]) -> Option<(String, String)> {
         let prompt = slots.prompt.filter(|text| !text.is_empty())?;
         return (!slots.team.is_empty()).then(|| (slots.team.to_owned(), prompt.to_owned()));
     }
-    if cmd != "agents" || sub != "launch" || target.is_empty() {
-        return None;
+    if cmd == "agents" && sub == "launch" {
+        let DraftParse::Ready(draft) = LaunchDraft::parse(&command_line(args)) else {
+            return None;
+        };
+        let slots = draft.slots();
+        let prompt = slots.prompt.filter(|text| !text.is_empty())?;
+        return (!slots.spec.is_empty()).then(|| (slots.spec.to_owned(), prompt.to_owned()));
     }
-    let mut prompt: Option<&str> = None;
-    let mut idx = 0;
-    while idx < rest.len() {
-        let arg = rest[idx].as_str();
-        if arg == "--" {
-            break;
-        }
-        if arg == "--prompt" {
-            if let Some(value) = rest.get(idx + 1) {
-                prompt = Some(value.as_str());
-                idx += 2;
-                continue;
-            }
-            break;
-        }
-        if let Some(value) = arg.strip_prefix("--prompt=") {
-            prompt = Some(value);
-        }
-        idx += 1;
-    }
-    let prompt = prompt.filter(|text| !text.is_empty())?;
-    Some((target.clone(), prompt.to_owned()))
+    None
 }
 
 fn record_prompt_history_if_succeeded(
@@ -1294,14 +1278,6 @@ pub(super) fn read_captured_text(file: &mut std::fs::File) -> String {
     anstream::adapter::strip_str(&raw).to_string()
 }
 
-fn create_stderr_capture_file() -> io::Result<std::fs::File> {
-    create_capture_file("launch.stderr")
-}
-
-fn read_captured_stderr(file: &mut std::fs::File) -> String {
-    read_captured_text(file)
-}
-
 impl RunningLaunch {
     fn spawn(
         program: &Path,
@@ -1323,7 +1299,7 @@ impl RunningLaunch {
         args: Vec<String>,
         record_last_launch: bool,
     ) -> std::result::Result<Self, String> {
-        let stderr = create_stderr_capture_file().map_err(|err| err.to_string())?;
+        let stderr = create_capture_file("launch.stderr").map_err(|err| err.to_string())?;
         let stderr_stdio = stderr.try_clone().map_err(|err| err.to_string())?;
         let pending_host = match AnswerHost::attach(&mut command) {
             Ok(host) => Some(host),
@@ -1392,7 +1368,7 @@ impl RunningLaunch {
                 let stderr = if status.success() {
                     String::new()
                 } else {
-                    read_captured_stderr(&mut self.stderr)
+                    read_captured_text(&mut self.stderr)
                 };
                 Some(LaunchPollEvent::Exited(
                     LaunchChildOutcome::from_exit_with_refusal(

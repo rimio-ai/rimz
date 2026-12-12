@@ -105,14 +105,24 @@ impl PaneCursor {
     }
 
     fn wrapped_head(&mut self, buf: &mut Buffer, text: &str, style: Style, ellipsis_style: Style) {
+        let lines = wrap_lines(text, self.inner_w);
+        self.wrapped_head_lines(buf, &lines, style, ellipsis_style);
+    }
+
+    fn wrapped_head_lines(
+        &mut self,
+        buf: &mut Buffer,
+        lines: &[String],
+        style: Style,
+        ellipsis_style: Style,
+    ) {
         let remaining = usize::from(self.bottom.saturating_sub(self.y));
         if remaining == 0 {
             return;
         }
-        let lines = wrap_lines(text, self.inner_w);
         if lines.len() <= remaining {
             for line in lines {
-                self.text_line(buf, &line, style);
+                self.text_line(buf, line, style);
             }
             return;
         }
@@ -451,6 +461,19 @@ fn render_action_seats(
     }
 }
 
+fn prompt_history_summary(
+    entry: &rimz::prompt_history::PromptEntry,
+    now: jiff::Timestamp,
+) -> String {
+    let line_count = entry.text.split('\n').count();
+    format!(
+        "→ {} · {} · {}",
+        entry.to,
+        rimz::theme::fmt::rel_age(entry.at, now),
+        crate::cli::palette::prompt_editor::line_count_label(line_count),
+    )
+}
+
 fn render_prompt_history_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
@@ -463,17 +486,10 @@ fn render_prompt_history_details(
     let Some(entry) = state.selected_prompt_history_entry() else {
         return;
     };
-    let line_count = entry.text.split('\n').count();
-    let header = format!(
-        "→ {} · {} · {}",
-        entry.to,
-        rimz::theme::fmt::rel_age(entry.at, setup.now),
-        crate::cli::palette::prompt_editor::line_count_label(line_count),
-    );
+    let header = prompt_history_summary(entry, setup.now);
     cur.text_line(buf, &header, theme.muted());
     cur.rule(buf, theme);
-    let remaining = usize::from(cur.bottom.saturating_sub(cur.y));
-    if remaining == 0 {
+    if cur.y >= cur.bottom {
         return;
     }
     let mut visual_lines = Vec::new();
@@ -484,25 +500,7 @@ fn render_prompt_history_details(
             visual_lines.extend(wrap_lines(paragraph, cur.inner_w));
         }
     }
-    if visual_lines.len() <= remaining {
-        for line in visual_lines {
-            cur.text_line(buf, &line, theme.body());
-        }
-        return;
-    }
-    for line in &visual_lines[..remaining - 1] {
-        cur.text_line(buf, line, theme.body());
-    }
-    let cut = cut_to_width(
-        visual_lines[remaining - 1].chars(),
-        cur.inner_w.saturating_sub(1),
-    );
-    let segs = [
-        StyledSeg::plain(cut.trim_end(), theme.body()),
-        StyledSeg::plain("…", theme.muted()),
-    ];
-    put_styled_segments(buf, cur.x, cur.y, cur.inner_w, &segs, theme.muted());
-    cur.y += 1;
+    cur.wrapped_head_lines(buf, &visual_lines, theme.body(), theme.muted());
 }
 
 fn render_agent_details(
@@ -1030,13 +1028,7 @@ pub(super) fn render_strip(
         if let Some(entry) = state.selected_prompt_history_entry()
             && let Some(setup) = state.launch_setup()
         {
-            let lines = entry.text.split('\n').count();
-            let summary = format!(
-                "→ {} · {} · {}",
-                entry.to,
-                rimz::theme::fmt::rel_age(entry.at, setup.now),
-                crate::cli::palette::prompt_editor::line_count_label(lines),
-            );
+            let summary = prompt_history_summary(entry, setup.now);
             put_truncated(
                 buf,
                 area.x + 1,

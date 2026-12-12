@@ -1635,8 +1635,7 @@ fn build_team_ready_view(
         });
     let resolving_slow =
         input.preview.active_key.as_ref() == Some(&key) && input.preview.resolving_slow;
-    let resolving = previous_map.is_some()
-        || input.preview.last_seat_resolved.is_some()
+    let resolving = input.preview.last_seat_resolved.is_some()
         || input.preview.last_resolved.is_some()
         || resolving_slow;
 
@@ -2033,34 +2032,39 @@ fn project_team_account_rows(team: &Team, account: TeamAccountDisplay<'_>) -> Ve
     }
 }
 
-fn build_team_preview_warnings(
-    roles: &[&str],
-    resolved: &HashMap<&str, &ResolutionPreview>,
+fn collect_preview_warning_lines(
+    warnings: &[PreviewWarning],
     now: Timestamp,
-    faint: bool,
-) -> (PreviewWarningsView, Option<StripWarning>) {
-    let mut lines: Vec<String> = Vec::new();
-    let mut overflow_count = 0usize;
-    for &role in roles {
-        let Some(preview) = resolved.get(role).copied() else {
-            continue;
-        };
-        let mut seat_items: Vec<(WarningRow, usize, String)> = Vec::new();
-        for (idx, warning) in preview.warnings.iter().enumerate() {
-            match warning.row() {
-                Some(row) => {
-                    if let Some(text) = warning.short(now) {
-                        seat_items.push((row, idx, format!("@{role}: {text}")));
-                    }
-                }
-                None => {
-                    overflow_count += 1;
+    role_prefix: Option<&str>,
+    lines: &mut Vec<String>,
+    overflow_count: &mut usize,
+) {
+    let mut row_items: Vec<(WarningRow, usize, String)> = Vec::new();
+    for (idx, warning) in warnings.iter().enumerate() {
+        match warning.row() {
+            Some(row) => {
+                if let Some(text) = warning.short(now) {
+                    let formatted = match role_prefix {
+                        Some(role) => format!("@{role}: {text}"),
+                        None => text,
+                    };
+                    row_items.push((row, idx, formatted));
                 }
             }
+            None => {
+                *overflow_count += 1;
+            }
         }
-        seat_items.sort_by_key(|(row, idx, _)| (*row, *idx));
-        lines.extend(seat_items.into_iter().map(|(_, _, text)| text));
     }
+    row_items.sort_by_key(|(row, idx, _)| (*row, *idx));
+    lines.extend(row_items.into_iter().map(|(_, _, text)| text));
+}
+
+fn finalize_preview_warnings(
+    lines: Vec<String>,
+    overflow_count: usize,
+    faint: bool,
+) -> (PreviewWarningsView, Option<StripWarning>) {
     let strip_warning = if let Some((first, rest)) = lines.split_first() {
         Some(StripWarning {
             text: first.clone(),
@@ -2089,6 +2093,29 @@ fn build_team_preview_warnings(
         },
         strip_warning,
     )
+}
+
+fn build_team_preview_warnings(
+    roles: &[&str],
+    resolved: &HashMap<&str, &ResolutionPreview>,
+    now: Timestamp,
+    faint: bool,
+) -> (PreviewWarningsView, Option<StripWarning>) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut overflow_count = 0usize;
+    for &role in roles {
+        let Some(preview) = resolved.get(role).copied() else {
+            continue;
+        };
+        collect_preview_warning_lines(
+            &preview.warnings,
+            now,
+            Some(role),
+            &mut lines,
+            &mut overflow_count,
+        );
+    }
+    finalize_preview_warnings(lines, overflow_count, faint)
 }
 
 fn project_team_where(
@@ -2864,7 +2891,9 @@ fn build_ready_view(
     let resolving_slow =
         input.preview.active_key.as_ref() == Some(&key) && input.preview.resolving_slow;
     let resolving = matched_result.is_none()
-        && (previous_resolved.is_some() || input.preview.last_resolved.is_some() || resolving_slow);
+        && (input.preview.last_resolved.is_some()
+            || input.preview.last_seat_resolved.is_some()
+            || resolving_slow);
     let preview_place = match preview_outcome {
         Some(PreviewOutcome::Resolved(preview)) => preview.place,
         None if resolving => previous_resolved.and_then(|prev| prev.place),
@@ -3366,7 +3395,6 @@ struct ProjectedEffort {
     segments: Vec<FormSegment>,
     mark: Option<String>,
     strip_value: String,
-    needs_preview: bool,
 }
 
 fn project_effort(
@@ -3387,7 +3415,6 @@ fn project_effort(
                 })));
 
     let status = described_model.map_or(EffortAuthority::Unchecked, |d| d.effort.status);
-    let mut needs_preview = false;
     let baseline = if status == EffortAuthority::None {
         None
     } else if !overrides_model && let Some(row_eff) = row_key.and_then(|key| key.effort()) {
@@ -3395,7 +3422,6 @@ fn project_effort(
     } else if model_is_profiles_own && !profile.effort.is_empty() {
         Some(profile.effort.clone())
     } else {
-        needs_preview = true;
         match preview_outcome {
             Some(PreviewOutcome::Resolved(preview)) => preview.effort_baseline.clone(),
             Some(PreviewOutcome::Refused(_) | PreviewOutcome::Failed { .. }) | None => None,
@@ -3431,7 +3457,6 @@ fn project_effort(
             profile.effort.clone(),
         )
     } else {
-        needs_preview = true;
         match preview_outcome {
             Some(PreviewOutcome::Resolved(preview)) => match preview.effort.as_deref() {
                 Some(resolved) => {
@@ -3470,7 +3495,6 @@ fn project_effort(
         segments,
         mark,
         strip_value,
-        needs_preview,
     }
 }
 
@@ -3792,50 +3816,10 @@ fn build_preview_warnings(
     now: Timestamp,
     faint: bool,
 ) -> (PreviewWarningsView, Option<StripWarning>) {
-    let mut row_items: Vec<(WarningRow, usize, String)> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
     let mut overflow_count = 0usize;
-    for (idx, warning) in warnings.iter().enumerate() {
-        match warning.row() {
-            Some(row) => {
-                if let Some(text) = warning.short(now) {
-                    row_items.push((row, idx, text));
-                }
-            }
-            None => {
-                overflow_count += 1;
-            }
-        }
-    }
-    row_items.sort_by_key(|(row, idx, _)| (*row, *idx));
-    let lines: Vec<String> = row_items.into_iter().map(|(_, _, text)| text).collect();
-    let strip_warning = if let Some((first, rest)) = lines.split_first() {
-        Some(StripWarning {
-            text: first.clone(),
-            extra: rest.len() + overflow_count,
-            faint,
-        })
-    } else if overflow_count > 0 {
-        let noun = if overflow_count == 1 {
-            "warning"
-        } else {
-            "warnings"
-        };
-        Some(StripWarning {
-            text: format!("{overflow_count} {noun} in the plan · ^o"),
-            extra: 0,
-            faint,
-        })
-    } else {
-        None
-    };
-    (
-        PreviewWarningsView {
-            lines,
-            overflow_count,
-            faint,
-        },
-        strip_warning,
-    )
+    collect_preview_warning_lines(warnings, now, None, &mut lines, &mut overflow_count);
+    finalize_preview_warnings(lines, overflow_count, faint)
 }
 
 fn mode_segments_and_mark(
@@ -4147,30 +4131,7 @@ fn apply_preview_fresh(
     build_preview_warnings(&preview.warnings, input.setup.now, false)
 }
 
-fn argv_without_prompt(argv: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(argv.len());
-    let mut idx = 0;
-    while idx < argv.len() {
-        let arg = argv[idx].as_str();
-        if arg == "--" {
-            out.extend(argv[idx..].iter().cloned());
-            break;
-        }
-        if arg == "--prompt" {
-            idx += 2;
-            continue;
-        }
-        if arg.starts_with("--prompt=") {
-            idx += 1;
-            continue;
-        }
-        out.push(argv[idx].clone());
-        idx += 1;
-    }
-    out
-}
-
-fn argv_without_effort(argv: &[String]) -> Vec<&str> {
+fn strip_argv_flag<'a>(argv: &'a [String], flag: &str) -> Vec<&'a str> {
     let mut out = Vec::with_capacity(argv.len());
     let mut idx = 0;
     while idx < argv.len() {
@@ -4179,11 +4140,14 @@ fn argv_without_effort(argv: &[String]) -> Vec<&str> {
             out.extend(argv[idx..].iter().map(String::as_str));
             break;
         }
-        if arg == "--effort" {
+        if arg == flag {
             idx += 2;
             continue;
         }
-        if arg.starts_with("--effort=") {
+        if arg
+            .strip_prefix(flag)
+            .is_some_and(|rest| rest.starts_with('='))
+        {
             idx += 1;
             continue;
         }
@@ -4191,6 +4155,17 @@ fn argv_without_effort(argv: &[String]) -> Vec<&str> {
         idx += 1;
     }
     out
+}
+
+fn argv_without_prompt(argv: &[String]) -> Vec<String> {
+    strip_argv_flag(argv, "--prompt")
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn argv_without_effort(argv: &[String]) -> Vec<&str> {
+    strip_argv_flag(argv, "--effort")
 }
 
 fn apply_preview_resolving(
@@ -4556,7 +4531,6 @@ fn project_form_and_strip(
         verb: LaunchingVerb::Launch,
     };
 
-    let _ = effort.needs_preview;
     let effective_effort = (effort.status != EffortAuthority::None
         && !effort.strip_value.is_empty())
     .then_some(effort.strip_value);
