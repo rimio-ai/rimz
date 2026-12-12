@@ -971,6 +971,9 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<V
 
 impl ToolArgs for WorkflowArgs {
     fn refusal(&self) -> Option<String> {
+        if self.name.trim().is_empty() {
+            return Some("`name` is blank".to_owned());
+        }
         let mut components = std::path::Path::new(&self.name).components();
         if !matches!(
             (components.next(), components.next()),
@@ -988,10 +991,15 @@ impl ToolArgs for WorkflowArgs {
         {
             return Some("`cwd` is blank".to_owned());
         }
-        self.worktree
+        if self
+            .worktree
             .as_deref()
             .is_some_and(|worktree| worktree.trim().is_empty())
-            .then(|| "`worktree` is blank".to_owned())
+        {
+            return Some("`worktree` is blank".to_owned());
+        }
+        let error = crate::harness::block::timeout(self.timeout.as_deref()?).err()?;
+        Some(format!("`timeout`: {error}"))
     }
 }
 
@@ -1026,12 +1034,8 @@ impl Booked for WorkflowArgs {
     }
 
     fn booking_refusal(&self) -> Option<String> {
-        if self.name.trim().is_empty() {
-            return Some("`arguments.name` is blank".to_owned());
-        }
         nul_refusal("arguments.name", Some(&self.name))
             .or_else(|| flag_refusal("arguments.name", &self.name))
-            .or_else(|| nul_refusal("arguments.timeout", self.timeout.as_deref()))
             .or_else(|| {
                 let cwd = self.cwd.as_deref().map(|path| path.to_string_lossy());
                 nul_refusal("arguments.cwd", cwd.as_deref())

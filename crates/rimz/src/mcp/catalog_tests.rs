@@ -485,12 +485,22 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         (
             "NUL in workflow timeout",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "timeout": "8h\0"}}),
-            "arguments.timeout",
+            "`arguments`: `timeout`:",
         ),
         (
             "NUL in top-level worktree",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "a\0b", "tool": "workflow", "arguments": workflow_args}),
             "`worktree` holds a NUL",
+        ),
+        (
+            "workflow blank name",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "   "}}),
+            "`arguments`: `name` is blank",
+        ),
+        (
+            "workflow bad timeout",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "timeout": "bogus"}}),
+            "`arguments`: `timeout`:",
         ),
     ] {
         match schedule.call(arguments) {
@@ -1131,6 +1141,18 @@ fn arguments_outside_the_schema_shape_are_refused() {
         .unwrap_err()
         .error;
     assert!(err.contains("`check` does not take `server`"), "{err}");
+    for (arguments, expected) in [
+        (json!({"name": ""}), "`name` is blank"),
+        (json!({"name": "   "}), "`name` is blank"),
+        (json!({"name": "ship", "timeout": "bogus"}), "`timeout`:"),
+        (json!({"name": "ship", "timeout": "400d"}), "`timeout`:"),
+    ] {
+        let err = tool("workflow").call(arguments.clone()).unwrap_err().error;
+        assert!(
+            err.contains(expected),
+            "workflow {arguments} gave {err:?}, wanted {expected:?}"
+        );
+    }
     for verb in [
         "def", "hover", "refs", "callers", "callees", "impl", "symbols", "find", "show",
     ] {

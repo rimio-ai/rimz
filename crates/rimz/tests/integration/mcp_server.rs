@@ -11043,8 +11043,7 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         (
             json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
                    "arguments": held(json!({"timeout": "1h\u{0}"}))}),
-            "invalid arguments: `arguments.timeout` holds a NUL character, which a fire's \
-             launch cannot pass"
+            "invalid arguments: `arguments`: `timeout`: unknown duration unit `h\u{0}`; use s/m/h/d"
                 .to_owned(),
         ),
         (
