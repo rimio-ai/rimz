@@ -23,7 +23,8 @@ fn newest_ask_never_opens_expired_buckets() {
             &crate::ids::AgentKind::new_unchecked("claude"),
             &crate::ids::AgentSessionId::from("sess-1"),
             jiff::Timestamp::now(),
-        ),
+        )
+        .expect("latest ask id"),
         ask.id
     );
 }

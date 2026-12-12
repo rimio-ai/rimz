@@ -720,7 +720,7 @@ fn explicit_instant_ask_helpers_stay_stable_years_from_wall_clock() {
             "open ask found at {raw}"
         );
         assert_eq!(
-            latest_ask_id_at(&paths, &kind, &agent_id, now),
+            latest_ask_id_at(&paths, &kind, &agent_id, now).expect("latest ask id"),
             Some(ask_id.clone()),
             "latest ask id found at {raw}"
         );
@@ -741,11 +741,26 @@ fn explicit_instant_ask_helpers_stay_stable_years_from_wall_clock() {
             "answered ask closes at {raw}"
         );
         assert_eq!(
-            latest_ask_id_at(&paths, &kind, &agent_id, now),
+            latest_ask_id_at(&paths, &kind, &agent_id, now).expect("answered ask id"),
             Some(ask_id),
             "answered ask id remains discoverable at {raw}"
         );
     }
+}
+
+#[test]
+fn latest_ask_id_at_propagates_io_errors() {
+    let (_dir, paths) = paths();
+    std::fs::create_dir_all(paths.transcript_dir.join("2026-06-01.jsonl")).unwrap();
+    let now: Timestamp = "2026-06-01T12:00:00Z".parse().expect("timestamp");
+    let err = latest_ask_id_at(
+        &paths,
+        &AgentKind::new_unchecked("claude"),
+        &AgentSessionId::from("sess-1"),
+        now,
+    )
+    .expect_err("unreadable transcript bucket must propagate io error");
+    assert!(matches!(err, TranscriptLogErr::Io { .. }), "{err:?}");
 }
 
 #[test]
