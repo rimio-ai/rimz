@@ -469,12 +469,15 @@ pub fn argv(_pid: u32) -> Option<Vec<std::ffi::OsString>> {
 fn parse_argv(raw: &[u8]) -> Option<Vec<std::ffi::OsString>> {
     use std::os::unix::ffi::OsStringExt as _;
 
-    let args = raw
-        .split(|byte| *byte == 0)
-        .filter(|arg| !arg.is_empty())
-        .map(|arg| std::ffi::OsString::from_vec(arg.to_vec()))
-        .collect::<Vec<_>>();
-    (!args.is_empty()).then_some(args)
+    if raw.is_empty() {
+        return None;
+    }
+    let raw = raw.strip_suffix(b"\0").unwrap_or(raw);
+    Some(
+        raw.split(|byte| *byte == 0)
+            .map(|arg| std::ffi::OsString::from_vec(arg.to_vec()))
+            .collect(),
+    )
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
