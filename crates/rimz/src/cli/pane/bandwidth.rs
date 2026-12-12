@@ -105,14 +105,7 @@ pub(super) fn run(secs: u64, json: bool, all: bool, globals: &GlobalFlags) -> Re
             rimz::proc::own_uid(),
         )
     {
-        for pane in &mut panes {
-            if pane.pane_pid.is_none()
-                && let Some(command) = pane.command.as_deref()
-            {
-                pane.pane_pid =
-                    resolver.resolve(command, pane.cwd.as_deref(), &|pid| rimz::proc::cwd(pid));
-            }
-        }
+        resolve_zellij_pane_pids(&mut panes, &mut resolver, &|pid| rimz::proc::cwd(pid));
     }
 
     let overlay = super::load_agent_overlay(&workspace, &panes);
@@ -144,6 +137,25 @@ pub(super) fn run(secs: u64, json: bool, all: bool, globals: &GlobalFlags) -> Re
         let mut out = render::out();
         out.write_all(report.as_bytes())
             .context("writing bandwidth report")
+    }
+}
+
+fn resolve_zellij_pane_pids(
+    panes: &mut [PaneRef],
+    resolver: &mut rimz::mux::zellij::ZellijPaneResolver<'_>,
+    proc_cwd: &dyn Fn(u32) -> Option<std::path::PathBuf>,
+) {
+    for pane in panes.iter() {
+        if let Some(root) = pane.pane_pid {
+            resolver.claim(root);
+        }
+    }
+    for pane in panes {
+        if pane.pane_pid.is_none()
+            && let Some(command) = pane.command.as_deref()
+        {
+            pane.pane_pid = resolver.resolve(command, pane.cwd.as_deref(), proc_cwd);
+        }
     }
 }
 
@@ -661,5 +673,75 @@ mod tests {
     fn truncate_label_keeps_table_compact() {
         assert_eq!(truncate_label("short", 10), "short");
         assert_eq!(truncate_label("abcdefghijklmnopqrstuvwxyz", 8), "abcde...");
+    }
+
+    #[test]
+    fn resolve_zellij_pane_pids_preclaims_existing_pane_pids() {
+        let procs = vec![
+            ProcInfo {
+                pid: 10,
+                ppid: 1,
+                real_uid: 1000,
+                cmdline: "zellij --server /run/user/1000/zellij/contract_version_1/room".to_owned(),
+            },
+            ProcInfo {
+                pid: 100,
+                ppid: 10,
+                real_uid: 1000,
+                cmdline: "zsh".to_owned(),
+            },
+            ProcInfo {
+                pid: 101,
+                ppid: 100,
+                real_uid: 1000,
+                cmdline: "claude".to_owned(),
+            },
+            ProcInfo {
+                pid: 200,
+                ppid: 10,
+                real_uid: 1000,
+                cmdline: "zsh".to_owned(),
+            },
+            ProcInfo {
+                pid: 201,
+                ppid: 200,
+                real_uid: 1000,
+                cmdline: "claude".to_owned(),
+            },
+        ];
+        let children = children_by_parent(&procs);
+        let mut resolver =
+            rimz::mux::zellij::ZellijPaneResolver::new(&procs, &children, "room", None, Some(1000))
+                .expect("resolver");
+        let mut pane_a = PaneRef::from_id(PaneId::parse("zellij:terminal_1").unwrap());
+        pane_a.command = Some("claude".to_owned());
+        pane_a.cwd = Some("/work".to_owned());
+        let mut pane_b = PaneRef::from_id(PaneId::parse("zellij:terminal_2").unwrap());
+        pane_b.command = Some("claude".to_owned());
+        pane_b.cwd = Some("/work".to_owned());
+        pane_b.pane_pid = Some(100);
+        let mut panes = [pane_a.clone(), pane_b.clone()];
+        resolve_zellij_pane_pids(&mut panes, &mut resolver, &|_| {
+            Some(std::path::PathBuf::from("/work"))
+        });
+        assert_eq!(panes[0].pane_pid, Some(200));
+        assert_eq!(panes[1].pane_pid, Some(100));
+
+        let single_procs = procs[..3].to_vec();
+        let single_children = children_by_parent(&single_procs);
+        let mut single_resolver = rimz::mux::zellij::ZellijPaneResolver::new(
+            &single_procs,
+            &single_children,
+            "room",
+            None,
+            Some(1000),
+        )
+        .expect("single resolver");
+        let mut single_panes = [pane_a, pane_b];
+        resolve_zellij_pane_pids(&mut single_panes, &mut single_resolver, &|_| {
+            Some(std::path::PathBuf::from("/work"))
+        });
+        assert_eq!(single_panes[0].pane_pid, None);
+        assert_eq!(single_panes[1].pane_pid, Some(100));
     }
 }
