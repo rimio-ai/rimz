@@ -463,7 +463,7 @@ fn broken_config_notice(err: &crate::config::ConfigErr) -> String {
         "invalid"
     };
     let effect = if err.path() == MachineConfig::config_path() {
-        "built-in defaults apply, and launches that follow a configured account refuse"
+        "built-in defaults apply to the room, and launches refuse"
     } else {
         "built-in defaults apply to the room display"
     };

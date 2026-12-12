@@ -14071,7 +14071,11 @@ fn unreadable_machine_config_blocks_worktree_launch_before_store_events() {
         .args(["agents", "claude,codex", "--new-pane"])
         .assert()
         .failure()
-        .stderr(contains("single agent cell"));
+        .stderr(contains("cannot launch"))
+        .stderr(contains("TOML error"))
+        .stderr(contains(config.display().to_string()))
+        .stderr(contains("rimz config get"))
+        .stderr(contains("rimz: warning:").not());
     for args in [
         vec!["agents", "claude", "-p", "test hook", "-w", "demo"],
         vec!["agents", "claude", "-w", "demo", "--existing"],
@@ -14080,11 +14084,105 @@ fn unreadable_machine_config_blocks_worktree_launch_before_store_events() {
             .args(args)
             .assert()
             .failure()
-            .stderr(contains("cannot create a worktree"))
+            .stderr(contains("cannot launch"))
             .stderr(contains("TOML error"))
-            .stderr(contains(config.display().to_string()));
+            .stderr(contains(config.display().to_string()))
+            .stderr(contains("rimz config get"))
+            .stderr(contains("rimz: warning:").not());
         assert!(!env.state_path_for(&env.project_root).events_log.exists());
         assert!(!env.home_root.join("project-worktrees").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_core_config_refuses_non_worktree_launches_before_store_events() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let agents_dir = env.rimz_home().join("agents");
+    let subagents_dir = env.rimz_home().join("subagents");
+    let teams_dir = env.rimz_home().join("teams");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::create_dir_all(&subagents_dir).unwrap();
+    std::fs::create_dir_all(&teams_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("custom-worker.md"),
+        "---\nkind: claude\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        subagents_dir.join("custom-helper.md"),
+        "---\nkind: claude\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        teams_dir.join("custom-team.md"),
+        "---\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: custom-worker, owns: [Build]}\n---\nWork.\n",
+    )
+    .unwrap();
+    let config = env.rimz_home().join("config.toml");
+
+    for (label, text, expected_detail) in [
+        ("toml error", "[agents\n", "TOML error"),
+        (
+            "malformed middleware",
+            "[middleware]\nlaunch = [\"dir/audit\"]\n",
+            "middleware.launch",
+        ),
+    ] {
+        std::fs::write(&config, text).unwrap();
+        let cases: &[(&str, &[&str], bool)] = &[
+            ("typed layout", &["agents", "claude"], false),
+            ("custom agent profile", &["agents", "custom-worker"], false),
+            ("supervised print", &["agents", "claude", "-p", "hi"], false),
+            ("continue", &["agents", "claude", "--continue"], false),
+            (
+                "exact resume",
+                &["agents", "claude", "--resume=sess-1"],
+                false,
+            ),
+            ("teams shorthand", &["teams", "custom-team"], false),
+            ("teams launch", &["teams", "launch", "custom-team"], false),
+            ("teams resume", &["teams", "resume", "custom-team"], false),
+            (
+                "message create",
+                &["message", "--create", "@claude", "hi"],
+                false,
+            ),
+            (
+                "custom subagent profile",
+                &["subagents", "custom-helper", "hi"],
+                true,
+            ),
+        ];
+        for &(origin, args, as_agent_caller) in cases {
+            let mut cmd = env.rimz();
+            if as_agent_caller {
+                cmd.env("RIMZ_AGENT_KIND", "claude");
+            }
+            let output = cmd.args(args).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success(),
+                "{label}/{origin} should refuse:\nstdout: {}\nstderr: {stderr}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(
+                stderr.contains("cannot launch:")
+                    && stderr.contains(expected_detail)
+                    && stderr.contains(&config.display().to_string())
+                    && stderr.contains("rimz config get"),
+                "{label}/{origin} missing refusal details:\n{stderr}"
+            );
+            assert!(
+                !stderr.contains("rimz: warning:"),
+                "{label}/{origin} must not print built-in defaults notice ahead of refusal:\n{stderr}"
+            );
+            assert!(
+                !env.state_path_for(&env.project_root).events_log.exists(),
+                "{label}/{origin} must not write store events"
+            );
+        }
     }
 }
 

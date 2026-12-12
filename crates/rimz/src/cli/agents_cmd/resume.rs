@@ -771,6 +771,9 @@ pub(super) fn resume_lane(
     let store = crate::cli::require_existing_store(&workspace)?;
     let mux = rimz::room::require_live_mux(globals.mux, &workspace)?;
     let machine_config = crate::cli::machine_config();
+    if fresh {
+        machine_config.require_readable_core_for_launch()?;
+    }
     let room = RoomContext::from_resolved(
         &workspace,
         machine_config.clone(),
@@ -879,6 +882,12 @@ pub(super) fn resume_lane(
         }
         Err(error) => return Err(error.into()),
     };
+
+    if let LaneResumeAction::RestoreClosed { plan, .. } = &action
+        && plan.has_fresh_seats()
+    {
+        machine_config.require_readable_core_for_launch()?;
+    }
 
     let cwd = match &action {
         LaneResumeAction::SplitClosed { cwd, .. } | LaneResumeAction::RestoreClosed { cwd, .. } => {

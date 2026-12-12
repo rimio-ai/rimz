@@ -32,9 +32,7 @@ impl LayoutRoom {
     /// Refuse what cannot launch, before anything opens, and open the existing room.
     pub fn enter(entry: LayoutEntry<'_>) -> Result<Self> {
         require_named_worktree(entry.existing, entry.worktree)?;
-        if entry.worktree.is_some() {
-            entry.machine.require_readable_core("create a worktree")?;
-        }
+        entry.machine.require_readable_core_for_launch()?;
         checkout::check_launch_room(entry.root.as_deref())?;
         let workspace = crate::WorkspaceResolver::resolve_participant(".", entry.root.clone())
             .context("resolving current workspace")?;

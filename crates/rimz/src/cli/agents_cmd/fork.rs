@@ -43,6 +43,8 @@ struct ForkSeed {
 }
 
 pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
+    let config = machine_config();
+    config.require_readable_core_for_launch()?;
     let ctx = Ctx::open(globals)?;
     let workspace = &ctx.workspace;
     let store = &ctx.store;
@@ -55,7 +57,6 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         .transpose()?;
     let automation = fork_automation(store.paths(), launch_caller)?;
     let source = resolve_fork_source(store, workspace, ctx.runtime(), &snapshot, &args.reference)?;
-    let config = machine_config();
     if source.checkout.is_some() {
         let cwd = source
             .worktree_path

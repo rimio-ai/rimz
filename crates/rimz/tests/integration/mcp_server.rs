@@ -2240,6 +2240,76 @@ fn an_agent_call_with_a_bad_name_is_refused_before_a_worktree_exists() {
     assert!(!room.env.home_root.join("project-worktrees/named").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn mcp_agent_call_refuses_under_unreadable_core_config() {
+    let room = LayoutRoom::new();
+    let config = room.env.rimz_home().join("config.toml");
+    std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+    let events_before = room.env.store().read_events().unwrap().len();
+    let (answer, is_error) =
+        room.serve("parent-launch")
+            .answer(1, "agent", json!({"profile": "worker", "prompt": "p"}));
+    assert!(is_error, "{answer}");
+    let err = answer["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("cannot launch:")
+            && err.contains(&config.display().to_string())
+            && err.contains("rimz config get"),
+        "{answer}"
+    );
+    assert_eq!(
+        room.env.store().read_events().unwrap().len(),
+        events_before,
+        "refused MCP agent launch must not append store events"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_team_call_refuses_under_unreadable_core_config() {
+    let room = LayoutRoom::new();
+    let config = room.env.rimz_home().join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[agents.commands]\ntailer = 'true'\n");
+    std::fs::write(&config, text).unwrap();
+    crate::common::write_definition(
+        &room.env,
+        "teams",
+        "cmd-team",
+        "layout: lead,tailer\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
+        "Work.",
+    );
+    std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+    let events_before = room.env.store().read_events().unwrap().len();
+    let (answer, is_error) = room.serve("parent-launch").answer(
+        1,
+        "team",
+        json!({"team": "cmd-team", "prompt": "p", "worktree": "cmd-lane"}),
+    );
+    assert!(is_error, "{answer}");
+    let err = answer["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("cannot launch:")
+            && err.contains(&config.display().to_string())
+            && err.contains("rimz config get"),
+        "MCP team under broken core must report the core refusal, not team resolution:\n{answer}"
+    );
+    assert_eq!(
+        room.env.store().read_events().unwrap().len(),
+        events_before,
+        "refused MCP team launch must not append store events"
+    );
+    assert!(
+        !room
+            .env
+            .home_root
+            .join("project-worktrees/cmd-lane")
+            .exists(),
+        "refused MCP team launch must not create a worktree"
+    );
+}
+
 /// Records agent `name` of launch `launch` as bound to `pane` in its checkout `worktree`.
 #[cfg(unix)]
 fn seed_agent(

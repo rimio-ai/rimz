@@ -2933,6 +2933,142 @@ fn a_shell_fire_creates_no_tree_under_an_unreadable_core_config() {
     assert!(!path.exists(), "{path:?}");
 }
 
+#[test]
+fn an_agent_fire_refuses_under_an_unreadable_core_config() {
+    let env = live_room();
+    kinds_fixture(&env);
+    for add in [
+        &[
+            "loop",
+            "add",
+            "agent-guarded",
+            "--agent",
+            "worker",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "-p",
+            "check status",
+            "--timeout",
+            "5m",
+        ][..],
+        &[
+            "loop",
+            "add",
+            "team-guarded",
+            "--team",
+            "forge",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "check status",
+        ][..],
+    ] {
+        loop_ok(&env, add);
+    }
+    let config = env.rimz_home().join("config.toml");
+    std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+    for task in ["agent-guarded", "team-guarded"] {
+        let output = env
+            .rimz()
+            .args(["loop", "run", task])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "{task} fire under unreadable core must fail:\nstdout: {}\nstderr: {stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let record = read_loop_run_records(&env)
+            .into_iter()
+            .rfind(|record| record.task == task)
+            .expect("the fire records its failure");
+        assert_eq!(record.result, LoopRunResult::Errored, "{task}: {record:?}");
+        let error = record.error.as_deref().unwrap_or("");
+        assert!(
+            error.contains("cannot launch:")
+                && error.contains(&config.display().to_string())
+                && error.contains("rimz config get"),
+            "{task}: {record:?}"
+        );
+    }
+    assert!(
+        !env.state_path_for(&env.project_root).events_log.exists(),
+        "refused agent and team fires must not write store events"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_overlapped_agent_fire_stays_neutral_under_an_unreadable_core_config() {
+    let env = live_room();
+    kinds_fixture(&env);
+    let (wrapper, seen, code) = launch_stand_in(&env);
+    std::fs::write(&code, "0").unwrap();
+    for (task, overlap) in [("held", "skip"), ("swap", "replace")] {
+        loop_ok(
+            &env,
+            &[
+                "loop",
+                "add",
+                task,
+                "--agent",
+                "worker",
+                "--cron",
+                "0 * * * *",
+                "--overlap",
+                overlap,
+                "--",
+                "go",
+            ],
+        );
+    }
+    let run = |args: &[&str]| {
+        let before = read_loop_run_records(&env).len();
+        let output = env
+            .rimz()
+            .env("RIMZ_BIN", &wrapper)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        read_loop_run_records(&env)[before..].to_vec()
+    };
+
+    let first_fire = |task: &str| {
+        let rows = run(&["loop", "run", task]);
+        assert_eq!(rows[0].result, LoopRunResult::Launched, "{rows:?}");
+        std::fs::remove_file(&seen).unwrap();
+        rows[0].fire.clone().unwrap()
+    };
+    let (held, swap) = (first_fire("held"), first_fire("swap"));
+    seed_stamped_agent(&env, "idle", &held);
+    seed_stamped_agent(&env, "old", &swap);
+
+    let config = env.rimz_home().join("config.toml");
+    std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+
+    for (task, expected) in [
+        ("held", LoopRunResult::Overlapped),
+        ("swap", LoopRunResult::Deferred),
+    ] {
+        let rows = run(&["loop", "run", task]);
+        assert_eq!(rows.len(), 1, "{task}: {rows:?}");
+        assert_eq!(rows[0].result, expected, "{task}: {rows:?}");
+        assert!(
+            !seen.exists(),
+            "{task}: overlapped fire must not launch under broken core"
+        );
+        assert_eq!(
+            read_loop_strikes(&env).get(&machine_task_key(task)),
+            None,
+            "{task}: overlapped fire must not record a strike"
+        );
+    }
+}
+
 /// The receipt reads the launch back: the worktree its arguments name (a one-word tail after a
 /// bare `-w` is that worktree, with no prompt), whether a prompt was found, a `-p` run's time
 /// limit, and for a repeating agent left idle, the note that it holds later fires.
