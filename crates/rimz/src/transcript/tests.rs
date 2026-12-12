@@ -267,8 +267,6 @@ fn section_origin_round_trips_through_its_entry_encoding() {
 #[test]
 fn reading_skips_legacy_paste_fragments_without_rewriting_the_log() {
     let (_dir, paths) = paths();
-    // A real prompt carrying a paste pair mid-text is the user's, and a
-    // harness-authored prompt is out of the predicate's reach.
     let genuine = "here is the trace\n\n<pasted_content id=\"e676\">\nthread panicked\n\
                    </pasted_content id=\"e676\">\n\nwhat now?";
     let mut harness = entry(

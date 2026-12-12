@@ -64,7 +64,7 @@ pub(super) fn matches_agent_kind(comm: &str, source: &str) -> bool {
 /// process at the same cwd can enter the scan;
 /// [`crate::mux::domain::ProcessDomain::same_world_as_process`] skips
 /// processes in foreign state worlds (or with unreadable env), and the
-/// per-candidate [`workspace::verify_pin`] and the resolver's all-agree rule
+/// per-candidate [`workspace::verified_env_pin`] and the resolver's all-agree rule
 /// keep a stray candidate degrading to the static ladder rather than
 /// misrouting. Predicates run cheap-first (`comm`, then the `cwd` readlink,
 /// then the `environ` reads) so only this agent's processes pay the

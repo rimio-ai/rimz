@@ -1,32 +1,3 @@
-//! Project-root and worktree-root resolution.
-//!
-//! Workspace identity is keyed on the canonical root directory. The resolver
-//! ladder picks the richest root the starting path offers: the *repo* root for
-//! a git checkout (the parent of `git rev-parse --git-common-dir`, so every
-//! worktree of the same repo shares one workspace; submodules get their own),
-//! a marker directory (`PROJECT_MARKERS`) for a non-git project, and the
-//! directory itself as the last tier — a first-class directory workspace.
-//!
-//! The pane-scope worktree/channel pin extends the session pin.
-//!
-//! Identity is then *pinned per session*: session birth stamps
-//! [`ENV_WORKSPACE_ID`]/[`ENV_PROJECT_ROOT`] into the mux environment, and
-//! participating commands (hooks, statusline and mod feed helpers) resolve by
-//! ownership. Pane-owned participants use `--root`, the verified env pin, a
-//! recovered sibling pin, then the static ladder, so an agent in a nested repo
-//! inside a directory workspace still writes to the room it lives in.
-//! Daemon-owned hooks use `--root`, a recovered sibling pin, then the static
-//! ladder. Their shared daemon's environment belongs to whichever context
-//! launched it and may carry a valid pin for an unrelated room, so that
-//! ambient pin is excluded.
-//! Room-choosing commands (`rimz start`/`attach`) resolve statically via
-//! [`WorkspaceResolver::resolve`], keeping a deliberate per-repo room one
-//! `rimz start` away from inside a parent room. See `docs/internals` and
-//! `DESIGN.md` for the rules this implements.
-//!
-//! Resolution selects identity, not room existence, and creates no state. Participant store opens
-//! require a readable workspace record; room-choosing commands create and record it.
-
 pub mod record;
 
 use std::collections::BTreeMap;
@@ -53,20 +24,12 @@ pub enum WorkspaceErr {
 
 type Result<T> = std::result::Result<T, WorkspaceErr>;
 
-/// Environment key carrying the session's pinned workspace id.
 pub const ENV_WORKSPACE_ID: &str = "RIMZ_WORKSPACE_ID";
-/// Environment key carrying the session's pinned project root.
 pub const ENV_PROJECT_ROOT: &str = "RIMZ_PROJECT_ROOT";
 
-/// Named cooperation lane an agent launched under. Set by the launch wrapper;
-/// read by lifecycle hooks and peer-message commands as the routing channel.
 pub const ENV_CHANNEL: &str = "RIMZ_CHANNEL";
-/// The cwd backing a launched pane. Set with the room pin so split panes can
-/// still report the worktree path they were opened for.
 pub const ENV_WORKTREE_PATH: &str = "RIMZ_WORKTREE_PATH";
 
-/// The identity pin a RimZ session stamps into the mux environment at birth,
-/// inherited by every pane and so by every agent and its hook children.
 pub fn pin_env(workspace_id: &WorkspaceId, project_root: &Path) -> BTreeMap<String, String> {
     BTreeMap::from([
         (ENV_WORKSPACE_ID.to_owned(), workspace_id.to_string()),
@@ -77,9 +40,6 @@ pub fn pin_env(workspace_id: &WorkspaceId, project_root: &Path) -> BTreeMap<Stri
     ])
 }
 
-/// The pane-scope identity pin: the session pin plus `RIMZ=1`, the pane's
-/// worktree path, and its channel, stated empty when it has none so a pane never
-/// inherits another's.
 pub fn pane_pin_env(
     workspace_id: &WorkspaceId,
     project_root: &Path,
@@ -99,23 +59,15 @@ pub fn pane_pin_env(
     env
 }
 
-/// Which ladder tier produced a workspace root. The class describes the root
-/// itself, not how it was selected — an explicit `--root` into a git checkout
-/// still classifies as [`RootClass::Repo`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootClass {
-    /// A git repository; worktrees of the repo collapse to one workspace.
     Repo,
-    /// A directory carrying a project marker (`PROJECT_MARKERS`).
     Marker,
-    /// Any other directory — a directory workspace.
     Directory,
 }
 
 impl RootClass {
-    /// The user-facing class label `rimz start` notices and `rimz doctor`
-    /// speak — matching the serialized form.
     pub fn label(self) -> &'static str {
         match self {
             Self::Repo => "repo",
@@ -125,14 +77,10 @@ impl RootClass {
     }
 }
 
-/// What resolution produces: the IDs the rest of the system uses.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResolvedWorkspace {
     pub workspace_id: WorkspaceId,
     pub project_root: PathBuf,
-    /// The main-repo root of the starting path's own checkout, freshly
-    /// resolved, or an explicit repository root override. `None` when neither
-    /// path is a Git repository.
     pub cwd_project_root: Option<PathBuf>,
     pub root_class: RootClass,
     pub worktree_root: PathBuf,
@@ -142,9 +90,6 @@ pub struct ResolvedWorkspace {
 }
 
 impl ResolvedWorkspace {
-    /// Keep this room's identity while launching at an already canonical `dir`.
-    /// Resolve the directory's own main-repository root and branch, or neither
-    /// outside Git, without changing the room pin or session.
     pub fn at_launch_dir(&self, dir: &Path) -> Result<ResolvedWorkspace> {
         let (cwd_project_root, worktree_branch) = match resolve_git(dir)? {
             Some((root, _, branch)) => (Some(root), branch),
@@ -158,9 +103,6 @@ impl ResolvedWorkspace {
         })
     }
 
-    /// The repository launch-created worktrees belong to. A participant may
-    /// keep coordinating through a pinned room while its cwd names another
-    /// repository; outside Git, creation falls back to the room root.
     pub fn launch_repo_root(&self) -> &Path {
         self.cwd_project_root
             .as_deref()
@@ -168,10 +110,6 @@ impl ResolvedWorkspace {
     }
 }
 
-/// A workspace discovered by scanning the state dir, paired with the mux session
-/// it was last started under. Read straight from `workspace.json`, so it needs
-/// neither a cwd nor a running session — the cwd-independent basis shared by
-/// `rimz list` and the user-wide `rimz reload`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnownWorkspace {
     pub workspace_id: WorkspaceId,
@@ -182,28 +120,18 @@ pub struct KnownWorkspace {
     pub updated_at: jiff::Timestamp,
 }
 
-/// Every workspace with a readable, current `workspace.json` under the state dir,
-/// deduplicated by session name with the newest record winning. A directory
-/// missing its record is skipped quietly (half-removed or never finished); a
-/// record that exists but won't parse is logged and skipped. A stale record whose
-/// canonical project root now maps to another workspace id is skipped so
-/// maintenance commands operate on the current workspace record only. Errors only
-/// when the state root itself cannot be read.
 pub fn known_workspaces() -> io::Result<Vec<KnownWorkspace>> {
     known_workspaces_under(&crate::disk::paths::workspaces_dir())
 }
 
-/// [`known_workspaces`] over an explicit state root, for tests against a tempdir.
 pub fn known_workspaces_under(workspaces_root: &Path) -> io::Result<Vec<KnownWorkspace>> {
     known_workspaces_in(workspaces_root, true)
 }
 
-/// The same census without record repairs or workspace locks.
 pub fn known_workspaces_read_only() -> io::Result<Vec<KnownWorkspace>> {
     known_workspaces_read_only_under(&crate::disk::paths::workspaces_dir())
 }
 
-/// [`known_workspaces_read_only`] over an explicit state root.
 pub(crate) fn known_workspaces_read_only_under(
     workspaces_root: &Path,
 ) -> io::Result<Vec<KnownWorkspace>> {
@@ -257,10 +185,6 @@ fn known_workspaces_in(workspaces_root: &Path, repair: bool) -> io::Result<Vec<K
                     }
                 }
             }
-            // A dir without a record isn't a usable workspace: an unroomed
-            // project's loop dir stays unrecorded on purpose, and `rimz gc`
-            // reaps one only while it holds no history. A record that won't
-            // parse is a real anomaly — surface it.
             Err(WorkspaceRecordErr::Io { source, .. })
                 if source.kind() == io::ErrorKind::NotFound => {}
             Err(err) => {
@@ -296,8 +220,6 @@ fn normalize_known_workspace_record(
         }
 
         if repair && record.project_root != project_root {
-            // Enumeration never waits on a writer (which may itself be enumerating).
-            // Re-read under the lock so repairs preserve concurrent account switches.
             match crate::disk::lock::WorkspaceLock::try_acquire(&paths.workspace_lock) {
                 Ok(Some(_guard)) => {
                     record = record::read(record_path).ok()?;
@@ -323,12 +245,6 @@ fn normalize_known_workspace_record(
     })
 }
 
-/// Resolve the room-owning RimZ binary used by session-local helpers.
-///
-/// Prefer the stable workspace link because Zellij's immutable new-tab
-/// template and long-lived presence plugin outlast swept build generations.
-/// Legacy rooms without that link use their recorded build while it exists,
-/// then fall back to the current executable.
 pub(crate) fn resolve_recorded_rimz_bin(
     workspace_id: &WorkspaceId,
     recorded: Option<&Path>,
@@ -351,7 +267,6 @@ pub(crate) fn resolve_recorded_rimz_bin(
     }
 }
 
-/// Markers that signal "this directory is a project root" for non-git projects.
 const PROJECT_MARKERS: &[&str] = &[
     "Cargo.toml",
     "package.json",
@@ -368,41 +283,20 @@ const PROJECT_MARKERS: &[&str] = &[
 
 pub struct WorkspaceResolver;
 
-/// Who is resolving: a command choosing a room, or one participating in the
-/// room it already lives in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResolveMode {
-    /// Room choice (`rimz start`/`attach`, maintenance): the static ladder
-    /// only, so a deliberate per-repo room can be created from inside a
-    /// parent room. The directory tier accepts any directory.
     Create,
-    /// Room participation (hooks, statusline, the mod feed): the
-    /// session's env pin wins over the static ladder, so a pane's writes land
-    /// in the room it lives in. Identity never refuses for lack of a room: it falls back to the
-    /// static ladder. The participant store door, not the resolver, checks room existence.
     Participate,
-    /// Daemon-owned hook participation: the shared daemon's environment may
-    /// belong to an unrelated room, so only a recovered sibling pin precedes
-    /// the static ladder. An explicit root still wins. Identity never refuses for lack of a room,
-    /// like [`Self::Participate`].
     ParticipateDaemon,
 }
 
-/// Process-environment lookup, injected so the pin and `$HOME` reads unit-test
-/// without mutating real env (which the workspace's `unsafe_code` deny rules out anyway).
 type EnvReader<'a> = &'a dyn Fn(&str) -> Option<std::ffi::OsString>;
 
-/// Verified pin roots harvested from sibling agent processes at a cwd,
-/// injected like `EnvReader` so recovery unit-tests without `/proc`. The
-/// caller owns process discovery and per-candidate verification
-/// ([`verify_pin`]); the resolver owns the agreement rule.
 type PinScan<'a> = &'a dyn Fn(&Path) -> Vec<PathBuf>;
 
-/// The no-op scan every pin-recovery-free resolution passes.
 const NO_SCAN: PinScan<'static> = &|_| Vec::new();
 
 impl WorkspaceResolver {
-    /// Resolve a room choice using an explicit RimZ home for fixture isolation.
     #[cfg(feature = "testkit")]
     pub fn resolve_under(
         start: impl AsRef<Path>,
@@ -419,12 +313,6 @@ impl WorkspaceResolver {
         )
     }
 
-    /// Resolve a room choice from a starting path. `root_override` corresponds
-    /// to the `--root` CLI flag and `[workspace] root` in `.rimz/config.toml`.
-    ///
-    /// Ignores the pane's room pin: it answers "which room would a start here
-    /// create", not "which room am I in". To read the caller's current room,
-    /// use [`Self::resolve_participant`].
     pub fn resolve(
         start: impl AsRef<Path>,
         root_override: Option<PathBuf>,
@@ -438,9 +326,6 @@ impl WorkspaceResolver {
         )
     }
 
-    /// Resolve the project root recorded by durable state. Persisted roots can
-    /// outlive their directory, so a vanished path is normalized lexically
-    /// instead of being treated as a new room precondition.
     pub fn persisted_project_root(root: impl AsRef<Path>) -> Result<PathBuf> {
         let root = root.as_ref();
         if root.exists() {
@@ -449,13 +334,6 @@ impl WorkspaceResolver {
         normalized_root(root.to_path_buf())
     }
 
-    /// Resolve on behalf of a participant in a live room: the session's
-    /// verified env pin ([`ENV_WORKSPACE_ID`]/[`ENV_PROJECT_ROOT`]) beats the
-    /// static ladder; an explicit `root_override` beats both.
-    ///
-    /// Every room pane exports that pin, so a `rimz` child that acts on an object
-    /// of another room passes `--root <that room's root>`, or removes both
-    /// variables when it must keep a checkout of its own.
     pub fn resolve_participant(
         start: impl AsRef<Path>,
         root_override: Option<PathBuf>,
@@ -469,11 +347,6 @@ impl WorkspaceResolver {
         )
     }
 
-    /// [`Self::resolve_participant`] with sibling-pin recovery for a pane-owned
-    /// hook. The verified env pin still wins; otherwise `scan` recovers the
-    /// pin from sibling agent processes at the hook's cwd, adopted only when
-    /// every verified candidate names one root. The static ladder remains the
-    /// floor.
     pub fn resolve_participant_with_pin_recovery(
         start: impl AsRef<Path>,
         root_override: Option<PathBuf>,
@@ -488,10 +361,6 @@ impl WorkspaceResolver {
         )
     }
 
-    /// Resolve a daemon-owned hook without consulting its ambient env pin.
-    /// The shared daemon's environment belongs to its launcher and may carry
-    /// a valid pin for an unrelated room. A unanimous recovered sibling pin
-    /// wins over the static ladder; an explicit `root_override` wins over both.
     pub fn resolve_daemon_participant_with_pin_recovery(
         start: impl AsRef<Path>,
         root_override: Option<PathBuf>,
@@ -506,7 +375,6 @@ impl WorkspaceResolver {
         )
     }
 
-    /// Resolve a persisted hook using its captured environment, not the drainer's.
     pub fn resolve_hook(
         start: &Path,
         env: &std::collections::BTreeMap<String, String>,
@@ -574,13 +442,10 @@ impl WorkspaceResolver {
                 }
                 ResolveMode::ParticipateDaemon => recover_pinned_root(&start, scan),
             } {
-                // The pane lives in a session that already chose a root; the cwd
-                // still names the worktree the participant works in, for grouping.
                 let (cwd_project_root, worktree_root, branch) = match resolve_git(&start)? {
                     Some((project, worktree, branch)) => (Some(project), worktree, branch),
                     None => {
                         let root = resolve_marker(&start, home).unwrap_or_else(|| start.clone());
-                        // Marker discovery can cross a Git discovery ceiling.
                         let branch = if root != start {
                             current_branch(&root)?
                         } else {
@@ -640,15 +505,6 @@ impl WorkspaceResolver {
     }
 }
 
-/// Absolute, `.`/`..`-free root: canonicalize when the path exists, else
-/// absolutize against the cwd and fold components lexically, so the identity
-/// hash and the persisted record never see a relative or dotted path.
-///
-/// Resolving a relative root needs the process cwd. When that cwd has been
-/// unlinked — a deleted worktree, a swept tempdir — `canonicalize` and
-/// `current_dir` fail together, so this refuses instead of folding the
-/// surviving `.` into an empty path. An empty root hashes to one shared
-/// identity, which would collapse unrelated projects into a single store.
 fn normalized_root(root: PathBuf) -> Result<PathBuf> {
     if let Ok(root) = root.canonicalize() {
         return Ok(root);
@@ -682,10 +538,6 @@ pub fn verified_env_pin<V: AsRef<OsStr>>(env: impl Fn(&str) -> Option<V>) -> Opt
     verify_pin(&id, Path::new(root.as_ref()))
 }
 
-/// Verify one identity pin: `None` unless the id parses, the root exists, and
-/// the id is the hash of that root, so a stale or corrupt pin never misroutes
-/// a write into the wrong store. The single validation path for the env pin
-/// and every sibling-process candidate a `PinScan` yields.
 pub(crate) fn verify_pin(id: &str, root: &Path) -> Option<PathBuf> {
     let Ok(id) = WorkspaceId::parse(id) else {
         tracing::warn!(pin = %id, "ignoring unparseable workspace pin");
@@ -702,9 +554,6 @@ pub(crate) fn verify_pin(id: &str, root: &Path) -> Option<PathBuf> {
     Some(root)
 }
 
-/// Recover the pin from sibling agent processes when the participant cannot
-/// use its own environment. Adopts the root iff every verified candidate names
-/// the same one; an empty or split scan falls through to the static ladder.
 fn recover_pinned_root(start: &Path, scan: PinScan) -> Option<PathBuf> {
     let mut roots = scan(start);
     roots.sort();
@@ -723,8 +572,6 @@ fn recover_pinned_root(start: &Path, scan: PinScan) -> Option<PathBuf> {
     }
 }
 
-/// Classify a root that resolution did not derive itself (an explicit
-/// `--root`, the env pin): the richest tier the directory satisfies.
 fn classify_root(root: &Path, home: &Path) -> Result<RootClass> {
     if git_output(root, ["rev-parse", "--show-toplevel"])?.is_some() {
         return Ok(RootClass::Repo);
@@ -735,7 +582,6 @@ fn classify_root(root: &Path, home: &Path) -> Result<RootClass> {
     Ok(RootClass::Directory)
 }
 
-/// Resolve the main-repository root shared by a directory's linked worktrees.
 pub(crate) fn main_repo_root(start: &Path) -> Result<Option<PathBuf>> {
     Ok(resolve_git(start)?.map(|(root, _, _)| root))
 }
@@ -773,7 +619,6 @@ fn resolve_git(start: &Path) -> Result<Option<(PathBuf, PathBuf, Option<String>)
             None,
         ),
         _ => {
-            // Newlines in a root make the combined output ambiguous; retain the old probes.
             let Some(worktree) = git_output(start, ["rev-parse", "--show-toplevel"])? else {
                 return Ok(None);
             };
@@ -806,8 +651,6 @@ fn resolve_git(start: &Path) -> Result<Option<(PathBuf, PathBuf, Option<String>)
                 reason: "git common dir has no parent".to_owned(),
             })?
     } else {
-        // Worktree common-dir lives at `<repo>/.git/worktrees/<name>` or similar;
-        // walk up until we find the repo root (parent of `.git`).
         common_dir_abs
             .ancestors()
             .find_map(|p| {

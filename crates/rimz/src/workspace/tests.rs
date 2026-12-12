@@ -108,7 +108,6 @@ fn known_workspaces_reads_records_and_skips_recordless_dirs() {
     let state_root = dir.path();
     let root = workspaces_dir_under(state_root);
 
-    // Two workspaces with records, written through the canonical path.
     for project in ["/home/user/alpha", "/home/user/beta"] {
         let project_root = std::path::PathBuf::from(project);
         let workspace_id = WorkspaceId::from_project_root(&project_root);
@@ -137,8 +136,6 @@ fn known_workspaces_reads_records_and_skips_recordless_dirs() {
         )
         .expect("write record");
     }
-    // An invalid directory name and a workspace dir with no
-    // record, are both skipped silently.
     std::fs::create_dir_all(root.join("not-a-workspace-id")).expect("mkdir junk");
     std::fs::create_dir_all(root.join("unfinished-abcd")).expect("mkdir recordless");
 
@@ -418,8 +415,6 @@ fn resolve_marker_finds_cargo_toml_ancestor() {
 
 use std::ffi::OsString;
 
-/// An injected env carrying the identity pin, the test-side twin of the
-/// session environment a real pane inherits.
 fn pin_of(workspace_id: String, project_root: PathBuf) -> impl Fn(&str) -> Option<OsString> {
     move |key: &str| match key {
         ENV_WORKSPACE_ID => Some(workspace_id.clone().into()),
@@ -432,8 +427,6 @@ fn no_env(_key: &str) -> Option<OsString> {
     None
 }
 
-/// A bare directory and a marker directory, the fixture every pin test
-/// shares: the pin names the bare dir, the cwd sits in the marker dir.
 fn pin_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let pinned_root = dir.path().join("room");
@@ -631,7 +624,6 @@ fn participant_pin_beats_the_static_ladder() {
         resolved.workspace_id,
         WorkspaceId::from_project_root(&pinned_root),
     );
-    // The cwd still names the worktree the participant works in.
     assert_eq!(
         resolved.worktree_root,
         marker_dir.canonicalize().expect("canonical project"),
@@ -771,6 +763,7 @@ fn root_override_beats_the_pin() {
         resolved.project_root,
         forced.canonicalize().expect("canonical forced"),
     );
+    assert_eq!(resolved.root_class, RootClass::Repo);
     assert_eq!(
         resolved.cwd_project_root,
         Some(resolved.project_root.clone())
@@ -780,7 +773,6 @@ fn root_override_beats_the_pin() {
 #[test]
 fn mismatched_pin_falls_back_to_the_static_ladder() {
     let (_dir, pinned_root, marker_dir) = pin_fixture();
-    // An id that does not hash from the pinned root: stale or corrupt env.
     let env = pin_of(
         WorkspaceId::from_project_root(Path::new("/somewhere/else")).to_string(),
         pinned_root,
@@ -898,8 +890,6 @@ fn nonexistent_dotted_root_override_is_normalized_before_identity() {
 
 #[test]
 fn lexical_normalization_folds_bare_cur_dir_to_empty() {
-    // The sharp edge `normalized_root` guards against: folding `.` lexically
-    // erases it, so an unresolved relative root must never reach the hash.
     assert_eq!(
         crate::utils::path::normalize_path_lexical(std::path::Path::new(".")),
         std::path::PathBuf::new(),
@@ -908,16 +898,12 @@ fn lexical_normalization_folds_bare_cur_dir_to_empty() {
 
 #[test]
 fn relative_root_refuses_when_the_cwd_is_unlinked() {
-    // nextest runs each test in its own process, so unlinking this process's
-    // cwd cannot disturb a sibling test.
     let dir = tempfile::TempDir::new().expect("tempdir");
     let scratch = dir.path().join("scratch");
     std::fs::create_dir_all(&scratch).expect("create scratch");
     std::env::set_current_dir(&scratch).expect("enter scratch");
     std::fs::remove_dir(&scratch).expect("unlink scratch");
 
-    // `canonicalize(".")` and `current_dir()` now fail together — the exact
-    // shape that used to fold to `""` and mint one shared identity.
     let err = super::normalized_root(std::path::PathBuf::from("."))
         .expect_err("an unlinked cwd must refuse, not resolve to an empty root");
     assert!(
@@ -963,8 +949,6 @@ fn participants_never_refuse_a_pathological_root() {
     std::fs::create_dir_all(&home).expect("mkdir home");
     let home_env = |key: &str| (key == "HOME").then(|| home.clone().into_os_string());
 
-    // A hook on the agent's critical path degrades, never errors: the
-    // pinless fallback still resolves the directory tier at $HOME.
     let resolved =
         WorkspaceResolver::resolve_with(ResolveMode::Participate, &home, None, &home_env, NO_SCAN)
             .expect("resolve");
@@ -1007,8 +991,6 @@ fn pane_pin_env_extends_the_session_pin_with_worktree_and_channel() {
     );
 }
 
-/// The scan-side twin of [`pin_of`]: a sibling agent process carrying the
-/// room's pin at the hook's cwd.
 fn scan_of(root: PathBuf) -> impl Fn(&Path) -> Vec<PathBuf> {
     move |_cwd: &Path| vec![root.clone()]
 }
@@ -1032,7 +1014,6 @@ fn recovered_pin_beats_the_static_ladder() {
         resolved.workspace_id,
         WorkspaceId::from_project_root(&pinned_root),
     );
-    // The cwd still names the worktree the participant works in.
     assert_eq!(
         resolved.worktree_root,
         marker_dir.canonicalize().expect("canonical project"),
@@ -1216,4 +1197,19 @@ fn verify_pin_is_the_single_validation_path() {
     assert_eq!(verify_pin(&id, &dir.path().join("gone")), None);
     let other = WorkspaceId::from_project_root(Path::new("/somewhere/else")).to_string();
     assert_eq!(verify_pin(&other, &root), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_git_handles_newline_in_repo_path() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let repo = dir.path().join("repo\nline");
+    init_git_repo(&repo);
+
+    let resolved = WorkspaceResolver::resolve(&repo, None).expect("resolve");
+    assert_eq!(resolved.root_class, RootClass::Repo);
+    assert_eq!(
+        resolved.project_root,
+        repo.canonicalize().expect("canonical repo")
+    );
 }

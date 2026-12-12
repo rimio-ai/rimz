@@ -1,10 +1,3 @@
-//! Durable RimZ-owned cross-provider conversation log.
-//!
-//! The log is append-only JSONL under `audit/transcript/<bucket-start>.jsonl` in the
-//! workspace state root. This transcript is distinct from provider-native
-//! transcript and session files. Routine reads select weekly files overlapping
-//! the last 30 days; explicit full-history views can read every retained bucket.
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -23,12 +16,8 @@ use crate::workspace::{KnownWorkspace, known_workspaces_under};
 
 pub const HARNESS_FROM: &str = "rimz";
 
-/// The `from` handle a human-authored entry carries; a typed prompt carries none.
 pub const HUMAN_FROM: &str = "user";
 
-/// Who authored a transcript entry. The renderer, the thread builder, attribution,
-/// and `agents history` all read this projection instead of deciding for themselves, so
-/// `from` stays identity and origin has one home.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryOrigin {
@@ -37,9 +26,6 @@ pub enum EntryOrigin {
     Harness,
 }
 
-/// Who authored one section of a submitted prompt. The store's submitted-prompt
-/// classifier produces it; `entry_kind_and_from` writes it and
-/// `TranscriptEntry::origin` reads it back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SectionOrigin {
     Human,
@@ -50,8 +36,6 @@ pub enum SectionOrigin {
 }
 
 impl SectionOrigin {
-    /// The entry kind and `from` this author is recorded as; `TranscriptEntry::origin`
-    /// projects them back, so only `Human` reads as the user.
     pub(crate) fn entry_kind_and_from(&self) -> (TranscriptKind, Option<String>) {
         match self {
             Self::Human => (TranscriptKind::Prompt, None),
@@ -101,17 +85,12 @@ pub struct TranscriptEntry {
     pub agent_id: AgentSessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<AskId>,
-    /// Hook ingress key for an assistant response, retained across apply redo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingress: Option<EventId>,
-    /// Queue record that opened this prompt/message turn, when delivery was
-    /// confirmed against a RimZ-authored message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<MessageId>,
-    /// Queue record's creation time; `at` stays the record time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enqueued_at: Option<Timestamp>,
-    /// Messages whose receiving turn authored this entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reply_to: Vec<MessageId>,
     #[serde(
@@ -126,8 +105,6 @@ pub struct TranscriptEntry {
     pub profile: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// Direct parent of a pane-backed `rimz subagents` child. Absent for root
-    /// agents; classifies the session as a child for transcript scoping.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_agent_id: Option<AgentSessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,10 +120,6 @@ pub struct TranscriptEntry {
 }
 
 impl TranscriptEntry {
-    /// The read side's one origin decision, total over `(entry, from)`. A
-    /// handle is an agent, `HARNESS_FROM` is RimZ, and the human is what is
-    /// left once neither the kind nor the handle accounts for the entry — so
-    /// text RimZ introduced cannot become the user's by carrying no sender.
     pub fn origin(&self) -> EntryOrigin {
         use TranscriptKind::*;
         match (self.entry, self.from.as_deref()) {
@@ -209,9 +182,6 @@ pub struct AskQuestion {
     pub options: Vec<AskOption>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub multi_select: bool,
-    /// Claude uses a different keyboard contract when any option carries a
-    /// rich preview: digits move focus and Enter selects. Persist the bit so a
-    /// later `rimz answer` does not guess from lossy option labels.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_option_previews: bool,
 }
@@ -326,17 +296,12 @@ fn non_empty(text: &str) -> Option<&str> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Append one transcript entry. Callers must not already hold the workspace
-/// lock; append takes it to serialize hook children writing long JSONL lines.
 #[must_use = "durability barrier; check the result"]
 pub fn append(paths: &StatePaths, entry: &TranscriptEntry) -> Result<()> {
     let _guard = lock::WorkspaceLock::acquire(&paths.workspace_lock)?;
     append_locked(paths, entry)
 }
 
-/// Append an id-stamped answer once within recent buckets across the native hook and CLI
-/// confirmation writers. The workspace lock covers both the duplicate check
-/// and append, so a PostToolUse racing `rimz answer` still yields one record.
 pub(crate) fn append_answer_if_missing(
     paths: &StatePaths,
     entry: &TranscriptEntry,
@@ -396,13 +361,11 @@ pub fn read_all(paths: &StatePaths) -> Result<Vec<TranscriptEntry>> {
     Ok(entries)
 }
 
-/// Entries from selected buckets, and whether older buckets were skipped.
 pub struct TranscriptRead {
     pub entries: Vec<TranscriptEntry>,
     pub older_omitted: bool,
 }
 
-/// The shared 30-day floor for routine lookups and conversation views.
 pub fn recent_floor() -> Timestamp {
     recent_floor_at(Timestamp::now())
 }
@@ -411,7 +374,6 @@ pub(crate) fn recent_floor_at(now: Timestamp) -> Timestamp {
     now - jiff::SignedDuration::from_hours(30 * 24)
 }
 
-/// Read whole weekly buckets overlapping `since`, opening newest buckets first.
 pub fn read_since(paths: &StatePaths, since: Timestamp) -> Result<TranscriptRead> {
     let (files, older_omitted) = files_since(paths, since)?;
     let mut entries = Vec::new();
@@ -425,7 +387,6 @@ pub fn read_since(paths: &StatePaths, since: Timestamp) -> Result<TranscriptRead
     })
 }
 
-/// Every entry of the weekly buckets that overlap `since..=until`, oldest first.
 pub(crate) fn read_between(
     paths: &StatePaths,
     since: Timestamp,
@@ -442,7 +403,6 @@ pub(crate) fn read_between(
     Ok(entries)
 }
 
-/// The distinct channels stamped in the workspace's recent transcript buckets.
 pub fn channels(paths: &StatePaths) -> Result<BTreeSet<LaneName>> {
     Ok(read_since(paths, recent_floor())?
         .entries
@@ -451,14 +411,10 @@ pub fn channels(paths: &StatePaths) -> Result<BTreeSet<LaneName>> {
         .collect())
 }
 
-/// Every known workspace whose transcript log has entries stamped with
-/// `channel`. Best-effort inventory for read commands: transcript evidence
-/// only, unreadable workspaces and logs skipped.
 pub fn workspaces_with_channel(channel: &LaneName) -> Vec<KnownWorkspace> {
     workspaces_with_channel_under(&rimz_home(), channel)
 }
 
-/// [`workspaces_with_channel`] over an explicit state root, for tests.
 fn workspaces_with_channel_under(state_root: &Path, channel: &LaneName) -> Vec<KnownWorkspace> {
     let known = match known_workspaces_under(&workspaces_dir_under(state_root)) {
         Ok(known) => known,
@@ -486,11 +442,6 @@ fn workspaces_with_channel_under(state_root: &Path, channel: &LaneName) -> Vec<K
         .collect()
 }
 
-/// The agent's latest open native ask: the newest `Ask` entry for
-/// `(kind, agent_id)` with no later `Answer` entry.
-///
-/// Recent bucket files and their entries are walked newest-first. Answer ids
-/// accumulate across buckets until the scan reaches the newest ask they do not close.
 pub fn latest_open_ask(
     paths: &StatePaths,
     kind: &AgentKind,
@@ -548,11 +499,6 @@ pub(crate) fn latest_ask_id_at(
         .and_then(|entry| entry.id)
 }
 
-/// The agent's newest `Assistant` entry stamped at or after `since`: the final
-/// message of a turn that opened then.
-///
-/// Bucket names select only files that can contain entries at or after `since`,
-/// walked newest-first without opening older files.
 pub(crate) fn latest_assistant(
     paths: &StatePaths,
     kind: &AgentKind,
@@ -574,8 +520,6 @@ pub(crate) fn latest_assistant(
     Ok(None)
 }
 
-/// The one decode point for the log, so full-history reads and the
-/// newest-first bucket walks alike — sees the same entries.
 fn read_bucket(path: &Path) -> Result<Vec<TranscriptEntry>> {
     let text = fs::read_to_string(path).map_err(|source| TranscriptLogErr::Io {
         path: path.to_path_buf(),
@@ -586,7 +530,6 @@ fn read_bucket(path: &Path) -> Result<Vec<TranscriptEntry>> {
         .filter(|line| !line.trim().is_empty())
         .filter_map(|line| serde_json::from_str::<TranscriptEntry>(line).ok())
         .map(|mut entry| {
-            // Legacy human labels stay on disk; every reader sees the current label.
             if entry.from.as_deref() == Some("you") {
                 entry.from = Some(HUMAN_FROM.to_owned());
             }
@@ -596,27 +539,6 @@ fn read_bucket(path: &Path) -> Result<Vec<TranscriptEntry>> {
         .collect())
 }
 
-/// A prompt entry that is only a provider paste-wrapper tag, written by RimZ
-/// 0.4.3 and earlier.
-///
-/// Claude Code wraps a bracketed paste in `<pasted_content id="X">` /
-/// `</pasted_content id="X">` lines and RimZ delivers every queued prompt by
-/// bracketed paste, so until `agents::payload::sanitize_user_prompt` learned to
-/// peel the envelope each delivery left two tag lines recorded as headerless
-/// human prompts — inflating the "from you" count and unhiding harness turns in
-/// `rimz agents logs`. They are not conversation in any view, so the reader
-/// drops them; the append-only files keep the raw record for forensics.
-///
-/// This is a frozen description of what was written, not a grammar for what
-/// arrives: it never needs to grow, and a genuine prompt carrying a wrapper
-/// pair mid-text is many lines and so never matches.
-///
-/// It is not version-scoped, though: it runs against every entry ever read,
-/// including ones written after the peel landed. A prompt whose entire text is
-/// one tag line is indistinguishable from a fragment and is dropped too — a
-/// human pasting the tag itself, while discussing this bug, is the only way to
-/// produce one. That is the deliberate cost of matching a whole entry exactly,
-/// which is the only form safe to apply to text RimZ did not normalize.
 fn is_legacy_paste_fragment(entry: &TranscriptEntry) -> bool {
     entry.entry == TranscriptKind::Prompt
         && entry.from.is_none()
@@ -624,7 +546,6 @@ fn is_legacy_paste_fragment(entry: &TranscriptEntry) -> bool {
         && is_paste_tag(entry.text.trim())
 }
 
-/// Whether `text` is exactly one `pasted_content` open or close tag.
 fn is_paste_tag(text: &str) -> bool {
     let Some(id) = text
         .strip_prefix("<pasted_content id=\"")

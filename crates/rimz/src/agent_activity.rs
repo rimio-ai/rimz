@@ -1,31 +1,3 @@
-//! Per-agent activity liveness heartbeat.
-//!
-//! A latency hint, not store truth. Named or mutating tool observations can enter the durable log;
-//! anonymous progress need not. Queued hooks touch this heartbeat on every progress-proving event
-//! (sampled nested Claude tool hooks move it at one-second grain per class while a script runs),
-//! and snapshots and message delivery fold the freshest touch onto the row via
-//! `AgentState::apply_activity`. The separate `tool_at` clock records root tool observations and
-//! survives turn-boundary touches, feeding `AgentState::last_tool_at`. Readers of the tool clock
-//! include the cache-timer request anchor in `agents/state.rs` (shared by keepalive, idle
-//! compaction, sidebar cache clocks, and message delivery's cache-warmth checks in
-//! `message/send.rs` and `message/premise.rs`, where a lost touch can read a warm cache as cold
-//! and cost a cache write), the no-request alert in `agents/state.rs` (`unrequested_turn_alert`,
-//! which counts a root tool since turn start as progress, so a lost touch only leaves the alert
-//! raised until another progress signal lands), and the auto-continue progress test in
-//! `harness/auto_continue.rs` (which grants a nudged turn a fresh retry allowance only when a root
-//! tool observation follows the nudge, where a lost touch fails toward the cap and never causes
-//! endless nudging).
-//!
-//! Both `at` and `tool_at` use the caller's observation time (hook ingress, not apply time).
-//! Out-of-order observations never move either clock backward, so delayed hook application cannot
-//! hide a newer turn-error marker.
-//!
-//! The file is overwritten in place (one per `(kind, agent_id)`), so a live
-//! agent's touch never grows the directory, and a stale touch left by a dead
-//! session is simply ignored: the rollup no longer carries that agent, so there
-//! is nothing to fold it onto. `rimz gc` reaps the files ended sessions leave
-//! behind, like the other runtime liveness files.
-
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -40,10 +12,6 @@ use crate::disk::parse_cache::FileStamp;
 use crate::disk::paths::RuntimePaths;
 use crate::ids::{AgentKind, AgentSessionId};
 
-/// One agent's most recent progress timestamp. The identity rides inside the
-/// file so the reader can fold it onto the rollup; the filename is a digest of
-/// the same identity, which keeps it filesystem-safe and collision-free for
-/// arbitrary agent session ids.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentActivity {
     pub kind: AgentKind,
@@ -55,23 +23,17 @@ pub struct AgentActivity {
     pub repeat: Option<ToolRepeat>,
 }
 
-/// One open run of consecutive identical tool calls.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolRepeat {
     pub digest: String,
-    /// Display name carried into the sidebar and `agents show`.
     pub tool: String,
-    /// Consecutive identical calls, counting the first.
     pub count: u32,
     pub since: Timestamp,
 }
 
-/// How a progress event affects the open identical-tool run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolRun<'a> {
-    /// Extend a matching run or open a new run at one.
     Call { tool: &'a str, digest: &'a str },
-    /// Close the run on any other progress event.
     Reset,
 }
 
@@ -88,17 +50,6 @@ fn activity_path(runtime: &RuntimePaths, kind: &str, agent_id: &str) -> PathBuf 
     runtime.agent_activity_dir.join(format!("{name}.json"))
 }
 
-/// Record progress at `observed_at` for `(kind, agent_id)` and update its consecutive
-/// identical-tool run. Cache-class atomic rename, like every other runtime
-/// liveness file: the sidecar is rewritten on the next heartbeat, so
-/// crash-durability buys nothing. Best-effort: a failed write only degrades the
-/// liveness hint, never correctness, so callers log and continue.
-///
-/// Parallel tool calls in one assistant message can race their hook processes
-/// and lose an increment. That undercounts and delays detection, which matches
-/// this sidecar's best-effort posture; no correctness path reads the run. Two
-/// hooks can also observe the attention threshold concurrently and emit the
-/// same escalation diagnostic twice; diagnostics remain best-effort evidence.
 pub fn touch(
     runtime: &RuntimePaths,
     kind: &str,
@@ -144,10 +95,6 @@ pub fn touch(
     Ok(count)
 }
 
-/// Advance only the tool clock for a non-progress tool event (a pre-tool
-/// hook), leaving `at` and the repeated-tool run as the last progress touch
-/// wrote them. Uses `observed_at` without regressing the clock. Without a prior
-/// touch there is nothing to carry, so it skips.
 pub(crate) fn touch_tool_clock(
     runtime: &RuntimePaths,
     kind: &str,
@@ -167,10 +114,6 @@ fn read_one(path: PathBuf) -> Option<AgentActivity> {
     serde_json::from_slice::<AgentActivity>(&bytes).ok()
 }
 
-/// Read one agent's activity heartbeat straight from disk, without consulting or
-/// pruning `TOUCH_PARSE_CACHE`. One-shot callers such as message delivery use
-/// this so they never evict another agent's cached entry on a shared thread.
-/// Missing, unreadable, corrupt, or identity-mismatched files return `None`.
 pub(crate) fn read_direct(
     runtime: &RuntimePaths,
     kind: &str,
@@ -180,35 +123,16 @@ pub(crate) fn read_direct(
         .filter(|record| record.kind == kind && record.agent_id == agent_id)
 }
 
-/// One parsed touch, gated by the stat that validated it. `record` is `None`
-/// for a file that read or parsed as garbage, so a corrupt touch costs one
-/// parse attempt, not one per tick.
 struct ParsedTouch {
     stamp: FileStamp,
     record: Option<AgentActivity>,
 }
 
 thread_local! {
-    /// Per-thread parse cache for the keyed read. Every touch lands via atomic
-    /// rename of a temp file created while the old version is still linked, so
-    /// each rewrite brings a new inode and the full `FileStamp` validates
-    /// content even when two equal-length writes share one timestamp tick.
-    /// The residual is the stamp's own: two rewrites inside one tick, the
-    /// second reusing the cached version's freed inode at equal length, stay
-    /// hidden until the next touch. Normal reads cost one stat per key;
-    /// deferred caller checks retain the parse without metadata IO.
-    /// Pruned to the queried key set on every read, so it stays bounded by
-    /// the live agent set.
     static TOUCH_PARSE_CACHE: RefCell<HashMap<PathBuf, ParsedTouch>> =
         RefCell::new(HashMap::new());
 }
 
-/// Read activity touches for the live agent identities the caller already has.
-/// This is the sidebar hot path: runtime activity files are disposable and may
-/// outlive their sessions until `rimz gc`, so a keyed read avoids parsing a
-/// directory full of stale sidecars on every renderer tick — and the per-key
-/// stat gate (`TOUCH_PARSE_CACHE`) caps the steady-state cost at one stat
-/// per key, re-parsing only a file whose full file stamp moved.
 pub fn read_for_keys<'a>(
     runtime: &RuntimePaths,
     keys: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -219,7 +143,6 @@ pub fn read_for_keys<'a>(
     )
 }
 
-/// Deferred keys retain the last touch without a stat; cadence belongs to the caller.
 pub(crate) fn read_for_keys_with_holds<'a>(
     runtime: &RuntimePaths,
     keys: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
@@ -237,7 +160,6 @@ pub(crate) fn read_for_keys_with_holds<'a>(
                     return cache.get(&path).and_then(|parsed| parsed.record.clone());
                 }
                 let Ok(meta) = fs::metadata(&path) else {
-                    // A vanished touch drops out of the cache with its file.
                     cache.remove(&path);
                     return None;
                 };
@@ -258,10 +180,6 @@ pub(crate) fn read_for_keys_with_holds<'a>(
                 }
             })
             .collect();
-        // A dead agent's key stops being queried, so without this prune its
-        // entry would outlive it for the thread's lifetime. Retaining to the
-        // keys just served keeps the cache bounded by the live agent set —
-        // the same discipline as the context sidecar cache.
         cache.retain(|path, _| seen.contains(path));
         touches
     })
@@ -472,8 +390,6 @@ mod tests {
     #[test]
     fn legacy_posture_fields_are_ignored() {
         let (_dir, runtime) = runtime();
-        // Records older binaries wrote may carry posture-ish fields. They are
-        // ignored so old runtime files still deserialize as liveness hints.
         std::fs::create_dir_all(&runtime.agent_activity_dir).expect("create activity dir");
         std::fs::write(
             activity_path(&runtime, "claude", "sess-1"),
@@ -492,14 +408,12 @@ mod tests {
         let at = Timestamp::now();
         touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).expect("touch");
         touch(&runtime, "claude", "sess-1", ToolRun::Reset, false, at).expect("touch again");
-        // One file per (kind, agent_id): the second touch overwrites the first.
         assert_eq!(
             std::fs::read_dir(&runtime.agent_activity_dir)
                 .expect("read activity dir")
                 .count(),
             1
         );
-        // A different identity gets its own file.
         touch(&runtime, "codex", "sess-1", ToolRun::Reset, false, at).expect("touch codex");
         assert_eq!(
             std::fs::read_dir(&runtime.agent_activity_dir)
@@ -533,10 +447,6 @@ mod tests {
         assert_eq!(first.len(), 1);
         let original_at = first[0].at;
 
-        // Rewrite the touch in place with a different identity but identical
-        // length, restoring the original mtime: an in-place write keeps the
-        // inode, so the file stamp is unchanged and the stat gate serves the
-        // cached parse. A real touch never does this; it renames a new inode in.
         let path = activity_path(&runtime, "claude", "sess-1");
         let bytes = std::fs::read(&path).unwrap();
         let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
@@ -554,7 +464,6 @@ mod tests {
             "an unchanged file stamp serves the cached parse — one stat, no read"
         );
 
-        // A moved mtime invalidates: the rewrite is now visible.
         let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         f.set_modified(mtime + std::time::Duration::from_secs(3))
             .unwrap();
@@ -577,9 +486,7 @@ mod tests {
         )
         .expect("first touch");
         read_for_keys(&runtime, [("claude", "sess-1")]);
-        // Holding the first version open keeps its inode from being handed to
-        // the replacement, as a filesystem may do once it is freed.
-        let _first = std::fs::File::open(&path).unwrap();
+        let _hold_first_inode = std::fs::File::open(&path).unwrap();
         let first = std::fs::metadata(&path).unwrap();
 
         touch(
@@ -616,15 +523,9 @@ mod tests {
         let at = Timestamp::now();
         touch(&runtime, "claude", "sess-dead", ToolRun::Reset, false, at).expect("touch dead");
         touch(&runtime, "claude", "sess-live", ToolRun::Reset, false, at).expect("touch live");
-        // Prime the cache with both keys, then drop the dead one from the
-        // queried set — a dead agent leaving the snapshot.
         read_for_keys(&runtime, [("claude", "sess-dead"), ("claude", "sess-live")]);
         read_for_keys(&runtime, [("claude", "sess-live")]);
 
-        // Rewrite the dead touch in place under an unchanged file stamp — the
-        // same gate `keyed_read_serves_an_unchanged_stat_from_cache` proves
-        // would serve a *cached* entry. Seeing the rewrite proves the entry
-        // was pruned when its key left the queried set.
         let path = activity_path(&runtime, "claude", "sess-dead");
         let bytes = std::fs::read(&path).unwrap();
         let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
@@ -658,14 +559,11 @@ mod tests {
         let t2 = Timestamp::from_second(1_700_000_200).unwrap();
         touch(&runtime, "claude", "sess-live", ToolRun::Reset, true, t1).expect("touch live");
         touch(&runtime, "claude", "sess-other", ToolRun::Reset, true, t1).expect("touch other");
-        // Prime TOUCH_PARSE_CACHE with both keys.
         read_for_keys(
             &runtime,
             [("claude", "sess-live"), ("claude", "sess-other")],
         );
 
-        // Rewrite `sess-live` in place under an unchanged file stamp: a cached
-        // read would keep `t1`, while `read_direct` reads straight from disk.
         let live_path = activity_path(&runtime, "claude", "sess-live");
         let live_mtime = std::fs::metadata(&live_path).unwrap().modified().unwrap();
         let live_bytes = std::fs::read_to_string(&live_path)
@@ -683,9 +581,6 @@ mod tests {
         assert_eq!(direct.at, t2);
         assert_eq!(direct.tool_at, Some(t2));
 
-        // Rewrite `sess-other` in place under an unchanged file stamp and query
-        // it through `read_for_keys`: seeing the cached `sess-other` proves
-        // `read_direct` did not prune `TOUCH_PARSE_CACHE`.
         let other_path = activity_path(&runtime, "claude", "sess-other");
         let other_mtime = std::fs::metadata(&other_path).unwrap().modified().unwrap();
         let other_swapped = std::fs::read_to_string(&other_path)
@@ -702,9 +597,33 @@ mod tests {
         let cached_other = read_for_keys(&runtime, [("claude", "sess-other")]);
         assert_eq!(cached_other[0].agent_id, "sess-other");
 
-        // Identity mismatch inside the file and corrupt JSON both read as None.
         assert_eq!(read_direct(&runtime, "claude", "sess-other"), None);
         std::fs::write(&live_path, b"{ not json").unwrap();
         assert_eq!(read_direct(&runtime, "claude", "sess-live"), None);
+    }
+
+    #[test]
+    fn keyed_read_caches_corrupt_json_at_the_same_stamp() {
+        let (_dir, runtime) = runtime();
+        let at = Timestamp::now();
+        touch(&runtime, "claude", "sess-bad", ToolRun::Reset, false, at).expect("touch");
+        let path = activity_path(&runtime, "claude", "sess-bad");
+        let valid = std::fs::read(&path).unwrap();
+        let mut malformed = valid.clone();
+        malformed[0] = b'!';
+        std::fs::write(&path, &malformed).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+        assert!(read_for_keys(&runtime, [("claude", "sess-bad")]).is_empty());
+
+        std::fs::write(&path, valid).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(mtime).unwrap();
+        drop(f);
+
+        assert!(
+            read_for_keys(&runtime, [("claude", "sess-bad")]).is_empty(),
+            "same-stamp corrupt JSON stays negative-cached"
+        );
     }
 }

@@ -1,23 +1,3 @@
-//! Best-effort datagram transport to live sidebar consumers.
-//!
-//! The wire is a leaf over `ids`, `pane`, `disk`, `utils`, and `build_id`,
-//! reached downward by the store's write tail, the mux seam, remote control,
-//! the sidebar graph and its renderer, and the CLI. No production line here
-//! imports upward; the inline tests borrow `agents` and `store::event`
-//! vocabulary.
-//!
-//! Typed broadcasts fan out to the per-host room wake sockets (`host.<digest>.wake.sock`)
-//! in `sock_dir` without reading renderer heartbeats. Reload walks fresh
-//! current-protocol heartbeats and posts the control word once per distinct
-//! socket. Per-target failures are absorbed; only directory reads and envelope
-//! serialization propagate. Wakeups cut latency but never carry truth. Which
-//! events overlay pulled truth, how they supersede, and when they expire are
-//! the sidebar's policy (`sidebar/fuse.rs`), not the wire's.
-//!
-//! An optional field that older readers ignore and newer readers default needs
-//! no version bump. A change an older reader would reject or misread carries the
-//! envelope or heartbeat protocol version with it.
-
 pub mod events;
 pub mod heartbeat;
 
@@ -44,7 +24,6 @@ pub enum WakeupErr {
     Serialize(#[from] serde_json::Error),
 }
 
-/// Post a semantic store-delta event to each bound sidebar host wake socket.
 pub fn wake_store_delta(rt: &RuntimePaths) -> std::result::Result<(), WakeupErr> {
     broadcast(
         rt,
@@ -56,9 +35,6 @@ pub fn wake_store_delta(rt: &RuntimePaths) -> std::result::Result<(), WakeupErr>
     )
 }
 
-/// Nudge every fresh sidebar to observe the durable build target. The host drains attachments on a
-/// changed build; supervisors own their later exec. Reload uses the bare control word to reach
-/// older typed-event schemas.
 pub fn reload_all(rt: &RuntimePaths) -> std::result::Result<usize, WakeupErr> {
     let sidebars = collect_fresh_sidebars(rt)?;
     let signaled = sidebars.len();
@@ -76,8 +52,6 @@ pub fn reload_all(rt: &RuntimePaths) -> std::result::Result<usize, WakeupErr> {
     Ok(signaled)
 }
 
-/// Post one typed event to every bound sidebar host wake socket. A session
-/// name scopes pane-bearing events to one mux session; `None` is workspace-wide.
 pub fn broadcast(
     rt: &RuntimePaths,
     session_name: Option<&str>,
@@ -86,9 +60,6 @@ pub fn broadcast(
     broadcast_with_observation(rt, session_name, event, None)
 }
 
-/// Broadcast an event with the observation stamp of its accepted topology.
-/// Send time remains the sender's current wall clock, independent of the
-/// optional structural-width proof floor.
 pub fn broadcast_with_observation(
     rt: &RuntimePaths,
     session_name: Option<&str>,
