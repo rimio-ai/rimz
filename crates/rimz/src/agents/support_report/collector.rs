@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use crate::agent_activity::{self, ToolRun};
+use crate::agents::context::reading::{CallSplit, ContextFill, ReadingShapeMarker};
 use crate::agents::context::record::AgentContextRecord;
 use crate::agents::context::{AgentContext, AgentTurnError, TurnSettleOutcome};
 use crate::agents::definition::{AgentDefinition, LocalSessionDiscovery, PermissionMode};
@@ -365,6 +366,14 @@ const AMBIENT_SPEND_SOURCE_ADAPTERS: &[&str] = &["copilot", "kimi"];
 pub(super) struct CheckpointProjected {
     pub(super) status: Option<AgentStatus>,
     pub(super) context_fill_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) context_fill_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) context_fill_is_measured: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compacted_unmeasured: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reading_shape: Option<ReadingShapeMarker>,
     pub(super) card_present: bool,
     pub(super) agent_row_count: usize,
     pub(super) row_id: Option<String>,
@@ -474,6 +483,7 @@ pub(super) struct ReplayedSample {
     pub(super) scenario: String,
     pub(super) provenance: Provenance,
     pub(super) unmet: Vec<UnmetCheckpoint>,
+    pub(super) checkpoints: Vec<CheckpointProjected>,
 }
 
 /// Mirror of CLI hook ingress's native-ask gate: drop an `AwaitingUser` decode when the adapter
@@ -590,6 +600,7 @@ pub(super) fn replay_sample_with_prices_json(
     let mut last_step_time: Option<Timestamp> = None;
     let mut checkpoint_index = 0usize;
     let mut unmet = Vec::new();
+    let mut checkpoints = Vec::new();
 
     for step in &sample.steps {
         match step {
@@ -1098,6 +1109,7 @@ pub(super) fn replay_sample_with_prices_json(
                         projected: redacted,
                     });
                 }
+                checkpoints.push(projected);
                 checkpoint_index += 1;
             }
         }
@@ -1107,6 +1119,7 @@ pub(super) fn replay_sample_with_prices_json(
         scenario: sample.scenario.clone(),
         provenance: sample.provenance,
         unmet,
+        checkpoints,
     })
 }
 
@@ -1137,7 +1150,27 @@ fn project_checkpoint(
     let card = row.and_then(SidebarRow::as_agent);
     let compaction_meter = row.map(|row| row.context_meter(ContextMeterScale::Compaction));
     let window_meter = row.map(|row| row.context_meter(ContextMeterScale::Window));
+    let context_fill = card.and_then(AgentCard::context_fill);
     let call_split = card.and_then(AgentCard::call_split);
+    debug_assert_eq!(
+        call_split.map(|split| (
+            split.fresh_input,
+            split.cache_write,
+            split.cache_read,
+            split.output,
+        )),
+        context_fill
+            .and_then(ContextFill::call)
+            .map(CallSplit::normalized_parts),
+    );
+    let reading_shape = card.and_then(|card| {
+        let joined = card.context_reading()?;
+        if joined.is_sidecar() {
+            card.context.as_ref()?.tokens.as_ref()?.reading_shape
+        } else {
+            card.usage.reading_shape
+        }
+    });
     let tokens = card.and_then(|card| card.context.as_ref()?.tokens.as_ref());
     let cost = card.and_then(|card| card.context.as_ref()?.cost.as_ref());
     let agent_state = row.and_then(|row| {
@@ -1369,9 +1402,11 @@ fn project_checkpoint(
     let turn_interrupted = agent_state.map(|state| ask_tracker.turn_interrupted(state));
     Ok(CheckpointProjected {
         status: card.map(|card| card.status),
-        context_fill_pct: card
-            .and_then(AgentCard::context_fill)
-            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        context_fill_pct: context_fill.and_then(ContextFill::display_percent),
+        context_fill_tokens: context_fill.and_then(ContextFill::tokens),
+        context_fill_is_measured: context_fill.map(ContextFill::is_measured),
+        compacted_unmeasured: card.map(|card| card.compacted_unmeasured),
+        reading_shape,
         card_present: card.is_some(),
         agent_row_count,
         row_id: row.map(|row| row.id.clone()),

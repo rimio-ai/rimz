@@ -14248,3 +14248,448 @@ fn deepseek_0_20_2_subagent_end_aborted_proves_interrupted_child_stops() {
         );
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+struct ExpectedCallSplit {
+    fresh_input: u64,
+    cache_write: u64,
+    cache_read: u64,
+    output: u64,
+}
+
+impl ExpectedCallSplit {
+    const fn input_tokens(self) -> u64 {
+        self.fresh_input + self.cache_write + self.cache_read
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ContextReadingSource {
+    Sample {
+        path: &'static str,
+        checkpoint: usize,
+    },
+    Fixture {
+        files: &'static [(&'static str, &'static str)],
+        hooks: &'static [(&'static str, &'static str)],
+        statusline: Option<&'static str>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ContextReadingCase {
+    name: &'static str,
+    kind: &'static str,
+    channel: crate::agents::context::reading::ReadingChannel,
+    expected_shape: crate::agents::context::reading::ChannelReadingShape,
+    source: ContextReadingSource,
+    expected_occupancy: u64,
+    expected_split: ExpectedCallSplit,
+}
+
+const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
+    ContextReadingCase {
+        name: "antigravity 1.5.25 statusline @4334",
+        kind: "antigravity",
+        channel: crate::agents::context::reading::ReadingChannel::Push,
+        expected_shape: crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure:
+                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+        },
+        source: ContextReadingSource::Sample {
+            path: "antigravity/1.5.25/context_fill.json",
+            checkpoint: 1,
+        },
+        expected_occupancy: 14_383,
+        expected_split: ExpectedCallSplit {
+            fresh_input: 2_052,
+            cache_write: 0,
+            cache_read: 8_075,
+            output: 14,
+        },
+    },
+    ContextReadingCase {
+        name: "copilot statusline-modern fixture",
+        kind: "copilot",
+        channel: crate::agents::context::reading::ReadingChannel::Push,
+        expected_shape: crate::agents::context::reading::ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure:
+                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+        },
+        source: ContextReadingSource::Fixture {
+            files: &[],
+            hooks: &[(
+                "sessionStart",
+                r#"{"sessionId":"session-statusline-1","source":"startup"}"#,
+            )],
+            statusline: Some(include_str!(
+                "../adapters/copilot/tests/fixtures/statusline-modern.json"
+            )),
+        },
+        expected_occupancy: 48_600,
+        expected_split: ExpectedCallSplit {
+            fresh_input: 6_000,
+            cache_write: 2_000,
+            cache_read: 40_000,
+            output: 900,
+        },
+    },
+    ContextReadingCase {
+        name: "claude 2.1.345 statusline @13031",
+        kind: "claude",
+        channel: crate::agents::context::reading::ReadingChannel::Push,
+        expected_shape: crate::agents::context::reading::ChannelReadingShape::Call,
+        source: ContextReadingSource::Sample {
+            path: "claude/2.1.345/context_fill.json",
+            checkpoint: 1,
+        },
+        expected_occupancy: 31_705,
+        expected_split: ExpectedCallSplit {
+            fresh_input: 2,
+            cache_write: 9_190,
+            cache_read: 22_513,
+            output: 105,
+        },
+    },
+    ContextReadingCase {
+        name: "codex 0.163.0 rollout refresh",
+        kind: "codex",
+        channel: crate::agents::context::reading::ReadingChannel::Local,
+        expected_shape: crate::agents::context::reading::ChannelReadingShape::Call,
+        source: ContextReadingSource::Sample {
+            path: "codex/0.163.0/context_fill.json",
+            checkpoint: 1,
+        },
+        expected_occupancy: 20_000,
+        expected_split: ExpectedCallSplit {
+            fresh_input: 15_000,
+            cache_write: 0,
+            cache_read: 5_000,
+            output: 1_000,
+        },
+    },
+    ContextReadingCase {
+        name: "opencode 2.5.1 tool_after @6639",
+        kind: "opencode",
+        channel: crate::agents::context::reading::ReadingChannel::Lifecycle,
+        expected_shape: crate::agents::context::reading::ChannelReadingShape::Call,
+        source: ContextReadingSource::Sample {
+            path: "opencode/2.5.1/context_fill.json",
+            checkpoint: 0,
+        },
+        expected_occupancy: 4_994,
+        expected_split: ExpectedCallSplit {
+            fresh_input: 130,
+            cache_write: 0,
+            cache_read: 4_864,
+            output: 11,
+        },
+    },
+    ContextReadingCase {
+        name: "qwen rewound-session stop fixture",
+        kind: "qwen",
+        channel: crate::agents::context::reading::ReadingChannel::Lifecycle,
+        expected_shape: crate::agents::context::reading::ChannelReadingShape::Call,
+        source: ContextReadingSource::Fixture {
+            files: &[(
+                "rewound-session.jsonl",
+                include_str!("../adapters/qwen/tests/fixtures/rewound-session.jsonl"),
+            )],
+            hooks: &[
+                (
+                    "SessionStart",
+                    r#"{"hook_event_name":"SessionStart","session_id":"sess-rewind","source":"startup"}"#,
+                ),
+                (
+                    "Stop",
+                    r#"{"hook_event_name":"Stop","session_id":"sess-rewind","transcript_path":"{{provider_home}}/rewound-session.jsonl","input_tokens":450}"#,
+                ),
+            ],
+            statusline: None,
+        },
+        expected_occupancy: 450,
+        expected_split: ExpectedCallSplit {
+            fresh_input: 400,
+            cache_write: 0,
+            cache_read: 50,
+            output: 105,
+        },
+    },
+];
+
+fn replay_context_reading_case(case: &ContextReadingCase) -> super::collector::CheckpointProjected {
+    use crate::agents::samples::{
+        ChannelInput, FileContent, FileRoot, InputStep, Provenance, Sample, corpus_dir, load_sample,
+    };
+
+    match case.source {
+        ContextReadingSource::Sample { path, checkpoint } => {
+            let full_path = corpus_dir().join(path);
+            let sample = load_sample(&full_path)
+                .unwrap_or_else(|err| panic!("{}: loading sample `{path}`: {err}", case.name));
+            assert_eq!(sample.adapter, case.kind, "{}", case.name);
+            let replayed = super::collector::replay_sample_with_prices_json(&sample, None)
+                .unwrap_or_else(|err| panic!("{}: replaying sample `{path}`: {err}", case.name));
+            assert!(
+                replayed.unmet.is_empty(),
+                "{}: sample `{path}` had unmet checkpoints: {:#?}",
+                case.name,
+                replayed.unmet
+            );
+            replayed
+                .checkpoints
+                .into_iter()
+                .nth(checkpoint)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{}: sample `{path}` has no checkpoint {checkpoint}",
+                        case.name
+                    )
+                })
+        }
+        ContextReadingSource::Fixture {
+            files,
+            hooks,
+            statusline,
+        } => {
+            let mut steps = Vec::new();
+            for (path, body) in files {
+                steps.push(Step::Input(InputStep {
+                    offset_ms: 0,
+                    channel: ChannelInput::File {
+                        root: FileRoot::ProviderHome,
+                        path: (*path).to_owned(),
+                        content: FileContent::Text((*body).to_owned()),
+                    },
+                }));
+            }
+            for (index, (event, payload)) in hooks.iter().enumerate() {
+                let payload = serde_json::from_str(payload).unwrap_or_else(|err| {
+                    panic!("{}: parsing hook `{event}` payload: {err}", case.name)
+                });
+                steps.push(Step::Input(InputStep {
+                    offset_ms: (index as u32 + 1) * 1_000,
+                    channel: ChannelInput::Hook {
+                        event: (*event).to_owned(),
+                        payload,
+                    },
+                }));
+            }
+            if let Some(payload) = statusline {
+                let payload = serde_json::from_str(payload).unwrap_or_else(|err| {
+                    panic!("{}: parsing statusline payload: {err}", case.name)
+                });
+                steps.push(Step::Input(InputStep {
+                    offset_ms: (hooks.len() as u32 + 1) * 1_000,
+                    channel: ChannelInput::Statusline { payload },
+                }));
+            }
+            steps.push(Step::Checkpoint(Box::default()));
+            let sample = Sample {
+                adapter: case.kind.to_owned(),
+                version: "0.0.0".to_owned(),
+                scenario: "context_fill".to_owned(),
+                provenance: Provenance::Synthetic,
+                citation: "conformance fixture".to_owned(),
+                clock_epoch: "2026-06-02T10:05:00Z"
+                    .parse()
+                    .expect("fixture clock epoch is valid RFC 3339"),
+                workspace: "/workspace/sample".to_owned(),
+                permission_mode: None,
+                steps,
+            };
+            let replayed = super::collector::replay_sample_with_prices_json(&sample, None)
+                .unwrap_or_else(|err| panic!("{}: replaying fixture: {err}", case.name));
+            replayed
+                .checkpoints
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("{}: fixture produced no checkpoint", case.name))
+        }
+    }
+}
+
+fn check_context_reading_projection(
+    case: &ContextReadingCase,
+    declared: crate::agents::context::reading::ChannelReadingShape,
+    projected: &super::collector::CheckpointProjected,
+) -> Result<(), String> {
+    use crate::agents::context::reading::{ChannelReadingShape, ReadingShapeMarker};
+
+    if case.expected_occupancy == 0 || case.expected_split.input_tokens() == 0 {
+        return Err(format!(
+            "{}: conformance cases require nonzero occupancy and call input split",
+            case.name
+        ));
+    }
+    if declared != case.expected_shape {
+        return Err(format!(
+            "{}: adapter `{}` declares {declared:?} on {:?}, case expects {:?}",
+            case.name, case.kind, case.channel, case.expected_shape
+        ));
+    }
+    if !matches!(
+        declared,
+        ChannelReadingShape::Call
+            | ChannelReadingShape::ProviderAndCall { .. }
+            | ChannelReadingShape::PluginWire
+    ) {
+        return Err(format!(
+            "{}: declared shape {declared:?} on {:?} is not a paired-call shape",
+            case.name, case.channel
+        ));
+    }
+    if !projected.card_present {
+        return Err(format!("{}: replay produced no agent card", case.name));
+    }
+    if projected.compacted_unmeasured != Some(false) {
+        return Err(format!(
+            "{}: expected unretired card (compacted_unmeasured = Some(false)), got {:?}",
+            case.name, projected.compacted_unmeasured
+        ));
+    }
+    if projected.context_fill_is_measured != Some(true) {
+        return Err(format!(
+            "{}: expected measured ContextFill, got {:?}",
+            case.name, projected.context_fill_is_measured
+        ));
+    }
+    let shape_matches = matches!(
+        (declared, projected.reading_shape),
+        (ChannelReadingShape::Call, Some(ReadingShapeMarker::Call))
+            | (
+                ChannelReadingShape::ProviderAndCall { .. },
+                Some(ReadingShapeMarker::ProviderAndCall),
+            )
+            | (
+                ChannelReadingShape::PluginWire,
+                Some(ReadingShapeMarker::Call | ReadingShapeMarker::ProviderAndCall),
+            )
+    );
+    if !shape_matches {
+        return Err(format!(
+            "{}: declared {declared:?} on {:?} disagrees with replayed reading shape {:?}",
+            case.name, case.channel, projected.reading_shape
+        ));
+    }
+    if matches!(declared, ChannelReadingShape::Call)
+        && case.expected_occupancy != case.expected_split.input_tokens()
+    {
+        return Err(format!(
+            "{}: Call shape requires occupancy {} to equal call input sum {}",
+            case.name,
+            case.expected_occupancy,
+            case.expected_split.input_tokens()
+        ));
+    }
+    if projected.context_fill_tokens != Some(case.expected_occupancy) {
+        return Err(format!(
+            "{}: occupancy headline mismatch: got {:?}, expected {}",
+            case.name, projected.context_fill_tokens, case.expected_occupancy
+        ));
+    }
+    let actual_split = (
+        projected.latest_fresh_input_tokens,
+        projected.latest_cache_write_tokens,
+        projected.latest_cache_read_tokens,
+        projected.latest_output_tokens,
+    );
+    let expected_split = (
+        Some(case.expected_split.fresh_input),
+        Some(case.expected_split.cache_write),
+        Some(case.expected_split.cache_read),
+        Some(case.expected_split.output),
+    );
+    if actual_split != expected_split {
+        return Err(format!(
+            "{}: call split mismatch: got {actual_split:?}, expected {expected_split:?}",
+            case.name
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn context_reading_conformance_replays_occupancy_and_call_split() {
+    let mut failures = Vec::new();
+    for case in CONTEXT_READING_CONFORMANCE_CASES {
+        let adapter = definition_by_kind(case.kind).unwrap_or_else(|err| {
+            panic!(
+                "{}: unknown built-in adapter `{}`: {err}",
+                case.name, case.kind
+            )
+        });
+        let declared = adapter
+            .spec()
+            .capabilities
+            .context_reading
+            .for_channel(case.channel);
+        let projected = replay_context_reading_case(case);
+        if let Err(err) = check_context_reading_projection(case, declared, &projected) {
+            failures.push(err);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn context_reading_conformance_rejects_declaration_and_replay_mismatch() {
+    use crate::agents::context::reading::{ChannelReadingShape, OccupancyMeasure};
+
+    let agy = &CONTEXT_READING_CONFORMANCE_CASES[0];
+    assert_eq!(agy.kind, "antigravity");
+    let agy_projected = replay_context_reading_case(agy);
+
+    let err = check_context_reading_projection(agy, ChannelReadingShape::Call, &agy_projected)
+        .expect_err("declaring Call on a ProviderAndCall case must fail");
+    assert!(
+        err.contains("declares") && err.contains("ProviderAndCall"),
+        "unexpected mismatch error: {err}"
+    );
+
+    let agy_as_call = ContextReadingCase {
+        expected_shape: ChannelReadingShape::Call,
+        ..*agy
+    };
+    let err =
+        check_context_reading_projection(&agy_as_call, ChannelReadingShape::Call, &agy_projected)
+            .expect_err("replaying ProviderAndCall against a Call declaration must fail");
+    assert!(
+        err.contains("replayed") && err.contains("ProviderAndCall"),
+        "unexpected replay-shape error: {err}"
+    );
+
+    let claude = CONTEXT_READING_CONFORMANCE_CASES
+        .iter()
+        .find(|case| case.kind == "claude")
+        .expect("claude case present");
+    let claude_projected = replay_context_reading_case(claude);
+    let claude_as_provider = ContextReadingCase {
+        expected_shape: ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::ProviderFigure,
+        },
+        ..*claude
+    };
+    let err = check_context_reading_projection(
+        &claude_as_provider,
+        claude_as_provider.expected_shape,
+        &claude_projected,
+    )
+    .expect_err("replaying Call against a ProviderAndCall declaration must fail");
+    assert!(
+        err.contains("replayed") && err.contains("Call"),
+        "unexpected replay-shape error: {err}"
+    );
+
+    let occ_only = ChannelReadingShape::OccupancyOnly(OccupancyMeasure::ProviderFigure);
+    let agy_as_occ_only = ContextReadingCase {
+        expected_shape: occ_only,
+        ..*agy
+    };
+    let err = check_context_reading_projection(&agy_as_occ_only, occ_only, &agy_projected)
+        .expect_err("OccupancyOnly declaration cannot satisfy a paired-call case");
+    assert!(
+        err.contains("OccupancyOnly") && err.contains("paired"),
+        "unexpected occupancy-only error: {err}"
+    );
+}
