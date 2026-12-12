@@ -1278,7 +1278,47 @@ pub struct ProjectConfig {
     packs: Option<toml::Value>,
     agents: ProjectAgents,
     tasks: BTreeMap<String, ProjectTask>,
+    #[serde(deserialize_with = "deserialize_room_logins_ignoring_tables")]
     accounts: RoomLogins,
+}
+
+fn deserialize_room_logins_ignoring_tables<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<RoomLogins, D::Error> {
+    struct AccountsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for AccountsVisitor {
+        type Value = RoomLogins;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an [accounts] table")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut logins = RoomLogins::new();
+            while let Some((key, value)) = map.next_entry::<String, toml::Value>()? {
+                if value.is_table() {
+                    continue;
+                }
+                let Some(name) = value.as_str() else {
+                    return Err(serde::de::Error::invalid_type(
+                        serde::de::Unexpected::Other("non-string"),
+                        &"a login name string",
+                    ));
+                };
+                let login = name
+                    .parse::<crate::ids::LoginName>()
+                    .map_err(serde::de::Error::custom)?;
+                logins.insert(crate::ids::AgentKind::new_unchecked(key), login);
+            }
+            Ok(logins)
+        }
+    }
+
+    deserializer.deserialize_map(AccountsVisitor)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
