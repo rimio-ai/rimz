@@ -1,5 +1,4 @@
 use super::*;
-use crate::sidebar_pane::render::animation::shows_compacting_head;
 
 /// The agent handle's spans under the row's card emphasis, sharing the unread
 /// treatment with the lead glyph and description so the three move as one group:
@@ -38,36 +37,13 @@ pub(super) fn identity_line(
     agent_identity_line(row_ctx, row, status, attention, cost_usd, show_marks)
 }
 
-/// The leading status cell for an agent row. Transient overlays choose its role
-/// before the status/phase role: compacting first, then waiting on handed-off
-/// work (a running child or a resting turn's command, check, PID, team, or peer
-/// wait or background shell). A human-blocked `?`/`!` always wins over either
-/// overlay. Every role draws its own frames and natural color under the card
-/// emphasis, shared with the name and description. The overlays stay out of the
-/// cockpit tally — they ride over the row's base status here.
 pub(super) fn agent_lead_cell(
     theme: &Theme,
     row: &SidebarRow,
-    status: AgentStatus,
     attention: CardAttention,
     head_step: u64,
 ) -> Span<'static> {
-    let role = if shows_compacting_head(row) {
-        AnimationRole::Compacting
-    } else if status == AgentStatus::Running
-        && row.as_agent().is_some_and(|agent| {
-            // Same resting-turn condition as AgentCard::description's wait sentence.
-            matches!(agent.phase, TurnPhase::Idle | TurnPhase::Parked)
-                || agent
-                    .sub_agents
-                    .iter()
-                    .any(|child| child.holds_parent_turn())
-        })
-    {
-        AnimationRole::Delegating
-    } else {
-        agent_role(status, row.phase())
-    };
+    let role = row.status_head();
     Span::styled(
         role_glyph(theme, role, head_step),
         agent_lead_style_with_attention(theme, role, attention),
@@ -119,7 +95,7 @@ pub(super) fn agent_identity_line(
     // the provider's brand color (or mid-gray chrome for kinds with no
     // registered definition); the bright slot is saved for the task below.
     let mut left: Vec<Span<'static>> = vec![
-        agent_lead_cell(theme, row, status, attention, row_ctx.head_step),
+        agent_lead_cell(theme, row, attention, row_ctx.head_step),
         Span::raw(" "),
     ];
     left.extend(attention_name_spans(
@@ -411,13 +387,7 @@ pub(super) fn stale_line(
     ];
     right.extend(cost);
     let mut left = vec![
-        agent_lead_cell(
-            theme,
-            row,
-            row.status().unwrap_or(AgentStatus::Idle),
-            attention,
-            ctx.head_step,
-        ),
+        agent_lead_cell(theme, row, attention, ctx.head_step),
         Span::raw(" "),
     ];
     left.extend(attention_name_spans(

@@ -104,18 +104,11 @@ pub(in crate::sidebar_pane::render) fn agent_glyph(
     phase: TurnPhase,
     head_step: u64,
 ) -> String {
-    match status {
-        AgentStatus::Running if phase == TurnPhase::Reasoning => {
-            role_glyph(theme, AnimationRole::Thinking, head_step)
-        }
-        AgentStatus::Running => role_glyph(theme, AnimationRole::Working, head_step),
-        AgentStatus::Idle
-        | AgentStatus::Success
-        | AgentStatus::Paused
-        | AgentStatus::Sleeping
-        | AgentStatus::Waiting
-        | AgentStatus::Failed => frame_at(theme.animations.status(status), head_step),
-    }
+    role_glyph(
+        theme,
+        crate::theme::agent_phase_head(status, phase),
+        head_step,
+    )
 }
 
 pub(in crate::sidebar_pane::render) fn status_style(theme: &Theme, status: AgentStatus) -> Style {
@@ -379,7 +372,11 @@ pub(in crate::sidebar_pane::render) fn agent_role_style_at(
     phase: TurnPhase,
     animation_phase: u64,
 ) -> Style {
-    role_style(theme, agent_role(status, phase), animation_phase)
+    role_style(
+        theme,
+        crate::theme::agent_phase_head(status, phase),
+        animation_phase,
+    )
 }
 
 #[cfg(test)]
@@ -401,7 +398,11 @@ pub(in crate::sidebar_pane::render) fn agent_lead_style(
         selected,
         true,
     );
-    agent_lead_style_with_attention(theme, agent_role(status, phase), attention)
+    agent_lead_style_with_attention(
+        theme,
+        crate::theme::agent_phase_head(status, phase),
+        attention,
+    )
 }
 
 pub(in crate::sidebar_pane::render) fn agent_lead_style_with_attention(
@@ -411,15 +412,4 @@ pub(in crate::sidebar_pane::render) fn agent_lead_style_with_attention(
 ) -> Style {
     let natural_color = theme.animations.natural_color(role);
     emphasize(theme, natural_color, attention.emphasis, attention.anim)
-}
-
-pub(in crate::sidebar_pane::render) fn agent_role(
-    status: AgentStatus,
-    phase: TurnPhase,
-) -> AnimationRole {
-    if status == AgentStatus::Running && phase == TurnPhase::Reasoning {
-        AnimationRole::Thinking
-    } else {
-        crate::theme::agent_status_head(status)
-    }
 }

@@ -258,3 +258,85 @@ fn worktree_and_process_marks_pin_priority_glyphs_and_tones() {
     assert_eq!(ProcessState::Stuck.status_head(), AnimationRole::Failed);
     assert_eq!(ProcessState::Idle.status_head(), AnimationRole::Idle);
 }
+
+#[test]
+fn pr_marker_reads_pr_fields_without_trunk_sync() {
+    use crate::store::snapshot::{WorktreeMarker, WorktreePrQueue, WorktreeTrunkSync};
+
+    let base = room_with_agent_panes(vec![
+        agent("claude", "a", AgentStatus::Idle, 0).worktree("/repo/main"),
+    ])
+    .worktree_groups[0]
+        .clone();
+    let group_with = |sync, pr_state, pr_queue, pr_conflicting| {
+        let mut group = base.clone();
+        group.trunk_sync = sync;
+        group.pr_state = pr_state;
+        group.pr_queue = pr_queue;
+        group.pr_conflicting = pr_conflicting;
+        group
+    };
+
+    let cold_open = group_with(None, Some(WorktreePrState::Open), None, false);
+    assert_eq!(cold_open.pr_marker(), Some(WorktreeMarker::PrOpen));
+    assert_eq!(cold_open.trunk_marker(), None);
+
+    let reconciling_open = group_with(
+        Some(WorktreeTrunkSync::Reconciling),
+        Some(WorktreePrState::Open),
+        None,
+        false,
+    );
+    assert_eq!(reconciling_open.pr_marker(), Some(WorktreeMarker::PrOpen));
+    assert_eq!(
+        reconciling_open.trunk_marker(),
+        Some(WorktreeMarker::Reconciling)
+    );
+
+    let cases = [
+        (None, None, false, None),
+        (
+            Some(WorktreePrState::Open),
+            Some(WorktreePrQueue::Dequeued),
+            true,
+            Some(WorktreeMarker::PrDequeued),
+        ),
+        (
+            Some(WorktreePrState::Open),
+            Some(WorktreePrQueue::Queued),
+            true,
+            Some(WorktreeMarker::PrConflict),
+        ),
+        (
+            Some(WorktreePrState::Open),
+            Some(WorktreePrQueue::Queued),
+            false,
+            Some(WorktreeMarker::PrQueued),
+        ),
+        (
+            Some(WorktreePrState::Open),
+            None,
+            false,
+            Some(WorktreeMarker::PrOpen),
+        ),
+        (
+            Some(WorktreePrState::Merged),
+            None,
+            true,
+            Some(WorktreeMarker::PrMerged),
+        ),
+        (
+            Some(WorktreePrState::Closed),
+            None,
+            true,
+            Some(WorktreeMarker::PrClosed),
+        ),
+    ];
+    for (pr_state, pr_queue, pr_conflicting, expected) in cases {
+        assert_eq!(
+            group_with(None, pr_state, pr_queue, pr_conflicting).pr_marker(),
+            expected,
+            "{pr_state:?} {pr_queue:?} {pr_conflicting}"
+        );
+    }
+}

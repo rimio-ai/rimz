@@ -1606,3 +1606,164 @@ fn agent_card_compacted_since_prompt_pins_every_builtin_and_unknown_kind() {
         );
     }
 }
+
+#[test]
+fn row_status_head_applies_agent_and_process_precedence() {
+    use crate::config::AnimationRole;
+
+    let agent_row = |status, phase, compacting, child_status: Option<AgentStatus>| {
+        let mut row = meter_row();
+        let card = row.as_agent_mut().unwrap();
+        card.status = status;
+        card.phase = phase;
+        card.compacting = compacting;
+        card.sub_agents = child_status
+            .map(|status| {
+                let mut child: SidebarSubAgent = serde_json::from_value(serde_json::json!({
+                    "id": "child",
+                    "name": "Explore",
+                    "kind": "claude",
+                    "status": "idle",
+                    "last_activity": row_time(),
+                }))
+                .unwrap();
+                child.status = status;
+                child
+            })
+            .into_iter()
+            .collect();
+        row
+    };
+    let process_row = |state, foreign_user: Option<&str>| {
+        let mut row = meter_row();
+        row.card = RowCard::Process(ProcessCard {
+            state,
+            foreign_user: foreign_user.map(str::to_owned),
+            ..ProcessCard::default()
+        });
+        row
+    };
+
+    for status in [
+        AgentStatus::Running,
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Paused,
+        AgentStatus::Sleeping,
+    ] {
+        assert_eq!(
+            agent_row(status, TurnPhase::Acting, true, None).status_head(),
+            AnimationRole::Compacting,
+            "compacting over {status:?}"
+        );
+    }
+    assert_eq!(
+        agent_row(AgentStatus::Waiting, TurnPhase::Idle, true, None).status_head(),
+        AnimationRole::Waiting
+    );
+    assert_eq!(
+        agent_row(AgentStatus::Failed, TurnPhase::Idle, true, None).status_head(),
+        AnimationRole::Failed
+    );
+
+    assert_eq!(
+        agent_row(AgentStatus::Running, TurnPhase::Idle, false, None).status_head(),
+        AnimationRole::Delegating
+    );
+    assert_eq!(
+        agent_row(AgentStatus::Running, TurnPhase::Parked, false, None).status_head(),
+        AnimationRole::Delegating
+    );
+    assert_eq!(
+        agent_row(
+            AgentStatus::Running,
+            TurnPhase::Acting,
+            false,
+            Some(AgentStatus::Running)
+        )
+        .status_head(),
+        AnimationRole::Delegating
+    );
+    assert_eq!(
+        agent_row(
+            AgentStatus::Running,
+            TurnPhase::Reasoning,
+            false,
+            Some(AgentStatus::Running)
+        )
+        .status_head(),
+        AnimationRole::Delegating
+    );
+    assert_eq!(
+        agent_row(
+            AgentStatus::Running,
+            TurnPhase::Acting,
+            false,
+            Some(AgentStatus::Success)
+        )
+        .status_head(),
+        AnimationRole::Working
+    );
+
+    assert_eq!(
+        agent_row(AgentStatus::Running, TurnPhase::Reasoning, false, None).status_head(),
+        AnimationRole::Thinking
+    );
+
+    for (status, phase, expected) in [
+        (
+            AgentStatus::Waiting,
+            TurnPhase::Idle,
+            AnimationRole::Waiting,
+        ),
+        (AgentStatus::Failed, TurnPhase::Idle, AnimationRole::Failed),
+        (
+            AgentStatus::Running,
+            TurnPhase::Acting,
+            AnimationRole::Working,
+        ),
+        (AgentStatus::Idle, TurnPhase::Idle, AnimationRole::Idle),
+        (
+            AgentStatus::Success,
+            TurnPhase::Idle,
+            AnimationRole::Success,
+        ),
+        (AgentStatus::Paused, TurnPhase::Idle, AnimationRole::Paused),
+        (
+            AgentStatus::Sleeping,
+            TurnPhase::Idle,
+            AnimationRole::Sleeping,
+        ),
+    ] {
+        assert_eq!(
+            agent_row(status, phase, false, None).status_head(),
+            expected,
+            "{status:?} {phase:?}"
+        );
+    }
+
+    assert_eq!(
+        process_row(ProcessState::Idle, Some("other")).status_head(),
+        AnimationRole::Working
+    );
+    assert_eq!(
+        process_row(ProcessState::Busy, None).status_head(),
+        AnimationRole::Working
+    );
+    assert_eq!(
+        process_row(ProcessState::Busy, Some("other")).status_head(),
+        AnimationRole::Working
+    );
+    assert_eq!(
+        process_row(ProcessState::Stuck, None).status_head(),
+        AnimationRole::Failed
+    );
+    assert_eq!(
+        process_row(ProcessState::Stuck, Some("other")).status_head(),
+        AnimationRole::Failed
+    );
+    assert_eq!(
+        process_row(ProcessState::Idle, None).status_head(),
+        AnimationRole::Idle
+    );
+}

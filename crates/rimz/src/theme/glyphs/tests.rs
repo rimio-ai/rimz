@@ -591,3 +591,41 @@ fn status_head_maps_every_agent_status_and_animation_role() {
         }
     }
 }
+
+#[test]
+fn agent_phase_head_distinguishes_reasoning_only_while_running() {
+    use crate::config::AnimationRole;
+
+    assert_eq!(
+        agent_phase_head(AgentStatus::Running, TurnPhase::Reasoning),
+        AnimationRole::Thinking
+    );
+    for phase in [TurnPhase::Idle, TurnPhase::Acting, TurnPhase::Parked] {
+        assert_eq!(
+            agent_phase_head(AgentStatus::Running, phase),
+            AnimationRole::Working,
+            "running {phase:?}"
+        );
+    }
+    for status in [
+        AgentStatus::Waiting,
+        AgentStatus::Failed,
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Paused,
+        AgentStatus::Sleeping,
+    ] {
+        for phase in [
+            TurnPhase::Idle,
+            TurnPhase::Reasoning,
+            TurnPhase::Acting,
+            TurnPhase::Parked,
+        ] {
+            assert_eq!(
+                agent_phase_head(status, phase),
+                agent_status_head(status),
+                "{status:?} {phase:?}"
+            );
+        }
+    }
+}

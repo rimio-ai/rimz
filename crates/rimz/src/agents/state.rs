@@ -837,6 +837,16 @@ pub fn settled_outcome(
     settled_marker(status, context, last_activity).map(|settle| settle.outcome)
 }
 
+pub(crate) fn raised_ask_lifts(
+    status: AgentStatus,
+    phase: TurnPhase,
+    raised_ask: Option<&RaisedAsk>,
+) -> Option<&RaisedAsk> {
+    raised_ask.filter(|_| {
+        matches!(status, AgentStatus::Idle | AgentStatus::Success) && phase != TurnPhase::Parked
+    })
+}
+
 fn settled_marker(
     status: AgentStatus,
     context: Option<&AgentContext>,
@@ -1302,20 +1312,13 @@ pub(crate) fn project_display(
         projected = Failed;
         *turn_error_label = Some(alert.text.clone());
         *overlay_raised_at = Some(alert.raised_at);
-    } else if matches!(projected, Idle | Success)
-        && *phase != TurnPhase::Parked
-        && let Some(agent) = source.or(card_agent)
-        && let Some(ask) = agent.raised_ask.as_ref()
+    } else if let Some(agent) = source.or(card_agent)
+        && let Some(ask) = raised_ask_lifts(projected, *phase, agent.raised_ask.as_ref())
     {
         projected = Waiting;
         *ask_detail = ask.detail();
         *extra_questions = 0;
-        let opened_at = ask.since();
-        let context = agent.context.as_ref();
-        let marker =
-            settled_marker(agent.status, context, agent.last_activity).map(|settle| settle.at);
-        let rested_at = agent.turn_ended_at.max(marker);
-        *overlay_raised_at = Some(opened_at.max(rested_at.unwrap_or(opened_at)));
+        *overlay_raised_at = Some(agent.raised_ask_overlay_at(ask));
     }
     if let Some(wait) = delegated_wait
         && !projected.is_actionable()
@@ -3566,6 +3569,14 @@ impl AgentState {
     /// [`TurnPhase::Idle`]. The label belongs to that status: the refusal's
     /// sentence when the agent is refused, none when the left model rested it,
     /// else the displayed marker's.
+    pub(crate) fn raised_ask_overlay_at(&self, ask: &RaisedAsk) -> Timestamp {
+        let opened_at = ask.since();
+        let marker = settled_marker(self.status, self.context.as_ref(), self.last_activity)
+            .map(|settle| settle.at);
+        let rested_at = self.turn_ended_at.max(marker);
+        opened_at.max(rested_at.unwrap_or(opened_at))
+    }
+
     pub fn rowless_card(
         &self,
         demotion: &super::ParkDemotion,
@@ -3712,10 +3723,7 @@ impl AgentState {
             }
         } else if let Some((status, phase, label)) = live_card {
             // An open raised ask waits on the user as the child's own card shows it.
-            if matches!(status, AgentStatus::Idle | AgentStatus::Success)
-                && phase != TurnPhase::Parked
-                && self.raised_ask.is_some()
-            {
+            if raised_ask_lifts(status, phase, self.raised_ask.as_ref()).is_some() {
                 (AgentStatus::Waiting, TurnPhase::Idle, label)
             } else {
                 (status, phase, label)

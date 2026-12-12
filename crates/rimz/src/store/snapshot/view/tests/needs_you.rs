@@ -367,7 +367,7 @@ fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
 
     let mut reviewed = agent("codex", "review_shown", AgentStatus::Waiting, 0)
         .worktree("/repo/main")
-        .active_ago(95);
+        .active_ago(90);
     reviewed.mode = Some(PermissionMode::Auto);
     reviewed.open_ask = Some(OpenAsk {
         extra_questions: 0,
@@ -378,10 +378,11 @@ fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
         since: ago(90),
         granted_mode: None,
     });
-    let reviewed_row = row_from_agent(&reviewed, epoch());
+    let reviewed_snapshot = room_with_agent_panes(vec![reviewed]);
+    let reviewed_row = row(&reviewed_snapshot, "review_shown");
     let reviewed_attention = needs_you(
-        &reviewed,
-        Some(&reviewed_row),
+        rollup_agent(&reviewed_snapshot, "review_shown"),
+        Some(reviewed_row),
         None,
         &Default::default(),
         epoch(),
@@ -402,8 +403,15 @@ fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
         )
     );
 
-    for kind in [AskKind::Question, AskKind::Permission, AskKind::DiffReview] {
-        let mut asked = agent("claude", "asked", AgentStatus::Waiting, 0).active_ago(150);
+    for kind in [
+        AskKind::Question,
+        AskKind::Permission,
+        AskKind::DiffReview,
+        AskKind::PlanApproval,
+    ] {
+        let mut asked = agent("claude", "asked", AgentStatus::Waiting, 0)
+            .worktree("/repo/main")
+            .active_ago(120);
         asked.open_ask = Some(OpenAsk {
             extra_questions: 0,
             id: crate::ids::AskId::new(),
@@ -413,9 +421,16 @@ fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
             since: ago(120),
             granted_mode: None,
         });
-        let asked_row = row_from_agent(&asked, epoch());
-        let attention = needs_you(&asked, Some(&asked_row), None, &Default::default(), epoch())
-            .expect("open ask");
+        let asked_snapshot = room_with_agent_panes(vec![asked]);
+        let asked_row = row(&asked_snapshot, "asked");
+        let attention = needs_you(
+            rollup_agent(&asked_snapshot, "asked"),
+            Some(asked_row),
+            None,
+            &Default::default(),
+            epoch(),
+        )
+        .expect("open ask");
         assert_eq!(
             (
                 attention.status,
@@ -545,6 +560,35 @@ fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
         )
     );
 
+    let plan_proposed = agent("codex", "plan_proposed", AgentStatus::Running, 0)
+        .worktree("/repo/main")
+        .active_ago(50)
+        .settle(10, TurnSettleOutcome::PlanProposed);
+    let plan_snapshot = room_with_agent_panes(vec![plan_proposed]);
+    let plan_row = row(&plan_snapshot, "plan_proposed");
+    let plan_attention = needs_you(
+        rollup_agent(&plan_snapshot, "plan_proposed"),
+        Some(plan_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("plan proposed marker");
+    assert_eq!(
+        (
+            plan_attention.status,
+            plan_attention.clock,
+            plan_attention.ask,
+            plan_attention.since,
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            Some(NeedsYouAsk::Kind(AskKind::PlanApproval)),
+            plan_row.last_activity,
+        )
+    );
+
     let nested_no_req_state =
         agent("claude", "nested_no_req", AgentStatus::Running, 0).active_ago(75);
     let mut nested_child = sub_agent_from_state(
@@ -576,6 +620,283 @@ fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
             WaitClock::Activity,
             None,
             nested_no_req_state.last_activity,
+        )
+    );
+}
+
+#[test]
+fn needs_you_raised_ask_covers_promoted_child_and_no_request_coexistence() {
+    use crate::agents::AskKind;
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::store::snapshot::view::model::{NeedsYouAsk, WaitClock};
+
+    let raised = RaisedAsk {
+        ask_id: crate::ids::AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: ago(25),
+        basis_at: ago(30),
+        opened_at: Some(ago(20)),
+        text: Some("Ship this path?".into()),
+        raised_by: Some("@lead".into()),
+        brief: None,
+    };
+
+    let mut promoted = agent("claude", "promoted", AgentStatus::Success, 0)
+        .worktree("/repo/main")
+        .active_ago(40)
+        .in_pane("%2");
+    promoted.parent_agent_id = Some("parent-gone".into());
+    promoted.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    promoted.launch_depth = Some(1);
+    promoted.turn_ended_at = Some(ago(12));
+    promoted.raised_ask = Some(raised.clone());
+    let promoted_snapshot = room_with_agent_panes(vec![promoted]);
+    let promoted_row = row(&promoted_snapshot, "promoted");
+    let promoted_card = promoted_row.as_agent().expect("promoted agent card");
+    assert_eq!(promoted_card.overlay_raised_at, Some(ago(12)));
+    let promoted_attention = needs_you(
+        rollup_agent(&promoted_snapshot, "promoted"),
+        Some(promoted_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("promoted child raised ask");
+    assert_eq!(
+        (
+            promoted_attention.status,
+            promoted_attention.clock,
+            promoted_attention.ask,
+            promoted_attention.since,
+            promoted_attention.reason.as_deref(),
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Raised,
+            Some(NeedsYouAsk::Kind(AskKind::Question)),
+            ago(12),
+            Some("Ship this path?"),
+        )
+    );
+
+    let mut no_req = super::status::records_request_starts(
+        agent("claude", "no_req_with_raised", AgentStatus::Running, 0)
+            .worktree("/repo/main")
+            .active_ago(61)
+            .turn_started_ago(61),
+    );
+    no_req.raised_ask = Some(raised);
+    let no_req_snapshot = room_with_agent_panes(vec![no_req]);
+    let no_req_row = row(&no_req_snapshot, "no_req_with_raised");
+    let no_req_attention = needs_you(
+        rollup_agent(&no_req_snapshot, "no_req_with_raised"),
+        Some(no_req_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("no-request alert with open raised ask");
+    assert_eq!(
+        (
+            no_req_attention.status,
+            no_req_attention.clock,
+            no_req_attention.ask,
+            no_req_attention.since,
+        ),
+        (AgentStatus::Waiting, WaitClock::NoRequest, None, ago(1))
+    );
+    assert_eq!(
+        no_req_attention.reason.as_deref(),
+        no_req_row.turn_error_label()
+    );
+}
+
+#[test]
+fn needs_you_rowless_native_wait_with_open_raised_ask_matches_row_path() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::store::snapshot::view::model::WaitClock;
+
+    let mut state = agent("codex", "native_with_raised", AgentStatus::Running, 0)
+        .worktree("/repo/main")
+        .active_ago(50)
+        .settle(10, TurnSettleOutcome::NativeWait);
+    state.raised_ask = Some(RaisedAsk {
+        ask_id: crate::ids::AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: ago(20),
+        basis_at: ago(30),
+        opened_at: Some(ago(20)),
+        text: Some("Proceed?".into()),
+        raised_by: Some("@lead".into()),
+        brief: None,
+    });
+
+    let snapshot = room_with_agent_panes(vec![state.clone()]);
+    let card_row = row(&snapshot, "native_with_raised");
+    let with_row = needs_you(
+        rollup_agent(&snapshot, "native_with_raised"),
+        Some(card_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("native wait row");
+    assert_eq!(
+        (
+            with_row.status,
+            with_row.clock,
+            with_row.ask,
+            with_row.since
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            None,
+            card_row.last_activity,
+        )
+    );
+
+    let rowless =
+        needs_you(&state, None, None, &Default::default(), epoch()).expect("rowless native wait");
+    assert_eq!(
+        (rowless.status, rowless.clock, rowless.ask, rowless.since),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            None,
+            state.last_activity,
+        )
+    );
+
+    let mut nested = sub_agent_from_state(&state, epoch(), false, default_stall_secs() as u32);
+    nested.status = AgentStatus::Waiting;
+    let via_child = needs_you(&state, None, Some(&nested), &Default::default(), epoch())
+        .expect("nested native wait");
+    assert_eq!(
+        (
+            via_child.status,
+            via_child.clock,
+            via_child.ask,
+            via_child.since
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            None,
+            state.last_activity,
+        )
+    );
+}
+
+#[test]
+fn needs_you_plan_proposed_does_not_misclassify_auto_reviewed_permission() {
+    use crate::agents::{AskKind, OpenAsk, PermissionMode};
+    use crate::store::snapshot::view::model::{NeedsYouAsk, WaitClock};
+
+    let mut in_review = agent("codex", "auto_in_review", AgentStatus::Waiting, 0)
+        .worktree("/repo/main")
+        .active_ago(20)
+        .settle(5, TurnSettleOutcome::PlanProposed);
+    in_review.mode = Some(PermissionMode::Auto);
+    in_review.open_ask = Some(OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("run cargo test".into()),
+        native_key: None,
+        since: ago(20),
+        granted_mode: None,
+    });
+    let in_review_snapshot = room_with_agent_panes(vec![in_review]);
+    let in_review_row = row(&in_review_snapshot, "auto_in_review");
+    let in_review_attention = needs_you(
+        rollup_agent(&in_review_snapshot, "auto_in_review"),
+        Some(in_review_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("in-review permission with plan settle");
+    assert_eq!(
+        (
+            in_review_attention.status,
+            in_review_attention.clock,
+            in_review_attention.ask,
+            in_review_attention.since,
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            None,
+            in_review_row.last_activity,
+        )
+    );
+
+    let mut past_review = agent("codex", "auto_past_review", AgentStatus::Waiting, 0)
+        .worktree("/repo/main")
+        .active_ago(90)
+        .settle(5, TurnSettleOutcome::PlanProposed);
+    past_review.mode = Some(PermissionMode::Auto);
+    past_review.open_ask = Some(OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("run cargo test".into()),
+        native_key: None,
+        since: ago(90),
+        granted_mode: None,
+    });
+    let past_review_snapshot = room_with_agent_panes(vec![past_review]);
+    let past_review_row = row(&past_review_snapshot, "auto_past_review");
+    let past_review_attention = needs_you(
+        rollup_agent(&past_review_snapshot, "auto_past_review"),
+        Some(past_review_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("past-review permission with plan settle");
+    assert_eq!(
+        (
+            past_review_attention.status,
+            past_review_attention.clock,
+            past_review_attention.ask,
+            past_review_attention.since,
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::ReviewShown,
+            Some(NeedsYouAsk::Kind(AskKind::Permission)),
+            ago(30),
+        )
+    );
+
+    let held_without_ask = agent("codex", "held_wait", AgentStatus::Waiting, 0)
+        .worktree("/repo/main")
+        .active_ago(50)
+        .settle(10, TurnSettleOutcome::PlanProposed);
+    let held_snapshot = room_with_agent_panes(vec![held_without_ask]);
+    let held_row = row(&held_snapshot, "held_wait");
+    let held_attention = needs_you(
+        rollup_agent(&held_snapshot, "held_wait"),
+        Some(held_row),
+        None,
+        &Default::default(),
+        epoch(),
+    )
+    .expect("held waiting without ask");
+    assert_eq!(
+        (
+            held_attention.status,
+            held_attention.clock,
+            held_attention.ask,
+            held_attention.since,
+        ),
+        (
+            AgentStatus::Waiting,
+            WaitClock::Activity,
+            None,
+            held_row.last_activity,
         )
     );
 }
