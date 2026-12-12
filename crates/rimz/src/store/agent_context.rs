@@ -224,8 +224,9 @@ pub fn merge_local_context(
 }
 
 /// Merge a sparse hook-observed context (Pi/OpenCode envelope fields) onto the
-/// session's sidecar record: field-wise latest-wins, rate-limit freshness
-/// stamped, cost monotonic (a lower total never overwrites a higher one).
+/// session's sidecar record: reading updates swap whole through `ReadingUpdate`
+/// (monotonic by observation timestamp), rate-limit freshness is stamped, and
+/// cost is monotonic (a lower total never overwrites a higher one).
 /// Returns whether anything changed and was written.
 pub fn merge_observed(
     runtime: &RuntimePaths,
