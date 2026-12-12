@@ -693,6 +693,27 @@ fn close_bounds_the_cache_and_saves_team_worktree_replay() {
     assert_eq!(entries[31]["team"], "forge");
     assert_eq!(entries[31]["role"], "coder");
     assert_eq!(entries[31]["worktree"], "feature");
+
+    seed(&env, "named-lane-team", |observation| {
+        observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_8"));
+        observation.launch.team = Some("forge".to_owned());
+        observation.launch.role = Some("reviewer".to_owned());
+        observation.launch.lane =
+            Some(crate::common::wait::stamped_lane(&env, &worktree, "review"));
+        observation.worktree_path = Some(worktree.display().to_string());
+    });
+    let output = exchange(
+        &env,
+        json!({"command":"close_target"}),
+        json!({"reply":"close_target", "pane":"zellij:terminal_8"}),
+        command(&env, &["close"]),
+    );
+    assert_exit(&output, 0);
+    let entries = read_closed(&env);
+    assert_eq!(entries[31]["agent_id"], "named-lane-team");
+    assert_eq!(entries[31]["team"], "forge");
+    assert_eq!(entries[31]["role"], "reviewer");
+    assert_eq!(entries[31]["worktree"], Value::Null);
 }
 
 /// Rows of one tab holding the sidebar and `panes`, beside a second tab holding terminal_9,

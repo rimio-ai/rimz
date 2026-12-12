@@ -7040,17 +7040,39 @@ fn stop_and_focus_print_paste_ready_receipts() {
             observation.agent_name = Some("worktree-pet".to_owned());
             observation.launch.team = Some("forge".to_owned());
             observation.launch.role = Some("reviewer".to_owned());
-            observation.launch.lane = Some(stamped_lane(&env, &worktree, "lane-b"));
+            observation.launch.lane = Some(rimz::worktree::own_lane(&env.project_root, &worktree));
             observation.worktree_path = Some(worktree.display().to_string());
             observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, TRACE_PANE));
             observation.runtime_owner = owner("worktree-receipt-session");
         },
     );
-    let output = stop("@reviewer#lane-b");
+    let output = stop("@reviewer#feat-b");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         "stopped @reviewer (@worktree-pet) (claude); resume: rimz agents forge.reviewer --continue -w feat-b"
+    );
+    append_lifecycle(
+        &env,
+        "claude",
+        "SessionStart",
+        "named-lane-worktree-receipt-session",
+        LifecycleSignal::Registered,
+        |observation| {
+            observation.agent_name = Some("named-lane-pet".to_owned());
+            observation.launch.team = Some("forge".to_owned());
+            observation.launch.role = Some("coder".to_owned());
+            observation.launch.lane = Some(stamped_lane(&env, &worktree, "review"));
+            observation.worktree_path = Some(worktree.display().to_string());
+            observation.pane_id = Some(PaneId::from_parts(MuxName::Zellij, TRACE_PANE));
+            observation.runtime_owner = owner("named-lane-worktree-receipt-session");
+        },
+    );
+    let output = stop("@coder#review");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "stopped @coder (@named-lane-pet) (claude); resume: rimz agents resume @named-lane-pet"
     );
 }
 
