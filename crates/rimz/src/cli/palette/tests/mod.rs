@@ -12880,6 +12880,153 @@ fn plan_view_opens_from_list_form_and_picker_scrolls_and_esc_returns() {
 }
 
 #[test]
+fn plan_view_ctrl_o_from_picker_commits_choice_to_query_for_retry_and_failure() {
+    use std::time::Instant;
+
+    use super::model::RevalidationDecision;
+    use super::plan::{ExplainPlan, ExplainPrompt};
+
+    let sample_plan = ExplainPlan {
+        isolation: "scoped".to_owned(),
+        isolation_source: "machine policy".to_owned(),
+        target: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        account: "claude@work".to_owned(),
+        cwd: "/workspace/worktrees/engine-dedup".to_owned(),
+        profile: None,
+        overrides: vec!["--model sonnet".to_owned()],
+        mode: Some("auto".to_owned()),
+        model: Some("sonnet".to_owned()),
+        effort: Some("high".to_owned()),
+        effort_source: Some("profile brainstormer".to_owned()),
+        fast: None,
+        fast_source: None,
+        code_mode: None,
+        code_mode_source: None,
+        auto_compact: None,
+        auto_compact_source: None,
+        budget: None,
+        program: "claude".to_owned(),
+        provider_argv: vec![
+            "claude".to_owned(),
+            "--model".to_owned(),
+            "sonnet".to_owned(),
+        ],
+        argv: vec![
+            "claude".to_owned(),
+            "--model".to_owned(),
+            "sonnet".to_owned(),
+        ],
+        prompt: ExplainPrompt::default(),
+        sandbox: None,
+        skill_links: None,
+        warnings: Vec::new(),
+    };
+
+    let mut state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut state, "brain -w engine-dedup");
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(state.active_form_field(), Some(FormField::Model));
+    press_text(&mut state, "sonnet");
+
+    let t0 = Instant::now();
+    assert_eq!(
+        state.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::OpenPlan
+    );
+    let target = state.open_plan_view(t0).expect("plan target from picker");
+    assert!(
+        target
+            .agent_explain_argv()
+            .expect("agent explain argv")
+            .windows(2)
+            .any(|pair| pair == ["--model", "sonnet"]),
+        "plan explain argv must reflect highlighted choice: {:?}",
+        target.agent_explain_argv()
+    );
+    assert!(
+        state.query.contains("--model sonnet"),
+        "opening plan from picker must commit the highlighted choice to query, got {:?}",
+        state.query
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.plan_view().is_none());
+    assert!(
+        state.field.is_some(),
+        "Esc from plan still returns to picker"
+    );
+
+    let _ = state.open_plan_view(t0).expect("reopen plan");
+    state.set_plan_loaded_for_test(sample_plan, t0);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let RevalidationDecision::Launch(pending) = state.request_launch(t0) else {
+        panic!("fresh loaded plan must launch immediately");
+    };
+    state.begin_launch(pending.summary);
+    state.finish_launch(LaunchChildOutcome::Refused {
+        refusal: rimz::launcher::answer_channel::LaunchRefusal::WorkInProgress {
+            name: "engine-dedup".to_owned(),
+            facts: vec!["1 uncommitted file(s)".to_owned()],
+            existing: vec![
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "brainstormer".to_owned(),
+                "--model".to_owned(),
+                "sonnet".to_owned(),
+                "-w".to_owned(),
+                "engine-dedup".to_owned(),
+                "--existing".to_owned(),
+            ],
+            resume: None,
+        },
+    });
+    assert!(state.launch_refused().is_some());
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    let RevalidationDecision::Launch(retry) = state.request_launch(t0) else {
+        panic!("RetryFresh must launch immediately");
+    };
+    let retry_args = retry.single_args().expect("retry single args");
+    assert!(
+        retry_args
+            .windows(2)
+            .any(|pair| pair == ["--model", "sonnet"])
+            && retry_args.iter().any(|arg| arg == "--existing"),
+        "RetryFresh must keep highlighted picker choice and add --existing, got {retry_args:?}"
+    );
+
+    let mut named = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut named, "brain");
+    for _ in 0..8 {
+        named.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        if named.active_form_field() == Some(FormField::Name) {
+            break;
+        }
+    }
+    assert_eq!(named.active_form_field(), Some(FormField::Name));
+    press_text(&mut named, "scout");
+    assert_eq!(
+        named.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::OpenPlan
+    );
+    let _ = named
+        .open_plan_view(t0)
+        .expect("plan target from name field");
+    assert!(
+        named.query.contains("-n scout"),
+        "opening plan from name field must commit typed name to query, got {:?}",
+        named.query
+    );
+}
+
+#[test]
 fn plan_view_enter_counts_loaded_plan_as_fresh_and_revalidates_after_30s() {
     use std::time::{Duration, Instant};
 

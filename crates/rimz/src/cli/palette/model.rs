@@ -1699,6 +1699,16 @@ impl PaletteState {
             preview_error_detail: draft.preview_error_detail,
         };
         self.commit_prompt_editor();
+        if let Some(is_text) = self.field.as_ref().map(|active| active.kind.is_text()) {
+            if is_text {
+                self.commit_active_text_field();
+                if let Some(active) = self.field.as_mut() {
+                    active.touched = false;
+                }
+            } else {
+                self.commit_active_picker_choice();
+            }
+        }
         self.new_warning_ack = None;
         self.takeover = Some(BodyTakeover::Plan(Box::new(PlanViewState::loading(
             target.clone(),
