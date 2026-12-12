@@ -230,11 +230,13 @@ When one round shows a difference on a host whose load average is above its core
 
 A measurement written into a doc names the trunk commit it was built on and the branch commit's subject, never a branch hash. Capture it after the branch's last rebase before hand-off; when the branch is rebased after the capture, recapture on the new merge base, or keep the capture's trunk commit in the doc and name the measured paths the later trunk commits leave alone. A cause it gives for a measured change cites the figure from the same run that rules out the other readings, or is written as a hypothesis.
 
+When a change only removes work or inputs from a bench (an environment pin, a moved teardown) and a head figure reads above base, the change put work into the timed body. Find that work before the figure goes into a doc: compare the per-sample minimum and the retained allocations (allocations less deallocations) of both builds. An environment pin without a fold in setup made two `publish` benches pay a cold machine-config load in every sample, because the memo is keyed on the environment (`crates/rimz/src/config.rs::LoadMemoKey`).
+
 ### Comparing two trees
 
 A base and head comparison on one target directory rebuilds RimZ at each switch of tree, over five minutes a time.
 
-1. Build each tree once with `RIMZ_XTASK_TIMEOUT=60m cargo xtask perf --bench hotpath --no-run`: a fresh tree builds cold, past the default timeout.
+1. Commit the head tree, then build each tree once with `RIMZ_XTASK_TIMEOUT=60m cargo xtask perf --bench hotpath --no-run`: a fresh tree builds cold, past the default timeout. The build embeds the tree's git version (`crates/rimz/build.rs::emit_build_version`), so a commit after the build makes the next Cargo command rebuild it.
 2. Copy the binary that its `Executable` line names.
 3. Run the copies (`<copy> --bench <bench>`) in the order base, head, head, base.
 
