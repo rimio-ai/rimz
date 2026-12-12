@@ -734,3 +734,33 @@ fn append_record_bytes_retries_when_target_is_unlinked_during_open() {
         "spurious append open error under unlink race: {failure:?}"
     );
 }
+
+#[test]
+fn create_temp_file_refuses_existing_file_and_symlink() {
+    let dir = tempdir().unwrap();
+    let existing = dir.path().join("existing.tmp");
+    std::fs::write(&existing, b"keep").unwrap();
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let err = create_temp_file(&existing, Some(0o600)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+    assert_eq!(
+        std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+
+    let victim = dir.path().join("victim");
+    std::fs::write(&victim, b"victim").unwrap();
+    std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let link = dir.path().join("link.tmp");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+
+    let err = create_temp_file(&link, Some(0o600)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+    assert_eq!(
+        std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
