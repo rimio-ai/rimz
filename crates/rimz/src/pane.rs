@@ -398,15 +398,18 @@ pub(crate) fn self_close_verdict(
         .iter()
         .filter(|pane| pane.pane_id != *own_pane && pane.view_id.as_deref() == Some(view_id))
         .collect::<Vec<_>>();
-    let working_siblings = siblings.iter().filter(|pane| !pane.is_floating).count();
+    let working_siblings = siblings
+        .iter()
+        .filter(|pane| !pane.is_floating && !pane.is_rimz_sidebar())
+        .count();
     if working_siblings > 0 {
         return SelfCloseVerdict::Keep {
-            siblings: siblings.len(),
+            siblings: working_siblings,
             reason: "authoritative listing still has working siblings".to_owned(),
         };
     }
     SelfCloseVerdict::Empty {
-        floating_siblings: siblings.len(),
+        floating_siblings: siblings.iter().filter(|pane| pane.is_floating).count(),
     }
 }
 
@@ -725,5 +728,61 @@ mod tests {
         );
         let viewless = [(&s, None, true), (&c, Some("tab_2"), false)];
         assert_eq!(work_pane_behind(&viewless, &s, &[]), Some(&c), "any view");
+    }
+
+    #[test]
+    fn self_close_verdict_ignores_duplicate_tiled_sidebars_and_counts_only_floating() {
+        let own = pane("terminal_1", "tab_1", Some(SIDEBAR_CHROME_TITLE));
+        let dup_sidebar = pane("terminal_2", "tab_1", Some(SIDEBAR_CHROME_TITLE));
+        let floating = PaneRef {
+            is_floating: true,
+            ..pane("terminal_3", "tab_1", Some("zsh"))
+        };
+        let worker = pane("terminal_4", "tab_1", Some("codex"));
+        let keep_reason = "authoritative listing still has working siblings".to_owned();
+
+        let cases = [
+            (
+                "duplicate tiled sidebar only",
+                vec![own.clone(), dup_sidebar.clone()],
+                SelfCloseVerdict::Empty {
+                    floating_siblings: 0,
+                },
+            ),
+            (
+                "duplicate tiled sidebar plus floating pane",
+                vec![own.clone(), dup_sidebar.clone(), floating.clone()],
+                SelfCloseVerdict::Empty {
+                    floating_siblings: 1,
+                },
+            ),
+            (
+                "duplicate tiled sidebar plus working pane",
+                vec![own.clone(), dup_sidebar.clone(), worker.clone()],
+                SelfCloseVerdict::Keep {
+                    siblings: 1,
+                    reason: keep_reason.clone(),
+                },
+            ),
+            (
+                "duplicate tiled sidebar plus floating and working panes",
+                vec![own.clone(), dup_sidebar, floating, worker],
+                SelfCloseVerdict::Keep {
+                    siblings: 1,
+                    reason: keep_reason,
+                },
+            ),
+        ];
+
+        assert_eq!(
+            cases
+                .iter()
+                .map(|(label, panes, _)| (*label, self_close_verdict(panes, &own.pane_id)))
+                .collect::<Vec<_>>(),
+            cases
+                .iter()
+                .map(|(label, _, expected)| (*label, expected.clone()))
+                .collect::<Vec<_>>(),
+        );
     }
 }
