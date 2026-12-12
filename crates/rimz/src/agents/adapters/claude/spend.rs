@@ -336,6 +336,26 @@ pub(super) struct ClaudeSpendState {
     main_requests: MainRequests,
 }
 
+#[derive(Deserialize)]
+struct BorrowedStr<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ClaudePricingFingerprint<'a> {
+    #[serde(borrow)]
+    pricing_fingerprint: Option<BorrowedStr<'a>>,
+}
+
+pub(super) fn cursor_pricing_fingerprint(
+    cursor: &SpendCursor,
+) -> Option<std::borrow::Cow<'_, str>> {
+    let raw = cursor.state()?;
+    serde_json::from_str::<ClaudePricingFingerprint<'_>>(raw.get())
+        .ok()?
+        .pricing_fingerprint
+        .map(|BorrowedStr(fp)| fp)
+}
+
 /// The main conversation's requests, carried across suffix parses: the newest request record
 /// no answer has reached yet, and the latest before it. Claude records a request before
 /// refusing it for a usage limit, so a limit-class error entry takes the pending record back,

@@ -30,6 +30,32 @@ type FastHashMap<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 type BeforeCompact<'a> =
     dyn FnMut(&mut SpendingDiskCache, &[&SpendingFile], &[&SpendingFile], &[(LoginKey, u64)]) + 'a;
 
+#[derive(Default)]
+struct PricingChecks(
+    Vec<(
+        &'static AgentDefinition,
+        Option<crate::agents::capabilities::SpendPricingCheck>,
+    )>,
+);
+
+impl PricingChecks {
+    fn is_current(&mut self, adapter: &'static AgentDefinition, cursor: &SpendCursor) -> bool {
+        let check = match self
+            .0
+            .iter()
+            .position(|(cached, _)| std::ptr::eq(*cached, adapter))
+        {
+            Some(index) => &self.0[index].1,
+            None => {
+                let check = adapter.spend_pricing_check();
+                self.0.push((adapter, check));
+                &self.0[self.0.len() - 1].1
+            }
+        };
+        check.as_ref().is_none_or(|is_current| is_current(cursor))
+    }
+}
+
 pub(crate) fn refresh_spending_cache(
     files: &[SpendingFile],
     cache: &mut SpendingDiskCache,
@@ -46,6 +72,7 @@ pub(crate) fn refresh_spending_cache(
     let mut jobs = Vec::new();
     let mut parsed_files = Vec::new();
     let mut unread_files = Vec::new();
+    let mut pricing_checks = PricingChecks::default();
     for spending_file in files {
         let SpendingFile {
             adapter,
@@ -62,7 +89,7 @@ pub(crate) fn refresh_spending_cache(
             let parse_origin = override_origin.or(prior_origin);
             let heals = entry.is_some_and(|entry| {
                 has_healed_unknown(entry, prices, now_secs)
-                    || !adapter.spend_pricing_is_current(&entry.cursor)
+                    || !pricing_checks.is_current(adapter, &entry.cursor)
             });
             match refresh_decision(entry, stat, heals, now_secs) {
                 RefreshDecision::Parse { resume } => {

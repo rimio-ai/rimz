@@ -5,7 +5,7 @@ use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -32,7 +32,7 @@ struct ManagedRates {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FileStamp {
     path: PathBuf,
-    modified_nanos: u128,
+    modified: SystemTime,
     len: u64,
 }
 
@@ -87,7 +87,14 @@ pub(super) fn combine_fingerprint(base: Option<&str>, managed: Option<&str>) -> 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FINGERPRINT_CURRENT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn fingerprint_current() -> Option<String> {
+    #[cfg(test)]
+    FINGERPRINT_CURRENT_CALLS.with(|calls| calls.set(calls.get() + 1));
     #[cfg(test)]
     if crate::agents::pricing::managed_pricing_isolation::is_host_ignored() {
         return None;
@@ -108,7 +115,7 @@ impl ManagedPricingCache {
         let Some(pricing) = loaded.pricing.as_ref() else {
             return (ManagedPriceBook::Borrowed(book), None);
         };
-        let Some(fingerprint) = loaded.fingerprint.as_deref().filter(|fp| !fp.is_empty()) else {
+        let Some(fingerprint) = loaded.fingerprint.as_deref() else {
             return (
                 ManagedPriceBook::Shared(Arc::new(apply(book, pricing))),
                 None,
@@ -152,7 +159,10 @@ impl ManagedPricingCache {
         }
 
         let (pricing, read_stamps, complete) = read_managed_pricing_with_stamps(&files);
-        let fingerprint = pricing.as_ref().map(|_| fingerprint(&read_stamps));
+        let fingerprint = pricing
+            .as_ref()
+            .filter(|_| !read_stamps.is_empty())
+            .map(|_| fingerprint(&read_stamps));
         let loaded = Arc::new(LoadedPricing {
             pricing,
             fingerprint,
@@ -213,15 +223,9 @@ pub(super) fn managed_settings_files(root: &Path) -> Vec<PathBuf> {
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     let metadata = fs::metadata(path).ok()?;
-    let modified_nanos = metadata
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
     Some(FileStamp {
         path: path.to_path_buf(),
-        modified_nanos,
+        modified: metadata.modified().ok()?,
         len: metadata.len(),
     })
 }
@@ -230,10 +234,13 @@ fn fingerprint(stamps: &[FileStamp]) -> String {
     stamps
         .iter()
         .map(|stamp| {
+            let modified_nanos = match stamp.modified.duration_since(UNIX_EPOCH) {
+                Ok(after) => after.as_nanos().to_string(),
+                Err(before) => format!("-{}", before.duration().as_nanos()),
+            };
             format!(
-                "{}:{}:{}",
+                "{}:{modified_nanos}:{}",
                 stamp.path.to_string_lossy(),
-                stamp.modified_nanos,
                 stamp.len
             )
         })
@@ -524,7 +531,6 @@ mod tests {
             .open(&pre_epoch_file)
             .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(pre_epoch_time)))
             .is_ok()
-            && file_stamp(&pre_epoch_file).is_none()
         {
             let (pre_epoch_book, _) = cache.overlay_with_fingerprint(&book, pre_epoch_dir.path());
             assert_eq!(
@@ -682,5 +688,131 @@ mod tests {
                 .cost_of(TokenSplit::new(1_000_000, 1_000_000)),
             6.0
         );
+    }
+
+    #[test]
+    fn pre_epoch_settings_install_reprices_cached_transcript_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let _managed = crate::agents::pricing::managed_pricing_isolation::with_root_override(
+            dir.path().to_path_buf(),
+        );
+        let book = PriceBook::from_litellm_json(
+            r#"{"claude-base":{"input_cost_per_token":0.00001,"output_cost_per_token":0.00002}}"#,
+        );
+        let walk_dir = tempfile::tempdir().unwrap();
+        let transcript = walk_dir.path().join("session.jsonl");
+        fs::write(
+            &transcript,
+            "{\"timestamp\":\"2025-06-15T12:00:00Z\",\"requestId\":\"req-1\",\"message\":{\"id\":\"msg-1\",\"model\":\"claude-base\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000}}}\n",
+        )
+        .unwrap();
+        let claude = crate::agents::definition_by_kind("claude").unwrap();
+        let files = [crate::agents::spending::SpendingFile {
+            adapter: claude,
+            login: crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked(
+                "claude",
+            )),
+            path: transcript,
+        }];
+        let cache_path = walk_dir.path().join("spending.json");
+        let history = crate::disk::paths::SpendingHistoryPaths::under(walk_dir.path());
+        let origin_overrides = std::collections::HashMap::new();
+        let spec = crate::agents::spending::HeadlineSpec::default();
+        let req = crate::agents::spending::WalkRequest {
+            history: &history,
+            files: &files,
+            prices: &book,
+            now_secs: 1_750_000_000,
+            origin_overrides: &origin_overrides,
+            user_inputs: &[],
+            scope: None,
+            spec: &spec,
+        };
+        let mut walker = crate::agents::spending::SpendingWalker::new();
+        let unmanaged = walker.walk(&cache_path, &req, &mut crate::agents::spending::SilentWalk);
+        assert_eq!(unmanaged.stats.parse_jobs, 1);
+
+        let settings = dir.path().join("managed-settings.json");
+        fs::write(
+            &settings,
+            r#"{"modelPricing":{"overrides":{"claude-base":{"input":6,"output":12,"cacheRead":0.6,"cacheWrite":7.5}}}}"#,
+        )
+        .unwrap();
+        let pre_epoch_time = UNIX_EPOCH - std::time::Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&settings)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(pre_epoch_time))
+            .unwrap();
+
+        let installed = walker.walk(&cache_path, &req, &mut crate::agents::spending::SilentWalk);
+        assert_eq!(installed.stats.parse_jobs, 1);
+        let settled = walker.walk(&cache_path, &req, &mut crate::agents::spending::SilentWalk);
+        assert_eq!(settled.stats.parse_jobs, 0);
+
+        let cache = ManagedPricingCache::default();
+        let (_, overlay_fp) = cache.overlay_with_fingerprint(&book, dir.path());
+        assert!(overlay_fp.is_some());
+        assert_eq!(cache.fingerprint(dir.path()), overlay_fp);
+    }
+
+    #[test]
+    fn warm_walk_resolves_managed_pricing_once_across_multiple_claude_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let managed_dir = dir.path().join("managed");
+        fs::create_dir(&managed_dir).unwrap();
+        fs::write(
+            managed_dir.join("managed-settings.json"),
+            r#"{"modelPricing":{"overrides":{"claude-base":{"input":6,"output":12,"cacheRead":0.6,"cacheWrite":7.5}}}}"#,
+        )
+        .unwrap();
+        let _managed =
+            crate::agents::pricing::managed_pricing_isolation::with_root_override(managed_dir);
+        let claude = crate::agents::definition_by_kind("claude").unwrap();
+        let files: Vec<_> = (0..5)
+            .map(|index| {
+                let path = dir.path().join(format!("session-{index}.jsonl"));
+                fs::write(
+                    &path,
+                    format!(
+                        "{{\"timestamp\":\"2025-06-15T12:00:00Z\",\"requestId\":\"req-{index}\",\"message\":{{\"id\":\"msg-{index}\",\"model\":\"claude-base\",\"usage\":{{\"input_tokens\":1000,\"output_tokens\":1000}}}}}}\n"
+                    ),
+                )
+                .unwrap();
+                crate::agents::spending::SpendingFile {
+                    adapter: claude,
+                    login: crate::ids::LoginKey::default_for(
+                        crate::ids::AgentKind::new_unchecked("claude"),
+                    ),
+                    path,
+                }
+            })
+            .collect();
+        let book = PriceBook::from_litellm_json(
+            r#"{"claude-base":{"input_cost_per_token":0.00001,"output_cost_per_token":0.00002}}"#,
+        );
+        let cache_path = dir.path().join("spending.json");
+        let history = crate::disk::paths::SpendingHistoryPaths::under(dir.path());
+        let origin_overrides = std::collections::HashMap::new();
+        let spec = crate::agents::spending::HeadlineSpec::default();
+        let req = crate::agents::spending::WalkRequest {
+            history: &history,
+            files: &files,
+            prices: &book,
+            now_secs: 1_750_000_000,
+            origin_overrides: &origin_overrides,
+            user_inputs: &[],
+            scope: None,
+            spec: &spec,
+        };
+        let mut walker = crate::agents::spending::SpendingWalker::new();
+        let cold = walker.walk(&cache_path, &req, &mut crate::agents::spending::SilentWalk);
+        assert_eq!(cold.stats.parse_jobs, 5);
+
+        FINGERPRINT_CURRENT_CALLS.with(|calls| calls.set(0));
+        let warm = walker.walk(&cache_path, &req, &mut crate::agents::spending::SilentWalk);
+        assert_eq!(warm.stats.parse_jobs, 0);
+        assert_eq!(FINGERPRINT_CURRENT_CALLS.with(std::cell::Cell::get), 1);
     }
 }

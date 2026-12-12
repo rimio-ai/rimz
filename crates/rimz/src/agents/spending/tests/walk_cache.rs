@@ -1200,3 +1200,115 @@ fn grok_mid_rewrite_malformed_usage_preserves_cached_spend() {
     let replaced = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
     assert!((replaced.total.headline.usd - 0.2).abs() < 1e-12);
 }
+
+#[test]
+fn claude_managed_pricing_change_reprices_unchanged_transcript_once() {
+    let dir = TempDir::new().unwrap();
+    let managed_dir = dir.path().join("managed");
+    std::fs::create_dir(&managed_dir).unwrap();
+    let settings = managed_dir.join("managed-settings.json");
+    let write_settings = |input: f64, output: f64, mtime: u64| {
+        std::fs::write(
+            &settings,
+            format!(
+                r#"{{"modelPricing":{{"overrides":{{"claude-managed":{{"input":{input},"output":{output},"cacheRead":0.2,"cacheWrite":2.5}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        set_file_mtime(&settings, mtime);
+    };
+    write_settings(2.0, 4.0, NOW_SECS - 10);
+    let _managed =
+        crate::agents::pricing::managed_pricing_isolation::with_root_override(managed_dir);
+
+    let line = format!(
+        r#"{{"timestamp":"{}","requestId":"req-1","message":{{"id":"msg-1","model":"claude-managed","usage":{{"input_tokens":1000000,"output_tokens":1000000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}}}}"#,
+        iso_at(NOW_SECS)
+    );
+    let transcript = write_jsonl(dir.path(), "managed.jsonl", &[&line]);
+    let key = transcript.to_string_lossy().into_owned();
+    let files = [spending_file(claude_adapter(), transcript)];
+    let prices = PriceBook::from_litellm_json(
+        r#"{"claude-managed":{"input_cost_per_token":0.00001,"output_cost_per_token":0.00002}}"#,
+    );
+    let cache_path = dir.path().join("spending.json");
+    let mut walker = SpendingWalker::new();
+
+    let first = walk_spending!(
+        walker,
+        &cache_path,
+        &files,
+        prices.clone(),
+        NOW_SECS,
+        &mut SilentWalk
+    );
+    assert_eq!(first.stats.parse_jobs, 1);
+    assert!((first.spending.total.year.usd - 6.0).abs() < 1e-9);
+    let fp1 = walker.cache.files[&key]
+        .cursor
+        .state_as::<serde_json::Value>()["pricing_fingerprint"]
+        .as_str()
+        .map(str::to_owned);
+    assert!(fp1.as_deref().is_some_and(|fp| !fp.is_empty()));
+
+    write_settings(5.0, 10.0, NOW_SECS);
+    let second = walk_spending!(
+        walker,
+        &cache_path,
+        &files,
+        prices.clone(),
+        NOW_SECS,
+        &mut SilentWalk
+    );
+    assert_eq!(second.stats.parse_jobs, 1);
+    assert!((second.spending.total.year.usd - 15.0).abs() < 1e-9);
+    let fp2 = walker.cache.files[&key]
+        .cursor
+        .state_as::<serde_json::Value>()["pricing_fingerprint"]
+        .as_str()
+        .map(str::to_owned);
+    assert!(fp2.as_deref().is_some_and(|fp| !fp.is_empty()));
+    assert_ne!(fp2, fp1);
+
+    let third = walk_spending!(
+        walker,
+        &cache_path,
+        &files,
+        prices.clone(),
+        NOW_SECS,
+        &mut SilentWalk
+    );
+    assert_eq!(third.stats.parse_jobs, 0);
+    assert_eq!(third.stats.dedup_passes, 0);
+    assert!((third.spending.total.year.usd - 15.0).abs() < 1e-9);
+
+    std::fs::remove_file(&settings).unwrap();
+    let reverted = walk_spending!(
+        walker,
+        &cache_path,
+        &files,
+        prices.clone(),
+        NOW_SECS,
+        &mut SilentWalk
+    );
+    assert_eq!(reverted.stats.parse_jobs, 1);
+    assert!((reverted.spending.total.year.usd - 30.0).abs() < 1e-9);
+    assert!(
+        walker.cache.files[&key]
+            .cursor
+            .state_as::<serde_json::Value>()["pricing_fingerprint"]
+            .is_null()
+    );
+
+    let settled = walk_spending!(
+        walker,
+        &cache_path,
+        &files,
+        prices,
+        NOW_SECS,
+        &mut SilentWalk
+    );
+    assert_eq!(settled.stats.parse_jobs, 0);
+    assert_eq!(settled.stats.dedup_passes, 0);
+    assert!((settled.spending.total.year.usd - 30.0).abs() < 1e-9);
+}
