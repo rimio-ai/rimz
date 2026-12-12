@@ -221,18 +221,53 @@ fn normalize_known_workspace_record(
 
         if repair && record.project_root != project_root {
             match crate::disk::lock::WorkspaceLock::try_acquire(&paths.workspace_lock) {
-                Ok(Some(_guard)) => {
-                    record = record::read(record_path).ok()?;
-                    record.project_root = project_root.clone();
-                    if let Err(err) = record::write(paths, &record) {
-                        tracing::warn!(path = %record_path.display(), error = %err, "repairing workspace record failed; using repaired value in memory");
+                Ok(Some(_guard)) => match record::read(record_path) {
+                    Ok(mut fresh) => {
+                        if fresh.workspace_id != workspace_id {
+                            tracing::warn!(workspace = %fresh.workspace_id, directory = %dir_name, "skipping workspace record whose id does not match its directory");
+                            return None;
+                        }
+                        if let Ok(fresh_canonical) = fresh.project_root.canonicalize() {
+                            let fresh_id = WorkspaceId::from_project_root(&fresh_canonical);
+                            if fresh_id != workspace_id {
+                                tracing::debug!(
+                                    workspace = %workspace_id,
+                                    canonical_workspace = %fresh_id,
+                                    path = %record_path.display(),
+                                    "skipping stale workspace record whose canonical root belongs to another workspace",
+                                );
+                                return None;
+                            }
+                            if fresh.project_root != fresh_canonical {
+                                fresh.project_root = fresh_canonical;
+                                if let Err(err) = record::write(paths, &fresh) {
+                                    tracing::warn!(path = %record_path.display(), error = %err, "repairing workspace record failed; using repaired value in memory");
+                                }
+                            }
+                        }
+                        record = fresh;
                     }
+                    Err(record::WorkspaceRecordErr::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        return None;
+                    }
+                    Err(err) => {
+                        tracing::debug!(path = %record_path.display(), error = %err, "re-reading workspace record under lock failed; using pre-lock record");
+                        record.project_root = project_root;
+                    }
+                },
+                Ok(None) => {
+                    record.project_root = project_root;
                 }
-                Ok(None) => {}
-                Err(err) => tracing::warn!(error = %err, "skipping workspace record repair"),
+                Err(err) => {
+                    tracing::warn!(error = %err, "skipping workspace record repair");
+                    record.project_root = project_root;
+                }
             }
+        } else {
+            record.project_root = project_root;
         }
-        record.project_root = project_root;
     }
 
     Some(KnownWorkspace {

@@ -1213,3 +1213,101 @@ fn resolve_git_handles_newline_in_repo_path() {
         repo.canonicalize().expect("canonical repo")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn normalize_known_workspace_record_revalidates_locked_reread_before_repair() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let home = dir.path().join("home");
+    let real_a = dir.path().join("real-a");
+    let real_b = dir.path().join("real-b");
+    let link_a = dir.path().join("link-a");
+    std::fs::create_dir_all(&real_a).unwrap();
+    std::fs::create_dir_all(&real_b).unwrap();
+    symlink(&real_a, &link_a).unwrap();
+
+    let canonical_a = real_a.canonicalize().unwrap();
+    let canonical_b = real_b.canonicalize().unwrap();
+    let ws_a = WorkspaceId::from_project_root(&canonical_a);
+    let ws_b = WorkspaceId::from_project_root(&canonical_b);
+    let paths =
+        crate::disk::paths::StatePaths::for_project_root_under(&canonical_a, &home).unwrap();
+    let dir_name = paths.dir_name.clone();
+
+    let make_record = |workspace_id: WorkspaceId, project_root: PathBuf| WorkspaceRecord {
+        layout: crate::disk::paths::WORKSPACE_LAYOUT,
+        workspace_id,
+        project_root,
+        worktree_root: None,
+        session_name: "rimz-demo".to_owned(),
+        root_class: RootClass::Directory,
+        rimz_bin: None,
+        rimz_build: None,
+        host_pid_ns: None,
+        pins: crate::ids::RoomLogins::new(),
+        remote_control_off: std::collections::BTreeSet::new(),
+        agent_shell: None,
+        terminal_path: None,
+        skipped: Vec::new(),
+        updated_at: jiff::Timestamp::from_second(1_700_000_000).unwrap(),
+    };
+
+    let stale_prelock = make_record(ws_a.clone(), link_a.clone());
+
+    let already_repaired = make_record(ws_a.clone(), canonical_a.clone());
+    record::write(&paths, &already_repaired).unwrap();
+    let hold = std::fs::File::open(&paths.workspace_record).unwrap();
+    let before_ino = hold.metadata().unwrap().ino();
+    let kept =
+        normalize_known_workspace_record(dir_name.clone(), &paths, stale_prelock.clone(), true)
+            .expect("already-repaired record stays visible");
+    assert_eq!(kept.project_root, canonical_a);
+    assert_eq!(
+        std::fs::metadata(&paths.workspace_record).unwrap().ino(),
+        before_ino,
+        "an already-repaired record under lock must not be rewritten"
+    );
+    drop(hold);
+
+    let replaced_id = make_record(ws_b.clone(), canonical_b.clone());
+    record::write(&paths, &replaced_id).unwrap();
+    assert!(
+        normalize_known_workspace_record(dir_name.clone(), &paths, stale_prelock.clone(), true)
+            .is_none(),
+        "a concurrently replaced workspace_id under lock must be skipped without overwriting"
+    );
+    assert_eq!(
+        record::read(&paths.workspace_record).unwrap().workspace_id,
+        ws_b
+    );
+
+    let wrong_root = make_record(ws_a.clone(), canonical_b.clone());
+    record::write(&paths, &wrong_root).unwrap();
+    assert!(
+        normalize_known_workspace_record(dir_name.clone(), &paths, stale_prelock.clone(), true)
+            .is_none(),
+        "a fresh project_root whose canonical id mismatches workspace_id must be skipped"
+    );
+    assert_eq!(
+        record::read(&paths.workspace_record).unwrap().project_root,
+        canonical_b
+    );
+
+    std::fs::write(&paths.workspace_record, b"{ not json").unwrap();
+    let preserved =
+        normalize_known_workspace_record(dir_name.clone(), &paths, stale_prelock.clone(), true)
+            .expect("non-NotFound re-read failure under lock keeps pre-lock workspace");
+    assert_eq!(preserved.project_root, canonical_a);
+    assert_eq!(
+        std::fs::read(&paths.workspace_record).unwrap(),
+        b"{ not json"
+    );
+
+    std::fs::remove_file(&paths.workspace_record).unwrap();
+    assert!(
+        normalize_known_workspace_record(dir_name, &paths, stale_prelock, true).is_none(),
+        "NotFound under lock drops the concurrently removed workspace"
+    );
+}
