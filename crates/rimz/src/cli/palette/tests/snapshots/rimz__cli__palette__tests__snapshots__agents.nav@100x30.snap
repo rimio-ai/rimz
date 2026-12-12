@@ -5,29 +5,29 @@ expression: buffer_text(&buffer)
  [Agents]  + New   > Commands                                                             rimz-7552
                                                                                             j/k  16
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
-  @ux-palette-r1  claude  palette UX round 1     running  │ @early-flare · claude
-  @level-kernel   claude  palette overhaul       running  │ success
-  @sure-vista     codex   m2 anchors             success  │ ───────────────────────────────────────
-  @even-glyph     codex   m1 anchors             success  │ palette pop-up brief
-▶ @early-flare    claude  palette pop-up brief   success  │ ───────────────────────────────────────
-  @simple-trace   codex   palette launch feasib… success  │   where   #root · branch main
-  @prompt-mirror  claude  palette capture + lat… success  │
-  @novel-cobalt   codex   palette find/commands… success  │
-  @tidy-valley    claude  cli engine debt        running  │
-  @witty-lens     claude  adapter model facts    running  │
-  @open-river     claude  stage the file split      idle  │
-  @deft-forge     codex   ralph schema              idle  │
-  @hardy-badge    codex   ralph usable              idle  │
-  @round-brook    codex   ralph coverage            idle  │
-  @bold-sprout    codex   emit flake repro       success  │
-  sh                                                idle  │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
+ NEEDS YOU                                             0  │ @early-flare · claude
+ ⑂ root                                                   │ success
+ ⢿ @ux-palette-r1  claude  palette UX round 1             │ ───────────────────────────────────────
+ ⢿ @level-kernel   claude  palette overhaul               │ palette pop-up brief
+ ✓ @sure-vista     codex   m2 anchors                     │ ───────────────────────────────────────
+ ✓ @even-glyph     codex   m1 anchors                     │   where   #root · branch main
+▶✓ @early-flare    claude  palette pop-up brief           │
+ ✓ @simple-trace   codex   palette launch feasibil…       │
+ ✓ @prompt-mirror  claude  palette capture + laten…       │
+ ✓ @novel-cobalt   codex   palette find/commands f…       │
+ ○ @deft-forge     codex   ralph schema                   │
+ ○ @hardy-badge    codex   ralph usable                   │
+ ○ sh                                                     │
+ ⑂ engine-dedup                                           │
+ ⢿ @tidy-valley    claude  cli engine debt                │
+ ⑂ account-facts                                          │
+ ⢿ @witty-lens     claude  adapter model facts            │
+ ⑂ stage-file #2146                                       │
+ ○ @open-river     claude  stage the file split           │
+ ⑂ compact-strand #2149                                   │
+ ○ @round-brook    codex   ralph coverage                 │
+ ⑂ emit-flake #2144                                       │
+ ✓ @bold-sprout    codex   emit flake repro               │
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────

@@ -12,15 +12,18 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use rimz::config::{ThemeConfig, ThemeProviderStyle};
-use rimz::theme::{Palette, Tone, resolve_provider_brand};
+use rimz::config::{GlyphRole, ThemeConfig, ThemeProviderStyle};
+use rimz::store::snapshot::{ProcessState, WorktreeCi, WorktreeMarker};
+use rimz::theme::{
+    Palette, Tone, resolve_provider_brand, status_head_glyph, status_head_tone, theme_glyphs,
+};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
 use super::launch::ContinueSeatOutcome;
 use super::model::{
     Effect, Entry, InputMode, LaunchAskState, LaunchingStatus, ListMessage, NewRowRef, NoticeTone,
-    PaletteState, RefusalOption,
+    PaletteState, RefusalOption, RowStatusHead,
 };
 use super::new_draft::{NewDraftView, PREVIEW_FAILED_TAIL, PreviewRequest, PreviewViewState};
 use super::picker::{FormField, PickerView};
@@ -37,16 +40,73 @@ const MIN_FOOTER_CMD_WIDTH: usize = 24;
 pub(super) struct PaletteTheme {
     palette: Palette,
     providers: BTreeMap<String, ThemeProviderStyle>,
+    glyphs: BTreeMap<GlyphRole, String>,
     no_color: bool,
 }
 
 impl PaletteTheme {
     pub(super) fn resolve(config: &ThemeConfig, truecolor: bool, no_color: bool) -> Self {
+        let resolve_glyph = theme_glyphs(config);
+        let glyphs = GlyphRole::ALL
+            .iter()
+            .map(|&role| (role, resolve_glyph(role)))
+            .collect();
         Self {
             palette: Palette::resolve(config, config.effective_theme_mode().depth(truecolor)),
             providers: config.providers.clone(),
+            glyphs,
             no_color,
         }
+    }
+
+    pub(super) fn glyph(&self, role: GlyphRole) -> &str {
+        self.glyphs.get(&role).map_or("", String::as_str)
+    }
+
+    pub(super) fn row_status_glyph_and_style(
+        &self,
+        head: RowStatusHead,
+        selected: bool,
+    ) -> (&str, Style) {
+        match head {
+            RowStatusHead::Agent(role) => {
+                let glyph = self.glyph(status_head_glyph(role));
+                let mut style = match status_head_tone(role, &self.palette) {
+                    Some(tone) => self.fg(tone),
+                    None => self.body(),
+                };
+                if selected {
+                    style = self.on_selection(style);
+                }
+                (glyph, style)
+            }
+            RowStatusHead::Process(proc_state) => {
+                let role = proc_state.status_head();
+                let glyph = self.glyph(status_head_glyph(role));
+                let mut style = match proc_state {
+                    ProcessState::Stuck => match status_head_tone(role, &self.palette) {
+                        Some(tone) => self.fg(tone).add_modifier(Modifier::BOLD),
+                        None => self.alarm().add_modifier(Modifier::BOLD),
+                    },
+                    ProcessState::Idle | ProcessState::Busy => self.muted(),
+                };
+                if selected {
+                    style = self.on_selection(style);
+                }
+                (glyph, style)
+            }
+        }
+    }
+
+    pub(super) fn worktree_ci_glyph_and_style(&self, ci: WorktreeCi) -> (&str, Style) {
+        (self.glyph(ci.glyph()), self.fg(ci.tone(&self.palette)))
+    }
+
+    pub(super) fn worktree_marker_glyph_and_style(&self, marker: WorktreeMarker) -> (&str, Style) {
+        (
+            self.glyph(marker.glyph()),
+            self.fg(marker.tone(&self.palette)),
+        )
     }
 
     fn fg(&self, tone: Tone) -> Style {
@@ -344,7 +404,7 @@ pub(super) fn render(
             );
         }
     } else {
-        list::render_list(buf, layout.list_area, state, &view, theme);
+        list::render_list(buf, layout.list_area, state, &view, area.width <= 60, theme);
     }
 
     if let (Some(sep_x), Some(details_area)) = (layout.sep_x, layout.details_area) {
@@ -1254,7 +1314,12 @@ fn footer_hints(
         }
         return hints;
     }
+    let is_rowless_group = state.mode() == Mode::Cards
+        && entries
+            .get(state.selected)
+            .is_some_and(|entry| entry.rowless_group.is_some());
     let enter = match state.mode() {
+        Mode::Cards if is_rowless_group => hint("⏎", "new agent here"),
         Mode::Cards => {
             let paneless = entries
                 .get(state.selected)
@@ -1281,13 +1346,13 @@ fn footer_hints(
     };
     if state.input_mode == InputMode::Navigating {
         let mut hints = vec![hint("esc", "close"), enter];
-        if state.mode() == Mode::Cards {
+        if state.mode() == Mode::Cards && !is_rowless_group {
             hints.push(hint("⇥", "actions"));
         }
         hints.push(hint("/", "type"));
         hints.push(hint("j k", "move"));
         hints
-    } else if state.mode() == Mode::Cards {
+    } else if state.mode() == Mode::Cards && !is_rowless_group {
         vec![enter, hint("⇥", "actions"), hint("esc", "for j/k")]
     } else {
         vec![enter, hint("esc", "for j/k")]

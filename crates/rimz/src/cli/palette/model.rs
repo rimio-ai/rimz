@@ -5,16 +5,22 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
-use rimz::agents::{AgentState, CompactRequest, find_definition, single_line_description};
+use rimz::agents::{
+    AgentState, AgentStatus, CompactRequest, ParkDemotion, find_definition, single_line_description,
+};
+use rimz::config::AnimationRole;
 use rimz::ids::PaneId;
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
-    ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
-    SidebarWorktreeKind,
+    AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, ProcessCard, ProcessState, RowCard,
+    SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup, SidebarWorktreeKind,
+    WaitClock, WorktreeCi, WorktreeMarker, WorktreePrState, WorktreeTrunkSync, inbox_key,
+    needs_you,
 };
 use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use rimz::worktree::WorktreeClass;
@@ -60,6 +66,117 @@ use super::score::{
 };
 use super::ui::ScrollState;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowStatusHead {
+    Agent(AnimationRole),
+    Process(ProcessState),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowAgeClock {
+    None,
+    ObservedWait(Timestamp),
+    FallbackWait(Timestamp),
+    Activity(Timestamp),
+}
+
+pub(super) fn format_row_age(clock: RowAgeClock, now: Timestamp) -> Option<(String, bool)> {
+    match clock {
+        RowAgeClock::None => None,
+        RowAgeClock::ObservedWait(since) => Some((format_age_bucket(since, now, false), true)),
+        RowAgeClock::FallbackWait(since) => Some((format_age_bucket(since, now, true), false)),
+        RowAgeClock::Activity(since) => Some((format_age_bucket(since, now, false), false)),
+    }
+}
+
+fn format_age_bucket(since: Timestamp, now: Timestamp, approx: bool) -> String {
+    let secs = now.as_second().saturating_sub(since.as_second()).max(0);
+    let body = if secs < 60 {
+        "<1m".to_owned()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        let days = secs / 86_400;
+        if days > 99 {
+            return ">99d".to_owned();
+        }
+        format!("{days}d")
+    };
+    if approx { format!("~{body}") } else { body }
+}
+
+fn synth_inbox_key(
+    status: Option<AgentStatus>,
+    unread: bool,
+    last_activity: Timestamp,
+    needs: Option<&NeedsYou>,
+    ordinal: usize,
+) -> InboxKey {
+    let card = match status {
+        Some(status) => RowCard::Agent(std::sync::Arc::new(AgentCard {
+            status,
+            ..Default::default()
+        })),
+        None => RowCard::Process(ProcessCard::default()),
+    };
+    let row = SidebarRow {
+        id: String::new(),
+        name: String::new(),
+        pane: None,
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity,
+        card,
+    };
+    inbox_key(&row, needs, ordinal)
+}
+
+#[cfg(test)]
+pub(super) fn status_head_from_str(agent: bool, status: &str) -> RowStatusHead {
+    if !agent {
+        let proc_state = match status {
+            "busy" => ProcessState::Busy,
+            "stuck" => ProcessState::Stuck,
+            _ => ProcessState::Idle,
+        };
+        return RowStatusHead::Process(proc_state);
+    }
+    if status == "compacting" {
+        return RowStatusHead::Agent(AnimationRole::Compacting);
+    }
+    let parsed = match status {
+        "waiting" => AgentStatus::Waiting,
+        "failed" => AgentStatus::Failed,
+        "running" => AgentStatus::Running,
+        "success" => AgentStatus::Success,
+        "paused" => AgentStatus::Paused,
+        "sleeping" => AgentStatus::Sleeping,
+        _ => AgentStatus::Idle,
+    };
+    RowStatusHead::Agent(rimz::theme::agent_status_head(parsed))
+}
+
+#[cfg(test)]
+pub(super) fn rest_inbox_key(ordinal: usize) -> InboxKey {
+    synth_inbox_key(
+        Some(AgentStatus::Idle),
+        false,
+        Timestamp::UNIX_EPOCH,
+        None,
+        ordinal,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Candidate {
     pub(super) id: String,
@@ -72,26 +189,39 @@ pub(super) struct Candidate {
     pub(super) kind: String,
     pub(super) status: String,
     pub(super) description: String,
+    pub(super) row_description: String,
     pub(super) worktree: String,
     pub(super) branch: String,
     pub(super) pr: Option<u64>,
     pub(super) group_key: String,
-    /// The checkout the card's agent runs in, which a launch from its pane starts beside.
     pub(super) checkout: Option<PathBuf>,
     pub(super) place: CardPlace,
     pub(super) cohort: Option<CardCohort>,
+    pub(super) team: Option<String>,
     pub(super) role: Option<String>,
+    pub(super) status_head: RowStatusHead,
+    pub(super) age_clock: RowAgeClock,
+    pub(super) unread: bool,
+    pub(super) inbox_key: InboxKey,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RoomGroup {
     pub(super) key: String,
     pub(super) label: String,
+    pub(super) label_qualifier: Option<String>,
     pub(super) branch: String,
     pub(super) kind: SidebarWorktreeKind,
+    pub(super) root_lane: bool,
     pub(super) worktree_backed: bool,
     pub(super) inactive: bool,
+    pub(super) team: Option<String>,
+    pub(super) ci: Option<WorktreeCi>,
     pub(super) pr_number: Option<u64>,
+    pub(super) trunk_marker: Option<WorktreeMarker>,
+    pub(super) landed_glyph: bool,
+    pub(super) stands_without_rows: bool,
+    pub(super) place: CardPlace,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -122,11 +252,19 @@ impl RoomRoster {
                 groups.push(RoomGroup {
                     key: card.group_key.clone(),
                     label: card.worktree.clone(),
+                    label_qualifier: None,
                     branch: card.branch.clone(),
                     kind,
+                    root_lane: card.group_key == "root",
                     worktree_backed: false,
                     inactive: false,
+                    team: None,
+                    ci: None,
                     pr_number: card.pr,
+                    trunk_marker: None,
+                    landed_glyph: false,
+                    stands_without_rows: false,
+                    place: card.place.clone(),
                 });
             }
         }
@@ -346,6 +484,7 @@ pub(super) struct Entry {
     pub(super) new_row: Option<NewRowRef>,
     pub(super) new_section: Option<NewSection>,
     pub(super) recent_display: Option<RecentDisplay>,
+    pub(super) rowless_group: Option<String>,
     pub(super) highlight: Option<MatchHighlight>,
     pub(super) action: Option<Action>,
 }
@@ -798,17 +937,28 @@ pub(super) fn candidates(snapshot: &SidebarSnapshot) -> Vec<Candidate> {
     room_roster_with_root(snapshot, None).cards
 }
 
+#[cfg(test)]
 pub(super) fn room_roster_with_root(
     snapshot: &SidebarSnapshot,
     fallback_root: Option<&Path>,
+) -> RoomRoster {
+    room_roster_with_root_at(snapshot, fallback_root, snapshot.now)
+}
+
+pub(super) fn room_roster_with_root_at(
+    snapshot: &SidebarSnapshot,
+    fallback_root: Option<&Path>,
+    now: Timestamp,
 ) -> RoomRoster {
     let roster = Roster {
         snapshot,
         peers: addressable_agents(snapshot),
     };
     let cohorts = rimz::address::team_cohorts(snapshot.agents.iter());
+    let demotion = ParkDemotion::default();
     let mut cards = Vec::new();
     let mut groups = Vec::with_capacity(snapshot.worktree_groups.len());
+    let mut ordinal = 0usize;
     for group in snapshot.worktree_groups.iter() {
         let group_branch = group
             .branch
@@ -820,14 +970,39 @@ pub(super) fn room_roster_with_root(
                     .find_map(|row| row.worktree_branch.clone())
             })
             .unwrap_or_default();
+        let group_checkout = group
+            .place
+            .as_ref()
+            .map(|place| place.path.as_path())
+            .or_else(|| {
+                group
+                    .root_lane
+                    .then(|| snapshot.project_root.as_deref().or(fallback_root))
+                    .flatten()
+            });
+        let group_place =
+            classify_card_place(snapshot, fallback_root, Some(group), None, group_checkout);
+        let landed_glyph = group.landed == Some(true)
+            || group.trunk_sync == Some(WorktreeTrunkSync::Merged)
+            || group.pr_state == Some(WorktreePrState::Merged);
+        let stands_without_rows =
+            group.pr_state == Some(WorktreePrState::Open) || !group.workflows.is_empty();
         groups.push(RoomGroup {
             key: group.key.clone(),
             label: group.label.clone(),
+            label_qualifier: group.label_qualifier.clone(),
             branch: group_branch,
             kind: group.kind,
+            root_lane: group.root_lane,
             worktree_backed: group.worktree_backed(),
             inactive: group.inactive.is_some(),
+            team: group.team.clone(),
+            ci: group.ci,
             pr_number: group.pr_number,
+            trunk_marker: group.trunk_marker(),
+            landed_glyph,
+            stands_without_rows,
+            place: group_place,
         });
         for row in group.rows.iter() {
             if let Some(pane) = &row.pane {
@@ -838,13 +1013,27 @@ pub(super) fn room_roster_with_root(
                     row,
                     &pane.pane_id,
                     &cohorts,
+                    &demotion,
+                    now,
+                    ordinal,
                 ));
+                ordinal += 1;
             }
             for child in row.sub_agents() {
                 if child.pane.is_none() && (child.provider_native || !child.reopenable) {
                     continue;
                 }
-                cards.push(child_card(&roster, fallback_root, group, row, child));
+                cards.push(child_card(
+                    &roster,
+                    fallback_root,
+                    group,
+                    row,
+                    child,
+                    &demotion,
+                    now,
+                    ordinal,
+                ));
+                ordinal += 1;
             }
         }
     }
@@ -853,17 +1042,29 @@ pub(super) fn room_roster_with_root(
             groups.push(RoomGroup {
                 key: card.group_key.clone(),
                 label: card.worktree.clone(),
+                label_qualifier: None,
                 branch: card.branch.clone(),
                 kind: SidebarWorktreeKind::Channel,
+                root_lane: false,
                 worktree_backed: false,
                 inactive: false,
+                team: None,
+                ci: None,
                 pr_number: card.pr,
+                trunk_marker: None,
+                landed_glyph: false,
+                stands_without_rows: false,
+                place: card.place.clone(),
             });
         }
     }
     RoomRoster { cards, groups }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "projects one sidebar row into a palette candidate with snapshot context"
+)]
 fn row_card(
     roster: &Roster<'_>,
     fallback_root: Option<&Path>,
@@ -871,17 +1072,23 @@ fn row_card(
     row: &SidebarRow,
     pane: &PaneId,
     cohorts: &[rimz::address::TeamCohort<'_>],
+    demotion: &ParkDemotion,
+    now: Timestamp,
+    ordinal: usize,
 ) -> Candidate {
     let card = row.as_agent();
+    let agent_state = roster.agent(&row.id);
+    let needs = agent_state.and_then(|agent| needs_you(agent, Some(row), None, demotion, now));
+    let key = inbox_key(row, needs.as_ref(), ordinal);
     let status = card.map_or_else(
         || match row.process_state().unwrap_or_default() {
             ProcessState::Idle => "idle",
             ProcessState::Busy => "busy",
             ProcessState::Stuck => "stuck",
         },
-        |card| card.status.as_str(),
+        |card| row.attention_status().unwrap_or(card.status).as_str(),
     );
-    let description = card
+    let description_text = card
         .and_then(|card| {
             card.description
                 .as_deref()
@@ -891,8 +1098,65 @@ fn row_card(
         .or_else(|| {
             row.as_process()
                 .and_then(|card| card.command_detail.as_deref())
-        });
-    let agent_state = roster.agent(&row.id);
+        })
+        .and_then(single_line_description)
+        .unwrap_or_default();
+    let (status_head, age_clock, row_description) = match card {
+        Some(card) => {
+            let eff = row.attention_status().unwrap_or(card.status);
+            let head = if card.compacting && !eff.is_actionable() {
+                AnimationRole::Compacting
+            } else {
+                rimz::theme::agent_status_head(eff)
+            };
+            let age_clock = if head == AnimationRole::Compacting {
+                RowAgeClock::None
+            } else {
+                match eff {
+                    AgentStatus::Waiting => match needs.as_ref() {
+                        Some(needs) => match needs.clock {
+                            WaitClock::Asked | WaitClock::Raised | WaitClock::ReviewShown => {
+                                RowAgeClock::ObservedWait(needs.since)
+                            }
+                            WaitClock::NoRequest | WaitClock::Activity => {
+                                RowAgeClock::FallbackWait(needs.since)
+                            }
+                        },
+                        None => RowAgeClock::FallbackWait(row.last_activity),
+                    },
+                    AgentStatus::Running => RowAgeClock::None,
+                    AgentStatus::Failed
+                    | AgentStatus::Paused
+                    | AgentStatus::Success
+                    | AgentStatus::Idle
+                    | AgentStatus::Sleeping => RowAgeClock::Activity(row.last_activity),
+                }
+            };
+            let row_desc = card
+                .open_ask()
+                .and_then(single_line_description)
+                .or_else(|| {
+                    needs
+                        .as_ref()
+                        .filter(|n| n.status.is_actionable())
+                        .and_then(|n| n.reason.as_deref())
+                        .and_then(single_line_description)
+                })
+                .or_else(|| match card.description(now) {
+                    CardDescription::Error(text)
+                    | CardDescription::Wait(text)
+                    | CardDescription::Activity(text) => single_line_description(&text),
+                    CardDescription::None => None,
+                })
+                .unwrap_or_else(|| description_text.clone());
+            (RowStatusHead::Agent(head), age_clock, row_desc)
+        }
+        None => (
+            RowStatusHead::Process(row.process_state().unwrap_or_default()),
+            RowAgeClock::None,
+            description_text.clone(),
+        ),
+    };
     let Identity {
         target,
         label,
@@ -915,6 +1179,10 @@ fn row_card(
         checkout.as_deref(),
     );
     let cohort = extract_card_cohort(agent_state, row, cohorts);
+    let team = agent_state
+        .and_then(|state| state.team.clone())
+        .or_else(|| card.and_then(|card| card.team.clone()))
+        .or_else(|| cohort.as_ref().map(|cohort| cohort.team.clone()));
     Candidate {
         id: row.id.clone(),
         pane: Some(pane.clone()),
@@ -925,9 +1193,8 @@ fn row_card(
         name,
         kind: row.as_agent().map(|_| row.name.clone()).unwrap_or_default(),
         status: status.to_owned(),
-        description: description
-            .and_then(single_line_description)
-            .unwrap_or_default(),
+        description: description_text,
+        row_description,
         worktree: group.label.clone(),
         branch: row.worktree_branch.clone().unwrap_or_default(),
         pr: group.pr_number,
@@ -935,21 +1202,77 @@ fn row_card(
         checkout,
         place,
         cohort,
+        team,
         role: agent_state.and_then(|state| state.role.clone()),
+        status_head,
+        age_clock,
+        unread: row.unread,
+        inbox_key: key,
     }
 }
 
-/// A child renders under its parent's group but can run in another lane: it then takes that
-/// lane's group when the room has one, else the lane alone with no PR. The group is found by its
-/// key, or for trunk by its root marker, since another checkout's label may equal a lane.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "projects one nested subagent into a palette candidate with snapshot context"
+)]
 fn child_card(
     roster: &Roster<'_>,
     fallback_root: Option<&Path>,
     group: &SidebarWorktreeGroup,
     row: &SidebarRow,
     child: &SidebarSubAgent,
+    demotion: &ParkDemotion,
+    now: Timestamp,
+    ordinal: usize,
 ) -> Candidate {
     let state = roster.agent(&child.id);
+    let needs = state.and_then(|agent| needs_you(agent, None, Some(child), demotion, now));
+    let eff = needs.as_ref().map_or(child.status, |n| n.status);
+    let head = if child.compacting && !eff.is_actionable() {
+        AnimationRole::Compacting
+    } else {
+        rimz::theme::agent_status_head(eff)
+    };
+    let key = if child.pane.is_some() {
+        synth_inbox_key(
+            Some(eff),
+            false,
+            child.last_activity,
+            needs.as_ref(),
+            ordinal,
+        )
+    } else {
+        synth_inbox_key(
+            Some(AgentStatus::Idle),
+            false,
+            child.last_activity,
+            None,
+            ordinal,
+        )
+    };
+    let age_clock = if head == AnimationRole::Compacting {
+        RowAgeClock::None
+    } else {
+        match eff {
+            AgentStatus::Waiting => match needs.as_ref() {
+                Some(needs) => match needs.clock {
+                    WaitClock::Asked | WaitClock::Raised | WaitClock::ReviewShown => {
+                        RowAgeClock::ObservedWait(needs.since)
+                    }
+                    WaitClock::NoRequest | WaitClock::Activity => {
+                        RowAgeClock::FallbackWait(needs.since)
+                    }
+                },
+                None => RowAgeClock::FallbackWait(child.last_activity),
+            },
+            AgentStatus::Running => RowAgeClock::None,
+            AgentStatus::Failed
+            | AgentStatus::Paused
+            | AgentStatus::Success
+            | AgentStatus::Idle
+            | AgentStatus::Sleeping => RowAgeClock::Activity(child.last_activity),
+        }
+    };
     let parent_lane = roster.agent(&row.id).and_then(rimz::address::lane_label);
     let own_lane = state
         .and_then(rimz::address::lane_label)
@@ -992,6 +1315,25 @@ fn child_card(
         lane,
         checkout.as_deref(),
     );
+    let description_text = child
+        .description
+        .as_deref()
+        .or(child.task.as_deref())
+        .or(child.first_prompt.as_deref())
+        .and_then(single_line_description)
+        .unwrap_or_default();
+    let row_description = needs
+        .as_ref()
+        .filter(|n| n.status.is_actionable())
+        .and_then(|n| n.reason.as_deref())
+        .and_then(single_line_description)
+        .or_else(|| {
+            child
+                .turn_error_label
+                .as_deref()
+                .and_then(single_line_description)
+        })
+        .unwrap_or_else(|| description_text.clone());
     Candidate {
         id: child.id.clone(),
         pane: child.pane.clone(),
@@ -1001,14 +1343,9 @@ fn child_card(
         label,
         name,
         kind: child.kind.to_string(),
-        status: child.status.as_str().to_owned(),
-        description: child
-            .description
-            .as_deref()
-            .or(child.task.as_deref())
-            .or(child.first_prompt.as_deref())
-            .and_then(single_line_description)
-            .unwrap_or_default(),
+        status: eff.as_str().to_owned(),
+        description: description_text,
+        row_description,
         branch: branch.clone().unwrap_or_default(),
         pr: home.and_then(|home| home.pr_number),
         group_key: home.map_or_else(|| format!("lane:{worktree}"), |home| home.key.clone()),
@@ -1016,7 +1353,12 @@ fn child_card(
         checkout,
         place,
         cohort: None,
-        role: None,
+        team: state.and_then(|s| s.team.clone()),
+        role: state.and_then(|s| s.role.clone()),
+        status_head: RowStatusHead::Agent(head),
+        age_clock,
+        unread: false,
+        inbox_key: key,
     }
 }
 
@@ -1039,6 +1381,7 @@ fn command(
         new_row: None,
         new_section: None,
         recent_display: None,
+        rowless_group: None,
         highlight: None,
         action: Some(action),
     }
@@ -1195,6 +1538,7 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
         new_row: None,
         new_section: None,
         recent_display: None,
+        rowless_group: None,
         highlight,
         action: Some(if card.pane.is_some() {
             Action {
@@ -1207,6 +1551,24 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
                 effect: Effect::Act,
             }
         }),
+    }
+}
+
+fn rowless_group_entry(group: &RoomGroup) -> Entry {
+    Entry {
+        id: format!("rowless:{}", group.key),
+        label: group.label.clone(),
+        #[cfg(test)]
+        meta: String::new(),
+        #[cfg(test)]
+        detail: String::new(),
+        group: None,
+        new_row: None,
+        new_section: None,
+        recent_display: None,
+        rowless_group: Some(group.key.clone()),
+        highlight: None,
+        action: None,
     }
 }
 
@@ -1680,6 +2042,8 @@ pub(super) struct PaletteState {
     last_key_at: Option<Instant>,
     burst_anchor: Option<BurstAnchor>,
     burst_capture: Option<BurstCapture>,
+    now: Timestamp,
+    initial_selection_pending: bool,
 }
 
 impl PaletteState {
@@ -1721,6 +2085,8 @@ impl PaletteState {
             last_key_at: None,
             burst_anchor: None,
             burst_capture: None,
+            now: Timestamp::now(),
+            initial_selection_pending: mode == Mode::Cards,
         }
     }
 
@@ -3105,6 +3471,34 @@ impl PaletteState {
         self.groups.iter().find(|group| group.key == key)
     }
 
+    pub(super) fn groups(&self) -> &[RoomGroup] {
+        &self.groups
+    }
+
+    pub(super) fn lifted_count_for_group(&self, key: &str) -> usize {
+        self.cards
+            .iter()
+            .filter(|card| card.group_key == key && card.inbox_key.tier() != InboxTier::Rest)
+            .count()
+    }
+
+    pub(super) fn now(&self) -> Timestamp {
+        self.now
+    }
+
+    pub(super) fn tick_ages(&mut self, now: Timestamp) -> bool {
+        let old_now = self.now;
+        self.now = now;
+        self.mode() == Mode::Cards
+            && self.cards.iter().any(|card| {
+                format_row_age(card.age_clock, old_now) != format_row_age(card.age_clock, now)
+            })
+    }
+
+    pub(super) fn has_agents_rows(&self) -> bool {
+        !self.cards.is_empty() || self.groups.iter().any(|group| group.stands_without_rows)
+    }
+
     pub(super) fn input_sigil(&self) -> Option<&'static str> {
         match self.mode() {
             Mode::Cards if self.query.starts_with('#') => Some("#"),
@@ -3423,7 +3817,7 @@ impl PaletteState {
     pub(super) fn is_direct_esc_close(&self) -> bool {
         match self.mode() {
             Mode::Cards => {
-                !matches!(self.room_state, RoomState::Published) || self.cards.is_empty()
+                !matches!(self.room_state, RoomState::Published) || !self.has_agents_rows()
             }
             Mode::Commands => false,
             Mode::New => !matches!(self.launch, LaunchDataState::Ready(_)),
@@ -3736,6 +4130,19 @@ impl PaletteState {
             (KeyCode::Enter, _) => {
                 if self.mode() == Mode::New && self.launch.is_loading() {
                     return KeyOutcome::Continue;
+                }
+                if self.mode() == Mode::Cards {
+                    let entries = self.entries();
+                    if let Some(group_key) = entries
+                        .get(self.selected)
+                        .and_then(|entry| entry.rowless_group.as_deref())
+                        && let Some(place) = self
+                            .group_by_key(group_key)
+                            .map(|group| group.place.clone())
+                    {
+                        self.seed_new_from_card(&place);
+                        return KeyOutcome::Continue;
+                    }
                 }
                 if self.selected_action().is_some() {
                     KeyOutcome::Activate
@@ -5673,7 +6080,7 @@ impl PaletteState {
                     text: error.clone(),
                 }),
                 RoomState::Published => {
-                    if self.cards.is_empty() {
+                    if !self.has_agents_rows() {
                         Some(ListMessage {
                             tone: ListMessageTone::Muted,
                             text: "no cards yet".to_owned(),
@@ -5930,6 +6337,19 @@ impl PaletteState {
                 }
             }
         }
+        if self.mode() == Mode::Cards
+            && let Some(group_key) = entries
+                .get(self.selected)
+                .and_then(|entry| entry.rowless_group.as_deref())
+            && let Some(group) = self.group_by_key(group_key)
+        {
+            return FooterCommand {
+                text: format!("opens New in {}", group.label),
+                prompt: None,
+                muted_suffix: None,
+                enabled: false,
+            };
+        }
         entries
             .get(self.selected)
             .and_then(|entry| entry.action.as_ref())
@@ -5987,6 +6407,7 @@ impl PaletteState {
                 == Some(split_new_query(query.strip_prefix('+').unwrap_or("")).0);
         self.query = query;
         self.cursor = cursor.min(self.query.len());
+        self.initial_selection_pending = false;
         if !same_new_filter {
             self.selected = 0;
             self.scroll = 0;
@@ -6057,6 +6478,7 @@ impl PaletteState {
             new_row: Some(row_ref),
             new_section: Some(section),
             recent_display: Some(display),
+            rowless_group: None,
             highlight,
             action: None,
         };
@@ -6074,6 +6496,7 @@ impl PaletteState {
             new_row: Some(NewRowRef::Profile(idx)),
             new_section: Some(section),
             recent_display: None,
+            rowless_group: None,
             highlight,
             action: None,
         };
@@ -6092,6 +6515,7 @@ impl PaletteState {
             new_row: Some(NewRowRef::Team(idx)),
             new_section: Some(section),
             recent_display: None,
+            rowless_group: None,
             highlight,
             action: None,
         };
@@ -6243,6 +6667,7 @@ impl PaletteState {
         }
         self.cursor = query.len();
         self.query = query;
+        self.initial_selection_pending = false;
         self.selected = 0;
         self.scroll = 0;
         self.input_scroll = 0;
@@ -6278,6 +6703,21 @@ impl PaletteState {
         self.apply_room_update(roster, room_state)
     }
 
+    pub(super) fn refresh_room_at(
+        &mut self,
+        roster: RoomRoster,
+        published: bool,
+        now: Timestamp,
+    ) -> bool {
+        let room_state = if published {
+            RoomState::Published
+        } else {
+            RoomState::Unpublished
+        };
+        let ages_changed = self.tick_ages(now);
+        self.apply_room_update(roster, room_state) || ages_changed
+    }
+
     fn apply_room_update(&mut self, roster: RoomRoster, room_state: RoomState) -> bool {
         if self.cards == roster.cards
             && self.groups == roster.groups
@@ -6285,7 +6725,7 @@ impl PaletteState {
         {
             return false;
         }
-        let holds_a_choice = self.selected > 0 || !self.cards.is_empty();
+        let holds_a_choice = self.selected > 0 || self.has_agents_rows();
         let selected = self
             .entries()
             .get(self.selected)
@@ -6295,19 +6735,26 @@ impl PaletteState {
         self.groups = roster.groups;
         self.room_state = room_state;
         let selected = selected.map(|id| same_card(&previous, &self.cards, &id).unwrap_or(id));
-        // A read error empties the card list without saying the target left, so the chosen
-        // target is kept until a good refresh can rule on it; `target` falls back meanwhile.
         let read_error = matches!(self.room_state, RoomState::ReadError(_));
         self.card_target = self
             .card_target
             .take()
             .map(|id| same_card(&previous, &self.cards, &id).unwrap_or(id))
             .filter(|id| read_error || self.cards.iter().any(|card| card.id == *id));
-        self.selected = self
-            .entries()
-            .iter()
-            .position(|entry| Some(&entry.id) == selected.as_ref())
-            .unwrap_or(0);
+        let entries = self.entries();
+        if self.initial_selection_pending
+            && self.mode() == Mode::Cards
+            && self.query.is_empty()
+            && self.has_agents_rows()
+        {
+            self.selected = self.initial_card_selection(&entries);
+            self.initial_selection_pending = false;
+        } else {
+            self.selected = entries
+                .iter()
+                .position(|entry| Some(&entry.id) == selected.as_ref())
+                .unwrap_or(0);
+        }
         let mut disappeared = None;
         if let Some(BodyTakeover::CardActions(actions)) = self.takeover.as_mut() {
             let refreshed_id = same_card(&previous, &self.cards, &actions.card.id)
@@ -6349,10 +6796,116 @@ impl PaletteState {
         }
     }
 
-    fn card_entries(&self, query: &str) -> Vec<Entry> {
-        let mut cards = self
+    fn initial_card_selection(&self, entries: &[Entry]) -> usize {
+        if entries.is_empty() {
+            return 0;
+        }
+        let is_opener =
+            |card: &Candidate| self.opener.is_some() && card.pane.as_ref() == self.opener.as_ref();
+        if let Some(idx) = entries.iter().position(|entry| {
+            self.card_by_id(&entry.id).is_some_and(|card| {
+                card.inbox_key.tier() == InboxTier::NeedsYou && !is_opener(card)
+            })
+        }) {
+            return idx;
+        }
+        if let Some(idx) = entries.iter().position(|entry| {
+            self.card_by_id(&entry.id)
+                .is_some_and(|card| card.inbox_key.tier() == InboxTier::Unread && !is_opener(card))
+        }) {
+            return idx;
+        }
+        if let Some(idx) = entries
+            .iter()
+            .position(|entry| self.card_by_id(&entry.id).is_some_and(is_opener))
+        {
+            return idx;
+        }
+        0
+    }
+
+    fn empty_card_order(&self) -> Vec<&Candidate> {
+        let mut needs: Vec<&Candidate> = self
             .cards
             .iter()
+            .filter(|card| card.inbox_key.tier() == InboxTier::NeedsYou)
+            .collect();
+        needs.sort_by_key(|card| card.inbox_key);
+        let mut unread: Vec<&Candidate> = self
+            .cards
+            .iter()
+            .filter(|card| card.inbox_key.tier() == InboxTier::Unread)
+            .collect();
+        unread.sort_by_key(|card| card.inbox_key);
+
+        let mut ordered = Vec::with_capacity(self.cards.len());
+        ordered.extend(needs);
+        ordered.extend(unread);
+        for inactive in [false, true] {
+            for group in self
+                .groups
+                .iter()
+                .filter(|group| group.inactive == inactive)
+            {
+                ordered.extend(self.cards.iter().filter(|card| {
+                    card.group_key == group.key && card.inbox_key.tier() == InboxTier::Rest
+                }));
+            }
+        }
+        ordered
+    }
+
+    fn empty_card_entries(&self) -> Vec<Entry> {
+        let mut needs: Vec<&Candidate> = self
+            .cards
+            .iter()
+            .filter(|card| card.inbox_key.tier() == InboxTier::NeedsYou)
+            .collect();
+        needs.sort_by_key(|card| card.inbox_key);
+        let mut unread: Vec<&Candidate> = self
+            .cards
+            .iter()
+            .filter(|card| card.inbox_key.tier() == InboxTier::Unread)
+            .collect();
+        unread.sort_by_key(|card| card.inbox_key);
+
+        let mut entries = Vec::with_capacity(self.cards.len());
+        for card in needs {
+            entries.push(card_entry(card, None));
+        }
+        for card in unread {
+            entries.push(card_entry(card, None));
+        }
+        for inactive in [false, true] {
+            for group in self
+                .groups
+                .iter()
+                .filter(|group| group.inactive == inactive)
+            {
+                let mut has_any = false;
+                let mut pushed_rest = false;
+                for card in self.cards.iter().filter(|card| card.group_key == group.key) {
+                    has_any = true;
+                    if card.inbox_key.tier() == InboxTier::Rest {
+                        entries.push(card_entry(card, None));
+                        pushed_rest = true;
+                    }
+                }
+                if !has_any && !pushed_rest && group.stands_without_rows {
+                    entries.push(rowless_group_entry(group));
+                }
+            }
+        }
+        entries
+    }
+
+    fn card_entries(&self, query: &str) -> Vec<Entry> {
+        if query.is_empty() {
+            return self.empty_card_entries();
+        }
+        let mut cards = self
+            .empty_card_order()
+            .into_iter()
             .filter_map(|card| score_card(query, card).map(|matched| (matched, card)))
             .collect::<Vec<_>>();
         cards.sort_by_key(|(matched, _)| Reverse(matched.rank()));
@@ -6386,7 +6939,7 @@ impl PaletteState {
         let mut inactive = Vec::new();
         for group in &self.groups {
             let has_cards = self.cards.iter().any(|card| card.group_key == group.key);
-            if !has_cards {
+            if !has_cards && !group.stands_without_rows {
                 continue;
             }
             let Some(matched) =
@@ -6407,8 +6960,13 @@ impl PaletteState {
         }
         let mut entries = Vec::new();
         for (_, group) in active.into_iter().chain(inactive) {
+            let mut has_any = false;
             for card in self.cards.iter().filter(|card| card.group_key == group.key) {
+                has_any = true;
                 entries.push(card_entry(card, None));
+            }
+            if !has_any && group.stands_without_rows {
+                entries.push(rowless_group_entry(group));
             }
         }
         entries
@@ -6418,6 +6976,7 @@ impl PaletteState {
         if self.mode() == Mode::New && self.launch.is_loading() {
             return;
         }
+        self.initial_selection_pending = false;
         let entries = self.entries();
         if entries.is_empty() {
             return;
@@ -6435,7 +6994,7 @@ impl PaletteState {
                 self.launch_exec = LaunchExecState::Idle;
             }
         }
-        if self.mode() == Mode::Cards {
+        if self.mode() == Mode::Cards && entries[self.selected].rowless_group.is_none() {
             self.card_target = Some(entries[self.selected].id.clone());
         }
     }

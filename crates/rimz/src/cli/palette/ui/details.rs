@@ -609,6 +609,19 @@ fn render_agent_details(
     let Some(entry) = entries.get(state.selected) else {
         return;
     };
+    if let Some(group_key) = entry.rowless_group.as_deref() {
+        let Some(group) = state.group_by_key(group_key) else {
+            return;
+        };
+        cur.title(buf, &group.label, None, theme);
+        cur.text_line(buf, "no agents", theme.muted());
+        cur.rule(buf, theme);
+        cur.wrapped(buf, "Enter opens New in this worktree.", theme.body(), None);
+        if let Some(failure) = state.launch_failure() {
+            render_launch_failure_block(buf, cur, failure, theme);
+        }
+        return;
+    }
     let Some(card) = state.card_by_id(&entry.id) else {
         return;
     };
@@ -1200,6 +1213,10 @@ fn strip_text(
     match state.mode() {
         Mode::Cards => {
             let entry = entries.get(state.selected)?;
+            if let Some(group_key) = entry.rowless_group.as_deref() {
+                let group = state.group_by_key(group_key)?;
+                return Some(format!("#{} · no agents", group.label));
+            }
             let card = state.card_by_id(&entry.id)?;
             if card.pane.is_none() {
                 return Some(NO_PANE_DETAIL.to_owned());

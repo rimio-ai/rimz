@@ -5,30 +5,30 @@ expression: buffer_text(&buffer)
  [Agents]  + New   > Commands                                                             rimz-7552
  █                                                                                               31
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
-  @early-flare    claude  palette pop-up brief   success ↑│ @fair-pine · claude
-  @simple-trace   codex   palette launch feasib… success  │ running
-  @prompt-mirror  claude  palette capture + lat… success  │ ───────────────────────────────────────
-  @novel-cobalt   codex   palette find/commands… success  │ seeded card 28
-  @tidy-valley    claude  cli engine debt        running  │ ───────────────────────────────────────
-  @witty-lens     claude  adapter model facts    running  │   where   #root · branch main
-  @open-river     claude  stage the file split      idle  │
-  @deft-forge     codex   ralph schema              idle  │
-  @hardy-badge    codex   ralph usable              idle  │
-  @round-brook    codex   ralph coverage            idle  │
-  @bold-sprout    codex   emit flake repro       success  │
-  sh                                                idle  │
-  @calm-otter     claude  seeded card 16         running  │
-  @quick-fern     codex   seeded card 17            idle  │
-  @mild-heron     claude  seeded card 18            idle  │
-  @bright-moss    codex   seeded card 19         running  │
-  @lean-quartz    claude  seeded card 20            idle  │
-  @soft-ember     codex   seeded card 21            idle  │
-  @keen-slate     claude  seeded card 22         running  │
-  @warm-cedar     codex   seeded card 23            idle  │
-  @pale-cobalt    claude  seeded card 24            idle  │
-  @true-lark      codex   seeded card 25         running  │
-  @dry-thistle    claude  seeded card 26            idle  │
-  @wide-gale      codex   seeded card 27            idle  │
-▶ @fair-pine      claude  seeded card 28         running ↓│
+ ✓ @sure-vista     codex   m2 anchors                    ↑│ @fair-pine · claude
+ ✓ @even-glyph     codex   m1 anchors                     │ running
+ ✓ @early-flare    claude  palette pop-up brief           │ ───────────────────────────────────────
+ ✓ @simple-trace   codex   palette launch feasibil…       │ seeded card 28
+ ✓ @prompt-mirror  claude  palette capture + laten…       │ ───────────────────────────────────────
+ ✓ @novel-cobalt   codex   palette find/commands f…       │   where   #root · branch main
+ ○ @deft-forge     codex   ralph schema                   │
+ ○ @hardy-badge    codex   ralph usable                   │
+ ○ sh                                                     │
+ ⢿ @calm-otter     claude  seeded card 16                 │
+ ○ @quick-fern     codex   seeded card 17                 │
+ ○ @mild-heron     claude  seeded card 18                 │
+ ⢿ @bright-moss    codex   seeded card 19                 │
+ ○ @lean-quartz    claude  seeded card 20                 │
+ ○ @soft-ember     codex   seeded card 21                 │
+ ⢿ @keen-slate     claude  seeded card 22                 │
+ ○ @warm-cedar     codex   seeded card 23                 │
+ ○ @pale-cobalt    claude  seeded card 24                 │
+ ⢿ @true-lark      codex   seeded card 25                 │
+ ○ @dry-thistle    claude  seeded card 26                 │
+ ○ @wide-gale      codex   seeded card 27                 │
+▶⢿ @fair-pine      claude  seeded card 28                 │
+ ○ @neat-wren      codex   seeded card 29                 │
+ ○ @crisp-lynx     claude  seeded card 30                 │
+ ⑂ engine-dedup                                          ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
  $ rimz pane focus @fair-pine#root                             ⏎ go to pane  ⇥ actions  esc for j/k
