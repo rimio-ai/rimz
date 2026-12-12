@@ -21,3 +21,4 @@ Before handing off any renderer change, follow the [sidebar live check](../../..
 
 - Nothing a pane's loop reaches reads the process's own terminal (the host has none): read geometry, cell aspect, and the cursor from [`app/backend.rs`](./app/backend.rs), and pane identity from `ServeConfig::own_pane`.
 - State shared across the room's panes stays on the host, never on an attachment.
+- Before code the host runs starts a thread, read [Long-lived processes](../../../../docs/contributing/rust-conventions.md#long-lived-processes): one reused named worker, or scoped fan-out joined before the pass returns.
