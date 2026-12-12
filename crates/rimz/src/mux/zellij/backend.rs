@@ -662,7 +662,7 @@ impl ZellijBackend {
         }
     }
 
-    fn move_new_tab_after(&self, session: &str, anchor: &PaneId) -> Result<()> {
+    fn move_new_tab_after(&self, session: &str, anchor: &PaneId, new_tab_id: u64) -> Result<()> {
         ensure_pane_backend(anchor, MuxName::Zellij)?;
         let panes: Vec<PaneTopologyPane> = self
             .raw_listed_panes(session, RECONCILE_LIST_TIMEOUT)?
@@ -680,32 +680,31 @@ impl ZellijBackend {
                     "tab anchor `{anchor}` is absent from session `{session}`"
                 ))
             })?;
-        let tab_count = self.list_tabs(session)?.len() as u64;
-        let last_position = tab_count.saturating_sub(1);
-        let new_pane_id = panes
+        let new_tab_position = panes
             .iter()
-            .find(|pane| {
-                pane.tab_position == last_position
-                    && pane.is_live_terminal()
-                    && !is_sidebar_pane(pane)
-            })
-            .map(|pane| pane.id)
-            .ok_or_else(|| output_error("new tab has no live work pane"))?;
-        let new_pane = PaneId::from(ZellijPaneId::Terminal(new_pane_id));
-        let new_tab_id = self.tab_id_for_pane(session, &new_pane)?;
-        let move_count = moves_to_place_after(anchor_position, tab_count);
+            .find(|pane| pane.stable_tab_id == Some(new_tab_id) && pane.is_live_terminal())
+            .map(|pane| pane.tab_position)
+            .ok_or_else(|| {
+                output_error(format!(
+                    "new tab {new_tab_id} has no live terminal pane in session `{session}`"
+                ))
+            })?;
+        let move_count = moves_to_place_after(anchor_position, new_tab_position);
         for completed in 0..move_count {
             self.zellij_action(session)
                 .args(["move-tab", "left", "--tab-id", &new_tab_id.to_string()])
                 .run()?;
-            let expected_position = last_position - completed - 1;
+            let expected_position = new_tab_position - completed - 1;
             let moved = confirm_tab_action(|| {
                 Ok(self
                     .raw_listed_panes(session, RECONCILE_LIST_TIMEOUT)?
                     .into_iter()
                     .map(PaneTopologyPane::from)
-                    .find(|pane| pane.id == new_pane_id && pane.is_live_terminal())
-                    .is_some_and(|pane| pane.tab_position == expected_position))
+                    .any(|pane| {
+                        pane.stable_tab_id == Some(new_tab_id)
+                            && pane.is_live_terminal()
+                            && pane.tab_position == expected_position
+                    }))
             })?;
             if !moved {
                 return Err(output_error(
@@ -1920,7 +1919,7 @@ impl MuxBackend for ZellijBackend {
         self.record_new_tab(&runtime, &opts.sidebar.session_name, tab_id, &opts.title)?;
         drop(layout);
         if let Some(anchor) = opts.after.as_ref()
-            && let Err(err) = self.move_new_tab_after(&opts.sidebar.session_name, anchor)
+            && let Err(err) = self.move_new_tab_after(&opts.sidebar.session_name, anchor, tab_id)
         {
             tracing::warn!(
                 session = %opts.sidebar.session_name,
@@ -2078,10 +2077,8 @@ impl MuxBackend for ZellijBackend {
     }
 }
 
-pub(super) fn moves_to_place_after(anchor_position: u64, tab_count: u64) -> u64 {
-    tab_count
-        .saturating_sub(1)
-        .saturating_sub(anchor_position.saturating_add(1))
+pub(super) fn moves_to_place_after(anchor_position: u64, tab_position: u64) -> u64 {
+    tab_position.saturating_sub(anchor_position.saturating_add(1))
 }
 
 struct SidebarListing {
