@@ -67,6 +67,7 @@ Each of these subsystems is one page at the top of `docs/internals/`.
 | [stats.md](./stats.md) | The `rimz stats` surfaces (one-shot report, held dashboard, JSON): where the figures come from, windows, the heatmap, breakdowns, insights, terminal fitting, and the assist rollup. |
 | [lsp.md](./lsp.md) | Shared language servers: lifecycle and stop reasons, memory pressure, learned cost, the broker, freshness, editors, state and query usage, configuration, what agents see, the query surface, anchor checks, and the status commands. |
 | [mcp.md](./mcp.md) | The MCP server: tool calls run in the server's process through its runner, the tool catalog with its argument and output schemas, the serve loop and what a call answers, panic isolation, cancellation, `--parent-env`, and shutdown. |
+| [processes.md](./processes.md) | Process inspection and child lifecycles: spawn-path settings, detached process groups, git spawn counting, bounded subprocess reaping, group-kill ownership, per-pass procfs memoization, and platform reader gaps. |
 
 ## Debugging and performance
 
@@ -86,6 +87,7 @@ Thirteen trees under `crates/rimz/src/` carry their own `AGENTS.md` contract, wh
 | --- | --- |
 | `address.rs`, `address/` | [fleet.md § The address](./harness/fleet.md#the-address) |
 | [`agents/`](../../crates/rimz/src/agents/AGENTS.md) | [adapter.md](./agents/adapter.md), then the other [agent-layer pages](#the-agent-layer) |
+| `child_process.rs`, `child_process/` | [processes.md](./processes.md) |
 | [`cli/`](../../crates/rimz/src/cli/AGENTS.md) | No internals page. The commands are in the [CLI reference](../reference/cli.md), the shared command grammar in [cli-scenes.md](../contributing/cli-scenes.md), and the house rules in [rust-conventions.md](../contributing/rust-conventions.md). |
 | [`config/`](../../crates/rimz/src/config/AGENTS.md) | No internals page. The `//!` header of `config.rs` is its documentation. |
 | `cli/stats/` | [stats.md](./stats.md) |
@@ -102,6 +104,7 @@ Thirteen trees under `crates/rimz/src/` carry their own `AGENTS.md` contract, wh
 | [`mux/`](../../crates/rimz/src/mux/AGENTS.md) | [multiplexers.md](./multiplexers.md) |
 | `packs/` | No internals page. Sources, the manifest, and the installation record are in the [packs reference](../reference/cli/packs.md), and the record's durability in [store.md § Write classes](./store.md#write-classes) |
 | `pixel_wire.rs` | [pets.md § Pixel tier](./sidebar/pets.md#pixel-tier) |
+| `proc/` | [processes.md](./processes.md) |
 | `proc/cgroup.rs`, `proc/cgroup/` | [hibernate.md § Scopes](./harness/hibernate.md#scopes) |
 | [`remote/`](../../crates/rimz/src/remote/AGENTS.md) | [remote.md](./remote.md) |
 | `remote_control.rs`, `remote_control/` | [rimzd.md](./rimzd.md), and the remote-control sections of [adapter_claude.md](./agents/adapter_claude.md#remote-control) and [adapter_codex.md](./agents/adapter_codex.md#remote-control) |
