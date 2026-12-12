@@ -222,21 +222,32 @@ fn lock_current_mode(
     mode: Option<u32>,
 ) -> std::result::Result<(), std::fs::TryLockError> {
     loop {
-        acquire(file)?;
-        let current = (|| {
-            let locked = file.metadata()?;
-            match std::fs::metadata(path) {
-                Ok(named) => Ok(locked.dev() == named.dev() && locked.ino() == named.ino()),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-                Err(err) => Err(err),
+        match acquire(file) {
+            Ok(()) => {
+                let current = is_current_inode(file, path);
+                if matches!(current, Ok(true)) {
+                    return Ok(());
+                }
+                file.unlock().map_err(std::fs::TryLockError::Error)?;
+                current.map_err(std::fs::TryLockError::Error)?;
             }
-        })();
-        if matches!(current, Ok(true)) {
-            return Ok(());
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if is_current_inode(file, path).map_err(std::fs::TryLockError::Error)? {
+                    return Err(std::fs::TryLockError::WouldBlock);
+                }
+            }
+            Err(err) => return Err(err),
         }
-        file.unlock().map_err(std::fs::TryLockError::Error)?;
-        current.map_err(std::fs::TryLockError::Error)?;
         *file = open_lock_inode(path, mode).map_err(std::fs::TryLockError::Error)?;
+    }
+}
+
+fn is_current_inode(file: &File, path: &Path) -> io::Result<bool> {
+    let opened = file.metadata()?;
+    match std::fs::metadata(path) {
+        Ok(named) => Ok(opened.dev() == named.dev() && opened.ino() == named.ino()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
     }
 }
 
@@ -611,5 +622,38 @@ mod tests {
             claimed.is_some(),
             "zero-wait RoomLock::claim must wait for lease-gate.lock during free-lock removal"
         );
+    }
+
+    #[test]
+    fn lock_current_reopens_named_inode_when_stale_unlinked_inode_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.lock");
+        let _stale_holder = WorkspaceLock::acquire(&path).unwrap();
+        let mut waiter = open_lock_file(&path).unwrap();
+        let old_ino = waiter.metadata().unwrap().ino();
+        std::fs::remove_file(&path).unwrap();
+
+        try_lock_file(&mut waiter, &path).unwrap();
+        assert_ne!(waiter.metadata().unwrap().ino(), old_ino);
+        assert_eq!(
+            waiter.metadata().unwrap().ino(),
+            std::fs::metadata(&path).unwrap().ino()
+        );
+        waiter.unlock().unwrap();
+
+        let path2 = dir.path().join("workspace2.lock");
+        let _stale_holder2 = WorkspaceLock::acquire(&path2).unwrap();
+        let mut waiter2 = open_lock_file(&path2).unwrap();
+        let old_ino2 = waiter2.metadata().unwrap().ino();
+        std::fs::remove_file(&path2).unwrap();
+
+        acquire_file_with_timeout(
+            &mut waiter2,
+            &path2,
+            Duration::from_millis(50),
+            File::try_lock,
+        )
+        .unwrap();
+        assert_ne!(waiter2.metadata().unwrap().ino(), old_ino2);
     }
 }
