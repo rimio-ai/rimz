@@ -1465,6 +1465,77 @@ fn retired_agent_flag_refuses_on_every_launch_command_family() {
 }
 
 #[test]
+fn trust_grant_parses_harness_with_item_selector_and_delimiters() {
+    let parse = |argv: &[&str]| -> (Option<String>, Option<Vec<String>>) {
+        let cli = try_parse_cli_from(argv)
+            .unwrap_or_else(|err| panic!("failed to parse {argv:?}: {err}"));
+        let Some(Subcmd::Trust(args)) = cli.subcommand else {
+            panic!("expected trust command for {argv:?}");
+        };
+        let Some((selector, agents)) = args.grant_selector_and_harness() else {
+            panic!("expected trust grant subcommand for {argv:?}");
+        };
+        (
+            selector.map(str::to_owned),
+            agents.map(|list| list.to_vec()),
+        )
+    };
+
+    assert_eq!(
+        parse(&[
+            "rimz",
+            "trust",
+            "grant",
+            "--harness",
+            "codex",
+            "task:nightly"
+        ]),
+        (
+            Some("task:nightly".to_owned()),
+            Some(vec!["codex".to_owned()])
+        )
+    );
+    assert_eq!(
+        parse(&[
+            "rimz",
+            "trust",
+            "grant",
+            "--harness",
+            "codex,claude",
+            "task:nightly",
+        ]),
+        (
+            Some("task:nightly".to_owned()),
+            Some(vec!["codex".to_owned(), "claude".to_owned()])
+        )
+    );
+    assert_eq!(
+        parse(&[
+            "rimz",
+            "trust",
+            "grant",
+            "--harness",
+            "codex",
+            "--harness",
+            "claude",
+            "task:nightly",
+        ]),
+        (
+            Some("task:nightly".to_owned()),
+            Some(vec!["codex".to_owned(), "claude".to_owned()])
+        )
+    );
+    assert_eq!(
+        parse(&["rimz", "trust", "grant", "task:nightly", "--harness"]),
+        (Some("task:nightly".to_owned()), Some(Vec::new()))
+    );
+    assert_eq!(
+        parse(&["rimz", "trust", "grant", "--harness"]),
+        (None, Some(Vec::new()))
+    );
+}
+
+#[test]
 fn check_forwarded_cli_argv_surfaces_retired_agent_and_unknown_harness_only() {
     let as_os = |argv: &[&str]| argv.iter().map(OsString::from).collect::<Vec<_>>();
 

@@ -466,7 +466,7 @@ fn heavy_lanes_invalidate_seat_policy_on_non_executable_repo_config_edit() {
             );
             let after = crate::trust::status(&project).unwrap();
             assert_eq!(after.state, crate::trust::TrustState::Trusted);
-            assert_eq!(after.current_hash, granted.current_hash);
+            assert_eq!(after.items, granted.items);
 
             assert_eq!(room.pass(&config), 1);
             assert_eq!(read_horizon(&room.runtime), None);
@@ -523,8 +523,9 @@ fn heavy_lanes_do_not_cache_seat_policy_when_trusted_repo_load_fails() {
                 "[lsp.servers.broken]\ncommand = [\"echo\"]\nextensions = [\".rs\"]\nroot-markers = [\"Cargo.toml\"]\n",
             );
             let after = crate::trust::status(&project).unwrap();
-            assert_eq!(after.state, crate::trust::TrustState::Trusted);
-            assert_eq!(after.current_hash, granted.current_hash);
+            assert_eq!(after.state, crate::trust::TrustState::Stale);
+            assert_ne!(after.items, granted.items);
+            crate::trust::grant(&project).unwrap();
 
             assert_eq!(room.pass(&config), 1);
             assert_eq!(room.claim(&home_seat), tokens(60_000));

@@ -233,7 +233,7 @@ fn start_and_attach_record_missing_expected_packs_before_project_trust() {
     rimz::packs::install(&env.agents_home(), &source).unwrap();
     env.write_config(
         &env.project_root,
-        "[packs]\nexpect = ['crew/crew', 'skills/expected-tools', 'github:acme/tools/expected-tools', 'github:acme/tools/expected-lint']\n",
+        "[packs]\nexpect = ['crew/crew', 'skills/expected-tools', 'github:acme/tools/expected-tools', 'github:acme/tools/expected-lint']\n\n[tasks.noop]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
     );
     for attach in [false, true] {
         let output = if attach {
@@ -294,7 +294,10 @@ fn start_and_attach_record_missing_expected_packs_before_project_trust() {
 #[test]
 fn start_records_malformed_pack_expectations_without_revoking_trust() {
     let env = Env::new();
-    env.write_config(&env.project_root, "[packs]\nexpect = 5\n");
+    env.write_config(
+        &env.project_root,
+        "[packs]\nexpect = 5\n\n[tasks.noop]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+    );
     let grant = env
         .rimz()
         .args(["trust", "grant"])

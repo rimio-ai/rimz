@@ -9177,7 +9177,7 @@ fn load_with_roots_reports_malformed_project_config_through_trust_before_reading
     assert!(
         matches!(
             untrusted_err,
-            EffectiveConfigErr::Trust(trust::TrustErr::Parse { .. })
+            EffectiveConfigErr::Trust(trust::TrustErr::ConfigParse { .. })
         ),
         "untrusted malformed project config must fail through trust before repo parse, got {untrusted_err:?}"
     );
@@ -9198,7 +9198,7 @@ fn load_with_roots_reports_malformed_project_config_through_trust_before_reading
     assert!(
         matches!(
             trusted_err,
-            EffectiveConfigErr::Trust(trust::TrustErr::Parse { .. })
+            EffectiveConfigErr::Trust(trust::TrustErr::ConfigParse { .. })
         ),
         "previously-trusted malformed project config must still fail through trust before repo parse, got {trusted_err:?}"
     );

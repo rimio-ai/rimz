@@ -818,7 +818,7 @@ fn collect_trust_carries_unread_project_keys_whatever_the_trust_state() {
     std::fs::create_dir_all(dir.path().join(".rimz")).unwrap();
     std::fs::write(
         dir.path().join(".rimz/config.toml"),
-        "\"a.b\" = 1\n\n[profilez.typo]\nagent = \"claude\"\n",
+        "\"a.b\" = 1\n\n[profilez.typo]\nagent = \"claude\"\n\n[tasks.noop]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
     )
     .unwrap();
     let ws = rimz::WorkspaceResolver::resolve(dir.path(), None).unwrap();

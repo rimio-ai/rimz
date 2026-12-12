@@ -62,13 +62,12 @@ fn empty_dir_grant_is_machine_wide_and_preserves_project_trust() {
         assert_eq!(row["state"], "decided");
     }
     assert_eq!(std::fs::read_to_string(dismissal).unwrap(), "declined");
-    assert!(
-        !env.rimz_home()
-            .join("trust")
-            .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str())
-            .join("trust.toml")
-            .exists()
-    );
+    let items_dir = env
+        .rimz_home()
+        .join("trust")
+        .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str())
+        .join("items");
+    assert!(!items_dir.exists() || std::fs::read_dir(&items_dir).unwrap().next().is_none());
     command()
         .args(["trust"])
         .assert()
@@ -409,10 +408,7 @@ fn trust_ignores_non_command_field_edits() {
 #[test]
 fn trust_status_json_emits_canonical_fields() {
     let env = Env::new();
-    env.write_config(
-        &env.project_root,
-        "[notifications]\ncommand = \"notify-send rimz\"\n",
-    );
+    env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
 
     let output = env
         .rimz()
@@ -427,15 +423,27 @@ fn trust_status_json_emits_canonical_fields() {
     let stdout = String::from_utf8(output.stdout).expect("utf8");
     let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("parse json");
     assert_eq!(parsed["state"], "untrusted");
+    assert!(parsed["record_dir"].is_string());
+    assert!(parsed["warnings"].is_array());
+    assert!(parsed["granted_at"].is_null());
+    assert!(parsed.get("current_hash").is_none());
+    assert!(parsed.get("granted_hash").is_none());
+    assert!(parsed.get("surface_diff").is_none());
+    assert!(parsed.get("record_path").is_none());
+    let items = parsed["items"].as_array().expect("items array");
+    assert_eq!(items.len(), 1, "{parsed}");
+    assert_eq!(items[0]["id"], "env:claude");
+    assert_eq!(items[0]["kind"], "env");
+    assert_eq!(items[0]["name"], "claude");
+    assert_eq!(items[0]["state"], "new");
     assert!(
-        parsed["current_hash"]
+        items[0]["current_digest"]
             .as_str()
             .unwrap()
             .starts_with("sha256:")
     );
-    assert!(parsed["granted_hash"].is_null());
-    assert!(parsed["granted_at"].is_null());
-    assert!(parsed["surface_diff"].is_null());
+    assert!(items[0]["granted_digest"].is_null());
+    assert!(items[0]["granted_at"].is_null());
 }
 
 #[cfg(unix)]
@@ -488,11 +496,11 @@ fn folder_trust_status_grant_and_revoke_scope() {
     std::fs::create_dir(env.project_root.join(".git")).unwrap();
     std::fs::write(env.project_root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
-    let trust_record = env
+    let items_dir = env
         .rimz_home()
         .join("trust")
         .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str())
-        .join("trust.toml");
+        .join("items");
     let bin = write_env_dump_shim(&env, "codex");
     let config = env.home_root.join("codex.toml");
     std::fs::write(&config, "# preserved\n").unwrap();
@@ -520,7 +528,7 @@ fn folder_trust_status_grant_and_revoke_scope() {
         );
         assert!(!stderr.contains("--model"), "{retired:?}: {stderr}");
         assert!(
-            !trust_record.exists(),
+            !items_dir.exists() || std::fs::read_dir(&items_dir).unwrap().next().is_none(),
             "{retired:?} must not write project trust"
         );
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "# preserved\n");
@@ -1053,7 +1061,9 @@ fn trust_status_shows_stale_field_diff() {
         .assert()
         .success()
         .stdout(contains("trust: stale"))
-        .stdout(contains("~ agents[0].env.RIMZ_TEST"))
+        .stdout(contains("env:claude"))
+        .stdout(contains("changed"))
+        .stdout(contains("~ RIMZ_TEST"))
         .stdout(contains("- 1"))
         .stdout(contains("+ 2"));
 }
@@ -1070,7 +1080,7 @@ fn trust_loads_project_layout_table_without_failing() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: untrusted"));
+        .stdout(contains("trust: no project config"));
 }
 
 #[test]
@@ -1084,21 +1094,7 @@ fn trust_status_loads_retired_toml_profile_rows_with_legacy_inner_keys() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("untrusted"));
-}
-
-#[test]
-fn config_without_retired_prompt_field_keeps_legacy_surface_hash() {
-    let config: rimz::trust::ProjectConfig =
-        toml::from_str("[profiles.x]\nagent = \"claude\"\n").expect("config");
-    assert_eq!(
-        rimz::trust::executable_surface_hash(&config),
-        rimz::trust::executable_surface_hash(&rimz::trust::ProjectConfig::default()),
-    );
-    assert_ne!(
-        rimz::trust::executable_surface_hash(&config),
-        "sha256:74540a29de2af542ed3c03114b07a7e1f51189584dab6ed978f0fa2002ba407e"
-    );
+        .stdout(contains("trust: no project config"));
 }
 
 #[test]
@@ -1290,8 +1286,10 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["state"], "untrusted", "{report}");
     assert_eq!(report["workflows"], serde_json::json!(["ship"]), "{report}");
+    assert_eq!(report["items"][0]["id"], "workflow:ship", "{report}");
+    assert_eq!(report["items"][0]["state"], "new", "{report}");
     assert!(
-        report["current_hash"]
+        report["items"][0]["current_digest"]
             .as_str()
             .is_some_and(|hash| hash.starts_with("sha256:")),
         "{report}"
@@ -1301,7 +1299,7 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
     let grant_stdout = String::from_utf8_lossy(&grant.stdout);
     assert!(grant.status.success(), "{grant_stdout}");
     assert!(grant_stdout.contains("trust: trusted"), "{grant_stdout}");
-    assert!(grant_stdout.contains("ship"), "{grant_stdout}");
+    assert!(grant_stdout.contains("workflow:ship"), "{grant_stdout}");
 
     std::fs::write(&script, "export default () => 2;\n").expect("edit workflow");
     let stale = env.rimz().args(["trust", "status"]).output().unwrap();
@@ -1309,7 +1307,12 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
     assert!(stale.status.success(), "{stale_stdout}");
     assert!(stale_stdout.contains("trust: stale"), "{stale_stdout}");
     assert!(
-        stale_stdout.contains("~ workflows.ship.workflow.js"),
+        stale_stdout.contains("workflow:ship") && stale_stdout.contains("workflow.js"),
+        "{stale_stdout}"
+    );
+    assert!(
+        stale_stdout.contains("- export default () => 1;")
+            && stale_stdout.contains("+ export default () => 2;"),
         "{stale_stdout}"
     );
 
@@ -1823,8 +1826,10 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
         serde_json::json!(["agents/coder.md"]),
         "{report}"
     );
+    assert_eq!(report["items"][0]["id"], "agent:coder", "{report}");
+    assert_eq!(report["items"][0]["state"], "new", "{report}");
     assert!(
-        report["current_hash"]
+        report["items"][0]["current_digest"]
             .as_str()
             .is_some_and(|hash| hash.starts_with("sha256:")),
         "{report}"
@@ -1834,7 +1839,7 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
     let grant_stdout = String::from_utf8_lossy(&grant.stdout);
     assert!(grant.status.success(), "{grant_stdout}");
     assert!(grant_stdout.contains("trust: trusted"), "{grant_stdout}");
-    assert!(grant_stdout.contains("agents/coder.md"), "{grant_stdout}");
+    assert!(grant_stdout.contains("agent:coder"), "{grant_stdout}");
 
     std::fs::write(
         &def_file,
@@ -1846,7 +1851,9 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
     assert!(stale.status.success(), "{stale_stdout}");
     assert!(stale_stdout.contains("trust: stale"), "{stale_stdout}");
     assert!(
-        stale_stdout.contains("~ definitions.agents/coder.md"),
+        stale_stdout.contains("agent:coder")
+            && stale_stdout.contains("- description: Coder")
+            && stale_stdout.contains("+ description: Edited"),
         "{stale_stdout}"
     );
 
@@ -2084,7 +2091,16 @@ fn trust_status_and_grant_warn_on_ignored_keys_refused_tasks_and_unreadable_file
         .output()
         .unwrap();
     assert!(with_ignored_status.status.success());
-    assert_eq!(with_ignored_status.stdout, clean_status_raw);
+    let with_ignored_json: Value = serde_json::from_slice(&with_ignored_status.stdout).unwrap();
+    assert_eq!(with_ignored_json["items"], clean_status_json["items"]);
+    assert!(
+        with_ignored_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.as_str().is_some_and(|text| text.contains("hooks"))),
+        "{with_ignored_json}"
+    );
     assert!(
         String::from_utf8_lossy(&with_ignored_status.stderr).contains("hooks"),
         "{}",
@@ -2186,6 +2202,14 @@ fn trust_status_and_grant_warn_on_ignored_keys_refused_tasks_and_unreadable_file
     let status_keys: std::collections::BTreeSet<_> =
         status_json.as_object().unwrap().keys().cloned().collect();
     assert_eq!(status_keys, clean_keys, "{status_json}");
+    let status_warnings_joined = status_json["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_all_warnings(&status_warnings_joined, "json status warnings array");
     let status_json_err = String::from_utf8_lossy(&status_json_out.stderr);
     assert_all_warnings(&status_json_err, "json status stderr");
 
@@ -2200,14 +2224,22 @@ fn trust_status_and_grant_warn_on_ignored_keys_refused_tasks_and_unreadable_file
         String::from_utf8_lossy(&grant.stderr)
     );
     let grant_out = String::from_utf8_lossy(&grant.stdout);
-    assert!(grant_out.contains("trusted"), "{grant_out}");
+    assert!(
+        grant_out.contains("task:healthy") && grant_out.contains("granted"),
+        "{grant_out}"
+    );
     assert!(grant_out.contains("warnings:"), "{grant_out}");
     assert_all_warnings(&grant_out, "human grant");
+    let expected_state_after_grant = if cfg!(unix) {
+        rimz::trust::TrustState::Stale
+    } else {
+        rimz::trust::TrustState::Trusted
+    };
     assert_eq!(
         rimz::trust::status_with_roots(&env.project_root, &env.rimz_home())
             .unwrap()
             .state,
-        rimz::trust::TrustState::Trusted,
+        expected_state_after_grant,
     );
 
     env.rimz().args(["trust", "revoke"]).assert().success();
@@ -2222,10 +2254,272 @@ fn trust_status_and_grant_warn_on_ignored_keys_refused_tasks_and_unreadable_file
         String::from_utf8_lossy(&grant_json_out.stderr)
     );
     let grant_json: Value = serde_json::from_slice(&grant_json_out.stdout).unwrap();
-    assert_eq!(grant_json["state"], "trusted", "{grant_json}");
+    assert_eq!(
+        grant_json["state"],
+        expected_state_after_grant.as_str(),
+        "{grant_json}"
+    );
     let grant_keys: std::collections::BTreeSet<_> =
         grant_json.as_object().unwrap().keys().cloned().collect();
     assert_eq!(grant_keys, clean_grant_keys, "{grant_json}");
+    let grant_warnings_joined = grant_json["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_all_warnings(&grant_warnings_joined, "json grant warnings array");
     let grant_json_err = String::from_utf8_lossy(&grant_json_out.stderr);
     assert_all_warnings(&grant_json_err, "json grant stderr");
+}
+
+#[test]
+fn trust_grant_and_revoke_accept_single_item_selector_and_reject_invalid_selectors() {
+    let env = Env::new();
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[[agents]]\nname = \"claude\"\nenv = { A = \"1\" }\n\n",
+            "[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+        ),
+    );
+    let coder = env.project_root.join(".rimz/agents/coder.md");
+    std::fs::create_dir_all(coder.parent().unwrap()).unwrap();
+    std::fs::write(&coder, "---\ndescription: Coder\nharness: claude\n---\n").unwrap();
+
+    let bad = env
+        .rimz()
+        .args(["trust", "grant", "bogus:coder"])
+        .output()
+        .unwrap();
+    let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+    assert_eq!(bad.status.code(), Some(2), "{bad_stderr}");
+    for kind in [
+        "agent", "subagent", "team", "trait", "workflow", "task", "lsp", "env", "account",
+    ] {
+        assert!(bad_stderr.contains(kind), "missing {kind}:\n{bad_stderr}");
+    }
+
+    let missing = env
+        .rimz()
+        .args(["trust", "grant", "agent:missing"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("agent:missing"));
+
+    let granted = env
+        .rimz()
+        .args(["trust", "grant", "agent:coder", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        granted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&granted.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&granted.stdout).unwrap();
+    assert_eq!(report["state"], "stale", "{report}");
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item["id"] == "agent:coder")
+            .unwrap()["state"],
+        "granted"
+    );
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item["id"] == "task:nightly")
+            .unwrap()["state"],
+        "new"
+    );
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item["id"] == "env:claude")
+            .unwrap()["state"],
+        "new"
+    );
+
+    env.rimz().args(["trust", "grant"]).assert().success();
+    let revoked = env
+        .rimz()
+        .args(["trust", "revoke", "task:nightly", "--json"])
+        .output()
+        .unwrap();
+    assert!(revoked.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&revoked.stdout).unwrap();
+    assert_eq!(report["state"], "stale", "{report}");
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item["id"] == "agent:coder")
+            .unwrap()["state"],
+        "granted"
+    );
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item["id"] == "task:nightly")
+            .unwrap()["state"],
+        "new"
+    );
+}
+
+#[test]
+fn legacy_trust_toml_grants_nothing_warns_once_and_is_removed() {
+    let env = Env::new();
+    env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
+    let legacy = env
+        .rimz_home()
+        .join("trust")
+        .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str())
+        .join("trust.toml");
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    std::fs::write(&legacy, "version = 1\n").unwrap();
+
+    let first = env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(first.status.success());
+    let first_json: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first_json["state"], "untrusted", "{first_json}");
+    assert_eq!(first_json["items"][0]["state"], "new", "{first_json}");
+    assert!(
+        first_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str() == Some(rimz::trust::LEGACY_TRUST_NOTICE)),
+        "{first_json}"
+    );
+    assert!(!legacy.exists());
+
+    let second = env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(second.status.success());
+    let second_json: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert!(
+        !second_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str() == Some(rimz::trust::LEGACY_TRUST_NOTICE)),
+        "{second_json}"
+    );
+}
+
+#[test]
+fn removed_items_show_as_removed_and_grant_all_cleans_them() {
+    let env = Env::new();
+    let coder = env.project_root.join(".rimz/agents/coder.md");
+    let reviewer = env.project_root.join(".rimz/agents/reviewer.md");
+    std::fs::create_dir_all(coder.parent().unwrap()).unwrap();
+    std::fs::write(&coder, "---\ndescription: Coder\nharness: claude\n---\n").unwrap();
+    std::fs::write(
+        &reviewer,
+        "---\ndescription: Reviewer\nharness: claude\n---\n",
+    )
+    .unwrap();
+
+    env.rimz().args(["trust", "grant"]).assert().success();
+    std::fs::remove_file(&reviewer).unwrap();
+
+    let status = env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["state"], "stale", "{report}");
+    assert_eq!(
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "agent:reviewer")
+            .unwrap()["state"],
+        "removed"
+    );
+
+    let refuse = env
+        .rimz()
+        .args(["trust", "grant", "agent:reviewer"])
+        .output()
+        .unwrap();
+    assert_eq!(refuse.status.code(), Some(1));
+
+    let cleaned = env
+        .rimz()
+        .args(["trust", "grant", "--json"])
+        .output()
+        .unwrap();
+    assert!(cleaned.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&cleaned.stdout).unwrap();
+    assert_eq!(report["state"], "trusted", "{report}");
+    assert!(
+        !report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "agent:reviewer"),
+        "{report}"
+    );
+}
+
+#[test]
+fn unreadable_config_or_workflows_still_reports_status_and_grants_sibling_items() {
+    let env = Env::new();
+    let coder = env.project_root.join(".rimz/agents/coder.md");
+    std::fs::create_dir_all(coder.parent().unwrap()).unwrap();
+    std::fs::write(&coder, "---\ndescription: Coder\nharness: claude\n---\n").unwrap();
+    std::fs::create_dir_all(env.project_root.join(".rimz/config.toml")).unwrap();
+    std::fs::write(env.project_root.join(".rimz/workflows"), "not a dir").unwrap();
+
+    let status = env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["items"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(report["items"][0]["id"], "agent:coder");
+    assert_eq!(report["items"][0]["state"], "new");
+    let warnings = report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(warnings.contains("config.toml"), "{warnings}");
+    assert!(warnings.contains("workflows"), "{warnings}");
+
+    let grant = env
+        .rimz()
+        .args(["trust", "grant", "agent:coder", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        grant.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grant.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&grant.stdout).unwrap();
+    assert_eq!(report["items"][0]["state"], "granted", "{report}");
 }

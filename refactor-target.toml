@@ -412,8 +412,8 @@ path = "crates/rimz/src/transcript.rs"
 surface-budget = 32
 
 [[module]]
-path = "crates/rimz/src/trust.rs"
-surface-budget = 37
+path = "crates/rimz/src/trust"
+surface-budget = 53
 
 [[module]]
 path = "crates/rimz/src/tui.rs"
@@ -1796,11 +1796,6 @@ reason = "With every AwaitingInput built through one constructor, the residual i
 kind = "item"
 key = "agents::adapters::opencode::transcript::sqlite_io"
 reason = "Private rusqlite-to-io error adapter used as map_err(sqlite_io) at seven sites in the same file; deleting it reintroduces io::Error::other at each (pass 21c)."
-
-[[verdict]]
-kind = "item"
-key = "trust::executable_surface_hash"
-reason = "No production caller, but the integration crate names it to pin that a config without the retired prompt field keeps its legacy surface hash; the binary and integration crates see only pub items (90853bc107; pass 22b, reaffirmed pass r1-006)."
 
 [[verdict]]
 kind = "item"

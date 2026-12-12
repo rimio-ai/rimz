@@ -9,7 +9,7 @@ use rimz::agents::TurnPhase;
 use rimz::agents::account::ProviderStatus;
 use rimz::store::message::MessageStatus;
 use rimz::store::run::RunStatus;
-use rimz::trust::TrustState;
+use rimz::trust::{ItemState, TrustState};
 
 use super::palette;
 
@@ -161,6 +161,15 @@ pub(crate) fn trust(state: TrustState) -> anstyle::Style {
         TrustState::Stale => role(StateRole::Failed),
         TrustState::Untrusted => role(StateRole::Waiting),
         TrustState::NoConfig => role(StateRole::Neutral),
+    }
+}
+
+pub(crate) fn trust_item(state: ItemState) -> anstyle::Style {
+    match state {
+        ItemState::Granted => role(StateRole::Success),
+        ItemState::New => role(StateRole::Waiting),
+        ItemState::Changed | ItemState::Unreadable => role(StateRole::Failed),
+        ItemState::Removed => role(StateRole::Neutral),
     }
 }
 
