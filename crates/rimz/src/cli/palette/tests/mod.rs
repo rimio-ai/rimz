@@ -10107,7 +10107,7 @@ fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
     let state = rimz::StatePaths::under(workspace_id, project_root).unwrap();
     runtime.ensure_dirs().unwrap();
 
-    let reset = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    let reset = now + jiff::SignedDuration::from_hours(1);
     rimz::disk::atomic::write_temp_then_rename_cache(
         &rimz::agents::account::RateLimitsCache::shared_path(&runtime),
         &rimz::agents::account::RateLimitsCache {
@@ -10145,7 +10145,7 @@ fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
         lane: None,
         cwd: project_root,
         repo_root: None,
-        now: jiff::Timestamp::now(),
+        now,
     };
     let room_ctx = PreviewContext {
         room: Some((&runtime, &state)),
@@ -10178,6 +10178,139 @@ fn resolve_recent_efforts_uses_room_availability_for_tier_fallback() {
         setup.resolved_efforts.get(&key).map(String::as_str),
         Some(expected_effort),
         "resolve_recent_efforts must resolve with the room so recents match launcher effort"
+    );
+}
+
+#[test]
+fn resolve_recent_efforts_uses_injected_clock() {
+    const CASE_ENV: &str = "RIMZ_PALETTE_RECENT_EFFORT_CLOCK_CASE";
+    let test_name = std::any::type_name_of_val(&resolve_recent_efforts_uses_injected_clock)
+        .split_once("::")
+        .expect("crate prefix")
+        .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    use crate::cli::agents_cmd::draft::PreviewContext;
+    use rimz::config::tiers::ModelTier;
+    use rimz::config::{CombinationFields, CombinationKey, MachineConfig};
+    use rimz::launch_history::LaunchOrigin;
+
+    let project_dir = tempfile::tempdir().expect("temp project");
+    let project_root = project_dir.path();
+    let mut machine: MachineConfig =
+        toml::from_str("[tiers]\nsenior = ['opus', 'carbon']\n").expect("machine config");
+    machine.agents.profiles.0.insert(
+        "maxed".to_owned(),
+        toml::from_str(
+            "agent = 'claude'\nmodel = 'opus'\neffort = 'max'\ndescription = 'Maxed profile.'",
+        )
+        .unwrap(),
+    );
+
+    let before_reset = fixtures::fixture_now();
+    let reset = before_reset + jiff::SignedDuration::from_hours(1);
+    let after_reset = reset + jiff::SignedDuration::from_hours(1);
+
+    let key = CombinationKey::new(CombinationFields {
+        profile: "maxed".to_owned(),
+        tier: Some(ModelTier::Senior),
+        ..CombinationFields::default()
+    })
+    .unwrap();
+    rimz::launch_history::record(&key, LaunchOrigin::Palette, before_reset).expect("record");
+
+    let workspace_id = rimz::ids::WorkspaceId::from_project_root(project_root);
+    let runtime = rimz::RuntimePaths::under(workspace_id.clone(), project_root).unwrap();
+    let state = rimz::StatePaths::under(workspace_id, project_root).unwrap();
+    runtime.ensure_dirs().unwrap();
+
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &rimz::agents::account::RateLimitsCache::shared_path(&runtime),
+        &rimz::agents::account::RateLimitsCache {
+            entries: [(
+                rimz::ids::LoginKey::default_for(rimz::ids::AgentKind::new_unchecked("claude"))
+                    .into(),
+                rimz::agents::account::RateLimitCacheEntry {
+                    limits: rimz::agents::AgentRateLimits {
+                        windows: vec![rimz::agents::RateLimitWindow {
+                            scope: Some(rimz::agents::RateLimitWindowScope {
+                                id: "model:opus".to_owned(),
+                                label: "opus".to_owned(),
+                            }),
+                            used_percentage: Some(100),
+                            duration_mins: Some(300),
+                            resets_at: Some(reset),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let effective = rimz::config::effective::load(&machine, project_root).expect("effective");
+    let DraftParse::Ready(draft) = LaunchDraft::parse("maxed --tier senior") else {
+        panic!("draft should parse");
+    };
+    let preview_at = |now| {
+        draft
+            .preview(&PreviewContext {
+                snapshot: None,
+                machine: &machine,
+                effective: &effective,
+                room: Some((&runtime, &state)),
+                lane: None,
+                cwd: project_root,
+                repo_root: None,
+                now,
+            })
+            .expect("room preview")
+    };
+    let before_preview = preview_at(before_reset);
+    let after_preview = preview_at(after_reset);
+    assert_eq!(before_preview.model.as_deref(), Some("carbon"));
+    assert_eq!(after_preview.model.as_deref(), Some("opus"));
+    let before_effort = before_preview.effort.as_deref().unwrap_or("");
+    let after_effort = after_preview.effort.as_deref().unwrap_or("");
+    assert_ne!(before_effort, after_effort);
+
+    let setup_before = launch_setup(
+        &machine,
+        &rimz::config::AgentSpecSources::default(),
+        project_root,
+        &runtime,
+        &state,
+        MuxName::Tmux,
+        before_reset,
+    );
+    assert_eq!(
+        setup_before.resolved_efforts.get(&key).map(String::as_str),
+        Some(before_effort),
+        "resolve_recent_efforts must use the injected clock before the rate-limit reset"
+    );
+
+    let setup_after = launch_setup(
+        &machine,
+        &rimz::config::AgentSpecSources::default(),
+        project_root,
+        &runtime,
+        &state,
+        MuxName::Tmux,
+        after_reset,
+    );
+    assert_eq!(
+        setup_after.resolved_efforts.get(&key).map(String::as_str),
+        Some(after_effort),
+        "resolve_recent_efforts must use the injected clock after the rate-limit reset"
     );
 }
 
