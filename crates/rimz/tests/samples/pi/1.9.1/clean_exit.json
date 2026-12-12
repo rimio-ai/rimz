@@ -1,0 +1,65 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "clean_exit",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #session-jsonl); Pi 1.9.1 live capture dated 2026-12-12 (interactive startup followed by /quit emitting session_shutdown reason=quit).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 138,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_pct": 0,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-haiku-4-5",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000002",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": true,
+      "status": "idle",
+      "row_id": "00000000-0000-4000-8000-000000000002"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 641,
+      "channel": {
+        "type": "hook",
+        "event": "session_shutdown",
+        "payload": {
+          "context_pct": 0,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_shutdown",
+          "model": "claude-haiku-4-5",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "quit",
+          "session_id": "00000000-0000-4000-8000-000000000002",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "card_present": false
+    }
+  ]
+}

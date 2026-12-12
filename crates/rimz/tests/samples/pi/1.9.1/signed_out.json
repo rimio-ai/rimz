@@ -1,0 +1,69 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "signed_out",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#auth-file, #cli-authentication, #extension-events, #events-the-adapter-wires); Pi 1.9.1 live capture dated 2026-12-12 (isolated scratch agent dir seeded with a placeholder anthropic api_key entry in auth.json, then logged out offline with pi auth logout anthropic which writes {}; placeholder value replaced with <REDACTED_API_KEY>).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "path": "auth.json",
+        "content": "{\"anthropic\":{\"type\":\"api_key\",\"key\":\"<REDACTED_API_KEY>\"}}\n"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 815,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_pct": 0,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-haiku-4-5",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000009",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "account_login": {
+        "status": "logged_in",
+        "panel_present": true,
+        "panel_logged_in": true
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1401,
+      "channel": {
+        "type": "file",
+        "path": "auth.json",
+        "content": "{}"
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "account_login": {
+        "status": "logged_out",
+        "panel_present": true,
+        "panel_logged_in": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,89 @@
+{
+  "adapter": "pi",
+  "version": "1.9.1",
+  "scenario": "fresh_clear",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #session-jsonl); Pi 1.9.1 live capture dated 2026-12-12 (interactive startup followed by /new emitting session_shutdown reason=new then session_start reason=new with a fresh session_id in a new extension instance).",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 141,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_pct": 0,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-haiku-4-5",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "startup",
+          "session_id": "00000000-0000-4000-8000-000000000004",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "row_id": "00000000-0000-4000-8000-000000000004",
+      "agent_row_count": 1
+    },
+    {
+      "kind": "input",
+      "offset_ms": 744,
+      "channel": {
+        "type": "hook",
+        "event": "session_shutdown",
+        "payload": {
+          "context_pct": 0,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_shutdown",
+          "model": "claude-haiku-4-5",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "new",
+          "session_id": "00000000-0000-4000-8000-000000000004",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 770,
+      "channel": {
+        "type": "hook",
+        "event": "session_start",
+        "payload": {
+          "context_pct": 0,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "off",
+          "fast": false,
+          "hook_event_name": "session_start",
+          "model": "claude-haiku-4-5",
+          "model_provider": "anthropic",
+          "provider": "anthropic",
+          "reason": "new",
+          "session_id": "00000000-0000-4000-8000-000000000005",
+          "total_tokens": 0
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "idle",
+      "row_id": "00000000-0000-4000-8000-000000000005",
+      "agent_row_count": 1
+    }
+  ]
+}
