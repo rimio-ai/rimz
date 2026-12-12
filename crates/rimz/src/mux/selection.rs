@@ -73,9 +73,10 @@ pub fn is_installed(mux: MuxName) -> bool {
 }
 
 fn detect_env_mux_with(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<MuxName> {
-    if get("ZELLIJ").is_some() || get("ZELLIJ_PANE_ID").is_some() {
+    let present = |key: &str| get(key).is_some_and(|value| !value.is_empty());
+    if present("ZELLIJ") || present("ZELLIJ_PANE_ID") {
         Some(MuxName::Zellij)
-    } else if get("TMUX").is_some() || get("TMUX_PANE").is_some() {
+    } else if present("TMUX") || present("TMUX_PANE") {
         Some(MuxName::Tmux)
     } else {
         None
@@ -116,6 +117,34 @@ mod tests {
                 detect_env_mux_with(|name| names.contains(&name).then(|| "1".into())),
                 expected,
                 "{names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_environment_variables_do_not_select_a_backend() {
+        for (entries, expected) in [
+            (vec![("ZELLIJ", "")], None),
+            (vec![("ZELLIJ_PANE_ID", "")], None),
+            (vec![("TMUX", "")], None),
+            (vec![("TMUX_PANE", "")], None),
+            (
+                vec![("ZELLIJ", ""), ("TMUX", "/tmp/tmux-1000/default,1,0")],
+                Some(MuxName::Tmux),
+            ),
+            (
+                vec![("ZELLIJ_PANE_ID", ""), ("TMUX_PANE", "%1")],
+                Some(MuxName::Tmux),
+            ),
+        ] {
+            assert_eq!(
+                detect_env_mux_with(|name| {
+                    entries
+                        .iter()
+                        .find_map(|(key, value)| (*key == name).then(|| (*value).into()))
+                }),
+                expected,
+                "{entries:?}"
             );
         }
     }
