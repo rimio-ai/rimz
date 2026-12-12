@@ -1084,6 +1084,7 @@ fn launch_setup(
         machine,
         effective.as_ref(),
         Some((runtime_paths, state_paths)),
+        now,
     );
     let teams = launch::load_teams(machine, sources, effective.as_ref(), now);
     let trees = rimz::worktree::discover_owned(project_root)
