@@ -756,7 +756,6 @@ impl HookStatus {
 /// and the live clock tasks left without a scheduler.
 #[derive(Debug, Serialize)]
 pub(super) struct LoopTasks {
-    pub(super) throttle_errors: Vec<String>,
     pub(super) throttle_holds: Vec<rimz::harness::throttle::DiagnosticHold>,
     pub(super) tasks: Vec<LoopTaskRow>,
     pub(super) timer: LoopTimer,

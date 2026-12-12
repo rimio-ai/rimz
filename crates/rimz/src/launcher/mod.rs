@@ -616,13 +616,8 @@ pub fn prepare_layout(
         launch_caller,
         fire_stamped,
     )?;
-    let (gate_task, gate_fire) = start_gate::gate_task_and_fire(
+    let gate_task = start_gate::gate_task(
         loop_task.as_deref().or(args.launch.loop_task.as_deref()),
-        args.launch.loop_fire.as_ref().or_else(|| {
-            args.leader_run
-                .as_ref()
-                .and_then(|run| run.loop_fire.as_ref())
-        }),
         launch_caller,
         fire_env
             .as_ref()
@@ -692,7 +687,6 @@ pub fn prepare_layout(
                         root: &workspace.project_root,
                         checkout: &checkout,
                         task: &gate_task,
-                        fire: gate_fire,
                         automation_stamped: automation.is_some(),
                         skip_capacity: args.skip_capacity,
                     },

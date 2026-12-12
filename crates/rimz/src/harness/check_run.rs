@@ -1,7 +1,7 @@
-//! The hosted subprocess runner shared by loop checks and watches, capacity
-//! checks, supervised verify, and workflow command steps and shell checks:
-//! one child per call, its output captured to a bounded tail, its deadline,
-//! interrupts and SIGTERM handling applied the same way for every caller.
+//! The hosted subprocess runner shared by loop checks and watches, supervised
+//! verify, and workflow command steps and shell checks: one child per call,
+//! its output captured to a bounded tail, its deadline, interrupts and SIGTERM
+//! handling applied the same way for every caller.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -41,10 +41,6 @@ pub struct CheckOutcome {
 }
 
 impl CheckOutcome {
-    pub(in crate::harness) fn stderr_line(&self) -> &str {
-        &self.stderr_line
-    }
-
     pub(in crate::harness) fn timed_out(&self) -> bool {
         self.timed_out
     }
@@ -70,17 +66,6 @@ impl CheckOutcome {
 
     pub(in crate::harness) fn stdout(&self) -> Option<&str> {
         self.stdout.as_deref()
-    }
-
-    #[cfg(test)]
-    pub(in crate::harness) fn with_streams(
-        mut self,
-        stdout: Option<String>,
-        stderr_line: String,
-    ) -> Self {
-        self.stdout = stdout;
-        self.stderr_line = stderr_line;
-        self
     }
 
     pub(in crate::harness) fn output(&self) -> &str {
@@ -144,7 +129,6 @@ pub fn run_check(
 
 pub(crate) enum WatchDeadline<'a> {
     KillAfter(Duration),
-    CapacityCheck(Duration),
     /// Run to exit without a timeout.
     Watch,
     /// `Watch` in its own session, killed whole once `timeout` passes, and handed a stop the
@@ -338,7 +322,7 @@ pub fn cancel_run_on_sigterm(cancellation: RunCancellation) -> std::io::Result<C
 /// Remove inherited room, worktree, agent, loop-fire, team, launch, supervised-run, workflow,
 /// mount-view, and mux-pane identity variables from a child so its environment never depends on
 /// whichever process started or woke it. Serves workflow command hosts, loop task checks,
-/// `[throttle] check`, and loop launch children alike; each caller sets what it owns afterward.
+/// and loop launch children alike; each caller sets what it owns afterward.
 pub(crate) fn drop_room_identity(command: &mut Command) {
     command.env_remove(crate::workspace::ENV_CHANNEL);
     command.env_remove(crate::workspace::ENV_WORKTREE_PATH);
@@ -420,7 +404,7 @@ pub(crate) fn run_command(
     };
     let spawn_context = || format!("running loop check `{cmd}` in {}", dir.display());
     let (mut command, mut interrupts, kill_after) = match &deadline {
-        WatchDeadline::KillAfter(timeout) | WatchDeadline::CapacityCheck(timeout) => (
+        WatchDeadline::KillAfter(timeout) => (
             check_command(cmd),
             Some(CheckSignals::new(
                 &[signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM],
@@ -569,30 +553,18 @@ pub(crate) fn run_command(
         }
         std::thread::sleep(CHECK_POLL_INTERVAL);
     };
-    let capacity_drain = matches!(deadline, WatchDeadline::CapacityCheck(_));
-    let drain_deadline = if capacity_drain && !(timed_out || interrupted) {
-        kill_at
-    } else {
-        (timed_out || interrupted).then(|| Instant::now() + CHECK_DRAIN_GRACE)
-    };
-    let mut stderr_line = String::new();
-    for (is_stderr, drain) in [(false, stdout), (true, stderr)] {
+    let drain_deadline = (timed_out || interrupted).then(|| Instant::now() + CHECK_DRAIN_GRACE);
+    for drain in [stdout, stderr] {
         while !drain.is_finished() && drain_deadline.is_some_and(|at| Instant::now() < at) {
             std::thread::sleep(CHECK_POLL_INTERVAL);
         }
         if drain_deadline.is_some() && !drain.is_finished() {
-            if capacity_drain {
-                let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
-            }
             tracing::debug!("stopped check output truncated while a survivor holds its pipe");
             continue;
         }
-        let first_line = drain
+        drain
             .join()
             .map_err(|_| anyhow::anyhow!("loop check output reader panicked"))??;
-        if is_stderr {
-            stderr_line = first_line;
-        }
     }
     if let Some(error) = publication_error {
         return Err(error).context("publishing hosted check child");
@@ -605,7 +577,7 @@ pub(crate) fn run_command(
         output: captured_output()?,
         code: status.code(),
         signal: std::os::unix::process::ExitStatusExt::signal(&status),
-        stderr_line,
+        stderr_line: String::new(),
         stdout: match apart {
             Some(apart) => Some(
                 apart
@@ -723,10 +695,8 @@ fn drain_pipe(
     capture: Arc<Mutex<CheckCapture>>,
     apart: Option<Arc<Mutex<CheckCapture>>>,
     mut forward: Option<PipeForward>,
-) -> std::thread::JoinHandle<std::io::Result<String>> {
+) -> std::thread::JoinHandle<std::io::Result<()>> {
     std::thread::spawn(move || {
-        let mut first_line = Vec::new();
-        let mut complete = false;
         if let Some(mut pipe) = pipe {
             let mut chunk = [0; 8 * 1024];
             loop {
@@ -735,13 +705,6 @@ fn drain_pipe(
                     break;
                 }
                 let bytes = &chunk[..read];
-                if !complete {
-                    let end = bytes.iter().position(|byte| *byte == b'\n');
-                    let line = &bytes[..end.unwrap_or(bytes.len())];
-                    let remaining = 1024_usize.saturating_sub(first_line.len());
-                    first_line.extend_from_slice(&line[..line.len().min(remaining)]);
-                    complete = end.is_some() || first_line.len() == 1024;
-                }
                 capture
                     .lock()
                     .map_err(|_| std::io::Error::other("loop check output lock poisoned"))?
@@ -760,13 +723,7 @@ fn drain_pipe(
         if let Some(forward) = forward {
             forward.finish();
         }
-        if first_line.len() == 1024
-            && let Err(error) = std::str::from_utf8(&first_line)
-            && error.error_len().is_none()
-        {
-            first_line.truncate(error.valid_up_to());
-        }
-        Ok(String::from_utf8_lossy(&first_line).trim_end().to_owned())
+        Ok(())
     })
 }
 

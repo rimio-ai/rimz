@@ -367,9 +367,8 @@ fn prepare(
                 )?;
                 vec![(cell.kind, asked, 1)]
             };
-            let (gate_task, gate_fire) = start_gate::gate_task_and_fire(
+            let gate_task = start_gate::gate_task(
                 request.loop_task.as_deref(),
-                request.loop_fire.as_ref(),
                 caller.as_ref(),
                 fire_env
                     .as_ref()
@@ -393,7 +392,6 @@ fn prepare(
                     root: &workspace.project_root,
                     checkout: &checkout,
                     task: &gate_task,
-                    fire: gate_fire,
                     automation_stamped: automation.is_some(),
                     skip_capacity,
                 },

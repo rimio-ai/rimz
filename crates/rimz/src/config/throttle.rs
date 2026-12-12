@@ -19,16 +19,6 @@ const WAIT_TIMEOUT_MAX: Duration = Duration::from_secs(9 * 60);
 pub struct ThrottleConfig {
     #[serde(
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_throttle_check"
-    )]
-    pub check: Option<String>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_throttle_duration"
-    )]
-    pub check_timeout: Option<String>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_wait_timeout"
     )]
     pub wait_timeout: Option<String>,
@@ -75,11 +65,6 @@ pub struct ThrottleConfig {
 }
 
 impl ThrottleConfig {
-    pub fn check_timeout(&self) -> Duration {
-        throttle_duration(self.check_timeout.as_deref().unwrap_or("30s"))
-            .unwrap_or(Duration::from_secs(30))
-    }
-
     pub fn wait_timeout(&self) -> Duration {
         throttle_duration(self.wait_timeout.as_deref().unwrap_or("4m"))
             .unwrap_or(Duration::from_secs(4 * 60))
@@ -104,24 +89,16 @@ impl ThrottleConfig {
     }
 }
 
-fn throttle_duration(raw: &str) -> crate::utils::time::Result<Duration> {
-    parse_duration_units(raw, THROTTLE_UNITS)
+pub(crate) fn retired_throttle_key(doc: &toml::Table) -> Option<String> {
+    let throttle = doc.get("throttle").and_then(toml::Value::as_table)?;
+    (throttle.contains_key("check") || throttle.contains_key("check-timeout")).then(|| {
+        "`[throttle] check` and `check-timeout` were removed; delete them from this file; `[middleware] launch` replaces them"
+            .to_owned()
+    })
 }
 
-fn deserialize_throttle_check<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = Option::<String>::deserialize(deserializer)?;
-    if raw
-        .as_deref()
-        .is_some_and(|command| command.trim().is_empty())
-    {
-        return Err(D::Error::custom(
-            "must be a non-empty command; remove the key to disable it",
-        ));
-    }
-    Ok(raw)
+fn throttle_duration(raw: &str) -> crate::utils::time::Result<Duration> {
+    parse_duration_units(raw, THROTTLE_UNITS)
 }
 
 fn deserialize_throttle_duration<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -197,25 +174,6 @@ mod tests {
     use crate::config::MachineConfig;
 
     #[test]
-    fn capacity_check_config_parses_and_rejects_empty_commands_and_invalid_timeouts() {
-        let configured: ThrottleConfig =
-            toml::from_str("check = 'capacity'\ncheck-timeout = '2m'").unwrap();
-        assert_eq!(configured.check.as_deref(), Some("capacity"));
-        assert_eq!(configured.check_timeout(), Duration::from_secs(120));
-        assert!(!configured.is_empty());
-        let rejected: Vec<_> = [
-            "check = '  '",
-            "check-timeout = '0s'",
-            "check-timeout = '1d'",
-            "check-timeout = 'soon'",
-        ]
-        .into_iter()
-        .map(|text| toml::from_str::<ThrottleConfig>(text).is_err())
-        .collect();
-        assert_eq!(rejected, [true; 4]);
-    }
-
-    #[test]
     fn throttle_table_parses_with_defaults_and_typed_values() {
         let defaults = MachineConfig::default().throttle;
         assert!(defaults.is_empty());
@@ -251,8 +209,8 @@ mod tests {
     #[test]
     fn throttle_table_rejects_values_that_could_never_admit() {
         for (text, expected) in [
-            ("check-timeout = \"0s\"", "must be greater than zero"),
-            ("check-timeout = \"1d\"", "unit"),
+            ("stagger = \"0s\"", "must be greater than zero"),
+            ("stagger = \"1d\"", "unit"),
             ("stagger = \"soon\"", "duration"),
             ("max-parallel-agents = 0", "must be greater than zero"),
             ("max-parallel-automation = 0", "must be greater than zero"),

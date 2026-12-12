@@ -1021,7 +1021,7 @@ fn write_throttle_config(env: &Env, text: impl AsRef<str>) -> std::io::Result<()
 }
 
 #[test]
-fn doctor_reads_fresh_throttle_disk_floors_without_admitting_or_running_checks() {
+fn doctor_reads_fresh_throttle_disk_floors_without_admitting() {
     let env = Env::new();
     for (floor, free, held) in [
         (true, 12_000_000_000u64, true),
@@ -1032,7 +1032,7 @@ fn doctor_reads_fresh_throttle_disk_floors_without_admitting_or_running_checks()
             &env,
             format!(
                 concat!(
-                    "[throttle]\n{}check='touch diagnostic-check-ran'\n",
+                    "[throttle]\n{}",
                     "[tasks.first]\nspec='codex'\nsignal='ci.done'\nroot={:?}\n",
                     "[tasks.second]\nspec='codex'\nsignal='ci.done'\nroot={:?}\n",
                 ),
@@ -1059,7 +1059,6 @@ fn doctor_reads_fresh_throttle_disk_floors_without_admitting_or_running_checks()
                 json!([])
             }
         );
-        assert!(!env.project_root.join("diagnostic-check-ran").exists());
         assert!(!env.rimz_home().join("loops/throttle").exists());
         assert!(!env.rimz_home().join("loops/throttle.lock").exists());
         let output = env

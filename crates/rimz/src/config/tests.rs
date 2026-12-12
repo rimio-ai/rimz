@@ -1504,6 +1504,32 @@ fn retired_git_reminder_names_env_reminder() {
 }
 
 #[test]
+fn retired_throttle_check_keys_are_refused_and_plain_throttle_still_loads() {
+    let dir = tempdir().unwrap();
+    let expected = "`[throttle] check` and `check-timeout` were removed; delete them from this file; `[middleware] launch` replaces them";
+    for body in [
+        "[throttle]\ncheck = \"true\"\n",
+        "[throttle]\ncheck-timeout = \"30s\"\n",
+        "[throttle]\ncheck = \"true\"\ncheck-timeout = \"30s\"\n",
+    ] {
+        match load_no_fragments(&write_named(&dir, "config.toml", body)) {
+            Err(ConfigErr::RemovedKey { detail, .. }) => {
+                assert_eq!(detail, expected, "{body}: {detail}");
+            }
+            other => panic!("{body}: expected RemovedKey, got {other:?}"),
+        }
+    }
+
+    let ok = load_no_fragments(&write_named(
+        &dir,
+        "config.toml",
+        "[throttle]\nstagger = \"30s\"\n",
+    ))
+    .expect("plain [throttle] table still loads");
+    assert_eq!(ok.throttle.stagger(), Some(Duration::from_secs(30)));
+}
+
+#[test]
 fn subagent_launch_defaults_parse_and_round_trip() {
     let defaulted: AgentsConfig = toml::from_str("").expect("parse defaults");
     assert_eq!(defaulted.subagents.timeout, "30m");

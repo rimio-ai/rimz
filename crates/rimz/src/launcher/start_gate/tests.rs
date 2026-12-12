@@ -192,13 +192,6 @@ impl TestRoom {
         }
     }
 
-    fn write_script(&self, name: &str, body: &str) -> PathBuf {
-        let path = self._dir.path().join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
     fn trust_dir(&self, kind: &str, account: &str, machine: &MachineConfig, dir: &Path) {
         let adapter = crate::agents::find_definition(kind).unwrap();
         let login = crate::agents::session_login(
@@ -370,6 +363,13 @@ fn queue_tickets() -> Vec<PathBuf> {
         .collect()
 }
 
+#[track_caller]
+fn read_only_ticket() -> serde_json::Value {
+    let tickets = queue_tickets();
+    assert_eq!(tickets.len(), 1, "expected 1 queue ticket, got {tickets:?}");
+    serde_json::from_slice(&std::fs::read(&tickets[0]).unwrap()).unwrap()
+}
+
 fn write_live_admitted_ticket(workspace_root: &Path) -> PathBuf {
     let dir = crate::disk::paths::loop_throttle_queue_dir();
     std::fs::create_dir_all(&dir).unwrap();
@@ -456,30 +456,17 @@ fn classify_start_covers_automated_signals_and_typed_fallback() {
 }
 
 #[test]
-fn agent_started_and_loop_fired_launches_take_a_turn_and_pass_task_fire() {
+fn agent_started_and_loop_fired_launches_take_a_turn_and_pass_task() {
     let name = concat!(
         module_path!(),
-        "::agent_started_and_loop_fired_launches_take_a_turn_and_pass_task_fire"
+        "::agent_started_and_loop_fired_launches_take_a_turn_and_pass_task"
     );
     if !run_isolated(name, "RIMZ_TEST_START_GATE_AUTOMATED", &[]) {
         return;
     }
 
     let room = TestRoom::new();
-    let log = room._dir.path().join("hook.log");
-    let hook = room.write_script(
-        "record-env.sh",
-        &format!(
-            "printf 'kind=%s account=%s agents=%s task=%s fire=%s\\n' \
-             \"$RIMZ_START_KIND\" \"$RIMZ_START_ACCOUNT\" \
-             \"$RIMZ_START_AGENTS\" \"$RIMZ_START_TASK\" \"$RIMZ_LOOP_FIRE\" >> {}",
-            log.display()
-        ),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\n",
-        hook.display().to_string()
-    ));
+    let machine = room.write_config("");
     room.setup_provider("claude", "default", &machine);
 
     let fire = FireId::new(&TaskId::new());
@@ -497,11 +484,10 @@ fn agent_started_and_loop_fired_launches_take_a_turn_and_pass_task_fire() {
         &mut interaction,
     )
     .unwrap();
-    assert_eq!(
-        queue_tickets().len(),
-        1,
-        "loop-fired layout launch must hold an admitted ticket until reported or dropped"
-    );
+    let layout_ticket = read_only_ticket();
+    assert_eq!(layout_ticket["kinds"], serde_json::json!(["claude"]));
+    assert_eq!(layout_ticket["agents"], 1);
+    assert_eq!(layout_ticket["task"], "nightly");
     drop(prepared);
     assert!(
         queue_tickets().is_empty(),
@@ -515,19 +501,18 @@ fn agent_started_and_loop_fired_launches_take_a_turn_and_pass_task_fire() {
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     sup_req.loop_task = Some("nightly".into());
-    sup_req.loop_fire = Some(fire.clone());
+    sup_req.loop_fire = Some(fire);
     let prepared_sup = prepare_supervised(
         &sup_req,
-        room.supervised_context(machine.clone()),
+        room.supervised_context(machine),
         None,
         &mut interaction,
     )
     .unwrap();
-    assert_eq!(
-        queue_tickets().len(),
-        1,
-        "loop-fired supervised launch must hold an admitted ticket"
-    );
+    let sup_ticket = read_only_ticket();
+    assert_eq!(sup_ticket["kinds"], serde_json::json!(["claude"]));
+    assert_eq!(sup_ticket["agents"], 1);
+    assert_eq!(sup_ticket["task"], "nightly");
     let Preparation::Prepared(prepared_sup) = prepared_sup else {
         panic!("expected prepared supervised launch");
     };
@@ -541,21 +526,13 @@ fn agent_started_and_loop_fired_launches_take_a_turn_and_pass_task_fire() {
     drop(fresh);
     drop(prepared_sup.leader_run);
     assert!(queue_tickets().is_empty());
-
-    let logged = std::fs::read_to_string(&log).unwrap();
-    let expected = format!("kind=claude account=default agents=1 task=nightly fire={fire}");
-    assert_eq!(
-        logged.lines().collect::<Vec<_>>(),
-        vec![expected.as_str(), expected.as_str()],
-        "check hook must receive group, task, and fire: {logged}"
-    );
 }
 
 #[test]
-fn agent_caller_takes_a_turn_inherits_caller_loop_task_fire_and_respects_automation_cap() {
+fn agent_caller_takes_a_turn_inherits_caller_loop_task_and_respects_automation_cap() {
     let name = concat!(
         module_path!(),
-        "::agent_caller_takes_a_turn_inherits_caller_loop_task_fire_and_respects_automation_cap"
+        "::agent_caller_takes_a_turn_inherits_caller_loop_task_and_respects_automation_cap"
     );
     if !run_isolated(
         name,
@@ -566,18 +543,8 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_fire_and_respects_automat
     }
 
     let room = TestRoom::new();
-    let log = room._dir.path().join("hook.log");
-    let hook = room.write_script(
-        "record-env.sh",
-        &format!(
-            "printf 'task=%s fire=%s\\n' \"$RIMZ_START_TASK\" \"$RIMZ_LOOP_FIRE\" >> {}",
-            log.display()
-        ),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nmax-parallel-automation = 1\nwait-timeout = \"1s\"\n",
-        hook.display().to_string()
-    ));
+    let machine =
+        room.write_config("[throttle]\nmax-parallel-automation = 1\nwait-timeout = \"1s\"\n");
     room.setup_provider("claude", "default", &machine);
 
     let fire = FireId::new(&TaskId::new());
@@ -588,7 +555,7 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_fire_and_respects_automat
         LaunchLogin::RoomDefault,
         LaunchParams {
             loop_task: Some("sweep".to_owned()),
-            loop_fire: Some(fire.clone()),
+            loop_fire: Some(fire),
             ..Default::default()
         },
     );
@@ -615,7 +582,7 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_fire_and_respects_automat
         &mut interaction,
     )
     .unwrap();
-    assert_eq!(queue_tickets().len(), 1);
+    assert_eq!(read_only_ticket()["task"], "sweep");
     drop(prepared);
     assert!(queue_tickets().is_empty());
 
@@ -627,16 +594,9 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_fire_and_respects_automat
         &mut interaction,
     )
     .unwrap();
-    assert_eq!(queue_tickets().len(), 1);
+    assert_eq!(read_only_ticket()["task"], "sweep");
     drop(prepared_sub);
-
-    let logged = std::fs::read_to_string(&log).unwrap();
-    let expected = format!("task=sweep fire={fire}");
-    assert_eq!(
-        logged.lines().collect::<Vec<_>>(),
-        vec![expected.as_str(), expected.as_str()],
-        "agent-started launches must pass caller's loop task and fire: {logged}"
-    );
+    assert!(queue_tickets().is_empty());
 
     let loop_fire = FireId::new(&TaskId::new());
     let held_err = prepare_layout(
@@ -677,10 +637,8 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_fire_and_respects_automat
         "expected Oversized naming max-parallel-automation: {oversized_err:#}"
     );
 
-    let machine_roomy = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nmax-parallel-automation = 2\nwait-timeout = \"1s\"\n",
-        hook.display().to_string()
-    ));
+    let machine_roomy =
+        room.write_config("[throttle]\nmax-parallel-automation = 2\nwait-timeout = \"1s\"\n");
     let Preparation::Prepared(prepared_loop) = prepare_layout(
         room.layout_request(
             machine_roomy,
@@ -725,12 +683,15 @@ fn held_automated_launch_times_out_naming_hold_before_side_effects() {
     }
 
     let room = TestRoom::new();
-    let hold_script = room.write_script("hold.sh", "echo 'window low' >&2\nexit 75");
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nwait-timeout = \"1s\"\n",
-        hold_script.display().to_string()
-    ));
+    let machine = room.write_config("[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n");
     room.setup_provider("claude", "default", &machine);
+    room.seed_agent(
+        "claude",
+        "busy-1",
+        "busy",
+        LaunchLogin::RoomDefault,
+        LaunchParams::default(),
+    );
 
     let fire = FireId::new(&TaskId::new());
     let mut layout_interaction = RecordingInteraction::default();
@@ -754,14 +715,14 @@ fn held_automated_launch_times_out_naming_hold_before_side_effects() {
     .expect("held automated layout launch must fail at wait-timeout");
     let msg = format!("{err_layout:#}");
     assert!(
-        msg.contains("start held for") && msg.contains("no capacity (your check)"),
+        msg.contains("start held for") && msg.contains("1 of 1 agents open"),
         "timeout error must name the hold: {msg}"
     );
     assert!(
         layout_interaction
             .notices
             .iter()
-            .any(|line| line.contains("no capacity (your check)")),
+            .any(|line| line.contains("1 of 1 agents open")),
         "hold change must be reported through Interaction: {:?}",
         layout_interaction.notices
     );
@@ -786,14 +747,14 @@ fn held_automated_launch_times_out_naming_hold_before_side_effects() {
     .expect("held automated supervised launch must fail at wait-timeout");
     let sup_msg = format!("{err_sup:#}");
     assert!(
-        sup_msg.contains("start held for") && sup_msg.contains("no capacity (your check)"),
+        sup_msg.contains("start held for") && sup_msg.contains("1 of 1 agents open"),
         "supervised timeout error must name the hold: {sup_msg}"
     );
     assert!(
         sup_interaction
             .notices
             .iter()
-            .any(|line| line.contains("no capacity (your check)")),
+            .any(|line| line.contains("1 of 1 agents open")),
         "supervised hold change must be reported through Interaction: {:?}",
         sup_interaction.notices
     );
@@ -803,9 +764,10 @@ fn held_automated_launch_times_out_naming_hold_before_side_effects() {
             crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, wt).unwrap();
         assert!(!path.exists(), "worktree {wt} must not exist before gate");
     }
-    assert!(
-        room.store.snapshot_cached().unwrap().agents.is_empty(),
-        "no store row may be appended when gate times out"
+    assert_eq!(
+        room.store.snapshot_cached().unwrap().agents.len(),
+        1,
+        "no new store row may be appended when gate times out"
     );
     assert!(
         queue_tickets().is_empty(),
@@ -814,10 +776,10 @@ fn held_automated_launch_times_out_naming_hold_before_side_effects() {
 }
 
 #[test]
-fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once() {
+fn multi_provider_account_refuses_before_gate_and_workflow_team_step_gates_once() {
     let name = concat!(
         module_path!(),
-        "::multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once"
+        "::multi_provider_account_refuses_before_gate_and_workflow_team_step_gates_once"
     );
     if !run_isolated(name, "RIMZ_TEST_START_GATE_MULTI_PROVIDER", &[]) {
         return;
@@ -844,19 +806,10 @@ fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once
     )
     .unwrap();
 
-    let count_file = room._dir.path().join("team-hook-count");
-    let hook = room.write_script(
-        "team-check.sh",
-        &format!(
-            "echo \"$RIMZ_START_KIND\" >> {}\necho account=work",
-            count_file.display()
-        ),
-    );
     let config_toml = format!(
-        "[throttle]\ncheck = {:?}\n\n\
+        "[throttle]\nwait-timeout = \"1s\"\n\n\
          [tiers]\nrouting = \"fallback\"\nsenior = [\"opus\", \"astra\"]\njunior = [\"sol\", \"neon\"]\n\n\
          [accounts.claude.work]\nhome = {:?}\n",
-        hook.display().to_string(),
         work_home.display().to_string()
     );
     let machine = room.write_config(&config_toml);
@@ -869,6 +822,7 @@ fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once
         &["claude@default", "codex@default"],
     );
 
+    let blocker = write_live_admitted_ticket(&room.repo);
     let err = prepare_layout(
         room.layout_request(
             machine,
@@ -890,9 +844,10 @@ fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once
         format!("{err:#}").contains("--account names one provider's account"),
         "unexpected error: {err:#}"
     );
-    assert!(
-        !count_file.exists(),
-        "refused multi-provider --account must fail before running [throttle] check"
+    assert_eq!(
+        queue_tickets(),
+        vec![blocker.clone()],
+        "refused multi-provider --account must fail before entering the start gate"
     );
 
     let wf_run = WorkflowRunId::new();
@@ -916,10 +871,13 @@ fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once
         ),
         Admit::Go
     );
-    assert!(
-        !count_file.exists(),
-        "WorkflowRoom::admit must not invoke [throttle] check"
+    assert_eq!(
+        queue_tickets(),
+        vec![blocker.clone()],
+        "WorkflowRoom::admit must not enter the start gate"
     );
+    std::fs::remove_file(&blocker).unwrap();
+
     let pin = crate::harness::workflow_run::Pin {
         run: wf_run.clone(),
         step: 2,
@@ -940,14 +898,9 @@ fn multi_provider_account_refuses_before_check_and_workflow_team_step_gates_once
     else {
         panic!("expected prepared workflow team step");
     };
-    assert_eq!(
-        std::fs::read_to_string(&count_file)
-            .unwrap()
-            .lines()
-            .count(),
-        2,
-        "Starter::Workflow team step must run [throttle] check once per (kind, account) group in prepare_layout"
-    );
+    let ticket = read_only_ticket();
+    assert_eq!(ticket["kinds"], serde_json::json!(["claude", "codex"]));
+    assert_eq!(ticket["agents"], 2);
     let PreparedState::Layout(wf_team) = prepared_team.state else {
         panic!("expected layout state for workflow team step");
     };
@@ -975,21 +928,14 @@ fn non_fresh_command_only_and_workflow_shell_launches_follow_gate_rules() {
     }
 
     let room = TestRoom::new();
-    let count_file = room._dir.path().join("boundary-count");
-    let failing_hook = room.write_script(
-        "fail.sh",
-        &format!("echo hit >> {}\nexit 1", count_file.display()),
-    );
-    let machine_fail = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nwait-timeout = \"1s\"\n",
-        failing_hook.display().to_string()
-    ));
-    room.setup_provider("claude", "default", &machine_fail);
+    let machine = room.write_config("[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n");
+    room.setup_provider("claude", "default", &machine);
 
+    let blocker = write_live_admitted_ticket(&room.repo);
     for selection in [Selection::Picker, Selection::Cohort] {
         let _ = prepare_layout(
             room.layout_request(
-                machine_fail.clone(),
+                machine.clone(),
                 LayoutLaunch {
                     spec: Some("claude".into()),
                     selection,
@@ -1001,19 +947,15 @@ fn non_fresh_command_only_and_workflow_shell_launches_follow_gate_rules() {
         )
         .unwrap();
     }
-    assert!(
-        !count_file.exists(),
+    assert_eq!(
+        queue_tickets(),
+        vec![blocker.clone()],
         "Selection::Picker and Selection::Cohort must not invoke the start gate"
     );
 
-    let blocker = write_live_admitted_ticket(&room.repo);
-    let machine_cmd = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n",
-        failing_hook.display().to_string()
-    ));
     let _ = prepare_layout(
         room.layout_request(
-            machine_cmd,
+            machine,
             LayoutLaunch {
                 spec: Some("term".into()),
                 loop_fire: Some(FireId::new(&TaskId::new())),
@@ -1023,10 +965,6 @@ fn non_fresh_command_only_and_workflow_shell_launches_follow_gate_rules() {
         &mut RecordingInteraction::default(),
     )
     .unwrap();
-    assert!(
-        !count_file.exists(),
-        "command-only layout must not call [throttle] check"
-    );
     assert_eq!(queue_tickets(), vec![blocker]);
 }
 
@@ -1086,12 +1024,7 @@ fn verify_retry_reuses_turn_and_never_queues_again() {
     }
 
     let room = TestRoom::new();
-    let count_file = room._dir.path().join("retry-hook-count");
-    let hook = room.write_script("count.sh", &format!("echo hit >> {}", count_file.display()));
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n",
-        hook.display().to_string()
-    ));
+    let machine = room.write_config("[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n");
     room.setup_provider("claude", "default", &machine);
 
     let mut sup_req = SupervisedRunRequest::new(
@@ -1115,13 +1048,7 @@ fn verify_retry_reuses_turn_and_never_queues_again() {
         panic!("expected ready supervised launch");
     };
     assert!(fresh.throttle_turn.is_some());
-    assert_eq!(
-        std::fs::read_to_string(&count_file)
-            .unwrap()
-            .lines()
-            .count(),
-        1
-    );
+    assert_eq!(queue_tickets().len(), 1);
     let room_ctx = Arc::new(
         crate::room::RoomContext::from_resolved(
             &room.workspace,
@@ -1163,12 +1090,9 @@ fn verify_retry_reuses_turn_and_never_queues_again() {
         panic!("retry launch did not open");
     };
     assert_eq!(
-        std::fs::read_to_string(&count_file)
-            .unwrap()
-            .lines()
-            .count(),
-        1,
-        "verify retry must not call the start gate or [throttle] check again"
+        queue_tickets().len(),
+        2,
+        "verify retry must reuse its reported turn and never write another queue ticket"
     );
 }
 
@@ -1410,15 +1334,7 @@ fn reconcile_only_cohort_launch_skips_start_gate_when_capacity_is_full() {
         "---\ndescription: Duo\nstages: [Build]\nroles:\n  - profile: lead\n    role: lead\n    owns: [Build]\n  - profile: builder\n    role: builder\nleader: lead\nlayout: lead,builder\n---\nDuo.\n",
     )
     .unwrap();
-    let count_file = room._dir.path().join("reconcile-hook-count");
-    let hook = room.write_script(
-        "fail.sh",
-        &format!("echo hit >> {}\nexit 75", count_file.display()),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nwait-timeout = \"1s\"\n",
-        hook.display().to_string()
-    ));
+    let machine = room.write_config("[throttle]\nwait-timeout = \"1s\"\n");
     room.setup_provider("claude", "default", &machine);
 
     let wt = crate::worktree::resolve_launch_checkout(
@@ -1494,10 +1410,6 @@ fn reconcile_only_cohort_launch_skips_start_gate_when_capacity_is_full() {
     else {
         panic!("expected prepared layout");
     };
-    assert!(
-        !count_file.exists(),
-        "reconcile-only launch must not invoke [throttle] check"
-    );
     assert_eq!(
         queue_tickets(),
         vec![blocker.clone()],
@@ -1570,28 +1482,17 @@ fn reconcile_only_cohort_launch_skips_start_gate_when_capacity_is_full() {
 }
 
 #[test]
-fn existing_worktree_target_feeds_check_cwd_worktree_env_and_disk_floor() {
+fn existing_worktree_target_feeds_gate_checkout_and_disk_floor() {
     let name = concat!(
         module_path!(),
-        "::existing_worktree_target_feeds_check_cwd_worktree_env_and_disk_floor"
+        "::existing_worktree_target_feeds_gate_checkout_and_disk_floor"
     );
     if !run_isolated(name, "RIMZ_TEST_START_GATE_EXISTING_WT", &[]) {
         return;
     }
 
     let room = TestRoom::new();
-    let log = room._dir.path().join("checkout.log");
-    let hook = room.write_script(
-        "record-checkout.sh",
-        &format!(
-            "printf 'pwd=%s wt=%s\\n' \"$(pwd -P)\" \"$RIMZ_WORKTREE_PATH\" >> {}",
-            log.display()
-        ),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\n",
-        hook.display().to_string()
-    ));
+    let machine = room.write_config("");
     room.setup_provider("claude", "default", &machine);
 
     let wt = crate::worktree::resolve_launch_checkout(
@@ -1623,7 +1524,11 @@ fn existing_worktree_target_feeds_check_cwd_worktree_env_and_disk_floor() {
         &mut RecordingInteraction::default(),
     )
     .unwrap();
+    let layout_checkout =
+        std::fs::canonicalize(read_only_ticket()["checkout"].as_str().unwrap()).unwrap();
+    assert_eq!(layout_checkout, canonical_wt);
     drop(prepared);
+    assert!(queue_tickets().is_empty());
 
     let mut sup_req = SupervisedRunRequest::new(
         "claude".into(),
@@ -1641,19 +1546,11 @@ fn existing_worktree_target_feeds_check_cwd_worktree_env_and_disk_floor() {
         &mut RecordingInteraction::default(),
     )
     .unwrap();
+    let sup_checkout =
+        std::fs::canonicalize(read_only_ticket()["checkout"].as_str().unwrap()).unwrap();
+    assert_eq!(sup_checkout, canonical_wt);
     drop(prepared_sup);
-
-    let logged = std::fs::read_to_string(&log).unwrap();
-    let expected = format!(
-        "pwd={} wt={}",
-        canonical_wt.display(),
-        canonical_wt.display()
-    );
-    assert_eq!(
-        logged.lines().collect::<Vec<_>>(),
-        vec![expected.as_str(), expected.as_str()],
-        "existing worktree target must feed check cwd and RIMZ_WORKTREE_PATH: {logged}"
-    );
+    assert!(queue_tickets().is_empty());
 }
 
 #[test]
@@ -1759,21 +1656,7 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
     )
     .unwrap();
 
-    let mode_file = room._dir.path().join("fire-env-hook-mode");
-    let log_file = room._dir.path().join("fire-env-hook.log");
-    let hook = room.write_script(
-        "fire-env-readd-hook.sh",
-        &format!(
-            "printf 'task=%s fire=%s\\n' \"$RIMZ_START_TASK\" \"$RIMZ_LOOP_FIRE\" >> {}\n\
-             if [ \"$(cat {} 2>/dev/null)\" = \"hold\" ]; then exit 75; fi",
-            log_file.display(),
-            mode_file.display()
-        ),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nwait-timeout = \"1s\"\n",
-        hook.display().to_string()
-    ));
+    let machine = room.write_config("[throttle]\nwait-timeout = \"1s\"\n");
     room.setup_provider("claude", "default", &machine);
 
     let seed_lead_only = |wt_name: &str, agent_name: &str, launch_id: &str, adopted_id: &str| {
@@ -1817,7 +1700,6 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
         "launch_duo-lead-env",
         "provider-duo-lead-env",
     );
-    std::fs::write(&mode_file, "hold").unwrap();
     let blocker = write_live_admitted_ticket(&room.repo);
 
     let held = prepare_layout(
@@ -1842,8 +1724,6 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
     );
 
     let _ = std::fs::remove_file(&blocker);
-    let _ = std::fs::remove_file(&log_file);
-    std::fs::write(&mode_file, "allow").unwrap();
 
     let Preparation::Prepared(prepared) = prepare_layout(
         room.layout_request(
@@ -1862,15 +1742,7 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
     .expect("fire_env-only re-add must prepare once gate allows") else {
         panic!("expected prepared layout");
     };
-    assert_eq!(queue_tickets().len(), 1, "re-add must hold a throttle turn");
-    let expected_log = format!("task=nightly fire={}", fire_env.fire);
-    assert_eq!(
-        std::fs::read_to_string(&log_file)
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        vec![expected_log.as_str()]
-    );
+    assert_eq!(read_only_ticket()["task"], "nightly");
 
     let mut readd_interaction = RecordingInteraction::default();
     let crate::launcher::LaunchOutcome::Opened(opened) =
@@ -1902,8 +1774,6 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
         "launch_duo-lead-stamped",
         "provider-duo-lead-stamped",
     );
-    std::fs::write(&mode_file, "hold").unwrap();
-    let _ = std::fs::remove_file(&log_file);
     let blocker = write_live_admitted_ticket(&room.repo);
 
     let Preparation::Prepared(prepared_stamped) = prepare_layout(
@@ -1924,10 +1794,6 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
     .expect("loop_fire-stamped single-role launch disallows re-add and skips the start gate") else {
         panic!("expected prepared layout");
     };
-    assert!(
-        !log_file.exists(),
-        "loop_fire-stamped reconcile-only launch must not call [throttle] check"
-    );
     assert_eq!(
         queue_tickets(),
         vec![blocker.clone()],
@@ -1948,23 +1814,22 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
 }
 
 #[test]
-fn typed_launch_never_gates_or_runs_check() {
-    let name = concat!(module_path!(), "::typed_launch_never_gates_or_runs_check");
+fn typed_launch_never_gates() {
+    let name = concat!(module_path!(), "::typed_launch_never_gates");
     if !run_isolated(name, "RIMZ_TEST_START_GATE_TYPED_NO_CHECK", &[]) {
         return;
     }
 
     let room = TestRoom::new();
-    let hit_log = room._dir.path().join("typed-check.log");
-    let check_fail = room.write_script(
-        "check-fail.sh",
-        &format!("echo hit >> {}\necho broken >&2\nexit 1", hit_log.display()),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n",
-        check_fail.display().to_string()
-    ));
+    let machine = room.write_config("[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n");
     room.setup_provider("claude", "default", &machine);
+    room.seed_agent(
+        "claude",
+        "busy-1",
+        "busy",
+        LaunchLogin::RoomDefault,
+        LaunchParams::default(),
+    );
 
     let blocker = write_live_admitted_ticket(&room.repo);
 
@@ -1979,7 +1844,7 @@ fn typed_launch_never_gates_or_runs_check() {
         ),
         &mut layout_interaction,
     )
-    .expect("typed layout launch must not run [throttle] check");
+    .expect("typed layout launch must not enter the start gate");
 
     let sup_req = SupervisedRunRequest::new(
         "claude".into(),
@@ -1994,12 +1859,8 @@ fn typed_launch_never_gates_or_runs_check() {
         None,
         &mut sup_interaction,
     )
-    .expect("typed supervised launch must not run [throttle] check");
+    .expect("typed supervised launch must not enter the start gate");
 
-    assert!(
-        !hit_log.exists(),
-        "typed launches must never invoke [throttle] check"
-    );
     assert!(
         layout_interaction.notices.is_empty(),
         "typed layout launch must emit no throttle notices: {:?}",
@@ -2015,169 +1876,6 @@ fn typed_launch_never_gates_or_runs_check() {
         vec![blocker],
         "typed launches must take no queue ticket"
     );
-}
-
-#[test]
-fn check_stdout_on_exit_zero_is_ignored_and_changes_nothing() {
-    let name = concat!(
-        module_path!(),
-        "::check_stdout_on_exit_zero_is_ignored_and_changes_nothing"
-    );
-    if !run_isolated(name, "RIMZ_TEST_START_GATE_STDOUT_IGNORED", &[]) {
-        return;
-    }
-
-    let room = TestRoom::new();
-    let work_home = room._dir.path().join("claude-work");
-    std::fs::create_dir_all(&work_home).unwrap();
-    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
-    std::fs::write(
-        room.rimz_home.join("agents/worker.md"),
-        "---\ndescription: Worker\ntier: senior\n---\nWork.\n",
-    )
-    .unwrap();
-    let count_file = room._dir.path().join("stdout-hook-count");
-    let hook = room.write_script(
-        "noisy-ok.sh",
-        &format!(
-            "echo hit >> {}\nprintf 'account=work\\nnot a directive\\n'",
-            count_file.display()
-        ),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\n\n\
-         [tiers]\nrouting = \"fallback\"\nsenior = [\"opus\", \"neon\"]\n\n\
-         [accounts.claude.work]\nhome = {:?}\n",
-        hook.display().to_string(),
-        work_home.display().to_string()
-    ));
-    room.setup_provider("claude", "default", &machine);
-    room.setup_provider("claude", "work", &machine);
-    room.setup_provider("antigravity", "default", &machine);
-    mark_accounts_logged_out(room.store.runtime_paths(), &["claude@default"]);
-
-    let fire = FireId::new(&TaskId::new());
-    let mut layout_interaction = RecordingInteraction::default();
-    let Preparation::Prepared(prepared) = prepare_layout(
-        room.layout_request(
-            machine.clone(),
-            LayoutLaunch {
-                spec: Some("worker".into()),
-                loop_task: Some("nightly".into()),
-                loop_fire: Some(fire.clone()),
-                ..Default::default()
-            },
-        ),
-        &mut layout_interaction,
-    )
-    .expect("exit 0 with stdout must allow automated layout launch") else {
-        panic!("expected prepared layout");
-    };
-    let PreparedState::Layout(layout) = prepared.state else {
-        panic!("expected layout state");
-    };
-    let cell = layout.layout.agent_cells().next().unwrap();
-    assert_eq!(
-        cell.kind.as_str(),
-        "antigravity",
-        "check stdout must not alter tier fallback resolution"
-    );
-    assert_eq!(cell.launch.login, None);
-    assert_eq!(layout.preflighted_logins, vec![LoginName::default()]);
-    drop(layout);
-    drop(prepared.leader_run);
-
-    let mut sup_req = SupervisedRunRequest::new(
-        "worker".into(),
-        "do work".into(),
-        None,
-        crate::agents::ManagedLaunchState::PendingResolution,
-    );
-    sup_req.loop_task = Some("nightly".into());
-    sup_req.loop_fire = Some(fire);
-    let mut sup_interaction = RecordingInteraction::default();
-    let Preparation::Prepared(prepared_sup) = prepare_supervised(
-        &sup_req,
-        room.supervised_context(machine),
-        None,
-        &mut sup_interaction,
-    )
-    .expect("exit 0 with stdout must allow automated supervised launch") else {
-        panic!("expected prepared supervised launch");
-    };
-    let PreparedState::Ready(fresh_sup) = prepared_sup.state else {
-        panic!("expected ready supervised launch");
-    };
-    let sup_cell = fresh_sup.layout.agent_cells().next().unwrap();
-    assert_eq!(
-        sup_cell.kind.as_str(),
-        "antigravity",
-        "check stdout must not alter supervised tier fallback resolution"
-    );
-    assert_eq!(sup_cell.launch.login, None);
-    assert_eq!(fresh_sup.logins, vec![LoginName::default()]);
-    drop(fresh_sup);
-    drop(prepared_sup.leader_run);
-
-    let wf_run = WorkflowRunId::new();
-    let wf_paths = room.store.paths().workflow_run(&wf_run);
-    std::fs::create_dir_all(&wf_paths.home).unwrap();
-    let wf_record = crate::store::workflow_run::Record::sample(wf_run.clone(), &room.repo);
-    std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();
-    let wf_room = WorkflowRoom::new(room.store.paths(), &wf_run);
-    let step_obj = serde_json::json!({ "profile": "worker", "prompt": "step work" });
-    assert_eq!(
-        wf_room.admit(
-            crate::harness::block::BlockName::Agent,
-            &step_obj,
-            &room.repo,
-            false,
-            None,
-        ),
-        Admit::Go
-    );
-    assert!(queue_tickets().is_empty());
-    let pin = crate::harness::workflow_run::Pin {
-        run: wf_run.clone(),
-        step: 1,
-        attempt: 1,
-    };
-    let open_req = wf_room
-        .build_open_request_for_test(
-            crate::harness::block::BlockName::Agent,
-            &step_obj,
-            &room.repo,
-            &pin,
-            false,
-            None,
-        )
-        .unwrap();
-    let Preparation::Prepared(wf_prepared) =
-        prepare_layout(open_req, &mut RecordingInteraction::default()).unwrap()
-    else {
-        panic!("expected prepared workflow step launch");
-    };
-    assert_eq!(queue_tickets().len(), 1);
-    let PreparedState::Ready(wf_fresh) = wf_prepared.state else {
-        panic!("expected ready workflow agent step launch");
-    };
-    let wf_cell = wf_fresh.layout.agent_cells().next().unwrap();
-    assert_eq!(wf_cell.kind.as_str(), "antigravity");
-    assert_eq!(wf_cell.launch.login, None);
-    assert_eq!(wf_fresh.logins, vec![LoginName::default()]);
-    assert!(wf_fresh.throttle_turn.is_some());
-    drop(wf_fresh);
-    drop(wf_prepared.leader_run);
-    drop(wf_room);
-
-    assert_eq!(
-        std::fs::read_to_string(&count_file)
-            .unwrap()
-            .lines()
-            .count(),
-        3
-    );
-    assert!(queue_tickets().is_empty());
 }
 
 #[test]
@@ -2218,18 +1916,7 @@ fn repo_caller_bare_subagent_forecasts_repo_cell_kind() {
     .unwrap();
     crate::trust::grant_with_roots(&room.repo, &room.rimz_home).unwrap();
 
-    let log_file = room._dir.path().join("repo-subagent-forecast.log");
-    let hook = room.write_script(
-        "repo-subagent-forecast.sh",
-        &format!(
-            "echo \"$RIMZ_START_KIND:$RIMZ_START_ACCOUNT\" >> {}",
-            log_file.display()
-        ),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\n",
-        hook.display().to_string()
-    ));
+    let machine = room.write_config("");
     room.setup_provider("claude", "default", &machine);
     room.setup_provider("codex", "default", &machine);
 
@@ -2258,12 +1945,7 @@ fn repo_caller_bare_subagent_forecasts_repo_cell_kind() {
     let PreparedState::Ready(fresh_sub) = prepared_sub.state else {
         panic!("expected ready subagent launch");
     };
-    let forecasted: Vec<String> = std::fs::read_to_string(&log_file)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(forecasted, vec!["claude:default"]);
+    assert_eq!(read_only_ticket()["kinds"], serde_json::json!(["claude"]));
     let sub_cell = fresh_sub.layout.agent_cells().next().unwrap();
     assert_eq!(sub_cell.kind.as_str(), "claude");
     assert_eq!(sub_cell.launch.profile.as_deref(), Some("~scout"));
@@ -2431,24 +2113,7 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
     )
     .unwrap();
 
-    let mode_file = room._dir.path().join("wf-hook-mode");
-    let log_file = room._dir.path().join("wf-hook.log");
-    let hook = room.write_script(
-        "wf-check.sh",
-        &format!(
-            "printf 'kind=%s agents=%s pwd=%s wt=%s task=%s fire=%s\\n' \
-             \"$RIMZ_START_KIND\" \"$RIMZ_START_AGENTS\" \"$(pwd -P)\" \"$RIMZ_WORKTREE_PATH\" \"$RIMZ_START_TASK\" \"$RIMZ_LOOP_FIRE\" >> {}\n\
-             mode=\"$(cat {} 2>/dev/null)\"\n\
-             if [ \"$mode\" = \"hold\" ]; then exit 75; fi\n\
-             if [ \"$mode\" = \"error\" ]; then echo 'check broke' >&2; exit 1; fi\n",
-            log_file.display(),
-            mode_file.display()
-        ),
-    );
-    let machine = room.write_config(&format!(
-        "[throttle]\ncheck = {:?}\nmax-parallel-agents = 2\nwait-timeout = \"1s\"\n",
-        hook.display().to_string()
-    ));
+    let machine = room.write_config("[throttle]\nmax-parallel-agents = 2\nwait-timeout = \"1s\"\n");
     room.setup_provider("claude", "default", &machine);
 
     let fire = FireId::new(&TaskId::new());
@@ -2458,7 +2123,7 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
     let mut wf_record = crate::store::workflow_run::Record::sample(wf_run.clone(), &room.repo);
     wf_record.starter = crate::store::workflow_run::Starter::Task {
         task: "nightly-flow".to_owned(),
-        fire: fire.clone(),
+        fire,
         evidence: None,
         facts: serde_json::Value::Null,
         manual: false,
@@ -2496,8 +2161,6 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
     let canonical_base = std::fs::canonicalize(&step_base).unwrap();
     let canonical_sub = std::fs::canonicalize(&step_sub).unwrap();
 
-    std::fs::write(&mode_file, "allow").unwrap();
-    let mut allow_logs = Vec::new();
     for (step, block, obj, wt, expect_agents) in [
         (
             1,
@@ -2521,15 +2184,9 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             "{}: target worktree must not exist before gating",
             block.as_str()
         );
-        let _ = std::fs::remove_file(&log_file);
         assert_eq!(
             wf_room.admit(block, obj, &step_base, false, None),
             Admit::Go
-        );
-        assert!(
-            !log_file.exists(),
-            "{}: admit must not invoke [throttle] check",
-            block.as_str()
         );
         assert!(
             queue_tickets().is_empty(),
@@ -2550,12 +2207,14 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         else {
             panic!("{}: expected prepared launch", block.as_str());
         };
+        let ticket = read_only_ticket();
+        assert_eq!(ticket["kinds"], serde_json::json!(["claude"]));
+        assert_eq!(ticket["agents"], expect_agents);
         assert_eq!(
-            queue_tickets().len(),
-            1,
-            "{}: kernel gate must hold one ticket until dropped",
-            block.as_str()
+            std::fs::canonicalize(ticket["checkout"].as_str().unwrap()).unwrap(),
+            canonical_base
         );
+        assert_eq!(ticket["task"], "nightly-flow");
         match &prepared.state {
             PreparedState::Layout(layout) => {
                 assert_eq!(block, crate::harness::block::BlockName::Team);
@@ -2572,29 +2231,7 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             "{}: dropping unreported prepared launch must remove ticket",
             block.as_str()
         );
-        let logged = std::fs::read_to_string(&log_file).unwrap();
-        allow_logs.push((block.as_str(), expect_agents, logged));
     }
-    assert_eq!(
-        allow_logs
-            .iter()
-            .map(|(kind, _, logged)| (*kind, logged.lines().map(str::to_owned).collect::<Vec<_>>()))
-            .collect::<Vec<_>>(),
-        allow_logs
-            .iter()
-            .map(|(kind, expect_agents, _)| {
-                (
-                    *kind,
-                    vec![format!(
-                        "kind=claude agents={expect_agents} pwd={} wt={} task=nightly-flow fire={fire}",
-                        canonical_base.display(),
-                        canonical_base.display(),
-                    )],
-                )
-            })
-            .collect::<Vec<_>>(),
-        "new-worktree workflow steps must run [throttle] check in the step's base with task and fire: {allow_logs:?}"
-    );
 
     let existing_wt =
         crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, "wt-agent-allow")
@@ -2632,7 +2269,6 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             &canonical_sub,
         ),
     ] {
-        let _ = std::fs::remove_file(&log_file);
         let pin = crate::harness::workflow_run::Pin {
             run: wf_run.clone(),
             step: 10,
@@ -2641,18 +2277,19 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         let req = wf_room
             .build_open_request_for_test(block, obj, &step_base, &pin, false, None)
             .unwrap();
-        drop(prepare_layout(req, &mut RecordingInteraction::default()).unwrap());
-        let logged = std::fs::read_to_string(&log_file).unwrap();
+        let prepared = prepare_layout(req, &mut RecordingInteraction::default()).unwrap();
+        let ticket = read_only_ticket();
+        assert_eq!(ticket["kinds"], serde_json::json!(["claude"]));
+        assert_eq!(ticket["agents"], expect_agents);
         assert_eq!(
-            logged.lines().collect::<Vec<_>>(),
-            vec![format!(
-                "kind=claude agents={expect_agents} pwd={} wt={} task=nightly-flow fire={fire}",
-                expect_dir.display(),
-                expect_dir.display(),
-            )],
-            "{}: existing worktree or launch cwd must win over step base: {logged}",
+            std::fs::canonicalize(ticket["checkout"].as_str().unwrap()).unwrap(),
+            *expect_dir,
+            "{}: existing worktree or launch cwd must win over step base: {ticket}",
             block.as_str()
         );
+        assert_eq!(ticket["task"], "nightly-flow");
+        drop(prepared);
+        assert!(queue_tickets().is_empty());
     }
 
     let hand_run = WorkflowRunId::new();
@@ -2669,7 +2306,6 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         (crate::harness::block::BlockName::Team, &team_allow_obj),
         (crate::harness::block::BlockName::Agent, &agent_allow_obj),
     ] {
-        let _ = std::fs::remove_file(&log_file);
         let pin = crate::harness::workflow_run::Pin {
             run: hand_run.clone(),
             step: 1,
@@ -2678,81 +2314,78 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         let req = hand_room
             .build_open_request_for_test(block, obj, &room.repo, &pin, false, None)
             .unwrap();
-        drop(prepare_layout(req, &mut RecordingInteraction::default()).unwrap());
-        let logged = std::fs::read_to_string(&log_file).unwrap();
+        let prepared = prepare_layout(req, &mut RecordingInteraction::default()).unwrap();
+        let ticket = read_only_ticket();
+        assert_eq!(
+            ticket["task"],
+            "",
+            "{}: a run no task started must not take the pass's ambient task as its own: {ticket}",
+            block.as_str()
+        );
+        drop(prepared);
+        assert!(queue_tickets().is_empty());
+    }
+
+    let blocker = write_live_admitted_ticket(&room.repo);
+    for (step, block, obj, wt) in [
+        (
+            3,
+            crate::harness::block::BlockName::Team,
+            &team_obj,
+            "wt-team-held",
+        ),
+        (
+            4,
+            crate::harness::block::BlockName::Agent,
+            &agent_obj,
+            "wt-agent-held",
+        ),
+    ] {
+        let pin = crate::harness::workflow_run::Pin {
+            run: wf_run.clone(),
+            step,
+            attempt: 1,
+        };
+        let outcome = wf_room.launch(block, obj, &room.repo, &pin, false, None);
         assert!(
-            logged.contains(" task= fire=\n"),
-            "{}: a run no task started must not take the pass's ambient fire as its own: {logged}",
+            matches!(
+                outcome,
+                Launched::Held {
+                    kind: Some(crate::ids::HoldKind::Queue),
+                    ..
+                }
+            ),
+            "{}: expected Held(Queue), got {outcome:?}",
+            block.as_str()
+        );
+        let wt_path =
+            crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, wt).unwrap();
+        assert!(
+            !wt_path.exists(),
+            "{}: held launch must not create worktree",
+            block.as_str()
+        );
+        assert!(
+            room.store.snapshot_cached().unwrap().agents.is_empty(),
+            "{}: held launch must write no agent row",
+            block.as_str()
+        );
+        assert!(
+            crate::harness::run::list(room.store.paths())
+                .unwrap()
+                .is_empty(),
+            "{}: held launch must write no run record",
+            block.as_str()
+        );
+        assert_eq!(
+            queue_tickets(),
+            vec![blocker.clone()],
+            "{}: held launch must leave no ticket",
             block.as_str()
         );
     }
+    std::fs::remove_file(&blocker).unwrap();
 
-    for (mode, expected_kind) in [
-        ("hold", crate::ids::HoldKind::Capacity),
-        ("error", crate::ids::HoldKind::CheckFailed),
-    ] {
-        let _ = std::fs::remove_file(crate::disk::paths::loop_throttle_check_cache());
-        std::fs::write(&mode_file, mode).unwrap();
-        for (step, block, obj, wt) in [
-            (
-                3,
-                crate::harness::block::BlockName::Team,
-                &team_obj,
-                "wt-team-held",
-            ),
-            (
-                4,
-                crate::harness::block::BlockName::Agent,
-                &agent_obj,
-                "wt-agent-held",
-            ),
-        ] {
-            let pin = crate::harness::workflow_run::Pin {
-                run: wf_run.clone(),
-                step,
-                attempt: 1,
-            };
-            let outcome = wf_room.launch(block, obj, &room.repo, &pin, false, None);
-            assert!(
-                matches!(
-                    outcome,
-                    Launched::Held {
-                        kind: Some(kind),
-                        ..
-                    } if kind == expected_kind
-                ),
-                "{} ({mode}): expected Held({expected_kind:?}), got {outcome:?}",
-                block.as_str()
-            );
-            let wt_path =
-                crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, wt).unwrap();
-            assert!(
-                !wt_path.exists(),
-                "{} ({mode}): held launch must not create worktree",
-                block.as_str()
-            );
-            assert!(
-                room.store.snapshot_cached().unwrap().agents.is_empty(),
-                "{} ({mode}): held launch must write no agent row",
-                block.as_str()
-            );
-            assert!(
-                crate::harness::run::list(room.store.paths())
-                    .unwrap()
-                    .is_empty(),
-                "{} ({mode}): held launch must write no run record",
-                block.as_str()
-            );
-            assert!(
-                queue_tickets().is_empty(),
-                "{} ({mode}): held launch must leave no ticket",
-                block.as_str()
-            );
-        }
-    }
-
-    let _ = std::fs::remove_file(crate::disk::paths::loop_throttle_check_cache());
-    std::fs::write(&mode_file, "allow").unwrap();
     let trio_obj = serde_json::json!({
         "team": "trio",
         "worktree": "wt-trio-oversized",
@@ -2776,7 +2409,6 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         "oversized team step must refuse, not hold: {oversized:?}"
     );
 
-    std::fs::write(&mode_file, "hold").unwrap();
     let blocker = write_live_admitted_ticket(&room.repo);
     for (step, block, obj) in [
         (6, crate::harness::block::BlockName::Team, &trio_obj),

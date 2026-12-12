@@ -990,7 +990,7 @@ allowed-dependencies = [
     "utils::env",
     "workspace",
 ]
-surface-budget = 21
+surface-budget = 20
 
 [[module]]
 path = "crates/rimz/src/harness/duration.rs"
@@ -1073,8 +1073,6 @@ allowed-dependencies = [
     "disk::lock",
     "disk::paths",
     "disk::usage",
-    "harness::check_run",
-    "harness::loop_task",
     "ids",
     "proc",
     "proc::memory",
@@ -1089,7 +1087,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 17
+surface-budget = 12
 
 [[module]]
 path = "crates/rimz/src/harness/when"

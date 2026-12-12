@@ -1722,10 +1722,6 @@ pub(crate) fn loop_throttle_queue_lock() -> PathBuf {
     loops_dir().join("throttle.lock")
 }
 
-pub(crate) fn loop_throttle_check_cache() -> PathBuf {
-    loops_dir().join("throttle-checks.json")
-}
-
 pub(crate) fn loop_throttle_start_stamps() -> PathBuf {
     loops_dir().join("start-stamps.json")
 }

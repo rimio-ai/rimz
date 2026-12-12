@@ -4121,6 +4121,69 @@ fn config_edit_refuses_retired_sidebar_trunk_with_replacement_hint() {
 }
 
 #[test]
+fn config_edit_refuses_retired_throttle_check_keys_with_replacement_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = unset_editor(&dir);
+    let core = editor.files().core_path().to_path_buf();
+    for (key, value) in [
+        ("throttle.check", "capacity"),
+        ("throttle.check-timeout", "30s"),
+    ] {
+        let expected = format!(
+            "config key `{key}` is retired; delete it from ~/.rimz/config.toml; `[middleware] launch` replaces it"
+        );
+        for (verb, result) in [
+            ("set", editor.set(key, value).map(|_| ())),
+            ("get", editor.get(Some(key)).map(|_| ())),
+            ("unset", editor.unset(key).map(|_| ())),
+        ] {
+            let err = result.expect_err(&format!("{verb} {key} must refuse"));
+            let message = err.to_string();
+            assert!(
+                matches!(&err, ConfigEditErr::UnknownKey { key: refused } if refused == key),
+                "{verb} {key}: expected UnknownKey({key:?}), got {err:?}"
+            );
+            assert_eq!(message, expected, "{verb} {key}: {message}");
+        }
+    }
+    assert!(
+        !core.exists(),
+        "retired throttle leaf refusals must not write {}",
+        core.display()
+    );
+
+    let original = "[throttle]\nstagger = \"30s\"\n";
+    std::fs::write(&core, original).unwrap();
+    let removed = format!(
+        "removed config key in {}: `[throttle] check` and `check-timeout` were removed; delete them from this file; `[middleware] launch` replaces them",
+        core.display()
+    );
+    for value in ["{ check = \"true\" }", "{ check-timeout = \"30s\" }"] {
+        let message = editor
+            .set("throttle", value)
+            .expect_err(&format!("set throttle {value} must refuse"))
+            .to_string();
+        assert_eq!(
+            message,
+            format!("invalid value {value} for `throttle`: {removed}"),
+            "set throttle {value}: {message}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&core).unwrap(),
+            original,
+            "set throttle {value} must leave config.toml unchanged"
+        );
+    }
+
+    std::fs::write(&core, "[throttle]\ncheck = \"true\"\n").unwrap();
+    editor.unset("throttle").expect("unset throttle");
+    let after_unset = std::fs::read_to_string(&core).unwrap();
+    let loaded = MachineConfig::load_from(&core, editor.files().agents_home())
+        .expect("config loads once the table holding a retired key is unset");
+    assert!(loaded.throttle.is_empty(), "after unset: {after_unset}");
+}
+
+#[test]
 fn unset_refuses_what_set_refuses_and_named_accounts() {
     let dir = tempfile::tempdir().unwrap();
     let editor = unset_editor(&dir);

@@ -572,6 +572,11 @@ fn retired_key_fix(key: &str) -> Option<String> {
                 .to_owned(),
         );
     }
+    if matches!(key, "throttle.check" | "throttle.check-timeout") {
+        return Some(
+            "delete it from ~/.rimz/config.toml; `[middleware] launch` replaces it".to_owned(),
+        );
+    }
     let new = match key {
         "resume.auto_redeem" => "level",
         "resume.auto_redeem_min_gain" => "min_gain",
@@ -1980,7 +1985,9 @@ fn check_removed_core_keys(path: &Path, text: &str) -> Result<()> {
             ));
         }
     }
-    if let Some(detail) = agents::retired_agents_key(&doc) {
+    if let Some(detail) =
+        agents::retired_agents_key(&doc).or_else(|| throttle::retired_throttle_key(&doc))
+    {
         return Err(ConfigErr::RemovedKey {
             path: path.to_path_buf(),
             detail,
