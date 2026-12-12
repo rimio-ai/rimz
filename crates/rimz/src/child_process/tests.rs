@@ -106,7 +106,7 @@ fn spawn_fast_child_returns_pid_and_reaps_it() {
 }
 
 #[test]
-fn detached_rimz_command_anchors_cwd_to_shared_root() {
+fn anchor_detached_command_sets_cwd_to_shared_root() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = crate::ids::WorkspaceId::from_project_root(dir.path());
     let runtime = RuntimePaths::under(workspace, dir.path()).unwrap();

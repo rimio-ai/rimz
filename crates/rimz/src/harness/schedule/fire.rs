@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Mutex;
 
 use jiff::{Timestamp, ZonedDateTime};
@@ -2169,7 +2170,11 @@ pub(super) fn wait_loop_run(
         Ok(encoded) => encoded,
         Err(reason) => return record_start_failed(task, name, Some(signal), None, None, reason),
     };
-    let mut command = crate::child_process::detached_rimz_command(crate::proc::rimz_exe(), runtime);
+    let mut command = crate::child_process::command(crate::proc::rimz_exe());
+    crate::child_process::anchor_detached_command(&mut command, runtime)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     command.args(loop_run_args(
         project_root,
         name,
