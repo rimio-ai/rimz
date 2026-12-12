@@ -1089,7 +1089,7 @@ fn background_script_reports_replay_the_captured_repl_sequence() {
             ] }),
         ),
         Some(BackgroundScriptReport::NoneRunning),
-        "only a pending code task keeps the scripts"
+        "a shell with a command and a finished script keep no script"
     );
     assert_eq!(
         report(
@@ -1131,6 +1131,54 @@ fn background_script_reports_replay_the_captured_repl_sequence() {
         script_ask("Bash", &json!({ "command": "true" }), "repl_0a5b"),
         Some((false, false)),
         "a script's own command is no ask"
+    );
+}
+
+#[test]
+fn claude_2_1_345_parked_stop_keeps_a_repl_script_listed_as_a_commandless_shell() {
+    use crate::agents::samples::{ChannelInput, Step, corpus_dir, load_sample};
+
+    let sample = load_sample(&corpus_dir().join("claude/2.1.345/parked_keeps_ask.json"))
+        .expect("the captured parked_keeps_ask sample loads");
+    let mut scripts = Vec::new();
+    let mut shells = Vec::new();
+    let mut listed = Vec::new();
+    for step in &sample.steps {
+        let Step::Input(input) = step else {
+            continue;
+        };
+        let ChannelInput::Hook { event, payload, .. } = &input.channel else {
+            continue;
+        };
+        if let Some(observation) = hook_observation(&ClaudeAdapter, event, payload) {
+            if let Some(report) = &observation.background_scripts {
+                report.apply(&mut scripts);
+            }
+            if let Some(report) = &observation.background_shells {
+                report.apply(&mut shells);
+            }
+        }
+        listed.push((event.as_str(), scripts.len(), shells.len()));
+    }
+    assert_eq!(
+        listed,
+        [
+            ("SessionStart", 0, 0),
+            ("UserPromptSubmit", 0, 0),
+            ("PreToolUse", 1, 0),
+            ("PostToolUse", 0, 0),
+            ("PreToolUse", 1, 0),
+            ("PreToolUse", 1, 0),
+            ("PermissionRequest", 1, 0),
+            ("Stop", 1, 0),
+            ("PostToolUse", 1, 0),
+            ("PostToolUse", 0, 0),
+            ("SubagentStop", 0, 0),
+            ("Stop", 0, 0),
+            ("SubagentStop", 0, 0),
+            ("SessionEnd", 0, 0),
+        ],
+        "scripts and shells listed after each captured hook"
     );
 }
 
@@ -1430,7 +1478,7 @@ fn wrong_typed_hook_fields_and_hook_context_observation_contract() {
         "Stop",
         json!({
             "session_id": "s1", "effort": "high", "last_assistant_message": 123,
-            "background_tasks": [{"id": "t1", "type": "shell", "status": "running", "description": 42}, "bad", {"id": "t2", "type": "shell", "status": 99}],
+            "background_tasks": [{"id": "t1", "type": "shell", "status": "running", "description": 42, "command": "sleep 60"}, "bad", {"id": "t2", "type": "shell", "status": 99, "command": "sleep 60"}],
             "session_crons": [123]
         }),
     );

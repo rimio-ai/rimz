@@ -2088,7 +2088,7 @@ fn claude_background_shells(hook: &ClaudeHook, now: Timestamp) -> Option<Backgro
                 .background_tasks
                 .as_deref()?
                 .iter()
-                .filter(|task| task.is_pending())
+                .filter(|task| task.is_pending() && !is_script_task(task))
                 .filter_map(|task| task.as_shell(now))
                 .collect();
             Some(BackgroundShellReport::Snapshot { shells })
@@ -2105,10 +2105,19 @@ fn claude_background_shells(hook: &ClaudeHook, now: Timestamp) -> Option<Backgro
 /// `REPL` call's `tool_use_id`: its `PreToolUse` starts one, and its
 /// `PostToolUse`, which Claude sends when the script settles (after the turn's
 /// `Stop` when the script outlived it), finishes it. A `Stop` task list with no
-/// pending `code` task proves none runs; one that still lists a script leaves
-/// the list alone, since its task id matches no `tool_use_id`. The commands a
-/// script runs fire their own `Bash` hooks, which report nothing here.
+/// pending script task (`code`, or `shell` without a `command`) proves none runs;
+/// one that still lists a script leaves the list alone, since its task id
+/// matches no `tool_use_id`. The commands a script runs fire their own `Bash`
+/// hooks, which report nothing here.
 const SCRIPT_TOOL: &str = "REPL";
+
+fn is_script_task(task: &BackgroundTask) -> bool {
+    match task.kind.as_deref() {
+        Some("code") => true,
+        Some("shell") => task.command.is_none(),
+        _ => false,
+    }
+}
 
 fn claude_background_scripts(
     payload: &Value,
@@ -2141,7 +2150,7 @@ fn claude_background_scripts(
                 .background_tasks
                 .as_deref()?
                 .iter()
-                .any(|task| task.is_pending() && task.kind.as_deref() == Some("code"));
+                .any(|task| task.is_pending() && is_script_task(task));
             (!script_runs).then_some(BackgroundScriptReport::NoneRunning)
         }
         _ => None,

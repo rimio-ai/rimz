@@ -6707,6 +6707,7 @@ fn ask_witness_failing_evidence_leaves_elements_untested() {
                         "id": "bg-1",
                         "type": "shell",
                         "status": "running",
+                        "command": "cargo check",
                         "description": "cargo check"
                     }]
                 })),
@@ -11303,7 +11304,8 @@ fn subagent_witness_failing_evidence_leaves_elements_untested() {
                     "background_tasks": [{
                         "id": "bg-unlabeled",
                         "type": "shell",
-                        "status": "running"
+                        "status": "running",
+                        "command": ""
                     }]
                 })),
                 {
