@@ -119,7 +119,7 @@ The optional profile state keeps the last attempt time and the last answer's opa
 
 ## Producer aggregation
 
-[`SidebarSnapshot::with_provider_aggregates`](../../../crates/rimz/src/store/snapshot/view/providers.rs) folds sessions, probed accounts, and spend into one [`SidebarProviderPanel`](../../../crates/rimz/src/store/snapshot/view.rs) per login, for the logins its caller names and no others. It runs in the machine-config fold, `fold_machine_config_with` in [`sidebar/enrich.rs`](../../../crates/rimz/src/sidebar/enrich.rs), because it needs per-machine config and probe results the pure reducer cannot read. The reducer leaves `providers` empty, and producer and consumers alike fold the producer's published account and spend caches ([state.md](../sidebar/state.md#projections)). The fold takes a `PanelScope`, one per [login set](#logins):
+[`SidebarSnapshot::with_provider_aggregates`](../../../crates/rimz/src/store/snapshot/view/providers.rs) folds sessions, probed accounts, and spend into one [`SidebarProviderPanel`](../../../crates/rimz/src/store/snapshot/view.rs) per login, for the logins its caller names and no others. It runs in the machine-config fold, `fold_machine_config_after_apply` in [`sidebar/enrich.rs`](../../../crates/rimz/src/sidebar/enrich.rs), because it needs per-machine config and probe results the pure reducer cannot read. The reducer leaves `providers` empty, and producer and consumers alike fold the producer's published account and spend caches ([state.md](../sidebar/state.md#projections)). The fold takes a `PanelScope`, one per [login set](#logins):
 
 | Scope | Logins | Used by |
 | --- | --- | --- |

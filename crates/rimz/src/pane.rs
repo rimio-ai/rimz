@@ -196,6 +196,9 @@ enum DaemonHost {
 /// path component naming the kind (`node …/codex/bin/codex.js`). An agent whose
 /// prompt or worktree path merely mentions a host surface stays the agent.
 fn command_daemon_host(command: &str) -> Option<DaemonHost> {
+    if !command.contains(COMMAND_MARKER) && !command.contains(APP_SERVER_MARKER) {
+        return None;
+    }
     let argv = crate::proc::command::effective_argv(command);
     let [path, surface, rest @ ..] = argv.words.as_slice() else {
         return None;
@@ -242,7 +245,8 @@ pub(crate) fn pane_is_host(pane: &PaneRef) -> bool {
 /// from rows, sibling counts, and view classification, never to render. One
 /// predicate so the frame's own-view derivation and the daemon-view fold agree.
 pub(crate) fn command_is_sidebar_chrome(command: &str) -> bool {
-    crate::proc::program_label(command) == SIDEBAR_CHROME_TITLE
+    command.contains(SIDEBAR_CHROME_TITLE)
+        && crate::proc::program_label(command) == SIDEBAR_CHROME_TITLE
 }
 
 /// Whether a pane command launches an agent, implicitly or through `launch`.

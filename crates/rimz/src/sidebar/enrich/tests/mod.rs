@@ -278,9 +278,10 @@ fn dashboard_shows_only_the_rooms_current_account_per_provider() {
         })
         .collect();
     let (_dir, runtime, snapshot) = runtime();
-    let snapshot =
+    let mut snapshot =
         SidebarSnapshot::build_with_agents(snapshot.workspace_id.clone(), agents, snapshot.now)
             .with_live_panes(panes, None);
+    snapshot.apply_machine_config(&config);
     let lanes = crate::sidebar::refresh::RefreshedLanes {
         spending: Default::default(),
         accounts: BTreeMap::from([
@@ -958,7 +959,8 @@ fn every_surface_shows_the_stored_record_over_a_live_context_for_every_adapter()
     let mut expected = Vec::new();
     for definition in crate::agents::all_definitions() {
         let kind = definition.spec().kind;
-        let (_dir, runtime, snapshot) = stage_record_beside_a_disagreeing_session(kind);
+        let (_dir, runtime, mut snapshot) = stage_record_beside_a_disagreeing_session(kind);
+        snapshot.apply_machine_config(&config);
         let sidebar = fold_machine_config(
             snapshot,
             &runtime,

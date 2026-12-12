@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::agents::AgentState;
@@ -6,7 +6,7 @@ use crate::ids::PaneId;
 use crate::pane;
 use crate::pane::PaneRef;
 use crate::store::session_death;
-use crate::store::snapshot::panes::is_daemon_owned;
+use crate::store::snapshot::panes::{PaneBindingIndex, is_daemon_owned, pane_admits_card};
 
 use super::SidebarSnapshot;
 
@@ -43,43 +43,37 @@ impl SidebarSnapshot {
     /// Callers run this before the live-pane fold, so a reaped session can
     /// neither render a row nor attach stale stats to a live pane.
     pub fn reap_runtime(&mut self, inputs: RuntimeReapInputs<'_>) {
-        let admitted_panes = inputs
-            .frame_panes
-            .map(|panes| self.card_admitted_live_panes(panes.to_vec(), inputs.exclude_pane));
+        let daemon_reap = inputs.loaded.filter(|_| !inputs.daemon_pids.is_empty());
+        let admitted_pane_ids = daemon_reap.and(inputs.frame_panes).map(|panes| {
+            let bindings = PaneBindingIndex::new(&self.agents);
+            panes
+                .iter()
+                .filter(|pane| pane_admits_card(pane, inputs.exclude_pane, &bindings))
+                .map(|pane| &pane.pane_id)
+                .collect::<HashSet<_>>()
+        });
         if let Some(frame_panes) = inputs.frame_panes {
             self.drop_host_pane_agents(frame_panes);
         }
-        self.drop_dead_daemon_sessions(
-            inputs.daemon_pids,
-            inputs.loaded,
-            admitted_panes.as_deref(),
-        );
+        if let Some(loaded) = daemon_reap {
+            self.drop_dead_daemon_sessions(inputs.daemon_pids, loaded, admitted_pane_ids.as_ref());
+        }
     }
 
     fn drop_dead_daemon_sessions(
         &mut self,
         daemon_pids: &BTreeSet<u32>,
-        loaded: Option<&BTreeSet<String>>,
-        admitted_live_panes: Option<&[PaneRef]>,
+        loaded: &BTreeSet<String>,
+        admitted_live_pane_ids: Option<&HashSet<&PaneId>>,
     ) {
-        let Some(loaded) = loaded else { return };
-        if daemon_pids.is_empty() {
-            return;
-        }
-        let live_pane_ids = admitted_live_panes.map(|panes| {
-            panes
-                .iter()
-                .map(|pane| pane.pane_id.clone())
-                .collect::<Vec<_>>()
-        });
         Arc::make_mut(&mut self.agents).retain(|agent| {
             let absent_from_daemon =
                 is_daemon_owned(agent, daemon_pids) && !loaded.contains(agent.agent_id.as_str());
             let pane_absent = match agent.pane.as_ref() {
                 None => true,
-                Some(pane) => live_pane_ids
-                    .as_ref()
-                    .is_some_and(|ids| !ids.iter().any(|id| id == &pane.pane_id)),
+                Some(pane) => {
+                    admitted_live_pane_ids.is_some_and(|ids| !ids.contains(&pane.pane_id))
+                }
             };
             let reapable = absent_from_daemon && pane_absent;
             !reapable
@@ -90,7 +84,7 @@ impl SidebarSnapshot {
         let host_pane_ids = frame_panes
             .iter()
             .filter(|pane| pane::pane_runs_daemon_host(pane))
-            .map(|pane| pane.pane_id.clone())
+            .map(|pane| &pane.pane_id)
             .collect::<Vec<_>>();
         if host_pane_ids.is_empty() {
             return;
@@ -103,7 +97,7 @@ impl SidebarSnapshot {
                     && agent
                         .pane
                         .as_ref()
-                        .is_some_and(|pane| host_pane_ids.iter().any(|id| id == &pane.pane_id))
+                        .is_some_and(|pane| host_pane_ids.iter().any(|id| **id == pane.pane_id))
             })
             .collect::<Vec<_>>();
         if dropped_roots.is_empty() {
@@ -118,7 +112,7 @@ impl SidebarSnapshot {
                     && !agent
                         .pane
                         .as_ref()
-                        .is_some_and(|pane| host_pane_ids.contains(&pane.pane_id))
+                        .is_some_and(|pane| host_pane_ids.iter().any(|id| **id == pane.pane_id))
             })
             .collect::<Vec<_>>();
         let dropped = self

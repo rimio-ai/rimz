@@ -16,34 +16,34 @@ use crate::store::snapshot::row::SidebarRow;
 
 mod lazy;
 
+pub(crate) use lazy::LazyAgentPairingDiagnostic;
 pub(super) use lazy::compute_lazy_agent_pairings_with_index;
 pub(super) use lazy::row_from_frame_pane;
 pub use lazy::{
     HookPaneRecoveryCandidate, HookPaneRecoveryContext, HookPaneRecoveryMethod,
     HookPaneRecoveryPhase, HookPaneRecoverySelection,
 };
-pub(crate) use lazy::{
-    LazyAgentPairingDiagnostic, LazyAgentPairingResult, compute_lazy_agent_pairings,
-};
 
-type AgentKey = (AgentKind, AgentSessionId);
+type AgentKey<'a> = (&'a str, &'a str);
 
 pub(super) struct PaneBindingIndex<'a> {
     agents: &'a [AgentState],
-    roots: BTreeMap<AgentKey, usize>,
-    stamped_by_pane: HashMap<PaneId, Vec<usize>>,
-    lazy_by_worktree: BTreeMap<(AgentKind, String), Vec<usize>>,
+    roots: HashMap<AgentKey<'a>, usize>,
+    stamped_by_pane: HashMap<&'a PaneId, Vec<usize>>,
+    lazy_by_worktree: HashMap<(&'a str, &'a str), Vec<usize>>,
 }
 
 impl<'a> PaneBindingIndex<'a> {
     pub(super) fn new(agents: &'a [AgentState]) -> Self {
-        let mut roots = BTreeMap::new();
-        let mut stamped_by_pane: HashMap<PaneId, Vec<usize>> = HashMap::new();
-        let mut lazy_by_worktree: BTreeMap<(AgentKind, String), Vec<usize>> = BTreeMap::new();
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::host_pass::count(crate::testkit::host_pass::Counter::PaneBindingIndexBuild);
+        let mut roots = HashMap::with_capacity(agents.len());
+        let mut stamped_by_pane: HashMap<&'a PaneId, Vec<usize>> = HashMap::new();
+        let mut lazy_by_worktree: HashMap<(&'a str, &'a str), Vec<usize>> = HashMap::new();
         for (index, agent) in agents.iter().enumerate() {
             if let Some(pane) = &agent.pane {
                 stamped_by_pane
-                    .entry(pane.pane_id.clone())
+                    .entry(&pane.pane_id)
                     .or_default()
                     .push(index);
             }
@@ -51,11 +51,11 @@ impl<'a> PaneBindingIndex<'a> {
                 continue;
             }
             roots
-                .entry((agent.kind.clone(), agent.agent_id.clone()))
+                .entry((agent.kind.as_str(), agent.agent_id.as_str()))
                 .or_insert(index);
-            if let Some(worktree) = agent.worktree_path.as_ref() {
+            if let Some(worktree) = agent.worktree_path.as_deref() {
                 lazy_by_worktree
-                    .entry((agent.kind.clone(), worktree.clone()))
+                    .entry((agent.kind.as_str(), worktree))
                     .or_default()
                     .push(index);
             }
@@ -72,13 +72,13 @@ impl<'a> PaneBindingIndex<'a> {
         self.agents.get(index)
     }
 
-    pub(super) fn root_index(&self, kind: &AgentKind, agent_id: &AgentSessionId) -> Option<usize> {
-        self.roots.get(&(kind.clone(), agent_id.clone())).copied()
+    pub(super) fn root_index(&self, kind: &str, agent_id: &str) -> Option<usize> {
+        self.roots.get(&(kind, agent_id)).copied()
     }
 
-    pub(super) fn lazy_indices(&self, kind: &AgentKind, worktree: &str) -> &[usize] {
+    pub(super) fn lazy_indices<'b>(&'b self, kind: &'b str, worktree: &'b str) -> &'b [usize] {
         self.lazy_by_worktree
-            .get(&(kind.clone(), worktree.to_owned()))
+            .get(&(kind, worktree))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
@@ -210,21 +210,20 @@ pub(super) struct PaneWiring<'a> {
     pub(super) own_lanes: &'a BTreeMap<String, crate::ids::Lane>,
 }
 
-pub(super) struct PaneBinder<'a> {
+pub(super) struct PaneBinder<'a, 'p> {
     index: PaneBindingIndex<'a>,
-    pairings: &'a LazyAgentPairingResult,
-    bound_agents: BTreeSet<AgentKey>,
-    bound_agent_panes: HashMap<AgentKey, PaneId>,
-    seen_panes: HashSet<PaneId>,
+    pairings: &'p lazy::LazyAgentPairingResult,
+    bound_agent_panes: HashMap<AgentKey<'a>, &'p PaneId>,
+    seen_panes: HashSet<&'p PaneId>,
     wiring: PaneWiring<'a>,
     panes_produced_at_ms: Option<u64>,
     now: Timestamp,
 }
 
-impl<'a> PaneBinder<'a> {
+impl<'a, 'p> PaneBinder<'a, 'p> {
     pub(super) fn new(
         index: PaneBindingIndex<'a>,
-        pairings: &'a LazyAgentPairingResult,
+        pairings: &'p lazy::LazyAgentPairingResult,
         wiring: PaneWiring<'a>,
         panes_produced_at_ms: Option<u64>,
         now: Timestamp,
@@ -232,7 +231,6 @@ impl<'a> PaneBinder<'a> {
         Self {
             index,
             pairings,
-            bound_agents: BTreeSet::new(),
             bound_agent_panes: HashMap::new(),
             seen_panes: HashSet::new(),
             wiring,
@@ -241,8 +239,8 @@ impl<'a> PaneBinder<'a> {
         }
     }
 
-    pub(super) fn resolve(&mut self, pane: &PaneRef) -> PaneBindingDisposition<'a> {
-        if !self.seen_panes.insert(pane.pane_id.clone()) {
+    pub(super) fn resolve(&mut self, pane: &'p PaneRef) -> PaneBindingDisposition<'a> {
+        if !self.seen_panes.insert(&pane.pane_id) {
             return PaneBindingDisposition::DuplicatePane;
         }
         if let Some(agent) = self.index.stamped_agent(pane) {
@@ -255,7 +253,6 @@ impl<'a> PaneBinder<'a> {
             pane,
             self.index.agents,
             self.pairings,
-            &self.bound_agents,
             &self.wiring,
             self.now,
         ) {
@@ -264,9 +261,6 @@ impl<'a> PaneBinder<'a> {
                 lazy::AgentPaneRow::Idle(row) => PaneBindingDisposition::Idle(row),
                 lazy::AgentPaneRow::NotTracked { kind, row, lane } => {
                     PaneBindingDisposition::NotTracked { kind, row, lane }
-                }
-                lazy::AgentPaneRow::SuppressedDuplicate { kind, agent_id } => {
-                    self.conflict(kind, agent_id)
                 }
             };
         }
@@ -279,37 +273,27 @@ impl<'a> PaneBinder<'a> {
         }
     }
 
-    fn bind(&mut self, agent: &'a AgentState, pane: &PaneRef) -> PaneBindingDisposition<'a> {
-        let key = (agent.kind.clone(), agent.agent_id.clone());
+    fn bind(&mut self, agent: &'a AgentState, pane: &'p PaneRef) -> PaneBindingDisposition<'a> {
+        let key = (agent.kind.as_str(), agent.agent_id.as_str());
         if let Some(bound_pane) = self.bound_agent_panes.get(&key) {
             return PaneBindingDisposition::Conflict {
                 kind: agent.kind.clone(),
                 agent_id: agent.agent_id.clone(),
-                bound_pane: bound_pane.clone(),
+                bound_pane: (*bound_pane).clone(),
             };
         }
-        self.bound_agents.insert(key.clone());
-        self.bound_agent_panes.insert(key, pane.pane_id.clone());
+        self.bound_agent_panes.insert(key, &pane.pane_id);
         PaneBindingDisposition::Agent(agent)
     }
 
-    fn bind_nested(&mut self, agent: &'a AgentState, pane: &PaneRef) -> PaneBindingDisposition<'a> {
-        let key = (agent.kind.clone(), agent.agent_id.clone());
-        self.bound_agents.insert(key.clone());
-        self.bound_agent_panes.insert(key, pane.pane_id.clone());
+    fn bind_nested(
+        &mut self,
+        agent: &'a AgentState,
+        pane: &'p PaneRef,
+    ) -> PaneBindingDisposition<'a> {
+        let key = (agent.kind.as_str(), agent.agent_id.as_str());
+        self.bound_agent_panes.insert(key, &pane.pane_id);
         PaneBindingDisposition::NestedAgent(agent)
-    }
-
-    fn conflict(&self, kind: AgentKind, agent_id: AgentSessionId) -> PaneBindingDisposition<'a> {
-        self.bound_agent_panes
-            .get(&(kind.clone(), agent_id.clone()))
-            .map_or(PaneBindingDisposition::Ignored, |bound_pane| {
-                PaneBindingDisposition::Conflict {
-                    kind,
-                    agent_id,
-                    bound_pane: bound_pane.clone(),
-                }
-            })
     }
 }
 

@@ -8,7 +8,7 @@ use crate::diag::record::DiagEvent;
 use crate::ids::AgentKind;
 use crate::pane::PaneRef;
 use crate::store::snapshot::panes::{
-    LazyAgentPairingResult, PaneBinder, PaneBindingDisposition, PaneBindingIndex, PaneWiring,
+    LazyAgentPairingDiagnostic, PaneBinder, PaneBindingDisposition, PaneBindingIndex, PaneWiring,
     compute_lazy_agent_pairings_with_index,
 };
 use crate::store::snapshot::process::row_from_process;
@@ -24,6 +24,7 @@ pub(super) struct RowProjection {
     /// or the standalone-ask rows that share the agent-card shape.
     pub(super) agent_panes: Vec<PaneAgent>,
     pub(super) diagnostics: Vec<DiagEvent>,
+    pub(super) lazy_diagnostics: Vec<LazyAgentPairingDiagnostic>,
 }
 
 #[cfg(test)]
@@ -47,10 +48,10 @@ pub(crate) fn row_identity_violations<'a>(
 }
 
 impl SidebarSnapshot {
-    pub(super) fn rows_from_panes(
-        &self,
-        panes: &[PaneRef],
-        pairings: Option<&LazyAgentPairingResult>,
+    pub(super) fn rows_from_admitted_panes<'a>(
+        &'a self,
+        admitted: &[&PaneRef],
+        index: PaneBindingIndex<'a>,
     ) -> RowProjection {
         let now = self.now;
         let mut rows = Vec::new();
@@ -58,17 +59,10 @@ impl SidebarSnapshot {
         let mut nested_agents = Vec::new();
         let mut rendered_agents = Vec::new();
         let mut diagnostics = Vec::new();
-        let index = PaneBindingIndex::new(&self.agents);
-        let computed_pairings;
-        let lazy_pairings = if let Some(pairings) = pairings {
-            pairings
-        } else {
-            computed_pairings = compute_lazy_agent_pairings_with_index(panes, &index);
-            &computed_pairings
-        };
+        let lazy_pairings = compute_lazy_agent_pairings_with_index(admitted, &index);
         let mut binder = PaneBinder::new(
             index,
-            lazy_pairings,
+            &lazy_pairings,
             PaneWiring {
                 kinds: &self.wired_kinds,
                 default_models: &self.wired_default_models,
@@ -79,7 +73,7 @@ impl SidebarSnapshot {
             now,
         );
 
-        for pane in panes {
+        for &pane in admitted {
             match binder.resolve(pane) {
                 PaneBindingDisposition::Agent(agent) => {
                     agent_panes.push(push_agent_row(&mut rows, agent, pane, now));
@@ -145,6 +139,7 @@ impl SidebarSnapshot {
                 PaneBindingDisposition::Ignored => {}
             }
         }
+        drop(binder);
         for (agent, pane) in nested_agents {
             let parent_rendered = rendered_agents.iter().any(|parent| agent.parent_is(parent));
             if parent_rendered {
@@ -177,6 +172,7 @@ impl SidebarSnapshot {
             rows,
             agent_panes,
             diagnostics,
+            lazy_diagnostics: lazy_pairings.into_diagnostics(),
         }
     }
 }

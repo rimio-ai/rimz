@@ -122,11 +122,16 @@ fn read_published_workspace_snapshot(
 )> {
     let base = rollup_snapshot(state, cursor)?;
     let cache = read_snapshot_cache(&runtime.pane_frame_path(), session);
-    let panes = cache
-        .as_deref()
-        .map(|frame| base.card_admitted_live_panes(frame.to_pane_refs(), None))
-        .unwrap_or_default();
-    let agent_projection = super::agent_projection::read_published(runtime, session, &panes);
+    let agent_projection = super::agent_projection::read_publication(runtime, session).map_or_else(
+        super::agent_projection::AgentProjection::default,
+        |published| {
+            super::agent_projection::project_published_for_frame(
+                &published,
+                &base,
+                cache.as_deref(),
+            )
+        },
+    );
     let workspace = fold_workspace(
         base,
         cache.as_deref(),

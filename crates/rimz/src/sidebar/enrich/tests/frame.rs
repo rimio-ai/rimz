@@ -275,3 +275,338 @@ fn presence_reads_idle_from_the_snapshot_clock_on_local_and_remote_rooms() {
         );
     }
 }
+
+fn merged_path_local_observation(now: Timestamp) -> crate::agents::LocalSessionObservation {
+    crate::agents::LocalSessionObservation {
+        login: None,
+        kind: crate::ids::AgentKind::new_unchecked("kiro"),
+        session_id: crate::ids::AgentSessionId::from("kiro-local-1"),
+        workspace: PathBuf::from("/repo/main"),
+        transcript_path: PathBuf::from("/kiro/kiro-local-1/messages.jsonl"),
+        created_at: now - SignedDuration::from_secs(20),
+        fresh_binding_at: Some(now - SignedDuration::from_secs(20)),
+        first_event_at: Some(now - SignedDuration::from_secs(10)),
+        last_activity: now - SignedDuration::from_secs(10),
+        projection: crate::agents::LocalSessionProjection::Lifecycle(
+            crate::agents::LocalSessionState {
+                status: AgentStatus::Running,
+                phase: crate::agents::lifecycle::TurnPhase::Reasoning,
+                latest_prompt: Some("ping".to_owned()),
+                native_prompt_detail: None,
+                waiting_since: None,
+                context_pct: Some(25),
+            },
+        ),
+    }
+}
+
+#[track_caller]
+fn merged_path_fixture(
+    root: &Path,
+    now: Timestamp,
+) -> (
+    StatePaths,
+    RuntimePaths,
+    Store,
+    SidebarSnapshot,
+    crate::sidebar::frame::PaneFrame,
+    crate::sidebar::frame::PaneFrame,
+    crate::config::MachineConfig,
+    Vec<crate::agents::LocalSessionObservation>,
+) {
+    let workspace = WorkspaceId::from_project_root(root);
+    let state = StatePaths::under(workspace.clone(), &root.join("state")).unwrap();
+    let runtime = RuntimePaths::under(workspace.clone(), &root.join("runtime")).unwrap();
+    state.ensure_dirs().unwrap();
+    runtime.ensure_dirs().unwrap();
+    let store = Store::open(state.clone(), runtime.clone()).unwrap();
+
+    let mut bg_stamped_pane = pane("terminal_bg_stamped", "claude", "/repo/main");
+    bg_stamped_pane.view_id = Some("tab_bg".to_owned());
+    bg_stamped_pane.view_name = Some("dashboard".to_owned());
+    bg_stamped_pane.pane_process_start = Some(now - SignedDuration::from_secs(300));
+
+    let mut bg_unstamped_pane = pane("terminal_bg_unstamped", "zsh", "/repo/main");
+    bg_unstamped_pane.view_id = Some("tab_bg".to_owned());
+    bg_unstamped_pane.view_name = Some("dashboard".to_owned());
+
+    let mut sidebar_pane = pane(
+        "terminal_sidebar",
+        crate::pane::SIDEBAR_CHROME_TITLE,
+        "/repo/main",
+    );
+    sidebar_pane.view_id = Some("tab_bg".to_owned());
+    sidebar_pane.view_name = Some("dashboard".to_owned());
+
+    let mut lazy_old = pane("terminal_lazy_old", "codex", "/repo/main");
+    lazy_old.pane_process_start = Some(now - SignedDuration::from_secs(600));
+    let mut lazy_new = pane("terminal_lazy_new", "codex", "/repo/main");
+    lazy_new.pane_process_start = Some(now - SignedDuration::from_secs(12));
+
+    let mut kiro_pane = pane("terminal_kiro", "kiro-cli chat", "/repo/main");
+    kiro_pane.pane_process_start = Some(now - SignedDuration::from_secs(60));
+
+    let mut host_pane = pane("terminal_host", "claude remote-control", "/repo/main");
+    host_pane.view_id = Some("tab_bg".to_owned());
+    host_pane.view_name = Some("dashboard".to_owned());
+    assert!(crate::pane::pane_runs_daemon_host(&host_pane));
+
+    let mut daemon_live_pane = pane("terminal_daemon_kept", "codex", "/repo/main");
+    daemon_live_pane.pane_process_start = Some(now - SignedDuration::from_secs(120));
+
+    let mut bg_agent = root_agent("claude", "bg-stamped-1", None);
+    bg_agent.worktree_path = Some("/repo/main".to_owned());
+    bg_agent.last_activity = now - SignedDuration::from_secs(5);
+    bg_agent.pane = Some(bg_stamped_pane.clone());
+
+    let mut lazy_agent = root_agent("codex", "lazy-codex-1", None);
+    lazy_agent.worktree_path = Some("/repo/main".to_owned());
+    lazy_agent.registered_at = Some(now - SignedDuration::from_secs(8));
+    lazy_agent.last_activity = now - SignedDuration::from_secs(2);
+
+    let mut host_agent = root_agent("claude", "host-dropped-1", None);
+    host_agent.worktree_path = Some("/repo/main".to_owned());
+    host_agent.last_activity = now - SignedDuration::from_secs(4);
+    host_agent.pane = Some(host_pane.clone());
+
+    let mut daemon_dropped = root_agent("codex", "daemon-dropped-1", None);
+    daemon_dropped.last_activity = now - SignedDuration::from_secs(30);
+    daemon_dropped.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "daemon-dropped-1",
+        77,
+        None,
+    ));
+
+    let mut daemon_kept = root_agent("codex", "daemon-kept-1", None);
+    daemon_kept.worktree_path = Some("/repo/main".to_owned());
+    daemon_kept.last_activity = now - SignedDuration::from_secs(15);
+    daemon_kept.pane = Some(daemon_live_pane.clone());
+    daemon_kept.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "daemon-kept-1",
+        77,
+        None,
+    ));
+
+    atomic::write_temp_then_rename_cache(
+        &codex_daemon_reap_path(&runtime),
+        &CodexDaemonReap {
+            produced_at_ms: unix_now_ms(),
+            daemon_pids: BTreeSet::from([77]),
+            loaded: Some(BTreeSet::from(["other-loaded".to_owned()])),
+        },
+    )
+    .unwrap();
+
+    let snapshot = SidebarSnapshot::build_with_agents(
+        workspace,
+        vec![
+            bg_agent,
+            lazy_agent,
+            host_agent,
+            daemon_dropped,
+            daemon_kept,
+        ],
+        now,
+    );
+    let frame = crate::sidebar::frame::assemble_frame(
+        vec![
+            bg_stamped_pane,
+            bg_unstamped_pane.clone(),
+            sidebar_pane.clone(),
+            lazy_old,
+            lazy_new,
+            kiro_pane,
+            host_pane.clone(),
+            daemon_live_pane,
+        ],
+        1_750_000_000_000,
+        "rimz-test",
+    );
+    let daemon_only_frame = crate::sidebar::frame::assemble_frame(
+        vec![sidebar_pane, host_pane, bg_unstamped_pane],
+        1_750_000_000_000,
+        "rimz-test",
+    );
+
+    let mut config = crate::config::MachineConfig::default();
+    config.sidebar.focus_key = "Alt+q".into();
+    config.theme.display.provider_list = vec!["claude".into(), "codex".into()];
+    config.agents.attention.stalled_after_secs = std::num::NonZeroU32::new(1800).unwrap();
+
+    (
+        state,
+        runtime,
+        store,
+        snapshot,
+        frame,
+        daemon_only_frame,
+        config,
+        vec![merged_path_local_observation(now)],
+    )
+}
+
+fn in_fixture_env<T>(root: &Path, run: impl FnOnce() -> T) -> T {
+    let env = [
+        ("HOME", "home"),
+        ("RIMZ_HOME", "rimz"),
+        ("XDG_CONFIG_HOME", "xdg/config"),
+        ("XDG_STATE_HOME", "xdg/state"),
+        ("XDG_DATA_HOME", "xdg/data"),
+        ("XDG_CACHE_HOME", "xdg/cache"),
+    ]
+    .into_iter()
+    .map(|(k, d)| (k.to_owned(), root.join(d).to_string_lossy().into_owned()))
+    .collect();
+    crate::utils::env::with_frame(env, root.to_path_buf(), run)
+}
+
+#[test]
+fn merged_pane_fold_preserves_admission_pairing_local_sessions_and_reap() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Timestamp::from_second(1_750_000_000).unwrap();
+    in_fixture_env(dir.path(), || {
+        let (state, runtime, store, snapshot, frame, daemon_only_frame, config, observations) =
+            merged_path_fixture(dir.path(), now);
+        let run_fold = |producing, local_sessions, active_frame| {
+            let mut opts = if producing {
+                producing_opts()
+            } else {
+                cached_opts()
+            };
+            opts.config = Some(std::sync::Arc::new(config.clone()));
+            opts.agent_projection.local_sessions = local_sessions;
+            enrich(
+                snapshot.clone(),
+                Some(active_frame),
+                &state,
+                &runtime,
+                producing.then_some(&store),
+                None,
+                opts,
+                &crate::diag::DiagSink::disabled(),
+            )
+        };
+
+        let producer = run_fold(true, observations.clone(), &frame);
+        let consumer = run_fold(false, observations, &frame);
+        let consumer_no_local = run_fold(false, Vec::new(), &frame);
+        let daemon_only = run_fold(false, Vec::new(), &daemon_only_frame);
+
+        assert_eq!(producer, consumer);
+        assert!(
+            producer
+                .agent_panes
+                .iter()
+                .any(|p| p.pane_id.raw() == "terminal_bg_stamped")
+        );
+        assert!(producer.rows().all(|r| {
+            r.pane
+                .as_ref()
+                .is_none_or(|p| p.pane_id.raw() != "terminal_bg_unstamped")
+        }));
+        assert!(producer.rows().all(|r| {
+            r.pane
+                .as_ref()
+                .is_none_or(|p| p.pane_id.raw() != "terminal_sidebar")
+        }));
+        assert!(
+            producer
+                .agent_panes
+                .iter()
+                .any(|p| p.pane_id.raw() == "terminal_lazy_new"
+                    && p.agent_id.as_deref() == Some("lazy-codex-1"))
+        );
+        assert!(
+            producer
+                .agent_panes
+                .iter()
+                .any(|p| p.pane_id.raw() == "terminal_kiro"
+                    && p.agent_id.as_deref() == Some("kiro-local-1"))
+        );
+        assert!(
+            consumer_no_local
+                .agent_panes
+                .iter()
+                .all(|p| p.agent_id.as_deref() != Some("kiro-local-1"))
+        );
+        assert!(
+            producer
+                .agents
+                .iter()
+                .all(|a| a.agent_id != "host-dropped-1")
+        );
+        assert!(
+            producer
+                .agents
+                .iter()
+                .all(|a| a.agent_id != "daemon-dropped-1")
+        );
+        assert!(
+            producer
+                .agents
+                .iter()
+                .any(|a| a.agent_id == "daemon-kept-1")
+        );
+        assert_eq!(binding_log_lines(&state), 1);
+        assert!(!producer.only_daemon_view_remains);
+        assert!(daemon_only.only_daemon_view_remains);
+        assert_eq!(producer.sidebar.focus_key, "Alt+q");
+        assert_eq!(producer.theme.display.provider_list, ["claude", "codex"]);
+        assert_eq!(producer.attention.stalled_after_secs.get(), 1800);
+        assert_eq!(producer.keys, config.sidebar_keymap());
+    });
+}
+
+#[test]
+fn enrich_core_builds_pane_index_pane_refs_and_machine_config_once_per_group() {
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = Timestamp::from_second(1_750_000_000).unwrap();
+    in_fixture_env(dir.path(), || {
+        let (state, runtime, _store, snapshot, frame, _daemon_only, config, observations) =
+            merged_path_fixture(dir.path(), now);
+        let counts = thread_counters();
+
+        let run = |local_sessions| {
+            let mut opts = cached_opts();
+            opts.config = Some(std::sync::Arc::new(config.clone()));
+            opts.agent_projection.local_sessions = local_sessions;
+            counts.reset();
+            let _ = enrich(
+                snapshot.clone(),
+                Some(&frame),
+                &state,
+                &runtime,
+                None,
+                None,
+                opts,
+                &crate::diag::DiagSink::disabled(),
+            );
+            (
+                counts.get(Counter::PaneBindingIndexBuild),
+                counts.get(Counter::PaneFrameToRefs),
+                counts.get(Counter::ApplyMachineConfig),
+            )
+        };
+
+        assert_eq!(
+            run(observations),
+            (3, 1, 1),
+            "with observations and daemon reap: 1 local-session + 1 reap + 1 pane-fold index, 1 to_pane_refs, 1 apply_machine_config"
+        );
+        assert_eq!(
+            run(Vec::new()),
+            (2, 1, 1),
+            "without observations and with daemon reap: 0 local-session + 1 reap + 1 pane-fold index, 1 to_pane_refs, 1 apply_machine_config"
+        );
+        std::fs::remove_file(codex_daemon_reap_path(&runtime)).unwrap();
+        assert_eq!(
+            run(Vec::new()),
+            (1, 1, 1),
+            "without observations or daemon reap: 0 local-session + 0 reap + 1 pane-fold index, 1 to_pane_refs, 1 apply_machine_config"
+        );
+    });
+}

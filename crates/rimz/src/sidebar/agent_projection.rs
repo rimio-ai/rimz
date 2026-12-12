@@ -635,6 +635,23 @@ pub(super) fn read_published(
     project_published(&published, &inputs)
 }
 
+pub(super) fn project_published_for_frame(
+    published: &AgentProjectionPublication,
+    base: &SidebarSnapshot,
+    frame: Option<&super::frame::PaneFrame>,
+) -> AgentProjection {
+    if published.observations.is_empty() {
+        return AgentProjection {
+            wiring: published.wiring.clone(),
+            local_sessions: Vec::new(),
+        };
+    }
+    let panes = frame
+        .map(|frame| base.card_admitted_live_panes(frame.to_pane_refs(), None))
+        .unwrap_or_default();
+    project_published(published, &LocalSessionInputs::from_panes(&panes))
+}
+
 pub(super) fn project_published(
     published: &AgentProjectionPublication,
     inputs: &LocalSessionInputs,

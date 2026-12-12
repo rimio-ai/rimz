@@ -179,7 +179,7 @@ impl SidebarSnapshot {
         let windows = AttentionWindows::from_config(&self.attention);
         let agent_index = AgentProjectionIndex::new(&self.agents, &rows);
         // Nest each subagent under its parent root row before grouping. This is the
-        // one chokepoint every live (`rows_from_panes`) card flows through, so
+        // one chokepoint every live (`rows_from_admitted_panes`) card flows through, so
         // nesting behaves identically for process, agent, and attention rows.
         let delegated = subagents::attach_sub_agents_indexed(
             &mut rows,

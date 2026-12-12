@@ -44,9 +44,12 @@ pub enum Counter {
     GraphicsBytes,
     HostFold,
     EnvSnapshot,
+    PaneBindingIndexBuild,
+    PaneFrameToRefs,
+    ApplyMachineConfig,
 }
 
-const COUNTERS: usize = Counter::EnvSnapshot as usize + 1;
+const COUNTERS: usize = Counter::ApplyMachineConfig as usize + 1;
 
 pub struct Counters([AtomicU64; COUNTERS]);
 
