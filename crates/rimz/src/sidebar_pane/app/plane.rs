@@ -3,9 +3,9 @@
 //! Each pane subscribes for its own projection of the shared fold.
 //! Client views are lent to their painting attachment under one memory-only lock.
 
-use std::sync::atomic::AtomicBool;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -398,6 +398,7 @@ impl DataPlane {
         let instance_id = SidebarInstanceId::new();
         let subscriber = Subscriber {
             mirror_offer: Arc::default(),
+            deferred_revision: Arc::default(),
             instance_id: instance_id.clone(),
             own_pane: own_pane.clone(),
             tick_seconds: 1,
@@ -425,12 +426,14 @@ impl DataPlane {
         wake: SyncSender<Wakeup>,
     ) -> Subscription {
         let completion = Arc::new(AtomicBool::new(false));
+        let deferred_revision = Arc::new(AtomicU64::new(0));
         let (seed, revision) = {
             let views = self.views.lock();
             (views.fold.clone(), views.revision)
         };
         let subscriber = Subscriber {
             mirror_offer: Arc::default(),
+            deferred_revision: deferred_revision.clone(),
             instance_id: config.instance_id.clone(),
             own_pane: config.own_pane.clone(),
             tick_seconds: config.tick_seconds,
@@ -463,7 +466,8 @@ impl DataPlane {
             *lock(&self.essential) = started.or_else(|| pending.map(|start| start()));
         }
         Subscription {
-            fetch: FetchHandle::new(self.request_tx.clone(), completion),
+            fetch: FetchHandle::new(self.request_tx.clone(), completion)
+                .with_deferred_revision(deferred_revision),
             observe: self.observe_tx.clone(),
             seed,
             revision,

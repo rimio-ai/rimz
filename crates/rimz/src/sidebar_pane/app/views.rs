@@ -73,12 +73,12 @@ impl ViewsHandle {
         let generation = previous.generation + 1;
         let record = Arc::new(ViewsRecord::new(views, generation));
         *self.record.lock().unwrap_or_else(PoisonError::into_inner) = record.clone();
-        self.generation.store(generation, Ordering::Release);
+        self.generation.store(generation, Ordering::SeqCst);
         self.mirrors.observe(record);
     }
 
     pub(super) fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        self.generation.load(Ordering::SeqCst)
     }
 
     pub(super) fn lock(&self) -> ViewsGuard<'_> {

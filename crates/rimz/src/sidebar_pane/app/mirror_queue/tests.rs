@@ -15,6 +15,7 @@ fn offer_flags_survive_an_older_subscriber_snapshot() {
             completion: Arc::default(),
             wake,
             mirror_offer: Arc::default(),
+            deferred_revision: Arc::default(),
         },
     )])));
     let queue = Arc::new(MirrorQueue::new(subscribers));

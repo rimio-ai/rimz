@@ -6394,6 +6394,7 @@ fn destination_attachment_failing_user_anchor_rolls_back_and_wakes_clicker() {
                 completion: clicker.completion.clone(),
                 wake: clicker_wake_tx,
                 mirror_offer: Arc::new(AtomicBool::new(false)),
+                deferred_revision: Arc::default(),
             },
         );
     }
