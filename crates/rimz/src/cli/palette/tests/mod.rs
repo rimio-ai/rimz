@@ -21552,6 +21552,172 @@ fn warning_ages_use_live_clock_in_production_and_override_in_tests() {
 }
 
 #[test]
+fn enter_recheck_reloads_machine_and_effective_definitions_and_recovers_from_load_error() {
+    use rimz::config::MachineConfig;
+    use rimz::ids::WorkspaceId;
+    use rimz::{RuntimePaths, StatePaths};
+
+    const CASE_ENV: &str = "RIMZ_TEST_ENTER_RECHECK_RELOAD_DEFS";
+    let test_name = std::any::type_name_of_val(
+        &enter_recheck_reloads_machine_and_effective_definitions_and_recovers_from_load_error,
+    )
+    .split_once("::")
+    .expect("crate prefix")
+    .1;
+
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(test_name, CASE_ENV, "run");
+        return;
+    }
+
+    fixtures::assert_isolated_test_home();
+    let dir = tempfile::tempdir().unwrap();
+    let agents_dir = rimz::disk::paths::rimz_home().join("agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    let profile_path = agents_dir.join("brainstormer.md");
+    std::fs::write(
+        &profile_path,
+        "---\ndescription: Brainstormer.\nharness: claude\nmodel: opus\neffort: high\n---\nBrainstormer profile.\n",
+    )
+    .unwrap();
+    let (machine, sources) = MachineConfig::load_with_agent_spec_sources().expect("config");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let runtime_paths = RuntimePaths::under(ws.clone(), dir.path()).unwrap();
+    let state_paths = StatePaths::under(ws, dir.path()).unwrap();
+    runtime_paths.ensure_dirs().unwrap();
+
+    let (launch_state_data, preview_env) = build_launch_data(
+        Arc::new(machine),
+        &sources,
+        dir.path(),
+        &runtime_paths,
+        &state_paths,
+        rimz::MuxName::Tmux,
+    );
+    let setup_data = match launch_state_data {
+        LaunchDataState::Ready(setup) => setup,
+        other => panic!("expected Ready launch data, got {other:?}"),
+    };
+    let preview_env = preview_env.expect("production preview env");
+
+    let mut worker = PreviewWorker::new();
+    worker.set_env(Arc::clone(&preview_env));
+    let mut state = PaletteState::new(Mode::New, None, "room").with_launch(*setup_data);
+    press_text(&mut state, "brain");
+    let req = state.preview_request_needed().expect("req");
+    let t0 = Instant::now();
+    state.sync_preview_key(Some(req.key.clone()), t0);
+    worker.request(req);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.is_busy() || state.current_preview().is_none() {
+        worker.poll(&mut state);
+        assert!(Instant::now() < deadline, "initial preview timed out");
+        std::thread::yield_now();
+    }
+    match &state.current_preview().expect("initial preview").outcome {
+        PreviewOutcome::Resolved(preview) => {
+            assert_eq!(preview.model.as_deref(), Some("opus"));
+        }
+        other => panic!("expected initial resolved preview, got {other:?}"),
+    }
+
+    std::fs::write(
+        &profile_path,
+        "---\ndescription: Brainstormer.\nharness: claude\nmodel: sonnet\neffort: high\n---\nBrainstormer profile.\n",
+    )
+    .unwrap();
+
+    let check_reqs = match state.request_launch(t0 + Duration::from_secs(31)) {
+        super::model::RevalidationDecision::Check(reqs) => reqs,
+        other => panic!("stale preview must trigger recheck, got {other:?}"),
+    };
+    assert!(worker.request_immediate_batch(check_reqs));
+    let mut launched = None;
+    let recheck_deadline = Instant::now() + Duration::from_secs(5);
+    while launched.is_none() {
+        let (_, maybe_launch) = worker.poll_checked(&mut state);
+        if maybe_launch.is_some() {
+            launched = maybe_launch;
+            break;
+        }
+        assert!(Instant::now() < recheck_deadline, "recheck timed out");
+        std::thread::yield_now();
+    }
+    assert!(launched.is_some());
+    match &state.current_preview().expect("rechecked preview").outcome {
+        PreviewOutcome::Resolved(preview) => {
+            assert_eq!(
+                preview.model.as_deref(),
+                Some("sonnet"),
+                "Enter recheck must reload edited profile definition instead of open-time cache"
+            );
+        }
+        other => panic!("expected rechecked resolved preview, got {other:?}"),
+    }
+
+    let project_cfg_dir = dir.path().join(".rimz");
+    std::fs::create_dir_all(&project_cfg_dir).unwrap();
+    let project_cfg = project_cfg_dir.join("config.toml");
+    std::fs::write(&project_cfg, "not valid toml = [[[\n").unwrap();
+
+    let mut recovery_worker = PreviewWorker::new();
+    recovery_worker.set_env(Arc::clone(&preview_env));
+    let mut recovery_state = state.clone();
+    recovery_state.sync_preview_key(None, t0);
+    let bad_req = recovery_state.preview_request_needed().expect("bad req");
+    recovery_state.sync_preview_key(Some(bad_req.key.clone()), t0);
+    recovery_worker.request(bad_req);
+    let err_deadline = Instant::now() + Duration::from_secs(5);
+    while recovery_worker.is_busy() || recovery_state.current_preview().is_none() {
+        recovery_worker.poll(&mut recovery_state);
+        assert!(Instant::now() < err_deadline, "error preview timed out");
+        std::thread::yield_now();
+    }
+    assert!(
+        matches!(
+            recovery_state
+                .current_preview()
+                .expect("error preview")
+                .outcome,
+            PreviewOutcome::Failed { .. }
+        ),
+        "malformed project config must produce PreviewOutcome::Failed"
+    );
+
+    std::fs::remove_file(&project_cfg).unwrap();
+    let retry_reqs = match recovery_state.request_launch(t0 + Duration::from_secs(31)) {
+        super::model::RevalidationDecision::Check(reqs) => reqs,
+        other => panic!("failed preview must trigger recheck, got {other:?}"),
+    };
+    assert!(recovery_worker.request_immediate_batch(retry_reqs));
+    let mut retry_launched = None;
+    let retry_deadline = Instant::now() + Duration::from_secs(5);
+    while retry_launched.is_none() {
+        let (_, maybe_launch) = recovery_worker.poll_checked(&mut recovery_state);
+        if maybe_launch.is_some() {
+            retry_launched = maybe_launch;
+            break;
+        }
+        assert!(
+            Instant::now() < retry_deadline,
+            "recovery recheck timed out"
+        );
+        std::thread::yield_now();
+    }
+    assert!(retry_launched.is_some());
+    assert!(
+        matches!(
+            recovery_state
+                .current_preview()
+                .expect("recovered preview")
+                .outcome,
+            PreviewOutcome::Resolved(_)
+        ),
+        "fixing malformed project config must recover instead of reusing cached effective::load error"
+    );
+}
+
+#[test]
 fn apply_preview_fresh_clears_stale_model_and_labels_no_effort_warnings() {
     use rimz::agents::definition::SkippedPresetField;
     use rimz::harness::plan::LaunchFinalizeWarning;
