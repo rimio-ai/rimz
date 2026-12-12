@@ -361,6 +361,7 @@ grok 2.0.15 scenario turn_starts
 grok 2.0.15 scenario unrelated_tool_wait
 grok 2.0.15 scenario untrusted_folder
 grok 2.0.15 scenario usage_limit_pause
+opencode 2.5.1 element account.signed_out_status
 opencode 2.5.1 element asks.edit_permission_listed
 opencode 2.5.1 element asks.extra_questions_count
 opencode 2.5.1 element asks.multi_select_marked
