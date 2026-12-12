@@ -155,6 +155,7 @@ These keys follow the general rule, and `set` checks their format:
 | `gc.tmp_floor_percent` | an integer from `0` to `100`; default `10` |
 | `keys.keymap` | `rimz` only |
 | `keys.prefix` | a modified chord such as `Alt+p`; a terminal key alias is refused |
+| `middleware.launch` | an ordered TOML list of non-empty file stems containing no `/` or `\`; default `[]` |
 
 ### What set refuses
 
@@ -179,7 +180,7 @@ Strict loads (`get`, and the validation inside `set`) refuse a `config.toml` tha
 - A `[agents.profiles]`, `[agents.teams]`, `[subagents.profiles]`, or `[profiles]` table: move each entry into its Markdown definition file.
 - `[throttle] check` or `[throttle] check-timeout`: refused as removed; delete the key from `~/.rimz/config.toml` (`[middleware] launch` replaces them).
 
-Lenient runtime loads keep the whole-file fallback to built-in defaults when a file is invalid.
+Lenient runtime loads keep the whole-file fallback to built-in defaults for room entry, read-only views, `theme.toml`, and `loop.toml`, while launches and worktree creation refuse an unreadable `config.toml` ([when a file is broken](../../guide/configuration.md#when-a-file-is-broken)).
 
 ### Keys that do more than write
 

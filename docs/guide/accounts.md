@@ -129,7 +129,7 @@ A room keeps its pins across starts. Without a pin, each launch follows the trus
 claude = "work"
 ```
 
-That selection sits in the project trust hash, so a repository you cloned cannot quietly move your agents onto another account. An untrusted or stale selection refuses a launch for a provider following defaults and prints the fix; a pinned provider ignores it. An unreadable machine `config.toml` also refuses a provider following defaults or pinned to a named account. A provider pinned to `default` needs neither the project selection nor the machine file. These refusals belong to that provider only; a healthy provider can still launch. Room start warns and records configuration problems for the sidebar and `rimz doctor`, without silently selecting another account for a later launch.
+That selection sits in the project trust hash, so a repository you cloned cannot quietly move your agents onto another account. An untrusted or stale selection refuses a launch for a provider following defaults and prints the fix; a pinned provider ignores it, and a healthy provider can still launch. An unreadable machine `config.toml` refuses every launch regardless of provider or account pin ([when a file is broken](./configuration.md#when-a-file-is-broken)). Room start warns and records configuration problems for the sidebar and `rimz doctor`, without silently selecting another account for a later launch.
 
 An explicit `rimz start --account` still refuses an account it cannot use, naming the fix:
 
