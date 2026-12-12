@@ -29,7 +29,7 @@ Each page names its upstream sources and the version or commit it was last refre
 | [muse-reference.md](./agent-adapter/muse-reference.md) | Meta Muse Code | 1.4.9 echo captured; docs read 2026-10-15, SDK docs 1.4 (hook checks: 1.3.0) | [adapter_muse.md](../internals/agents/adapter_muse.md) |
 | [opencode-reference.md](./agent-adapter/opencode-reference.md) | OpenCode | 2.0.27 (tag `v2.0.27`, 2026-10-12) | [adapter_opencode.md](../internals/agents/adapter_opencode.md) |
 | [omp-reference.md](./agent-adapter/omp-reference.md) | OMP (Oh My Pi) | Source `13a3d52ea5cc8a2a210e4881e22bbe473ec9ed74` (18.11.0); installed 18.11.1 bundle and isolated live proof (checked 2026-10-15) | [adapter_omp.md](../internals/agents/adapter_omp.md) |
-| [pi-reference.md](./agent-adapter/pi-reference.md) | Pi | 1.2.0 (tag `v1.2.0`, 2026-10-12) | [adapter_pi.md](../internals/agents/adapter_pi.md) |
+| [pi-reference.md](./agent-adapter/pi-reference.md) | Pi | 1.9.1 (tag `v1.9.1`, 2026-12-10; installed package and live captures checked 2026-12-12; source files not re-read stay at tag `v1.2.0`) | [adapter_pi.md](../internals/agents/adapter_pi.md) |
 | [qwen-reference.md](./agent-adapter/qwen-reference.md) | Qwen Code | 0.25.1 (tag `v0.25.1`, 2026-10-11) | [adapter_qwen.md](../internals/agents/adapter_qwen.md) |
 | [qoder-reference.md](./agent-adapter/qoder-reference.md) | Qoder CLI | 1.1.72 (no-login probes and installed-bundle trace) | [adapter_qoder.md](../internals/agents/adapter_qoder.md) |
 
