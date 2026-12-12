@@ -42,6 +42,15 @@ impl CardPlace {
         matches!(self, Self::RoomCheckout { .. })
     }
 
+    pub(super) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::RoomCheckout { path, .. }
+            | Self::Worktree { path, .. }
+            | Self::OtherCheckout { path } => Some(path.as_path()),
+            Self::Unknown => None,
+        }
+    }
+
     pub(super) fn right_label(&self) -> String {
         match self {
             Self::Worktree { name, .. } => format!("{name} · worktree"),

@@ -4,7 +4,7 @@ use rimz::agents::{ModelCatalog, ModelEntry};
 use unicode_width::UnicodeWidthChar;
 
 use super::launch::{Profile, RecentDisplay, RecentRow, Team, recent_model_aliases};
-use super::model::Candidate;
+use super::model::{Candidate, ClosedRow};
 
 /// Match quality tier: word-boundary contiguous hits outrank mid-word contiguous hits, which
 /// outrank scattered subsequences.
@@ -54,6 +54,17 @@ pub(super) enum CardField {
     Branch,
     Pr,
     RowDescription,
+    Description,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClosedField {
+    Handle,
+    Kind,
+    Worktree,
+    Team,
+    Role,
+    Branch,
     Description,
 }
 
@@ -356,6 +367,49 @@ pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<Car
                 CardField::Description,
                 FieldKind::Prose,
                 card.description.as_str(),
+            ),
+        ],
+    )
+}
+
+pub(super) fn score_closed(query: &str, row: &ClosedRow) -> Option<FieldMatch<ClosedField>> {
+    score_fields(
+        query,
+        &[
+            (
+                ClosedField::Handle,
+                FieldKind::Identity,
+                row.agent.handle.as_str(),
+            ),
+            (
+                ClosedField::Kind,
+                FieldKind::Identity,
+                row.agent.kind.as_str(),
+            ),
+            (
+                ClosedField::Worktree,
+                FieldKind::Identity,
+                row.agent.worktree.as_deref().unwrap_or(""),
+            ),
+            (
+                ClosedField::Team,
+                FieldKind::Identity,
+                row.agent.team.as_deref().unwrap_or(""),
+            ),
+            (
+                ClosedField::Role,
+                FieldKind::Identity,
+                row.agent.role.as_deref().unwrap_or(""),
+            ),
+            (
+                ClosedField::Branch,
+                FieldKind::Identity,
+                row.agent.branch.as_deref().unwrap_or(""),
+            ),
+            (
+                ClosedField::Description,
+                FieldKind::Prose,
+                row.agent.description.as_deref().unwrap_or(""),
             ),
         ],
     )

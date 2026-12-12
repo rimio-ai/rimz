@@ -54,9 +54,10 @@ use launch::{
     RunningLaunch, place_flag_text, same_path,
 };
 use model::{
-    Action, CONTINUE_FOCUS_POLL_INTERVAL, ChildOutcome, ContinueFocusDecision, Effect, KeyOutcome,
-    LaunchChildOutcome, Notice, NoticeTone, PaletteState, RevalidationDecision, RevalidationTick,
-    RoomRoster, command_line, room_roster_with_root_at,
+    Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, ChildOutcome, ClosedRow, ClosedState,
+    ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone,
+    PaletteState, RevalidationDecision, RevalidationTick, RoomRoster, command_line,
+    room_roster_with_root_at,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use plan::{ExplainChildOutcome, RunningExplain};
@@ -167,6 +168,150 @@ impl LaunchLoader {
             Self::Idle | Self::Done => default,
         }
     }
+}
+
+enum ClosedLoader {
+    Idle,
+    Pending {
+        rx: mpsc::Receiver<std::result::Result<Vec<ClosedRow>, String>>,
+    },
+    Done,
+}
+
+impl ClosedLoader {
+    fn new() -> Self {
+        Self::Idle
+    }
+
+    fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending { .. })
+    }
+
+    fn ensure_started(
+        &mut self,
+        workspace: &ResolvedWorkspace,
+        state_paths: &StatePaths,
+        runtime: &RuntimePaths,
+        live: &Arc<SidebarSnapshot>,
+        state: &mut PaletteState,
+    ) -> bool {
+        if !matches!(self, Self::Idle) {
+            return false;
+        }
+        let workspace = workspace.clone();
+        let state_paths = state_paths.clone();
+        let runtime = runtime.clone();
+        let live = Arc::clone(live);
+        self.start_with(state, move || {
+            load_closed_rows(&workspace, &state_paths, &runtime, &live, Timestamp::now())
+        })
+    }
+
+    fn start_with(
+        &mut self,
+        state: &mut PaletteState,
+        work: impl FnOnce() -> std::result::Result<Vec<ClosedRow>, String> + Send + 'static,
+    ) -> bool {
+        if !matches!(self, Self::Idle) {
+            return false;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("palette-closed-load".into())
+            .spawn(move || {
+                let _ = tx.send(work());
+            }) {
+            Ok(_) => {
+                *self = Self::Pending { rx };
+                state.set_closed_state(ClosedState::Loading)
+            }
+            Err(error) => {
+                *self = Self::Done;
+                state.set_closed_state(ClosedState::Failed(format!(
+                    "cannot start closed agents worker: {error}"
+                )))
+            }
+        }
+    }
+
+    fn poll(&mut self, state: &mut PaletteState) -> bool {
+        let Self::Pending { rx } = self else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(rows)) => {
+                *self = Self::Done;
+                state.set_closed_state(ClosedState::Ready(rows))
+            }
+            Ok(Err(error)) => {
+                *self = Self::Done;
+                state.set_closed_state(ClosedState::Failed(error))
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                *self = Self::Done;
+                state.set_closed_state(ClosedState::Failed(
+                    "closed agents worker exited".to_owned(),
+                ))
+            }
+        }
+    }
+}
+
+fn load_closed_rows(
+    workspace: &ResolvedWorkspace,
+    state_paths: &StatePaths,
+    runtime: &RuntimePaths,
+    live: &SidebarSnapshot,
+    now: Timestamp,
+) -> std::result::Result<Vec<ClosedRow>, String> {
+    let worktree_cfg = crate::cli::machine_config().agents.worktree.clone();
+    let repo_root = workspace.launch_repo_root().to_path_buf();
+    let project_root = rimz::utils::path::normalize_path_lexical(&workspace.project_root);
+    let worktree_name = |recorded: &Path| -> Option<String> {
+        let name = recorded.file_name()?.to_str()?;
+        let path = rimz::utils::path::normalize_path_lexical(recorded);
+        let mapped = rimz::worktree::worktree_path(&repo_root, &worktree_cfg, name).ok()?;
+        (path != project_root && rimz::utils::path::normalize_path_lexical(&mapped) == path)
+            .then(|| name.to_owned())
+    };
+    let reader = rimz::address::AddressContext {
+        channel: None,
+        origin: rimz::address::ChannelOrigin::Stamped,
+    };
+    let agents = rimz::address::closed::closed_roster(
+        state_paths,
+        runtime,
+        live,
+        &reader,
+        now,
+        CLOSED_WINDOW,
+        worktree_name,
+    )
+    .map_err(|err| err.to_string())?;
+    let mut audit_rows: Option<Option<rimz::store::runtime::AuditRows>> = None;
+    let mut rows = Vec::with_capacity(agents.len());
+    for agent in agents {
+        let session_backed =
+            if agent.blocked.is_some() {
+                true
+            } else if let Some(live_agent) = live.agents.iter().find(|candidate| {
+                candidate.kind == agent.kind && candidate.agent_id == agent.session
+            }) {
+                rimz::harness::resume::resume_session_present(live_agent)
+            } else {
+                let loaded = audit_rows.get_or_insert_with(|| {
+                    rimz::store::Store::open_existing(state_paths.clone(), runtime.clone())
+                        .and_then(|store| store.audit_rows().ok())
+                });
+                loaded
+                    .as_ref()
+                    .and_then(|rows| rows.find(agent.kind.as_str(), &agent.session))
+                    .is_none_or(rimz::harness::resume::resume_session_present)
+            };
+        rows.push(ClosedRow::new(agent, session_backed));
+    }
+    Ok(rows)
 }
 
 fn loop_poll_timeout(loader: &LaunchLoader, launching: bool, preview_busy: bool) -> Duration {
@@ -773,12 +918,16 @@ fn run_terminal(
     let mut reader =
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
     let mut launch_loader = LaunchLoader::new();
+    let mut closed_loader = ClosedLoader::new();
     let mut team_seat_loader = TeamSeatLoader::new();
     let mut preview_worker = PreviewWorker::new();
+    let mut first_frame_drawn = false;
+    let mut last_snapshot: Option<Arc<SidebarSnapshot>> = None;
     let mut next_refresh = Instant::now();
     if repeat {
         let (_, snapshot) = refresh(&mut state, &mut reader, ctx);
         if let Some(snapshot) = snapshot {
+            last_snapshot = Some(Arc::clone(&snapshot));
             preview_worker.set_snapshot(Some(snapshot));
         }
         next_refresh = Instant::now() + REFRESH_INTERVAL;
@@ -831,6 +980,19 @@ fn run_terminal(
             ));
         }
         driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
+        if first_frame_drawn
+            && state.mode() == Mode::Cards
+            && let Some(snapshot) = last_snapshot.as_ref()
+        {
+            driver.mark_dirty(closed_loader.ensure_started(
+                &ctx.workspace,
+                ctx.store.paths(),
+                ctx.runtime(),
+                snapshot,
+                &mut state,
+            ));
+        }
+        driver.mark_dirty(closed_loader.poll(&mut state));
         match state.pending_team_seat_load() {
             Some(team) => {
                 team_seat_loader.ensure_started(ctx.workspace.project_root.clone(), team);
@@ -875,6 +1037,7 @@ fn run_terminal(
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
             driver.mark_dirty(changed);
             if let Some(snapshot) = snapshot {
+                last_snapshot = Some(Arc::clone(&snapshot));
                 preview_worker.set_snapshot(Some(snapshot));
             }
             let after_refresh = Instant::now();
@@ -890,11 +1053,15 @@ fn run_terminal(
             driver.next_refresh = after_refresh + refresh_gap;
         }
         let (drew, preview_needed) = driver.draw_if_dirty(&mut terminal, &mut state, &theme)?;
+        if drew {
+            first_frame_drawn = true;
+        }
         if driver.defer_first_refresh {
             driver.defer_first_refresh = false;
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
             driver.mark_dirty(changed);
             if let Some(snapshot) = snapshot {
+                last_snapshot = Some(Arc::clone(&snapshot));
                 preview_worker.set_snapshot(Some(snapshot));
             }
             driver.next_refresh = Instant::now() + REFRESH_INTERVAL;
@@ -937,7 +1104,7 @@ fn run_terminal(
                 || state.is_checking()
                 || state.is_waiting_continue_focus()
                 || team_seat_loader.is_busy(),
-            preview_worker.is_busy(),
+            preview_worker.is_busy() || closed_loader.is_pending(),
         );
         if let Some(wait) = state.launch_ask_deadline(poll_now) {
             timeout = timeout.min(wait);
