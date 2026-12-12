@@ -77,7 +77,7 @@ pub(super) fn write(
             &[
                 (
                     2,
-                    &ui::clip_to_width(&row.task.name, columns.name),
+                    &ui::clip_to_width(&rimz::packs::one_line(&row.task.name), columns.name),
                     ui::palette::body(),
                 ),
                 (columns.next_start(), &row.next[0], next_style(row.task)),
@@ -241,7 +241,11 @@ fn write_band(
         .min_by_key(|(row, at)| (*at, &row.name))
     {
         candidates.push((
-            format!("next: {} {}", row.name, ui::rel_until(next, now)),
+            format!(
+                "next: {} {}",
+                rimz::packs::one_line(&row.name),
+                ui::rel_until(next, now)
+            ),
             ui::palette::muted(),
         ));
     }
@@ -281,7 +285,7 @@ fn fold_lines(room: &Room, now: Timestamp) -> Vec<String> {
         folds.push(format!(
             "done      {} one-off{plural} · newest {} {}",
             done.len(),
-            newest.name(),
+            rimz::packs::one_line(newest.name()),
             ui::rel_age(newest.at(), now)
         ));
     }
@@ -370,7 +374,7 @@ fn layout<'a>(tasks: &[&'a TaskRow], now: Timestamp, cols: usize) -> (Columns, V
         .collect::<Vec<_>>();
     let name = tasks
         .iter()
-        .map(|row| row.name.width())
+        .map(|row| rimz::packs::one_line(&row.name).width())
         .max()
         .unwrap_or(0)
         .max(4);
@@ -417,7 +421,7 @@ fn layout<'a>(tasks: &[&'a TaskRow], now: Timestamp, cols: usize) -> (Columns, V
         };
         if reason_line {
             row.reason = text::wrap_trigger(
-                &format!("✗ {}", ui::one_line(&row.task.reason)),
+                &format!("✗ {}", rimz::packs::one_line(&row.task.reason)),
                 cols.saturating_sub(columns.next_start()).max(1),
             );
         }

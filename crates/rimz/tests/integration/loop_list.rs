@@ -3507,3 +3507,243 @@ fn show_and_logs_skip_snapshot_assembly_when_only_ended_runs_are_listed() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn loop_list_and_show_surface_refused_repo_rows_and_ignored_task_keys() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.write_config(
+        &env.project_root,
+        r#"[tiers]
+fast = "claude"
+
+[tasks.bad-row]
+when = ["pr[x]=merged"]
+args = ["true"]
+timeout = "1m"
+
+[tasks.sync]
+cron = "0 * * * *"
+args = ["true"]
+
+[tasks.alpha]
+cron = "0 * * * *"
+args = ["true"]
+timeout = "1m"
+expires = "2026-01-01T00:00:00Z"
+
+[tasks.beta]
+cron = "0 * * * *"
+args = ["true"]
+timeout = "1m"
+dir = "/tmp"
+"#,
+    );
+
+    let run = |args: &[&str]| {
+        let output = env.rimz().args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    for trusted in [false, true] {
+        if trusted {
+            loop_ok(&env, &["trust", "grant"]);
+        }
+
+        let (list_out, list_err) = run(&["loop", "list"]);
+        assert!(
+            list_out.contains("bad-row")
+                && list_out.contains("refused row")
+                && list_out.contains("invalid:")
+                && list_out.contains("must repeat"),
+            "trusted={trusted} list stdout:\n{list_out}"
+        );
+        assert!(
+            list_out.contains("sync") && list_out.contains("timeout"),
+            "trusted={trusted} action-invalid row missing from list stdout:\n{list_out}"
+        );
+        assert!(
+            list_err.contains("warning:")
+                && list_err.contains("tasks.alpha.expires")
+                && list_err.contains("tasks.beta.dir"),
+            "trusted={trusted} list stderr:\n{list_err}"
+        );
+        assert!(
+            !list_err.contains("tiers"),
+            "trusted={trusted} list stderr must omit non-task ignored keys:\n{list_err}"
+        );
+
+        let (json_out, json_err) = run(&["loop", "list", "--json"]);
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        let top_keys: Vec<&str> = parsed
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(top_keys, ["rooms"], "trusted={trusted}: {parsed}");
+        let room = &parsed["rooms"][0];
+        let room_keys: Vec<&str> = room
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            room_keys,
+            [
+                "here",
+                "open",
+                "retired",
+                "root",
+                "spend_today_usd",
+                "tasks"
+            ],
+            "trusted={trusted}: {room}"
+        );
+        let tasks = room["tasks"].as_array().unwrap();
+        let bad = tasks
+            .iter()
+            .find(|row| row["name"] == "bad-row")
+            .unwrap_or_else(|| panic!("missing bad-row in {parsed}"));
+        assert_eq!(bad["attention"], "invalid", "trusted={trusted}: {bad}");
+        assert_eq!(bad["section"], "needs_you", "trusted={trusted}: {bad}");
+        assert_eq!(bad["trigger"], "refused row", "trusted={trusted}: {bad}");
+        let sync = tasks
+            .iter()
+            .find(|row| row["name"] == "sync")
+            .unwrap_or_else(|| panic!("missing sync in {parsed}"));
+        assert_eq!(sync["attention"], "invalid", "trusted={trusted}: {sync}");
+        assert_eq!(sync["section"], "needs_you", "trusted={trusted}: {sync}");
+        assert_eq!(sync["trigger"], "refused row", "trusted={trusted}: {sync}");
+        assert!(
+            json_err.contains("warning:")
+                && json_err.contains("tasks.alpha.expires")
+                && json_err.contains("tasks.beta.dir")
+                && !json_err.contains("tiers"),
+            "trusted={trusted} list --json stderr:\n{json_err}"
+        );
+
+        let (bad_show_out, bad_show_err) = run(&["loop", "show", "bad-row"]);
+        assert!(
+            bad_show_out.contains("invalid:")
+                && bad_show_out.contains("must repeat")
+                && bad_show_out.contains("· invalid"),
+            "trusted={trusted} show bad-row stdout:\n{bad_show_out}"
+        );
+        let (sync_show_out, _sync_show_err) = run(&["loop", "show", "sync"]);
+        assert!(
+            sync_show_out.contains("invalid:")
+                && sync_show_out.contains("timeout")
+                && sync_show_out.contains("· invalid")
+                && !sync_show_out.contains("next blocked · trust"),
+            "trusted={trusted} show sync stdout:\n{sync_show_out}"
+        );
+        assert!(
+            !bad_show_out.contains("next blocked · trust")
+                && !bad_show_out.contains("enable here with"),
+            "trusted={trusted} show bad-row should lead with invalid:\n{bad_show_out}"
+        );
+        assert!(
+            !bad_show_err.contains("tasks.alpha.expires")
+                && !bad_show_err.contains("tasks.beta.dir")
+                && !bad_show_err.contains("tiers"),
+            "trusted={trusted} show bad-row stderr should be scoped:\n{bad_show_err}"
+        );
+
+        let (_alpha_out, alpha_err) = run(&["loop", "show", "alpha"]);
+        assert!(
+            alpha_err.contains("warning:") && alpha_err.contains("tasks.alpha.expires"),
+            "trusted={trusted} show alpha stderr:\n{alpha_err}"
+        );
+        assert!(
+            !alpha_err.contains("tasks.beta.dir") && !alpha_err.contains("tiers"),
+            "trusted={trusted} show alpha stderr must show alpha only:\n{alpha_err}"
+        );
+
+        let (alpha_json_out, alpha_json_err) = run(&["loop", "show", "alpha", "--json"]);
+        let alpha_json: serde_json::Value = serde_json::from_str(&alpha_json_out).unwrap();
+        assert_eq!(alpha_json["task"], "alpha", "{alpha_json}");
+        assert!(
+            alpha_json_err.contains("warning:")
+                && alpha_json_err.contains("tasks.alpha.expires")
+                && !alpha_json_err.contains("tasks.beta.dir"),
+            "trusted={trusted} show alpha --json stderr:\n{alpha_json_err}"
+        );
+    }
+}
+
+#[test]
+fn loop_list_and_show_escape_control_chars_in_refused_repo_task_name() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.write_config(
+        &env.project_root,
+        "[tasks.\"x\\u001b[2J\\nFAKE\"]\ncron = \"0 * * * *\"\nargs = [\"true\"]\ntimeout = \"1m\"\n",
+    );
+
+    let raw_name = "x\u{1b}[2J\nFAKE";
+    let escaped = r"x\u{1b}[2J\nFAKE";
+
+    let list = env
+        .rimz()
+        .args(["--color", "always", "loop", "list"])
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let list_out = String::from_utf8(list.stdout).unwrap();
+    assert!(
+        !list_out.contains("\u{1b}[2J"),
+        "raw ESC sequence leaked into loop list:\n{list_out:?}"
+    );
+    assert!(
+        !list_out.lines().any(|line| line.starts_with("FAKE")),
+        "forged newline line leaked into loop list:\n{list_out}"
+    );
+    assert!(
+        list_out.contains(escaped),
+        "loop list missing escaped task name:\n{list_out}"
+    );
+    assert!(
+        list_out.contains(&format!("loop show {escaped}")),
+        "loop list NEEDS YOU hint missing escaped task name:\n{list_out}"
+    );
+
+    let show = env
+        .rimz()
+        .args(["--color", "always", "loop", "show", raw_name])
+        .output()
+        .unwrap();
+    assert!(
+        show.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let show_out = String::from_utf8(show.stdout).unwrap();
+    assert!(
+        !show_out.contains("\u{1b}[2J"),
+        "raw ESC sequence leaked into loop show:\n{show_out:?}"
+    );
+    assert!(
+        !show_out.lines().any(|line| line.starts_with("FAKE")),
+        "forged newline line leaked into loop show:\n{show_out}"
+    );
+    let headline = show_out.lines().next().unwrap_or_default();
+    assert!(
+        headline.contains(escaped) && headline.contains("invalid:"),
+        "loop show headline missing escaped task name:\n{show_out}"
+    );
+}

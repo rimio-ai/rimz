@@ -1685,6 +1685,21 @@ fn task_timing_state_precedence_and_classification() {
         TaskTiming::evaluate(&refused.trigger, fired.source, fired.last_fire, None, &now).state(),
         Invalid
     );
+    let refused_row = TaskEntry {
+        refused: Some(crate::config::RefusedRow {
+            raw: serde_json::Value::Null,
+            detail: "bad row".to_owned(),
+        }),
+        ..entry(None)
+    };
+    assert_eq!(
+        Timing::default().blocked(stale).state(&refused_row, &now),
+        Invalid
+    );
+    assert_eq!(
+        Timing::default().project().state(&refused_row, &now),
+        Invalid
+    );
 
     assert_eq!(Timing::default().state(&interval, &now), Unarmed);
     assert_eq!(
