@@ -467,7 +467,7 @@ A base/head comparison of the fleet benches copies both bench binaries out of th
 | --- | --- | --- |
 | `fleet::publish::scale_with_orphans`, 200 agents / 100 subscribers, 0 and 3,000 orphans | 11,500,000 requested bytes per cycle | About 2.32× the pinned host-process 4,967,242 bytes (4,963,898 in a scoped mount view) |
 | `fleet::idle_cycle`, 3,000 orphans | 33 ms, median cycle | About 2.13× the pinned 15.50 ms the bench's own median read on the quiet second head run of the 2026-12-12 fleet capture (15.00 ms on the first head run), whose host and load [Reference figures](#reference-figures) states; the median ignores a single scheduler stall |
-| `fleet::idle_cycle_hidden_fanout` | 41,000 allocation requests per cycle | About 1.60× the host-process 25,685 (25,565 in a scoped mount view), well below the 154,480 requests measured when all 56 hidden panes apply instead of deferring |
+| `fleet::idle_cycle_hidden_fanout` | 27,000 allocation requests per cycle | About 1.05× the host-process 25,685 (25,565 in a scoped mount view), well below the 154,480 requests measured when all 56 hidden panes apply instead of deferring |
 | `hotpath::hook_stop_budget` | Hook wall at most max(4 ms, 2× the `--version` wall) | [The hook budget](#the-hook-budget) |
 
 #### The hook budget
