@@ -502,11 +502,13 @@ fn render_continue_outcome_details(
     let Some(seat) = outcome.selected_seat() else {
         return;
     };
-    let published = state.published_seat_card(&seat.team, &seat.role, &seat.lane);
-    let title = format!("@{}", seat.role);
+    let published = state.published_target_card(&seat.focus_target);
+    let title = seat.display_handle();
     let kind_sec = published
         .filter(|card| !card.kind.is_empty())
-        .map(|card| (card.kind.as_str(), theme.brand(&card.kind, false)));
+        .map(|card| card.kind.as_str())
+        .or_else(|| outcome.report.reopen_kind())
+        .map(|kind| (kind, theme.brand(kind, false)));
     cur.title(buf, &title, kind_sec, theme);
     let (subtitle, subtitle_style, body) = match &seat.kind {
         SeatOutcomeKind::StartedFresh { reason } => (
@@ -516,6 +518,11 @@ fn render_continue_outcome_details(
                 "Its earlier session could not be resumed: {}. It starts with no memory of the earlier work.",
                 reason.detail
             ),
+        ),
+        SeatOutcomeKind::Resumed if outcome.report.is_reopen_child() => (
+            "reopened just now · parent's zone".to_owned(),
+            theme.body(),
+            "Reopened its saved session in its parent's zone.".to_owned(),
         ),
         SeatOutcomeKind::Resumed => (
             "resumed just now · background tab".to_owned(),
@@ -544,7 +551,8 @@ fn render_continue_outcome_details(
     cur.wrapped(buf, &body, theme.body(), None);
     if let Some(card) = published {
         let group = state.group_by_key(&card.group_key);
-        let fallback_team = Some((seat.team.as_str(), seat.role.as_str()));
+        let fallback_team = (!seat.team.is_empty() && !seat.role.is_empty())
+            .then_some((seat.team.as_str(), seat.role.as_str()));
         if has_card_kv_fields(card, group, fallback_team, true) {
             cur.rule(buf, theme);
             render_card_kv_fields(
@@ -560,19 +568,25 @@ fn render_continue_outcome_details(
         }
     }
     if let Some(failure) = state.launch_failure() {
-        render_launch_failure_block(buf, cur, failure, theme);
+        let heading = if outcome.report.is_reopen() {
+            "REOPEN FAILED"
+        } else {
+            "LAUNCH FAILED"
+        };
+        render_launch_failure_block_with_heading(buf, cur, heading, failure, theme);
     }
 }
 
 fn continue_seat_strip(seat: &ContinueSeatOutcome) -> String {
+    let handle = seat.display_handle();
     match &seat.kind {
         SeatOutcomeKind::StartedFresh { reason } => {
-            format!("@{} · started fresh: {}", seat.role, reason.short)
+            format!("{handle} · started fresh: {}", reason.short)
         }
-        SeatOutcomeKind::Resumed => format!("@{} · resumed", seat.role),
-        SeatOutcomeKind::WasLive => format!("@{} · was live", seat.role),
+        SeatOutcomeKind::Resumed => format!("{handle} · resumed"),
+        SeatOutcomeKind::WasLive => format!("{handle} · was live"),
         SeatOutcomeKind::NotReopened { reason } => {
-            format!("@{} · not reopened: {}", seat.role, reason.short)
+            format!("{handle} · not reopened: {}", reason.short)
         }
     }
 }
@@ -1499,10 +1513,20 @@ fn render_launch_failure_block(
     failure: &LaunchFailure,
     theme: &PaletteTheme,
 ) {
+    render_launch_failure_block_with_heading(buf, cur, "LAUNCH FAILED", failure, theme);
+}
+
+fn render_launch_failure_block_with_heading(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    label: &str,
+    failure: &LaunchFailure,
+    theme: &PaletteTheme,
+) {
     cur.rule(buf, theme);
     let header = match failure.exit_code {
-        Some(code) => format!("LAUNCH FAILED · exit {code}"),
-        None => "LAUNCH FAILED".to_owned(),
+        Some(code) => format!("{label} · exit {code}"),
+        None => label.to_owned(),
     };
     cur.text_line(buf, &header, theme.alarm_header());
     cur.wrapped_head(buf, &failure.detail, theme.body(), theme.muted());

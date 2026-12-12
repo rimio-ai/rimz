@@ -548,6 +548,11 @@ fn render_input(
         let right_x = area.right().saturating_sub((count_w + 1) as u16);
         put_str(buf, right_x, y, area.right(), &count_text, theme.muted());
         let left_limit = right_x.saturating_sub(1);
+        let crumb = if outcome.report.is_reopen() {
+            "reopen"
+        } else {
+            "continue"
+        };
         render_query_breadcrumb(
             buf,
             area.x + 1,
@@ -555,7 +560,7 @@ fn render_input(
             left_limit,
             "",
             &outcome.report.opener_label,
-            "continue",
+            crumb,
             0,
             theme,
         );

@@ -18,7 +18,7 @@ use rimz::prompt_history::PromptEntry;
 use rimz::utils::path::normalize_path_lexical;
 use rimz::workspace::ResolvedWorkspace;
 
-use super::model::{LaunchChildOutcome, extract_failure_notice};
+use super::model::{ClosedRow, LaunchChildOutcome, extract_failure_notice};
 use super::new_draft::LaunchingSummary;
 use super::{child_command, create_capture_file, read_captured_text};
 use crate::cli::agents_cmd::draft::quote_word;
@@ -1193,11 +1193,51 @@ pub(super) fn launch_args_for_combination(key: &CombinationKey, place: &Place) -
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ContinueFocusTarget {
+    TeamSeat {
+        team: String,
+        role: String,
+        lane: String,
+    },
+    Session {
+        id: String,
+        handle: String,
+        seat: Option<(String, String, String)>,
+    },
+}
+
+impl ContinueFocusTarget {
+    pub(super) fn display_handle(&self) -> String {
+        match self {
+            Self::TeamSeat { role, .. } => format!("@{role}"),
+            Self::Session { handle, .. } => {
+                if handle.starts_with('@') {
+                    handle.clone()
+                } else {
+                    format!("@{handle}")
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ContinueRunKind {
+    Continue,
+    Reopen {
+        handle: String,
+        kind: String,
+        is_child: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ContinueSeatStep {
     pub(super) team: String,
     pub(super) role: String,
     pub(super) lane: String,
     pub(super) seat: String,
+    pub(super) focus_target: ContinueFocusTarget,
     pub(super) resume_args: Vec<String>,
     pub(super) fresh_args: Option<Vec<String>>,
 }
@@ -1209,6 +1249,11 @@ impl ContinueSeatStep {
             team: team.to_owned(),
             role: role.to_owned(),
             lane: lane.to_owned(),
+            focus_target: ContinueFocusTarget::TeamSeat {
+                team: team.to_owned(),
+                role: role.to_owned(),
+                lane: lane.to_owned(),
+            },
             resume_args: vec![
                 "agents".to_owned(),
                 seat.clone(),
@@ -1229,6 +1274,47 @@ impl ContinueSeatStep {
         }
     }
 
+    pub(super) fn for_reopen(row: &ClosedRow) -> Self {
+        let seat_info = match &row.agent.reopen {
+            rimz::address::closed::Reopen::TeamSeat {
+                team,
+                role,
+                worktree,
+            } => Some((team.clone(), role.clone(), worktree.clone())),
+            rimz::address::closed::Reopen::Session { .. } => row
+                .agent
+                .team
+                .as_ref()
+                .zip(row.agent.role.as_ref())
+                .and_then(|(team, role)| {
+                    row.agent
+                        .worktree
+                        .as_ref()
+                        .map(|lane| (team.clone(), role.clone(), lane.clone()))
+                }),
+        };
+        let (team, role, lane) = seat_info.clone().unwrap_or_else(|| {
+            (
+                row.agent.team.clone().unwrap_or_default(),
+                row.agent.role.clone().unwrap_or_default(),
+                row.agent.worktree.clone().unwrap_or_default(),
+            )
+        });
+        Self {
+            team,
+            role,
+            lane,
+            seat: row.agent.handle.clone(),
+            focus_target: ContinueFocusTarget::Session {
+                id: row.agent.session.as_str().to_owned(),
+                handle: row.agent.handle.clone(),
+                seat: seat_info,
+            },
+            resume_args: row.reopen_args(),
+            fresh_args: None,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn without_fallback(mut self) -> Self {
         self.fresh_args = None;
@@ -1238,6 +1324,7 @@ impl ContinueSeatStep {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ContinuePlan {
+    pub(super) kind: ContinueRunKind,
     pub(super) team: String,
     pub(super) lane: String,
     pub(super) opener_label: String,
@@ -1254,11 +1341,28 @@ impl ContinuePlan {
         live_roles: Vec<String>,
     ) -> Self {
         Self {
+            kind: ContinueRunKind::Continue,
             team,
             lane,
             opener_label,
             steps,
             live_roles,
+        }
+    }
+
+    pub(super) fn for_reopen(row: &ClosedRow) -> Self {
+        let step = ContinueSeatStep::for_reopen(row);
+        Self {
+            kind: ContinueRunKind::Reopen {
+                handle: row.agent.handle.clone(),
+                kind: row.agent.kind.to_string(),
+                is_child: row.is_child(),
+            },
+            team: step.team.clone(),
+            lane: step.lane.clone(),
+            opener_label: row.agent.handle.clone(),
+            steps: vec![step],
+            live_roles: Vec::new(),
         }
     }
 
@@ -1269,6 +1373,7 @@ impl ContinuePlan {
             .map(|step| (step.team.clone(), step.lane.clone()))
             .unwrap_or_default();
         Self {
+            kind: ContinueRunKind::Continue,
             team,
             lane,
             opener_label: "@coder".to_owned(),
@@ -1314,6 +1419,19 @@ impl ContinueReason {
     }
 }
 
+fn contains_command_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("rimz ") || lower.contains("--continue") || lower.contains("--resume")
+}
+
+fn clean_clause(clause: &str, fallback: &str) -> String {
+    if clause.is_empty() || contains_command_text(clause) {
+        fallback.to_owned()
+    } else {
+        clause.to_owned()
+    }
+}
+
 pub(super) fn classify_continue_reason(raw: &str) -> ContinueReason {
     let trimmed = raw.trim();
     let cleaned = trimmed.strip_prefix("error:").map_or(trimmed, str::trim);
@@ -1327,14 +1445,9 @@ pub(super) fn classify_continue_reason(raw: &str) -> ContinueReason {
     let lower = cleaned.to_ascii_lowercase();
 
     if lower.contains("nothing to resume") {
-        let detail = if first_clause.is_empty() {
-            "no saved session".to_owned()
-        } else {
-            first_clause.to_owned()
-        };
         return ContinueReason {
             short: "no saved session".to_owned(),
-            detail,
+            detail: clean_clause(first_clause, "no saved session"),
         };
     }
     if lower.contains("has no resumable session") {
@@ -1345,47 +1458,116 @@ pub(super) fn classify_continue_reason(raw: &str) -> ContinueReason {
                     .starts_with("cannot continue")
                     && second
                         .to_ascii_lowercase()
-                        .contains("has no resumable session") =>
+                        .contains("has no resumable session")
+                    && !contains_command_text(first_clause)
+                    && !contains_command_text(second) =>
             {
                 format!("{first_clause}: {second}")
             }
-            _ if !first_clause.is_empty() => first_clause.to_owned(),
-            _ => "its last session cannot be resumed".to_owned(),
+            _ => clean_clause(first_clause, "its last session cannot be resumed"),
         };
         return ContinueReason {
             short: "its last session cannot be resumed".to_owned(),
             detail,
         };
     }
+    if lower.contains("worktree gone")
+        || lower.contains("working directory no longer exists")
+        || lower.contains("saved working directory is gone")
+    {
+        return ContinueReason {
+            short: "worktree gone".to_owned(),
+            detail: clean_clause(first_clause, "worktree gone"),
+        };
+    }
+    if lower.contains("no resumable session")
+        || lower.contains("session missing")
+        || (lower.contains("no ") && lower.contains("session") && lower.contains("found"))
+    {
+        return ContinueReason {
+            short: "no saved session".to_owned(),
+            detail: clean_clause(first_clause, "no saved session"),
+        };
+    }
+    if lower.contains("no saved working directory") {
+        return ContinueReason {
+            short: "no saved working directory".to_owned(),
+            detail: clean_clause(first_clause, "no saved working directory"),
+        };
+    }
+    if lower.contains("parent session is gone")
+        || (lower.contains("parent") && lower.contains("is gone"))
+    {
+        return ContinueReason {
+            short: "parent session is gone".to_owned(),
+            detail: clean_clause(first_clause, "parent session is gone"),
+        };
+    }
+    if lower.contains("parent") && lower.contains("has ended") {
+        return ContinueReason {
+            short: "parent has ended".to_owned(),
+            detail: clean_clause(first_clause, "parent has ended"),
+        };
+    }
+    if lower.contains("has no live pane") || lower.contains("has no bound pane") {
+        return ContinueReason {
+            short: "parent has no live pane".to_owned(),
+            detail: clean_clause(first_clause, "parent has no live pane"),
+        };
+    }
+    if lower.contains("process is still running") {
+        return ContinueReason {
+            short: "process is still running".to_owned(),
+            detail: clean_clause(first_clause, "process is still running"),
+        };
+    }
     if lower.contains("cannot resume") && lower.contains("still live:") {
         let detail = match second_clause {
-            Some(second) if second.to_ascii_lowercase().starts_with("still live:") => {
+            Some(second)
+                if second.to_ascii_lowercase().starts_with("still live:")
+                    && !contains_command_text(first_clause)
+                    && !contains_command_text(second) =>
+            {
                 format!("{first_clause}: {second}")
             }
-            _ if !first_clause.is_empty() => first_clause.to_owned(),
-            _ => "seat is still live".to_owned(),
+            _ => clean_clause(first_clause, "seat is still live"),
         };
         return ContinueReason {
             short: "seat is still live".to_owned(),
             detail,
         };
     }
-    if lower.contains("private pid namespace") {
-        let detail = if first_clause.is_empty() {
-            "cannot verify seat state".to_owned()
-        } else {
-            first_clause.to_owned()
-        };
+    if lower.contains("is still live") || lower.contains("is already live") {
         return ContinueReason {
-            short: "cannot verify seat state".to_owned(),
-            detail,
+            short: "still live".to_owned(),
+            detail: clean_clause(first_clause, "still live"),
         };
     }
-    let fallback = if first_clause.is_empty() {
-        "could not resume".to_owned()
-    } else {
-        first_clause.to_owned()
-    };
+    if lower.contains("private pid namespace") {
+        return ContinueReason {
+            short: "cannot verify seat state".to_owned(),
+            detail: clean_clause(first_clause, "cannot verify seat state"),
+        };
+    }
+    if lower.contains("provider-native subagent") {
+        return ContinueReason {
+            short: "provider-native subagent".to_owned(),
+            detail: clean_clause(first_clause, "provider-native subagent"),
+        };
+    }
+    if lower.contains("reopened pane did not bind") {
+        return ContinueReason {
+            short: "pane did not bind".to_owned(),
+            detail: clean_clause(first_clause, "pane did not bind"),
+        };
+    }
+    if lower.contains("held by") {
+        return ContinueReason {
+            short: "held by a workflow".to_owned(),
+            detail: clean_clause(first_clause, "held by a workflow"),
+        };
+    }
+    let fallback = clean_clause(first_clause, "could not resume");
     ContinueReason {
         short: fallback.clone(),
         detail: fallback,
@@ -1406,6 +1588,7 @@ pub(super) struct ContinueSeatOutcome {
     pub(super) role: String,
     pub(super) lane: String,
     pub(super) seat: String,
+    pub(super) focus_target: ContinueFocusTarget,
     pub(super) kind: SeatOutcomeKind,
 }
 
@@ -1416,6 +1599,7 @@ impl ContinueSeatOutcome {
             role: step.role.clone(),
             lane: step.lane.clone(),
             seat: step.seat.clone(),
+            focus_target: step.focus_target.clone(),
             kind,
         }
     }
@@ -1426,8 +1610,17 @@ impl ContinueSeatOutcome {
             role: role.to_owned(),
             lane: lane.to_owned(),
             seat: format!("{team}.{role}"),
+            focus_target: ContinueFocusTarget::TeamSeat {
+                team: team.to_owned(),
+                role: role.to_owned(),
+                lane: lane.to_owned(),
+            },
             kind: SeatOutcomeKind::WasLive,
         }
+    }
+
+    pub(super) fn display_handle(&self) -> String {
+        self.focus_target.display_handle()
     }
 
     pub(super) fn is_focusable(&self) -> bool {
@@ -1454,6 +1647,7 @@ pub(super) enum ContinueStopKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ContinueReport {
+    pub(super) kind: ContinueRunKind,
     pub(super) team: String,
     pub(super) lane: String,
     pub(super) opener_label: String,
@@ -1462,8 +1656,26 @@ pub(super) struct ContinueReport {
 }
 
 impl ContinueReport {
+    pub(super) fn is_reopen(&self) -> bool {
+        matches!(self.kind, ContinueRunKind::Reopen { .. })
+    }
+
+    pub(super) fn reopen_kind(&self) -> Option<&str> {
+        match &self.kind {
+            ContinueRunKind::Reopen { kind, .. } if !kind.is_empty() => Some(kind.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_reopen_child(&self) -> bool {
+        matches!(self.kind, ContinueRunKind::Reopen { is_child: true, .. })
+    }
+
     pub(super) fn instance_label(&self) -> String {
-        format!("{}#{}", self.team, self.lane)
+        match &self.kind {
+            ContinueRunKind::Continue => format!("{}#{}", self.team, self.lane),
+            ContinueRunKind::Reopen { handle, .. } => handle.clone(),
+        }
     }
 
     pub(super) fn fresh_seats(&self) -> Vec<&ContinueSeatOutcome> {
@@ -1575,12 +1787,27 @@ impl ContinueReport {
         if self.has_fresh() {
             return ("STARTED FRESH", ContinueHeadingTone::Warn);
         }
-        match self.stop {
-            ContinueStopKind::Failed { .. } => ("CONTINUE FAILED", ContinueHeadingTone::Alarm),
-            ContinueStopKind::Declined { .. } | ContinueStopKind::Refused { .. } => {
-                ("CONTINUE ABORTED", ContinueHeadingTone::Warn)
+        match (&self.kind, &self.stop) {
+            (ContinueRunKind::Reopen { .. }, ContinueStopKind::Failed { .. }) => {
+                ("REOPEN FAILED", ContinueHeadingTone::Alarm)
             }
-            ContinueStopKind::Completed => ("CONTINUE", ContinueHeadingTone::Muted),
+            (
+                ContinueRunKind::Reopen { .. },
+                ContinueStopKind::Declined { .. } | ContinueStopKind::Refused { .. },
+            ) => ("REOPEN ABORTED", ContinueHeadingTone::Warn),
+            (ContinueRunKind::Reopen { .. }, ContinueStopKind::Completed) => {
+                ("REOPEN", ContinueHeadingTone::Muted)
+            }
+            (ContinueRunKind::Continue, ContinueStopKind::Failed { .. }) => {
+                ("CONTINUE FAILED", ContinueHeadingTone::Alarm)
+            }
+            (
+                ContinueRunKind::Continue,
+                ContinueStopKind::Declined { .. } | ContinueStopKind::Refused { .. },
+            ) => ("CONTINUE ABORTED", ContinueHeadingTone::Warn),
+            (ContinueRunKind::Continue, ContinueStopKind::Completed) => {
+                ("CONTINUE", ContinueHeadingTone::Muted)
+            }
         }
     }
 }
@@ -1633,6 +1860,7 @@ impl LaunchPlan {
                         }
                         append_live_roles(&mut seats, &plan);
                         LaunchChildOutcome::ContinueOutcome(Box::new(ContinueReport {
+                            kind: plan.kind,
                             team: plan.team,
                             lane: plan.lane,
                             opener_label: plan.opener_label,
@@ -1848,6 +2076,7 @@ impl ContinueRun {
         }
         append_live_roles(&mut seats, &self.plan);
         ContinueReport {
+            kind: self.plan.kind.clone(),
             team: self.plan.team.clone(),
             lane: self.plan.lane.clone(),
             opener_label: self.plan.opener_label.clone(),
@@ -2225,9 +2454,9 @@ pub(super) fn launch_command(
     args: &[String],
 ) -> Command {
     let mut command = child_command(program, workspace, args);
-    command
-        .env_remove("TMUX_PANE")
-        .env_remove("ZELLIJ_PANE_ID")
-        .env(rimz::launch_history::PALETTE_LAUNCH_ENV, "1");
+    for key in rimz::mux::PANE_ENV_KEYS {
+        command.env_remove(key);
+    }
+    command.env(rimz::launch_history::PALETTE_LAUNCH_ENV, "1");
     command
 }

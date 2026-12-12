@@ -1133,6 +1133,7 @@ pub(super) enum LaunchingVerb {
     Launch,
     Resume,
     Continue,
+    Reopen,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1218,6 +1219,16 @@ impl LaunchingSummary {
         }
     }
 
+    pub(super) fn for_reopen(handle: String) -> Self {
+        Self {
+            profile: handle,
+            model: None,
+            short_place: String::new(),
+            place: String::new(),
+            verb: LaunchingVerb::Reopen,
+        }
+    }
+
     pub(super) fn footer_text(&self, short: bool) -> String {
         let place = if short {
             self.short_place.as_str()
@@ -1233,6 +1244,7 @@ impl LaunchingSummary {
                 }
             }
             LaunchingVerb::Continue => format!("continuing {}…", self.profile),
+            LaunchingVerb::Reopen => format!("reopening {}…", self.profile),
             LaunchingVerb::Launch => match &self.model {
                 Some(model) => format!("launching {} on {model} in {place}…", self.profile),
                 None => format!("launching {} in {place}…", self.profile),

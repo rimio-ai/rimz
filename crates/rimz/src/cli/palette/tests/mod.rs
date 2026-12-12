@@ -432,16 +432,22 @@ fn paneless_reopenable_child_moves_to_closed_section_with_reopen_command() {
     let entries = state.entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].id, "closed:3");
-    let action = entries[0].action.as_ref().expect("reopen action");
-    assert_eq!(action.args, vec!["agents", "resume", "@3", "--bg"]);
     assert_eq!(state.footer(), "$ rimz agents resume @3 --bg");
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch for closed child");
+    };
+    let steps = pending.continue_steps().expect("reopen step");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].resume_args, vec!["agents", "resume", "@3", "--bg"]);
     assert!(
         crate::cli::Cli::try_parse_from(
-            std::iter::once("rimz").chain(action.args.iter().map(String::as_str)),
+            std::iter::once("rimz").chain(steps[0].resume_args.iter().map(String::as_str)),
         )
         .is_ok(),
         "resume argv must parse through clap: {:?}",
-        action.args
+        steps[0].resume_args
     );
 }
 
@@ -17447,11 +17453,12 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
         .expect("Continue must yield ContinueSeats plan");
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].seat, "forge.reviewer");
-    let mut hint_resume = crate::cli::agents_cmd::resume_command(
+    let mut hint_resume = rimz::address::closed::Reopen::for_row(
         "",
         Some(("forge", "reviewer")),
         Some("palette-seams"),
-    );
+    )
+    .argv();
     hint_resume.push("--bg".to_owned());
     assert_eq!(steps[0].resume_args, hint_resume);
     assert_eq!(
@@ -17638,11 +17645,12 @@ fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_foot
     assert_eq!(steps.len(), 2);
     for (step, role) in steps.iter().zip(["scout", "reviewer"]) {
         assert_eq!(step.seat, format!("forge.{role}"));
-        let mut hint_resume = crate::cli::agents_cmd::resume_command(
+        let mut hint_resume = rimz::address::closed::Reopen::for_row(
             "",
             Some(("forge", role)),
             Some("palette-seams"),
-        );
+        )
+        .argv();
         hint_resume.push("--bg".to_owned());
         assert_eq!(step.resume_args, hint_resume);
         assert_eq!(
@@ -17900,6 +17908,7 @@ fn continue_launch_records_fresh_start_when_continue_exits_zero_with_fresh_recei
     assert_eq!(
         outcome,
         LaunchChildOutcome::ContinueOutcome(Box::new(ContinueReport {
+            kind: ContinueRunKind::Continue,
             team: "forge".to_owned(),
             lane: "palette-seams".to_owned(),
             opener_label: "@coder".to_owned(),
@@ -17908,6 +17917,11 @@ fn continue_launch_records_fresh_start_when_continue_exits_zero_with_fresh_recei
                 role: "scout".to_owned(),
                 lane: "palette-seams".to_owned(),
                 seat: "forge.scout".to_owned(),
+                focus_target: ContinueFocusTarget::TeamSeat {
+                    team: "forge".to_owned(),
+                    role: "scout".to_owned(),
+                    lane: "palette-seams".to_owned(),
+                },
                 kind: SeatOutcomeKind::StartedFresh {
                     reason: ContinueReason::from_fresh_receipt(),
                 },
@@ -17978,6 +17992,7 @@ fn continue_launch_returns_success_when_continue_exits_zero_with_resumed_receipt
     assert_eq!(
         outcome,
         LaunchChildOutcome::ContinueClean(Box::new(ContinueReport {
+            kind: ContinueRunKind::Continue,
             team: "forge".to_owned(),
             lane: "palette-seams".to_owned(),
             opener_label: "@coder".to_owned(),
@@ -17986,6 +18001,11 @@ fn continue_launch_returns_success_when_continue_exits_zero_with_resumed_receipt
                 role: "scout".to_owned(),
                 lane: "palette-seams".to_owned(),
                 seat: "forge.scout".to_owned(),
+                focus_target: ContinueFocusTarget::TeamSeat {
+                    team: "forge".to_owned(),
+                    role: "scout".to_owned(),
+                    lane: "palette-seams".to_owned(),
+                },
                 kind: SeatOutcomeKind::Resumed,
             }],
             stop: ContinueStopKind::Completed,
@@ -18241,6 +18261,7 @@ fn started_fresh_takeover_scrolls_overflow_and_returns_to_agents_on_esc_and_ente
         None,
     );
     let report = ContinueReport {
+        kind: ContinueRunKind::Continue,
         team: "forge".to_owned(),
         lane: "palette-seams".to_owned(),
         opener_label: "@coder".to_owned(),
@@ -18250,6 +18271,11 @@ fn started_fresh_takeover_scrolls_overflow_and_returns_to_agents_on_esc_and_ente
                 role: format!("seat{idx}"),
                 lane: "palette-seams".to_owned(),
                 seat: format!("forge.seat{idx}"),
+                focus_target: ContinueFocusTarget::TeamSeat {
+                    team: "forge".to_owned(),
+                    role: format!("seat{idx}"),
+                    lane: "palette-seams".to_owned(),
+                },
                 kind: SeatOutcomeKind::StartedFresh {
                     reason: ContinueReason {
                         short: format!("reason {idx}"),
@@ -25984,6 +26010,7 @@ fn continue_outcome_details_shares_card_details_builder() {
     );
     state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
         ContinueReport {
+            kind: ContinueRunKind::Continue,
             team: "forge".to_owned(),
             lane: "palette-seams".to_owned(),
             opener_label: "@coder".to_owned(),
@@ -25992,6 +26019,11 @@ fn continue_outcome_details_shares_card_details_builder() {
                 role: "scout".to_owned(),
                 lane: "palette-seams".to_owned(),
                 seat: "forge.scout".to_owned(),
+                focus_target: ContinueFocusTarget::TeamSeat {
+                    team: "forge".to_owned(),
+                    role: "scout".to_owned(),
+                    lane: "palette-seams".to_owned(),
+                },
                 kind: SeatOutcomeKind::StartedFresh {
                     reason: ContinueReason::from_fresh_receipt(),
                 },
@@ -27487,5 +27519,717 @@ fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
         unbacked_frame.contains("no resumable session")
             && !unbacked_frame.contains("agents resume @"),
         "TeamSeat muted row must show no resumable session and never advise agents resume @:\n{unbacked_frame}"
+    );
+}
+
+#[test]
+fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let solo = make_closed_row(
+        "3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90",
+        "@round-brook",
+        "codex",
+        Some("ralph coverage"),
+        Some("main"),
+        Some("main"),
+        None,
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
+        Reopen::Session {
+            reference: "@3f9c2d1e-5b7a-4e8c-9a1d-2c6b8e4f7a90".to_owned(),
+        },
+        None,
+        true,
+    );
+    let child = make_closed_row(
+        "0a1b2c3d-4c1f-9d2e-6a8f1c2b3d4e",
+        "@explore-1",
+        "claude",
+        Some("map sidebar consumers"),
+        Some("main"),
+        Some("main"),
+        None,
+        Some("@level-kernel"),
+        ClosedClock::Ended(now - jiff::SignedDuration::from_mins(40)),
+        Reopen::Session {
+            reference: "@0a1b2c3d-4c1f-9d2e-6a8f1c2b3d4e".to_owned(),
+        },
+        None,
+        true,
+    );
+    let team_seat = make_closed_row(
+        "sess-seat-1",
+        "@reviewer",
+        "claude",
+        Some("review palette-seams"),
+        Some("palette-seams"),
+        Some("palette-seams"),
+        Some(("forge", "reviewer")),
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
+        Reopen::TeamSeat {
+            team: "forge".to_owned(),
+            role: "reviewer".to_owned(),
+            worktree: "palette-seams".to_owned(),
+        },
+        None,
+        true,
+    );
+
+    for row in [&solo, &child, &team_seat] {
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        state.refresh_room_at(RoomRoster::default(), true, now);
+        state.set_closed_state(ClosedState::Ready(vec![row.clone()]));
+        let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+        let KeyOutcome::ResumeLaunch(pending) = outcome else {
+            panic!(
+                "Enter on {} must yield ResumeLaunch, got {outcome:?}",
+                row.agent.handle
+            );
+        };
+        let steps = pending
+            .continue_steps()
+            .expect("reopen must run through ContinueSeats");
+        assert_eq!(steps.len(), 1);
+        let mut expected = row.agent.reopen.argv();
+        expected.push("--bg".to_owned());
+        assert_eq!(steps[0].resume_args, expected);
+        assert_eq!(
+            steps[0].fresh_args, None,
+            "reopen must never fall back to a fresh launch"
+        );
+        assert_eq!(
+            pending.summary.footer_text(false),
+            format!("reopening {}…", row.agent.handle)
+        );
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = rimz::workspace::ResolvedWorkspace {
+        workspace_id: rimz::ids::WorkspaceId::from_project_root(tmp.path()),
+        project_root: tmp.path().to_path_buf(),
+        cwd_project_root: Some(tmp.path().to_path_buf()),
+        root_class: rimz::workspace::RootClass::Repo,
+        worktree_root: tmp.path().to_path_buf(),
+        worktree_branch: Some("main".to_owned()),
+        session_name: "rimz-7552".to_owned(),
+        mux_hint: None,
+    };
+    let args = vec![
+        "agents".to_owned(),
+        "resume".to_owned(),
+        "@sess-1".to_owned(),
+        "--bg".to_owned(),
+    ];
+    let cmd = crate::cli::palette::launch::launch_command(
+        std::path::Path::new("/usr/bin/true"),
+        &workspace,
+        &args,
+    );
+    let envs: Vec<_> = cmd.get_envs().collect();
+    for key in rimz::mux::PANE_ENV_KEYS {
+        assert!(
+            envs.iter()
+                .any(|(k, v)| k.to_str() == Some(key) && v.is_none()),
+            "launch_command must strip {key} from environment: {envs:?}"
+        );
+    }
+}
+
+#[test]
+fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recording_repeat() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let cases = [
+        (
+            "sess-solo-1",
+            "@round-brook",
+            "codex",
+            None,
+            None,
+            "resumed codex:round-brook (sess-solo-1)\n",
+        ),
+        (
+            "sess-child-1",
+            "@explore-1",
+            "claude",
+            None,
+            Some("@level-kernel"),
+            "reopened claude:explore-1 (sess-child-1)\n",
+        ),
+        (
+            "sess-live-1",
+            "@quiet-fox",
+            "claude",
+            None,
+            None,
+            "claude:quiet-fox is already live\n",
+        ),
+    ];
+
+    for (session, handle, kind, team_role, parent, receipt) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let last_launch = tmp.path().join("last-launch.json");
+        let prior = vec!["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
+        record_last_launch_if_succeeded(&last_launch, &prior, &LaunchChildOutcome::Success);
+
+        let row = make_closed_row(
+            session,
+            handle,
+            kind,
+            Some("task"),
+            Some("main"),
+            Some("main"),
+            team_role,
+            parent,
+            ClosedClock::Ended(now - jiff::SignedDuration::from_hours(1)),
+            Reopen::Session {
+                reference: format!("@{session}"),
+            },
+            None,
+            true,
+        );
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        state.refresh_room_at(RoomRoster::default(), true, now);
+        state.set_closed_state(ClosedState::Ready(vec![row]));
+
+        let KeyOutcome::ResumeLaunch(pending) =
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+        else {
+            panic!("expected ResumeLaunch for {handle}");
+        };
+        state.begin_launch(pending.summary);
+        let receipt_owned = receipt.to_owned();
+        let mut running = Some(
+            RunningLaunch::spawn_plan_with_builder(pending.plan, false, move |_| {
+                let mut cmd = std::process::Command::new("/bin/sh");
+                cmd.env("RECEIPT", &receipt_owned)
+                    .args(["-c", r#"printf '%s' "$RECEIPT""#]);
+                cmd
+            })
+            .unwrap(),
+        );
+        assert!(
+            !running.as_ref().unwrap().should_record_last_launch(),
+            "reopen must never record last-launch"
+        );
+        let t0 = std::time::Instant::now();
+        let mut driver = LoopDriver::new(false, t0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while running.is_some() && std::time::Instant::now() < deadline {
+            driver.poll_launch_at(&mut running, &last_launch, &mut state, Some(t0));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(running.is_none());
+        assert!(
+            !state.closed && state.is_waiting_continue_focus(),
+            "clean reopen of {handle} must wait for published pane"
+        );
+
+        let mut published_card = actions_test_card(
+            session,
+            42,
+            handle,
+            "main",
+            CardPlace::RoomCheckout {
+                name: "rimz".to_owned(),
+                path: PathBuf::from("/workspace"),
+            },
+            None,
+        );
+        published_card.kind = kind.to_owned();
+        state.refresh(vec![published_card], true);
+        let mut focused = Vec::new();
+        driver.poll_continue_focus(
+            t0 + std::time::Duration::from_millis(50),
+            &mut state,
+            |action| {
+                focused.push(action.args.clone());
+                ChildOutcome::Success
+            },
+        );
+        assert_eq!(
+            focused,
+            vec![vec![
+                "pane".to_owned(),
+                "focus".to_owned(),
+                pane(42).to_string(),
+            ]],
+            "clean reopen of {handle} must focus published pane id"
+        );
+        assert!(state.closed, "clean reopen of {handle} must close palette");
+        assert_eq!(
+            read_last_launch(&last_launch).unwrap(),
+            prior,
+            "reopen must leave last-launch.json untouched"
+        );
+    }
+
+    let row = make_closed_row(
+        "sess-timeout-1",
+        "@round-brook",
+        "codex",
+        Some("ralph coverage"),
+        Some("main"),
+        Some("main"),
+        None,
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
+        Reopen::Session {
+            reference: "@sess-timeout-1".to_owned(),
+        },
+        None,
+        true,
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![row]));
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    state.begin_launch(pending.summary);
+    let mut running = Some(
+        RunningLaunch::spawn_plan_with_builder(pending.plan, false, |_| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "printf 'resumed codex:round-brook (sess-timeout-1)\\n'",
+            ]);
+            cmd
+        })
+        .unwrap(),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let t0 = std::time::Instant::now();
+    let mut driver = LoopDriver::new(false, t0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while running.is_some() && std::time::Instant::now() < deadline {
+        driver.poll_launch_at(&mut running, &last_launch, &mut state, Some(t0));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    driver.poll_continue_focus(
+        t0 + crate::cli::palette::model::CONTINUE_FOCUS_TIMEOUT,
+        &mut state,
+        |_| panic!("must not focus before publish"),
+    );
+    assert!(
+        !state.closed && state.continue_outcome().is_some(),
+        "timeout must open outcome view"
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("@round-brook › reopen")
+            && frame.contains("REOPEN  @round-brook")
+            && frame.contains("@round-brook resumed; pane is still publishing"),
+        "timeout reopen outcome frame:\n{frame}"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "@round-brook is starting; try again in a moment".to_owned(),
+        })
+    );
+    state.refresh(
+        vec![actions_test_card(
+            "sess-timeout-1",
+            77,
+            "@round-brook",
+            "main",
+            CardPlace::RoomCheckout {
+                name: "rimz".to_owned(),
+                path: PathBuf::from("/workspace"),
+            },
+            None,
+        )],
+        true,
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert_eq!(
+        state.selected_action().map(|action| action.args),
+        Some(vec![
+            "pane".to_owned(),
+            "focus".to_owned(),
+            pane(77).to_string(),
+        ])
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.continue_outcome().is_none());
+    assert_eq!(state.entries()[state.selected].id, "sess-timeout-1");
+}
+
+#[test]
+fn published_target_card_matches_provisional_launch_id_by_handle() {
+    let mut card = actions_test_card(
+        "launch_01abc",
+        77,
+        "@round-brook",
+        "main",
+        CardPlace::RoomCheckout {
+            name: "rimz".to_owned(),
+            path: PathBuf::from("/workspace"),
+        },
+        None,
+    );
+    card.name = "round-brook".to_owned();
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![card], true);
+
+    let target = ContinueFocusTarget::Session {
+        id: "sess-real-1".to_owned(),
+        handle: "@round-brook".to_owned(),
+        seat: None,
+    };
+    assert_eq!(
+        state.published_target_pane(&target),
+        Some(&pane(77)),
+        "provisional launch_ card must match reopen focus target by handle"
+    );
+}
+
+#[test]
+fn reopen_not_clean_outcomes_open_outcome_view_with_command_free_reasons() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let error_cases = [
+        (
+            "error: cannot resume @round-brook: worktree gone",
+            "worktree gone",
+        ),
+        (
+            "error: cannot resume @round-brook: no resumable session",
+            "no saved session",
+        ),
+        (
+            "error: agent `codex:round-brook` is still live; run `rimz agents focus @round-brook`",
+            "still live",
+        ),
+        (
+            "error: agent `codex:round-brook` ended, but its process is still running; stop it with `rimz agents stop @round-brook` before resuming",
+            "process is still running",
+        ),
+        (
+            "error: cannot reopen @explore-1: parent session is gone",
+            "parent session is gone",
+        ),
+        (
+            "error: cannot reopen @explore-1: parent @level-kernel has ended",
+            "parent has ended",
+        ),
+        (
+            "error: cannot reopen @explore-1: parent @level-kernel has no live pane",
+            "parent has no live pane",
+        ),
+        (
+            "error: cannot verify whether `codex:round-brook` is stopped from a private PID namespace; run `rimz agents resume @round-brook` from the host room",
+            "cannot verify seat state",
+        ),
+        (
+            "error: @round-brook's session belongs to codex account `rimio-old`, which is not configured (configured: rimio, default); re-declare it with `rimz accounts add codex rimio-old`, or start a fresh session without it",
+            "@round-brook's session belongs to codex account `rimio-old`, which is not configured (configured: rimio, default)",
+        ),
+        (
+            "error: unexpected failure running `rimz agents resume @round-brook`",
+            "could not resume",
+        ),
+    ];
+
+    for (stderr_line, expected_short) in error_cases {
+        let row = make_closed_row(
+            "sess-fail-1",
+            "@round-brook",
+            "codex",
+            Some("ralph coverage"),
+            Some("main"),
+            Some("main"),
+            None,
+            None,
+            ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
+            Reopen::Session {
+                reference: "@sess-fail-1".to_owned(),
+            },
+            None,
+            true,
+        );
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        state.refresh_room_at(RoomRoster::default(), true, now);
+        state.set_closed_state(ClosedState::Ready(vec![row]));
+        let KeyOutcome::ResumeLaunch(pending) =
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+        else {
+            panic!("expected ResumeLaunch");
+        };
+        state.begin_launch(pending.summary);
+        let err_owned = stderr_line.to_owned();
+        let mut running = Some(
+            RunningLaunch::spawn_plan_with_builder(pending.plan, false, move |_| {
+                let mut cmd = std::process::Command::new("/bin/sh");
+                cmd.env("ERR_LINE", &err_owned)
+                    .args(["-c", r#"printf '%s\n' "$ERR_LINE" >&2; exit 1"#]);
+                cmd
+            })
+            .unwrap(),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let last_launch = tmp.path().join("last-launch.json");
+        let t0 = std::time::Instant::now();
+        let mut driver = LoopDriver::new(false, t0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while running.is_some() && std::time::Instant::now() < deadline {
+            driver.poll_launch_at(&mut running, &last_launch, &mut state, Some(t0));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !state.closed && state.continue_outcome().is_some(),
+            "failed reopen for {stderr_line:?} must open outcome view"
+        );
+        let outcome = state.continue_outcome().unwrap();
+        assert_eq!(outcome.report.heading().0, "REOPEN FAILED");
+        let SeatOutcomeKind::NotReopened { reason } = &outcome.report.seats[0].kind else {
+            panic!("expected NotReopened");
+        };
+        assert_eq!(reason.short, expected_short, "short for {stderr_line:?}");
+        assert!(
+            !reason.short.contains("rimz ")
+                && !reason.short.contains("--continue")
+                && !reason.short.contains("--resume"),
+            "short reason must not name a command: {:?}",
+            reason.short
+        );
+        let notice = state.active_notice().expect("reopen failure notice");
+        assert_eq!(notice.tone, NoticeTone::Alarm);
+        assert!(
+            notice.text.starts_with("reopen failed on @round-brook: ")
+                && !notice.text.contains("rimz ")
+                && !notice.text.contains("--continue")
+                && !notice.text.contains("--resume"),
+            "failure notice must be command-free: {:?}",
+            notice.text
+        );
+        let frame_l =
+            fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+        assert!(
+            frame_l.contains("@round-brook › reopen")
+                && frame_l.contains("REOPEN FAILED  @round-brook")
+                && frame_l.contains("not reopened:"),
+            "failed reopen outcome frame:\n{frame_l}"
+        );
+        let frame_s =
+            fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+        assert!(
+            frame_s.contains("REOPEN FAILED  @round-brook")
+                && frame_s.contains("not reopened:")
+                && frame_s.contains("reopen failed on @round-brook:"),
+            "failed reopen 60-col frame:\n{frame_s}"
+        );
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+        assert!(state.continue_outcome().is_none());
+        assert_eq!(state.entries()[state.selected].id, "closed:sess-fail-1");
+    }
+
+    let team_row = make_closed_row(
+        "sess-seat-fresh",
+        "@reviewer",
+        "claude",
+        Some("review palette-seams"),
+        Some("palette-seams"),
+        Some("palette-seams"),
+        Some(("forge", "reviewer")),
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
+        Reopen::TeamSeat {
+            team: "forge".to_owned(),
+            role: "reviewer".to_owned(),
+            worktree: "palette-seams".to_owned(),
+        },
+        None,
+        true,
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![team_row]));
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    state.begin_launch(pending.summary);
+    let mut running = Some(
+        RunningLaunch::spawn_plan_with_builder(pending.plan, false, |_| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", "printf 'started fresh reviewer (palette-seams)\\n'"]);
+            cmd
+        })
+        .unwrap(),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let t0 = std::time::Instant::now();
+    let mut driver = LoopDriver::new(false, t0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while running.is_some() && std::time::Instant::now() < deadline {
+        driver.poll_launch_at(&mut running, &last_launch, &mut state, Some(t0));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let outcome = state
+        .continue_outcome()
+        .expect("started fresh must open outcome view");
+    assert_eq!(outcome.report.heading().0, "STARTED FRESH");
+    assert_eq!(
+        outcome.report.seats[0].kind,
+        SeatOutcomeKind::StartedFresh {
+            reason: ContinueReason::from_fresh_receipt(),
+        }
+    );
+}
+
+#[test]
+fn decline_launch_ask_during_reopen_keeps_launching_active() {
+    use rimz::launcher::answer_channel::LaunchAsk;
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(Vec::new(), true);
+    state.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_reopen("@scout".to_owned()),
+    );
+    state.open_launch_ask_with_context_at(
+        LaunchAsk::UnmanagedCheckout {
+            text: "Use unmanaged worktree palette-seams?".to_owned(),
+            name: "palette-seams".to_owned(),
+            path: "/workspace/worktrees/palette-seams".to_owned(),
+        },
+        &[
+            "agents".to_owned(),
+            "forge.scout".to_owned(),
+            "--continue".to_owned(),
+            "-w".to_owned(),
+            "palette-seams".to_owned(),
+            "--bg".to_owned(),
+        ],
+        Some(("@scout".to_owned(), Vec::new())),
+        None,
+    );
+    assert!(state.launch_ask().is_some());
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::AnswerLaunch(false)
+    );
+    assert!(state.launch_ask().is_none());
+    assert!(
+        state.is_launching(),
+        "declining an ask during Reopen must keep launching state until the runner finishes"
+    );
+    assert_eq!(state.active_notice(), None);
+}
+
+#[test]
+fn reopen_muted_rows_run_nothing_and_set_alarm_notice() {
+    use rimz::address::closed::{ClosedBlock, ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let gone = make_closed_row(
+        "sess-gone",
+        "@bold-sprout",
+        "codex",
+        Some("emit flake repro"),
+        Some("emit-flake"),
+        Some("emit-flake"),
+        None,
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(5)),
+        Reopen::Session {
+            reference: "@sess-gone".to_owned(),
+        },
+        Some(ClosedBlock::WorktreeGone),
+        true,
+    );
+    let no_session = make_closed_row(
+        "sess-missing",
+        "@quiet-lake",
+        "claude",
+        Some("no saved convo"),
+        Some("main"),
+        Some("main"),
+        None,
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(6)),
+        Reopen::Session {
+            reference: "@sess-missing".to_owned(),
+        },
+        None,
+        false,
+    );
+    let unmuted = make_closed_row(
+        "sess-ok",
+        "@round-brook",
+        "codex",
+        Some("ralph coverage"),
+        Some("main"),
+        Some("main"),
+        None,
+        None,
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(3)),
+        Reopen::Session {
+            reference: "@sess-ok".to_owned(),
+        },
+        None,
+        true,
+    );
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![gone, no_session, unmuted]));
+
+    assert!(
+        state.selected_action().is_none(),
+        "muted closed row must never expose Activate action"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "cannot resume @bold-sprout: worktree gone".to_owned(),
+        })
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert!(
+        state.selected_action().is_none(),
+        "unbacked closed row must never expose Activate action"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "cannot resume @quiet-lake: no resumable session".to_owned(),
+        })
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert!(
+        state.selected_action().is_none(),
+        "closed rows run through ResumeLaunch, not Activate"
     );
 }
