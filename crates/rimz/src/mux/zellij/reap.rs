@@ -267,9 +267,7 @@ fn pid_matches(pid: u32, session_name: &str, lineage: &str) -> bool {
 }
 
 fn same_process_is_alive(pid: u32, start_token: &str) -> bool {
-    proc::process_start_token(pid)
-        .as_deref()
-        .is_some_and(|actual| proc::start_tokens_compatible(actual, start_token))
+    proc::process_liveness(pid, Some(start_token)) == proc::ProcessLiveness::Live
 }
 
 #[derive(Clone, Copy)]
@@ -491,6 +489,50 @@ mod tests {
                 vec!["sending SIGTERM to pid 201: EPERM".to_owned()],
             ),
             "skipped={skipped:?} term_failed={term_failed:?}"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn same_process_is_alive_treats_zombie_as_dead() {
+        struct ReapGuard(std::process::Child);
+        impl Drop for ReapGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let mut child = ReapGuard(
+            crate::child_process::command("sleep")
+                .arg("30")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn sleep child"),
+        );
+        let pid = child.0.id();
+        let start_token = proc::process_start_token(pid).expect("live child start token");
+        assert!(same_process_is_alive(pid, &start_token));
+
+        child.0.kill().expect("kill child without reaping");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut became_zombie = false;
+        while Instant::now() < deadline {
+            if matches!(proc::stat_metrics(pid), Some(metrics) if metrics.state == 'Z') {
+                became_zombie = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            became_zombie,
+            "killed unwaited child {pid} never reached state Z"
+        );
+        assert!(
+            !same_process_is_alive(pid, &start_token),
+            "zombie process {pid} must not read as alive"
         );
     }
 }
