@@ -1,12 +1,9 @@
-//! Held Git checkouts and optimistic publication shared by pack mutations.
-
 use super::*;
 use std::collections::VecDeque;
 
 struct Staged {
     checkout: PathBuf,
     manifest: Manifest,
-    /// The installed checkout a requirement joined, not a tree this transaction fetched.
     held: bool,
     _hold: WorkspaceLock,
 }
@@ -19,7 +16,6 @@ pub struct Transaction {
     required_by: BTreeMap<PackName, PackName>,
 }
 
-/// Retains replaced checkouts until the owning command drops the guard.
 #[derive(Debug)]
 pub struct RetiredCheckouts {
     _holds: Vec<WorkspaceLock>,
@@ -33,12 +29,10 @@ pub struct PackChange<'a> {
 }
 
 impl Transaction {
-    /// Resolve refs and stage durable checkouts without taking the installation-record lock.
     pub fn stage(home: &Path, source: &GitSource) -> Result<Self> {
         Self::stage_with(home, source, &git::Client::default())
     }
 
-    /// Stage a following Git source's installed selection, refusing a stale source snapshot.
     pub fn stage_update(home: &Path, installed: &InstalledSource) -> Result<Self> {
         let source = installed.git_source();
         Self::stage_selected(home, &source, &git::Client::default(), Some(installed))
@@ -250,17 +244,15 @@ impl Transaction {
     }
 
     fn requirements(&mut self, index: usize, client: &git::Client) -> Result<()> {
-        // Staging only appends sources; queued indices and their held trees remain valid.
         let mut queue: VecDeque<_> = self.after.sources[index]
             .packs
             .iter()
             .map(|pack| (index, pack.name.clone()))
             .collect();
-        let mut visited = BTreeSet::new();
+        let mut visited_at_commit = BTreeSet::new();
         while let Some((index, name)) = queue.pop_front() {
             let parent = self.after.sources[index].clone();
-            // A source a requirement moved is visited again at its new commit.
-            if !visited.insert((index, parent.commit.clone(), name.clone())) {
+            if !visited_at_commit.insert((index, parent.commit.clone(), name.clone())) {
                 continue;
             }
             let Some(pack) = self.staged[&parent.source]
@@ -393,10 +385,6 @@ impl Transaction {
         changes
     }
 
-    /// One line per pack this transaction would install or move onto a commit whose manifest
-    /// `rimz` range excludes the running binary, naming the source, commit, and range. The
-    /// caller publishes nothing while any remain; a pack left at its installed commit only
-    /// warns at load.
     pub fn incompatible(&self) -> Vec<String> {
         let version = running_version();
         let mut found = Vec::new();
@@ -438,8 +426,6 @@ impl Transaction {
         self.before == self.after
     }
 
-    /// Publish only if the record still matches the snapshot reviewed by the caller.
-    /// Keep the returned guard through the command to retain every retired checkout.
     pub fn commit(self) -> Result<RetiredCheckouts> {
         let mut retired = RetiredCheckouts { _holds: Vec::new() };
         for source in self.before.sources.iter().filter(|source| !source.linked) {

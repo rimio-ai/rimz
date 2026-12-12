@@ -1,14 +1,3 @@
-//! Machine-installed workflows by name: the home's `workflows/<name>/`, then each installed
-//! pack's `workflows/<name>/` that holds a `workflow.js`, or a `workflow.toml` the lookup names
-//! to refuse. Names resolve through [`resolve_claims`], so a home directory wins by name, an
-//! excluded pack workflow resolves nowhere, and two packs claiming one name conflict until one is
-//! excluded or the home claims it. Repository workflows under `<project_root>/.rimz/workflows/`
-//! sit above this machine set in `launcher::workflow_start` (through `trust::repo_workflows`) so
-//! pack item fates and the pack inventory stay machine-scoped. A pack workflow's directory is
-//! spelled through the pack's stable entry link, never its commit's checkout, so a run started
-//! after the pack's next update reads that update. A name lookup reads no script; only
-//! [`InstalledWorkflows::into_pack_items`] has one checked, for the pack inventory.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +5,6 @@ use super::{
     ClaimResolution, ItemFate, ItemType, PackClaim, PackItem, PackName, Problem, ResolvedPacks,
 };
 
-/// The file an installed workflow runs.
 const SCRIPT: &str = "workflow.js";
 
 pub(crate) struct InstalledWorkflows {
@@ -26,8 +14,6 @@ pub(crate) struct InstalledWorkflows {
 }
 
 impl InstalledWorkflows {
-    /// The installed workflows of `agents_home` and its installed packs. Fails only when the
-    /// home's workflows directory exists but cannot be read.
     pub(crate) fn load(agents_home: &Path) -> std::io::Result<Self> {
         Self::from_packs(agents_home, &super::resolve(agents_home))
     }
@@ -75,10 +61,9 @@ impl InstalledWorkflows {
                 let Some(name) = workflow_name(&path) else {
                     continue;
                 };
-                // A pack ships a script workflow, or a table-format one the lookup names to refuse.
-                if !crate::disk::paths::workflow_spec_file(&path).is_file()
-                    && !path.join(SCRIPT).is_file()
-                {
+                let has_legacy_table = crate::disk::paths::workflow_spec_file(&path).is_file();
+                let has_script = path.join(SCRIPT).is_file();
+                if !has_legacy_table && !has_script {
                     continue;
                 }
                 shipped.push((pack, name, path));
@@ -118,8 +103,6 @@ impl InstalledWorkflows {
         })
     }
 
-    /// The directory workflow `name` leads to: the home's, else the one pack's that claims it;
-    /// `None` when nothing claims it, and the conflict's message when two packs do.
     pub(crate) fn find(&self, name: &str) -> Result<Option<&Path>, &str> {
         match self.resolved.get(name) {
             None => Ok(None),
@@ -129,8 +112,6 @@ impl InstalledWorkflows {
         }
     }
 
-    /// Each active workflow's `(name, dir)` that won claim resolution (home or one pack;
-    /// excluded, overridden, and conflicting pack workflows are omitted).
     pub(crate) fn active(&self) -> impl Iterator<Item = (&str, &Path)> {
         self.resolved
             .iter()
@@ -141,8 +122,6 @@ impl InstalledWorkflows {
             })
     }
 
-    /// Each installed workflow name in sorted order, its claim resolution, and any pack names
-    /// overridden by a home copy (empty unless the resolution is [`ClaimResolution::Home`]).
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &ClaimResolution, Vec<&PackName>)> {
         self.resolved.iter().map(|(name, resolution)| {
             let mut overrides = Vec::new();
@@ -158,9 +137,6 @@ impl InstalledWorkflows {
         })
     }
 
-    /// Each pack's workflow items with their fates, and each pack whose `workflows/` could not
-    /// be read. An item that holds its name is read through `check` and is `Failed`, on one
-    /// line, when refused; an excluded, overridden, or conflicting one is not read.
     pub(crate) fn into_pack_items(
         mut self,
         check: impl Fn(&Path) -> Result<(), String>,
@@ -179,8 +155,6 @@ impl InstalledWorkflows {
     }
 }
 
-/// The script of the workflow at `dir`, or why it has none: one that still holds a
-/// `workflow.toml` is a table-format workflow, whose format RimZ no longer runs.
 pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
     let script = dir.join(SCRIPT);
     if script.is_file() {
@@ -198,8 +172,6 @@ pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
     Err(format!("{}: no {SCRIPT} here", dir.display()))
 }
 
-/// Refuse a workflow folder that holds `agents/` or `subagents/` when it is not addressed by a
-/// safe installed name.
 pub(crate) fn refuse_embedded_trees(
     dir: &Path,
     installed_name: Option<&str>,
@@ -240,8 +212,6 @@ pub(crate) fn refuse_embedded_trees(
     }
 }
 
-/// The workflow name a directory entry carries: none for a dot entry or a name that is not
-/// UTF-8.
 fn workflow_name(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     (!name.starts_with('.')).then(|| name.to_owned())
@@ -263,8 +233,7 @@ mod tests {
         std::fs::write(path.join(SCRIPT), "").unwrap();
     }
 
-    /// A check that refuses a workflow whose directory name starts with `bad`, on two lines.
-    fn check(dir: &Path) -> Result<(), String> {
+    fn refuse_bad_prefixed_on_two_lines(dir: &Path) -> Result<(), String> {
         let name = dir.file_name().unwrap().to_str().unwrap();
         match name.starts_with("bad") {
             true => Err(format!("{name}: refused\nsecond line")),
@@ -315,14 +284,14 @@ mod tests {
             assert_eq!(installed.find(name), Ok(Some(dir.as_path())), "{name}");
         }
         assert_eq!(installed.find("notes"), Ok(None));
-        // A home dot entry resolves by name, and a pack's stays unclaimed.
         assert_eq!(
             installed.find(".draft"),
-            Ok(Some(home.join("workflows/.draft").as_path()))
+            Ok(Some(home.join("workflows/.draft").as_path())),
+            "a home dot entry resolves by name while a pack's stays unclaimed"
         );
         let conflicting = InstalledWorkflows::load(&home)
             .unwrap()
-            .into_pack_items(check)
+            .into_pack_items(refuse_bad_prefixed_on_two_lines)
             .0;
         assert!(
             conflicting
@@ -359,7 +328,7 @@ mod tests {
         let installed = InstalledWorkflows::load(&home).unwrap();
         assert!(installed.find("bad-syntax").unwrap().is_some());
         let (failed, fates): (Vec<_>, Vec<_>) = installed
-            .into_pack_items(check)
+            .into_pack_items(refuse_bad_prefixed_on_two_lines)
             .0
             .into_iter()
             .map(|item| (item.pack.as_str().to_owned(), item.name, item.fate))

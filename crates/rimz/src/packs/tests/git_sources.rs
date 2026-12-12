@@ -256,9 +256,20 @@ fn reinstall_spellings_preserve_the_normalized_identity() {
         let spelling = source.spelling();
         let reparsed = crate::packs::source::parse(&spelling).unwrap();
         assert_eq!(
-            (reparsed.source, reparsed.pack),
-            (source.source, source.pack),
+            (&reparsed.source, &reparsed.pack),
+            (&source.source, &source.pack),
             "{text} became {spelling}"
+        );
+        let pinned = source.spelling_at(Some("v1"));
+        let reparsed_pinned = crate::packs::source::parse(&pinned).unwrap();
+        assert_eq!(
+            (
+                &reparsed_pinned.source,
+                &reparsed_pinned.pack,
+                reparsed_pinned.reference.as_deref()
+            ),
+            (&source.source, &source.pack, Some("v1")),
+            "pinned reinstall spelling places @ref after source and before URL #pack: {text} -> {pinned}"
         );
     }
 }

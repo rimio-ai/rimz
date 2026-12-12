@@ -1,6 +1,3 @@
-//! Git and linked pack sources, durable installation records, and namespace claims.
-//! The definition, skill, and workflow readers own item scanning.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,11 +65,6 @@ impl<'de> Deserialize<'de> for PackName {
     }
 }
 
-/// Renders pack-controlled `text` for one terminal line: every control character, the line and
-/// paragraph separators, and the bidirectional controls show as their `char::escape_default`
-/// spelling (`\n`, `\u{1b}`), so a name cannot add, rewrite, or reorder a line. Every other
-/// character stays as it is, so a message that already holds a Debug-escaped name is not escaped
-/// twice. Human output only: names, paths, and JSON stay raw.
 pub fn one_line(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for character in text.chars() {
@@ -85,8 +77,6 @@ pub fn one_line(text: &str) -> String {
     shown
 }
 
-/// The characters [`one_line`] escapes: controls, the line and paragraph separators, and the
-/// bidirectional controls.
 pub(crate) fn breaks_line(character: char) -> bool {
     character.is_control()
         || matches!(
@@ -101,9 +91,6 @@ pub(crate) fn breaks_line(character: char) -> bool {
         )
 }
 
-/// The `rimz packs exclude` command that sets one pack item aside, its `pack:name` argument
-/// shell-quoted. A name holding NUL has no argv spelling, so the command then excludes the
-/// whole type.
 pub(crate) fn exclude_command(pack: &str, name: &str, kind: ItemType) -> String {
     let target = format!("{pack}:{name}");
     let target = shlex::try_quote(&target).unwrap_or_else(|_| pack.into());
@@ -293,7 +280,6 @@ impl Default for Record {
 }
 
 impl Record {
-    /// Read installed identity without creating the root or following unrecorded entries.
     pub fn read(agents_home: &Path) -> std::result::Result<Self, Problem> {
         read_record(&paths::packs_dir(agents_home))
     }
@@ -405,7 +391,6 @@ pub enum CheckoutState {
     },
 }
 
-/// Inspect recorded Git checkouts without refreshing indexes or reading linked sources.
 pub fn inspect_checkouts(agents_home: &Path) -> Result<CheckoutReport> {
     let record = Record::read(agents_home)?;
     let root = paths::packs_dir(agents_home);
@@ -513,7 +498,6 @@ struct Manifest {
 }
 
 impl Manifest {
-    /// Validate the complete source before installation, including directory containment.
     fn read(source: &Path) -> std::result::Result<Self, Problem> {
         let manifest = read_manifest(source)?;
         let roots = manifest_roots(source, &manifest);
@@ -702,7 +686,6 @@ pub struct ResolvedPacks {
     pub(crate) pack_problems: BTreeMap<PackName, Vec<Problem>>,
 }
 
-/// Read recorded packs in order, retaining problems while omitting unusable packs.
 pub fn resolve(agents_home: &Path) -> ResolvedPacks {
     resolve_dir(&paths::packs_dir(agents_home))
 }
@@ -787,7 +770,6 @@ fn resolve_record(
                     format!("update the linked checkout at {}", source.source)
                 } else if source.pinned {
                     let spelling = source.spelling();
-                    // shlex refuses only a NUL byte, which a hand-edited record can carry.
                     let command = shlex::try_join(["rimz", "packs", "install", &spelling])
                         .unwrap_or_else(|_| format!("rimz packs install {spelling}"));
                     format!(
@@ -858,7 +840,6 @@ impl From<&ClaimResolution> for ItemFate {
     }
 }
 
-/// Resolve one namespace without I/O. Home claims include files that failed to load.
 pub fn resolve_claims(
     home: impl IntoIterator<Item = (String, PathBuf)>,
     packs: impl IntoIterator<Item = PackClaim>,
@@ -999,7 +980,6 @@ pub struct InstallOutcome {
     pub warnings: Vec<Problem>,
 }
 
-/// Link all manifest packs, then commit their identity under the packs lock.
 pub fn install(agents_home: &Path, source: &Path) -> Result<InstallOutcome> {
     let expanded = if let Ok(rest) = source.strip_prefix("~") {
         let home = crate::utils::env::var_os("HOME")
@@ -1192,7 +1172,6 @@ pub struct RemoveOutcome {
     pub cleanup_warning: Option<Problem>,
 }
 
-/// Commit removal before entry cleanup, returning any cleanup failure alongside the receipt.
 pub fn remove(agents_home: &Path, name: &PackName) -> Result<RemoveOutcome> {
     let root = paths::packs_dir(agents_home);
     let _guard = WorkspaceLock::acquire(&root.join(layout::RECORD_LOCK))?;
@@ -1241,7 +1220,6 @@ pub enum ExclusionOutcome {
     AlreadyIncluded,
 }
 
-/// Exclude an exact, caller-matched target without scanning the pack's item trees.
 pub fn exclude(
     agents_home: &Path,
     name: &PackName,
@@ -1250,7 +1228,6 @@ pub fn exclude(
     change_exclusion(agents_home, name, target, true)
 }
 
-/// Include an exact target, refusing an item while its whole type remains excluded.
 pub fn include(
     agents_home: &Path,
     name: &PackName,
