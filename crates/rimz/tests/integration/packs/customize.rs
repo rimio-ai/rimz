@@ -765,12 +765,15 @@ fn customize_sets_fields_on_several_inheriting_overrides_without_opening_an_edit
             "harness=codex",
             "--set",
             "tools=[]",
+            "--set",
+            "description=Custom writer",
         ])
         .assert()
         .success();
     let fm = frontmatter(&env.agents_home().join("agents/writer.md"));
     assert_eq!(fm["extends"], "crew:writer");
     assert_eq!(fm["harness"], "codex");
+    assert_eq!(fm["description"], "Custom writer");
     let profiles = json(&env, &["agents", "profiles", "--json"]);
     let row = profiles
         .as_array()
@@ -779,6 +782,7 @@ fn customize_sets_fields_on_several_inheriting_overrides_without_opening_an_edit
         .find(|row| row["name"] == "writer")
         .unwrap();
     assert_eq!(row["harness"], "codex", "{row}");
+    assert_eq!(row["description"], "Custom writer", "{row}");
     assert!(row.get("agent").is_none(), "{row}");
 }
 
@@ -899,6 +903,38 @@ fn customize_checks_every_target_and_field_before_writing_any() {
             vec!["crew:writer", "--set", "agent=claude"],
             2,
             vec!["--set agent=claude: ".into(), "`harness: claude`".into()],
+        ),
+        (
+            vec!["crew:writer", "--set", "description=\"\""],
+            2,
+            vec![
+                "--set description=\"\": ".into(),
+                "has no non-empty `description:`".into(),
+            ],
+        ),
+        (
+            vec!["crew:writer", "--set", "description=null"],
+            2,
+            vec![
+                "--set description=null: ".into(),
+                "has no non-empty `description:`".into(),
+            ],
+        ),
+        (
+            vec!["crew:writer", "--set", "description=\"   \""],
+            2,
+            vec![
+                "--set description=\"   \": ".into(),
+                "has no non-empty `description:`".into(),
+            ],
+        ),
+        (
+            vec!["crew:writer", "--set", "description=\"line1\\nline2\""],
+            2,
+            vec![
+                "--set description=\"line1\\nline2\": ".into(),
+                "has a multi-line `description:`".into(),
+            ],
         ),
         (
             vec!["crew:writer", "crew:writer", "--type", "agents"],

@@ -390,13 +390,14 @@ impl<'a> PackOverride<'a> {
                 Some(entry) => entry.1 = parsed,
                 None => entries.push((field.clone(), parsed)),
             }
-            frontmatter::parse_generated::<AgentFrontmatter>(
+            let checked = frontmatter::parse_generated::<AgentFrontmatter>(
                 &self.item.path,
                 &yaml_lines(&entries),
             )
-            .map_err(|error| refuse(error.to_string()))?
-            .check_plus()
-            .map_err(refuse)?;
+            .map_err(|error| refuse(error.to_string()))?;
+            checked.check_plus().map_err(refuse)?;
+            frontmatter::description(&self.item.path, checked.description.as_deref())
+                .map_err(|error| refuse(error.message))?;
         }
         Ok(format!("---\n{}---\n", yaml_lines(&entries)))
     }
