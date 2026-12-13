@@ -10208,6 +10208,64 @@ fn t8_closed_room_tick_and_list_all_discover_only_roots_with_task_grants() {
 }
 
 #[test]
+fn t8_closed_room_with_only_held_project_tasks_is_not_discovered_as_active() {
+    let env = Env::new();
+    let changed_proj = env.home_root.join("t8-changed-proj");
+    let removed_proj = env.home_root.join("t8-removed-proj");
+    std::fs::create_dir_all(&changed_proj).unwrap();
+    std::fs::create_dir_all(&removed_proj).unwrap();
+
+    write_project_config_at(
+        &changed_proj,
+        "[tasks.changed-job]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+    );
+    write_project_config_at(
+        &removed_proj,
+        "[tasks.retired]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+    );
+    loop_ok_root(&env, &changed_proj, &["trust", "grant", "task:changed-job"]);
+    loop_ok_root(&env, &removed_proj, &["trust", "grant", "task:retired"]);
+
+    write_project_config_at(
+        &changed_proj,
+        "[tasks.changed-job]\nargs = [\"false\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+    );
+    write_project_config_at(
+        &removed_proj,
+        "[tasks.new-only]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+    );
+
+    let listed = loop_ok(&env, &["loop", "list", "--all"]);
+    assert!(
+        !listed.contains("changed-job") && !listed.contains("new-only"),
+        "{listed}"
+    );
+
+    loop_ok(&env, &["loop", "tick"]);
+    let changed_runtime =
+        rimz::RuntimePaths::for_state_under(&env.state_path_for(&changed_proj), &env.runtime_root);
+    let removed_runtime =
+        rimz::RuntimePaths::for_state_under(&env.state_path_for(&removed_proj), &env.runtime_root);
+    assert!(
+        !changed_runtime.root.exists(),
+        "tick must not prepare runtime dirs for a closed room with only held tasks: {}",
+        changed_runtime.root.display()
+    );
+    assert!(
+        !removed_runtime.root.exists(),
+        "tick must not prepare runtime dirs for a closed room with only stale grant + ungranted task: {}",
+        removed_runtime.root.display()
+    );
+
+    loop_ok_root(&env, &changed_proj, &["trust", "grant", "task:changed-job"]);
+    let relisted = loop_ok(&env, &["loop", "list", "--all"]);
+    assert!(
+        relisted.contains("changed-job") && !relisted.contains("new-only"),
+        "{relisted}"
+    );
+}
+
+#[test]
 fn unparseable_project_config_keeps_previously_granted_task_shadowing_machine_and_lists_blocked() {
     let env = Env::new();
     env.record(&env.project_root);
