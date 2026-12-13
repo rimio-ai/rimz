@@ -76,8 +76,6 @@ pub(crate) struct TickMeter {
     /// Named-step counts and wall times of the streak's worst-spawn pass;
     /// `spawns_by_step` is derived from it against `worst.spawns` on emission.
     worst_spawn_pass: PassSteps,
-    /// Named-step counts and wall times of the streak's worst-wall pass;
-    /// `wall_ms_by_step` is derived from it against `worst.wall_ms` on emission.
     worst_wall_pass: PassSteps,
 }
 
@@ -89,7 +87,7 @@ struct StepWork {
 
 /// Per-step spawn counts and wall times of one cache-refresh pass, each
 /// measured as the lane's spawn-count delta and monotonic elapsed time around
-/// the step. Reused across passes so steady-state ticks do not allocate.
+/// the step.
 #[derive(Debug, Default)]
 pub(crate) struct PassSteps {
     steps: Vec<(&'static str, StepWork)>,
@@ -103,8 +101,6 @@ impl Clone for PassSteps {
     }
 
     fn clone_from(&mut self, source: &Self) {
-        // `#[derive(Clone)]` uses `*self = source.clone()`, which reallocates;
-        // `Vec::clone_from` reuses the existing buffer in place.
         self.steps.clone_from(&source.steps);
     }
 }
