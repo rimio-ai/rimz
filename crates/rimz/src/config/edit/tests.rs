@@ -5004,3 +5004,1862 @@ fn middleware_launch_set_get_unset_and_validation_round_trip() {
         toml::Value::Array(Vec::new())
     );
 }
+
+#[test]
+fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
+    struct ShapeRow {
+        key: &'static str,
+        set_key_err: Option<bool>,
+        known_get: Option<bool>,
+        string_set: bool,
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let files = MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("agents-home"),
+    );
+
+    let rows = [
+        ShapeRow {
+            key: "middleware",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "middleware.launch",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "middleware.bogus",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "middleware.launch.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "middleware.launch.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "middleware.bogus.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "palette",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "palette.pins",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "palette.pins.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "palette.pins.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.profiles",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.profiles.worker",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.teams",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.teams.core",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "subagents",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "subagents.profiles",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "subagents.profiles.worker",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "loop",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "loop.tasks",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "loop.tasks.nightly",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "loop.tasks.nightly.prompt",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "loop.tasks.nightly.wait",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "loop.tasks.nightly.wait.handle",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "keys",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "keys.bind",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "keys.bind.focus",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "keys.sidebar",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "keys.sidebar.up",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.usage_limit_usd",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.usage_limit_usd.codex",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.usage_limit_usd.codex.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.usage_limit_usd.codex.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.budget",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.budget.codex",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "accounts.budget.codex.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.budget.codex.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.use",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.use.codex",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "accounts.use.codex.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.use.codex.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.bogus",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex.team_standard",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex.bogus_plan",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex.team_standard.units",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex.team_standard.until",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex.team_standard.bogus",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex.bogus_plan.units",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex.team_standard.until.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.capacity.codex.team_standard.until.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.codex",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.codex.work",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.codex.work.home",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.codex.work.history",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.codex.work.label",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "accounts.codex.work.budget",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "accounts.codex.work.bogus",
+            set_key_err: None,
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.codex.work.label.extra",
+            set_key_err: None,
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.codex.work.label.extra.more",
+            set_key_err: None,
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "accounts.codex.work.budget.extra",
+            set_key_err: None,
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.commands",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.commands.claude",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.commands.claude.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.commands.claude.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "tiers",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "tiers.display",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "tiers.display.argon",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "tiers.display.argon.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "tiers.display.argon.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "theme.scheme",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "theme.scheme.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.green",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.yellow",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.amber",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.red",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.green.percent",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.yellow.color",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.amber.percent",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.red.color",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.context_meter.red.color.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.budget_bar",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.budget_bar.yellow",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.budget_bar.burn_rate",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.budget_bar.burn_rate.green",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.highlight_steps",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.highlight_steps.band",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.popup",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.display.popup.max_cols",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.colors",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.colors.normal",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.colors.normal.red",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.providers",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.providers.codex",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.providers.codex.color",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.unread",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.redeem_breath",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.working",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.bogus",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.working.frames",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.working.color",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.working.effect",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.working.speed",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.working.bogus",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.unread.frames",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.working.frames.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.animations.working.frames.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.glyphs",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "theme.glyphs.set",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "theme.glyphs.set.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.glyphs.unicode",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.glyphs.nerd_font",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.glyphs.unicode.tokens",
+            set_key_err: Some(true),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.glyphs.unicode.tokens.total",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "theme.glyphs.nerd_font.keys.focus",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "theme.glyphs.unicode.tokens.bogus",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.glyphs.unicode.tokens.total.extra",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "theme.glyphs.unicode.tokens.total.extra.more",
+            set_key_err: Some(true),
+            known_get: Some(false),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "models",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "models.codex",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "models.codex.sol",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "models.codex.sol.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.smart_compact",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.smart_compact.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.auto_compact",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.auto_compact.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.flip_compact",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.flip_compact.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.compact_instruction",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.compact_instruction.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.idle_compact",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.idle_compact.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.keep_warm",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.keep_warm.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.keep_warm_min_ttl",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.keep_warm_min_ttl.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.cache_keepalive_max",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.cache_keepalive_max.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.budget",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.budget.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.turn_budget",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.turn_budget.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.prompt_cache_ttl",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.prompt_cache_ttl.fallback",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.prompt_cache_ttl.claude.subscription",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.prompt_cache_ttl.claude.subscription.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.auto_redeem",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.auto_redeem.min_gain",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.auto_redeem.min_gain.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.auto_redeem.codex",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "harness.auto_redeem.codex.min_gain",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "harness.auto_redeem.codex.min_gain.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "gc",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "gc.older_than",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "gc.older_than.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "gc.tmp_grace",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "gc.tmp_grace.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "gc.transcript_retention",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "gc.transcript_retention.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "gc.team_notes_retention",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "gc.team_notes_retention.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "gc.tmp_floor_min",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "gc.tmp_floor_min.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "gc.tmp_floor_percent",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "remote",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "remote.paste_max",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "remote.paste_max.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.subagents",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.subagents.timeout",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "agents.subagents.timeout.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.subagents.grace",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "agents.subagents.grace.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.subagents.linger",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "agents.subagents.linger.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.hibernate",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: false,
+        },
+        ShapeRow {
+            key: "agents.hibernate.unload_after",
+            set_key_err: Some(false),
+            known_get: Some(true),
+            string_set: true,
+        },
+        ShapeRow {
+            key: "agents.hibernate.unload_after.extra",
+            set_key_err: None,
+            known_get: None,
+            string_set: false,
+        },
+    ];
+
+    for row in rows {
+        let path = parse_key(row.key).unwrap();
+        if let Some(expected_err) = row.set_key_err {
+            assert_eq!(
+                validate_set_key(&files, &path).is_err(),
+                expected_err,
+                "validate_set_key({})",
+                row.key
+            );
+        }
+        if let Some(expected_known) = row.known_get {
+            assert_eq!(
+                is_known_get_key(&files, &path).unwrap(),
+                expected_known,
+                "is_known_get_key({})",
+                row.key
+            );
+        }
+        let parsed = parse_set_value(&path, "1024");
+        assert_eq!(
+            parsed.is_str(),
+            row.string_set,
+            "parse_set_value({}, \"1024\") => {parsed:?}",
+            row.key
+        );
+    }
+}
+
+#[test]
+fn dead_key_arms_stay_refused_through_config_editor_set_and_unset() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents_home = dir.path().join("agents-home");
+    let files = MachineConfigFiles::from_paths(dir.path().join("config.toml"), &agents_home);
+    let editor = ConfigEditor::new(files);
+
+    for (key, tree, stem) in [
+        ("agents.profiles", "agents", "<name>"),
+        ("agents.profiles.worker", "agents", "worker"),
+        ("agents.profiles.worker.auto-compact", "agents", "worker"),
+        ("agents.teams", "teams", "<name>"),
+        ("agents.teams.core", "teams", "core"),
+        ("subagents.profiles", "subagents", "<name>"),
+        ("subagents.profiles.worker", "subagents", "worker"),
+        (
+            "subagents.profiles.worker.auto-compact",
+            "subagents",
+            "worker",
+        ),
+    ] {
+        let err = editor.set(key, "1024").expect_err(key);
+        let expected = format!(
+            "edit {}",
+            agents_home.join(tree).join(format!("{stem}.md")).display()
+        );
+        assert!(
+            matches!(&err, ConfigEditErr::InvalidKey(msg) if msg == &expected),
+            "set {key}: expected InvalidKey({expected:?}), got {err:?}"
+        );
+    }
+
+    for key in ["theme.glyphs.unicode", "theme.glyphs.nerd_font"] {
+        let err = editor.set(key, "{}").expect_err(key);
+        assert!(
+            matches!(&err, ConfigEditErr::UnknownKey { key: got } if got == key),
+            "set {key}: expected UnknownKey({key:?}), got {err:?}"
+        );
+    }
+
+    let (_inline_dir, inline_ed) = inline_editor(
+        "accounts = { capacity = { codex = { team_standard = { units = 160 } } } }\n",
+    );
+    let receipt = inline_ed
+        .unset("accounts.capacity.codex.team_standard.units")
+        .expect("unset units-only inline capacity override");
+    assert_eq!(
+        receipt,
+        "unset accounts.capacity.codex.team_standard.units  (was 160; no default)"
+    );
+    assert!(
+        matches!(
+            inline_ed.get(Some("accounts.capacity.codex.team_standard")),
+            Err(ConfigEditErr::UnsetKey { .. })
+        ),
+        "units-only inline capacity entry must be removed"
+    );
+}
+
+#[test]
+fn validate_set_value_pins_exact_invalid_value_messages() {
+    let cases: [(&str, Value, &str); 47] = [
+        (
+            "loop.tasks.nightly.every",
+            Value::from("30m"),
+            "loop.tasks.nightly.every: a task no longer fires on `every`: write the interval as a `cron` expression (`*/30 * * * *` for every 30 minutes)",
+        ),
+        (
+            "loop.tasks.nightly.in",
+            Value::from("10m"),
+            "loop.tasks.nightly.in: a task no longer fires on `in`: write the delay as `rimz loop add --at`",
+        ),
+        (
+            "keys.keymap",
+            Value::from(42),
+            "keys.keymap must be rimz, tmux, zellij, or vim",
+        ),
+        (
+            "keys.keymap",
+            Value::from("nano"),
+            "keys.keymap must be rimz, tmux, zellij, or vim",
+        ),
+        (
+            "keys.prefix",
+            Value::from(42),
+            "keys.prefix must be a modified chord such as Alt+p, not a terminal key alias",
+        ),
+        (
+            "keys.prefix",
+            Value::from("Enter"),
+            "keys.prefix must be a modified chord such as Alt+p, not a terminal key alias",
+        ),
+        (
+            "accounts.codex.work.label",
+            Value::from(42),
+            "accounts.codex.work.label must be a string",
+        ),
+        (
+            "accounts.codex.work.label",
+            Value::from("bad\nlabel"),
+            "accounts.codex.work.label must not contain control characters",
+        ),
+        (
+            "gc.transcript_retention",
+            Value::from(42),
+            "gc.transcript_retention must be \"forever\" or a non-zero duration such as 30d or 12h (s/m/h/d)",
+        ),
+        (
+            "gc.team_notes_retention",
+            Value::from("0d"),
+            "gc.team_notes_retention must be \"forever\" or a non-zero duration such as 30d or 12h (s/m/h/d)",
+        ),
+        (
+            "harness.auto_redeem.min_gain",
+            Value::from(42),
+            "harness.auto_redeem.min_gain must be a duration string",
+        ),
+        (
+            "harness.auto_redeem.codex.min_gain",
+            Value::from("1w"),
+            "harness.auto_redeem.codex.min_gain unknown duration unit `w`; use s/m/h/d",
+        ),
+        (
+            "gc.older_than",
+            Value::from(42),
+            "gc.older_than must be a duration string",
+        ),
+        (
+            "gc.older_than",
+            Value::from("0h"),
+            "gc.older_than must be greater than zero; use a duration such as 8h or 3d",
+        ),
+        (
+            "gc.tmp_grace",
+            Value::from(42),
+            "gc.tmp_grace must be a duration string",
+        ),
+        (
+            "gc.tmp_grace",
+            Value::from("0h"),
+            "gc.tmp_grace must be greater than zero; use a duration such as 8h or 3d",
+        ),
+        (
+            "gc.tmp_floor_min",
+            Value::from(42),
+            "gc.tmp_floor_min must be a byte-size string",
+        ),
+        (
+            "gc.tmp_floor_min",
+            Value::from("3PB"),
+            "gc.tmp_floor_min unknown size unit `PB`; use B/KB/KiB/MB/MiB/GB/GiB",
+        ),
+        (
+            "remote.paste_max",
+            Value::from(42),
+            "remote.paste_max must be a byte-size string",
+        ),
+        (
+            "remote.paste_max",
+            Value::from("3PB"),
+            "remote.paste_max unknown size unit `PB`; use B/KB/KiB/MB/MiB/GB/GiB",
+        ),
+        (
+            "agents.subagents.linger",
+            Value::from(42),
+            "agents.subagents.linger must be a duration string",
+        ),
+        (
+            "agents.subagents.linger",
+            Value::from("30s"),
+            "invalid agents.subagents.linger `30s`: must be at least 1m; use a duration of at least 1m, such as 10m",
+        ),
+        (
+            "agents.subagents.timeout",
+            Value::from(42),
+            "agents.subagents.timeout must be a duration string",
+        ),
+        (
+            "agents.subagents.grace",
+            Value::from("1w"),
+            "agents.subagents.grace unknown duration unit `w`; use s/m/h/d; use a duration such as 30m or 5m",
+        ),
+        (
+            "agents.hibernate.unload_after",
+            Value::from(42),
+            "agents.hibernate.unload_after must be \"off\" or a duration string",
+        ),
+        (
+            "agents.hibernate.unload_after",
+            Value::from("31d"),
+            "invalid agents.hibernate.unload_after `31d`: longer than 30d; use \"off\" or a duration from 0s through 30d",
+        ),
+        (
+            "gc.tmp_floor_percent",
+            Value::from("50"),
+            "gc.tmp_floor_percent must be 0-100",
+        ),
+        (
+            "gc.tmp_floor_percent",
+            Value::from(101),
+            "gc.tmp_floor_percent must be 0-100",
+        ),
+        (
+            "agents.max-workflow-depth",
+            Value::from("8"),
+            "agents.max-workflow-depth must be a whole number from 1 to 255",
+        ),
+        (
+            "agents.max-workflow-depth",
+            Value::from(0),
+            "agents.max-workflow-depth must be a whole number from 1 to 255",
+        ),
+        (
+            "harness.budget",
+            Value::from(42),
+            "harness.budget must be a string ending in `/day`",
+        ),
+        (
+            "harness.budget",
+            Value::from("25"),
+            "daily budget `25` must end in `/day`; use an amount such as `50/day`",
+        ),
+        (
+            "accounts.budget.codex",
+            Value::from(42),
+            "accounts.budget.codex must be a string ending in `/day` or `/month`",
+        ),
+        (
+            "accounts.codex.work.budget",
+            Value::from("25/week"),
+            "account budget `25/week` must end in `/day` or `/month`; use `50/day` or `300/month`",
+        ),
+        (
+            "harness.turn_budget",
+            Value::from(42),
+            "harness.turn_budget must be a plain dollar amount string",
+        ),
+        (
+            "harness.turn_budget",
+            Value::from("5/day"),
+            "turn budget `5/day` must be a plain dollar amount; use an amount such as `3` or `$2.50`",
+        ),
+        (
+            "harness.auto_compact",
+            Value::from(42),
+            "harness.auto_compact must be off or a token count from 100k through 1M, such as 272k",
+        ),
+        (
+            "harness.smart_compact",
+            Value::from(42),
+            "harness.smart_compact must be off, a token count such as 180k, or a percentage such as 70%",
+        ),
+        (
+            "harness.flip_compact",
+            Value::from(42),
+            "harness.flip_compact must be off, a token count such as 180k, or a percentage such as 70%",
+        ),
+        (
+            "harness.compact_instruction",
+            Value::from(42),
+            "harness.compact_instruction must be a string",
+        ),
+        (
+            "harness.idle_compact",
+            Value::from(42),
+            "harness.idle_compact must be a string",
+        ),
+        (
+            "harness.idle_compact",
+            Value::from("nope"),
+            "harness.idle_compact must be off or a positive token floor in digits or k, such as 100k or 1000k",
+        ),
+        (
+            "harness.keep_warm",
+            Value::from(42),
+            "harness.keep_warm must be off or a duration such as 2h",
+        ),
+        (
+            "harness.keep_warm_min_ttl",
+            Value::from(42),
+            "harness.keep_warm_min_ttl must be off or a duration such as 15m",
+        ),
+        (
+            "theme.scheme",
+            Value::from(42),
+            "theme.scheme must be a string",
+        ),
+        (
+            "theme.glyphs.set",
+            Value::from(42),
+            "theme.glyphs.set must be a string",
+        ),
+        (
+            "theme.glyphs.unicode.tokens.total",
+            Value::from(42),
+            "theme.glyphs.unicode.tokens.total must be a string",
+        ),
+    ];
+
+    for (key, value, expected) in cases {
+        let path = parse_key(key).unwrap();
+        let err = validate_set_value(&path, &value)
+            .expect_err(&format!("validate_set_value({key}, {value}) must refuse"));
+        assert!(
+            matches!(&err, ConfigEditErr::InvalidValue(msg) if msg == expected),
+            "validate_set_value({key}, {value}): expected InvalidValue({expected:?}), got {err:?}"
+        );
+    }
+
+    for (key, raw, expected) in [
+        (
+            "theme.glyphs.set",
+            "ascii",
+            "unknown theme glyph set `ascii`; expected unicode or nerd_font",
+        ),
+        (
+            "theme.glyphs.unicode.tokens.total",
+            "",
+            "sidebar glyph `tokens.total` must not contain empty glyphs",
+        ),
+        (
+            "theme.glyphs.nerd_font.keys.focus",
+            "abc",
+            "sidebar glyph `keys.focus` must occupy one or two terminal cells; `abc` is 3 cells",
+        ),
+    ] {
+        let path = parse_key(key).unwrap();
+        let err = validate_set_value(&path, &Value::from(raw))
+            .expect_err(&format!("validate_set_value({key}, {raw:?}) must refuse"));
+        assert!(
+            matches!(&err, ConfigEditErr::InvalidValue(msg) if msg == expected),
+            "validate_set_value({key}, {raw:?}): expected InvalidValue({expected:?}), got {err:?}"
+        );
+    }
+
+    let scheme_err = validate_set_value(
+        &parse_key("theme.scheme").unwrap(),
+        &Value::from("NoSuchBundledScheme"),
+    )
+    .expect_err("unknown theme scheme must refuse");
+    let expected_scheme = "unknown sidebar theme scheme `NoSuchBundledScheme`; 533 bundled Alacritty themes in crates/rimz/themes/alacritty (see `rimz list-themes`); or a path to an Alacritty .toml";
+    assert!(
+        matches!(&scheme_err, ConfigEditErr::InvalidValue(msg) if msg == expected_scheme),
+        "validate_set_value(theme.scheme): expected InvalidValue({expected_scheme:?}), got {scheme_err:?}"
+    );
+}
+
+#[test]
+fn merge_defaults_preserves_inline_table_shapes_and_nested_inlines() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("agents-home"),
+    );
+    std::fs::write(
+        files.core_path(),
+        "[accounts.codex]\n\
+         work = { label = \"Work\" }\n\
+         empty = {}\n\n\
+         [lsp.servers]\n\
+         rust = { command = [\"rust-analyzer\"], extensions = [\"rs\"], root-markers = [\"Cargo.toml\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        files.path(Kind::Theme),
+        "[theme]\ndisplay = { popup = { max_cols = 120 } }\n",
+    )
+    .unwrap();
+    let editor = ConfigEditor::new(files);
+
+    let report = editor.merge_defaults().unwrap();
+    let core = &report.files[0];
+    let theme = &report.files[1];
+    assert!(core.skipped.is_empty(), "core skipped: {:?}", core.skipped);
+    assert!(
+        matches!(core.action, MergeAction::Merged { kept: 3 }),
+        "expected core kept=3, got {:?}",
+        core.action
+    );
+    assert!(
+        theme.skipped.is_empty(),
+        "theme skipped: {:?}",
+        theme.skipped
+    );
+    assert!(
+        matches!(theme.action, MergeAction::Merged { kept: 1 }),
+        "expected theme kept=1, got {:?}",
+        theme.action
+    );
+
+    let core_text = std::fs::read_to_string(editor.files.core_path()).unwrap();
+    assert!(
+        core_text.contains("[accounts.codex.empty]\n"),
+        "empty inline named account missing:\n{core_text}"
+    );
+    assert!(
+        core_text.contains("[accounts.codex.work]\nlabel = \"Work\" \n"),
+        "scalar leaf inside inline table missing:\n{core_text}"
+    );
+    assert_eq!(
+        editor
+            .get(Some("accounts.codex.work.label"))
+            .unwrap()
+            .as_str(),
+        Some("Work")
+    );
+    assert!(
+        core_text.contains(
+            "[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\nextensions = [\"rs\"]\nroot-markers = [\"Cargo.toml\"]\n"
+        ),
+        "whole-struct inline lsp server missing:\n{core_text}"
+    );
+    let theme_text = std::fs::read_to_string(editor.files.path(Kind::Theme)).unwrap();
+    assert!(
+        theme_text.contains("\nmax_cols = 120"),
+        "nested inline scalar leaf missing:\n{theme_text}"
+    );
+    assert_eq!(
+        editor
+            .get(Some("theme.display.popup.max_cols"))
+            .unwrap()
+            .as_integer(),
+        Some(120)
+    );
+}
+
+#[test]
+fn place_new_table_positions_accounts_after_nested_table_and_array_of_tables() {
+    let (_nested_dir, nested_ed) = inline_editor(
+        "[harness.prompt_cache_ttl.claude]\nsubscription = \"1h\"\n\n\
+         [harness.prompt_cache_ttl.codex]\nsubscription = \"1h\"\n\n\
+         [harness.prompt_cache_ttl.pi]\nsubscription = \"1h\"\n",
+    );
+    nested_ed
+        .upsert_named_account(
+            &crate::ids::AgentKind::new_unchecked("codex"),
+            &"work".parse().unwrap(),
+            None,
+            None,
+            Some("Work"),
+        )
+        .unwrap();
+    let nested_text = std::fs::read_to_string(nested_ed.files.core_path()).unwrap();
+    assert_eq!(
+        nested_text,
+        "[harness.prompt_cache_ttl.claude]\nsubscription = \"1h\"\n\n\
+         [harness.prompt_cache_ttl.codex]\nsubscription = \"1h\"\n\n\
+         [harness.prompt_cache_ttl.pi]\nsubscription = \"1h\"\n\n\
+         [accounts.codex.work]\nlabel = \"Work\"\n"
+    );
+
+    let (_aot_dir, aot_ed) = inline_editor(
+        "[[notifications.handler]]\nname = \"first\"\ncommand = \"true\"\n\n\
+         [[notifications.handler]]\nname = \"second\"\ncommand = \"true\"\n",
+    );
+    aot_ed
+        .upsert_named_account(
+            &crate::ids::AgentKind::new_unchecked("codex"),
+            &"work".parse().unwrap(),
+            None,
+            None,
+            Some("Work"),
+        )
+        .unwrap();
+    let aot_text = std::fs::read_to_string(aot_ed.files.core_path()).unwrap();
+    assert_eq!(
+        aot_text,
+        "[[notifications.handler]]\nname = \"first\"\ncommand = \"true\"\n\n\
+         [[notifications.handler]]\nname = \"second\"\ncommand = \"true\"\n\n\
+         [accounts.codex.work]\nlabel = \"Work\"\n"
+    );
+
+    let (_before_aot_dir, before_aot_ed) = inline_editor(
+        "[accounts.codex.one]\nlabel = \"One\"\n\n\
+         # over handler\n\
+         [[notifications.handler]]\nname = \"first\"\ncommand = \"true\"\n",
+    );
+    before_aot_ed
+        .upsert_named_account(
+            &crate::ids::AgentKind::new_unchecked("codex"),
+            &"work".parse().unwrap(),
+            None,
+            None,
+            Some("Work"),
+        )
+        .unwrap();
+    let before_aot_text = std::fs::read_to_string(before_aot_ed.files.core_path()).unwrap();
+    assert_eq!(
+        before_aot_text,
+        "[accounts.codex.one]\nlabel = \"One\"\n\n\
+         [accounts.codex.work]\nlabel = \"Work\"\n\n\
+         # over handler\n\
+         [[notifications.handler]]\nname = \"first\"\ncommand = \"true\"\n"
+    );
+}
+
+#[test]
+fn write_defaults_without_force_fills_later_files_when_first_file_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("agents-home"),
+    );
+    let editor = ConfigEditor::new(files);
+    let kept = "# existing core config\n[notifications]\nenabled = false\n";
+    std::fs::write(editor.files.core_path(), kept).unwrap();
+
+    assert!(
+        editor.write_defaults(false).unwrap(),
+        "bootstrap must still write later files when config.toml already exists"
+    );
+    assert_eq!(
+        std::fs::read_to_string(editor.files.core_path()).unwrap(),
+        kept
+    );
+    for file in &editor.files.ordered()[1..] {
+        assert_eq!(
+            std::fs::read_to_string(file.path()).unwrap(),
+            file.template(),
+            "{} must be populated with its template",
+            file.path().display()
+        );
+    }
+}
+
+#[test]
+fn merge_defaults_appends_blocks_in_ascending_logical_key_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "[lsp.servers.zeta]\n{LSP_SERVER_FIELDS}\n[lsp.servers.alpha]\n{LSP_SERVER_FIELDS}"
+        ),
+    )
+    .unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+
+    let first = editor.merge_defaults().unwrap();
+    assert!(first.files[0].skipped.is_empty());
+    assert!(matches!(
+        first.files[0].action,
+        MergeAction::Merged { kept: 2 }
+    ));
+    let rendered = std::fs::read_to_string(&path).unwrap();
+    let alpha_pos = rendered
+        .find("[lsp.servers.alpha]")
+        .expect("merged file must contain [lsp.servers.alpha]");
+    let zeta_pos = rendered
+        .find("[lsp.servers.zeta]")
+        .expect("merged file must contain [lsp.servers.zeta]");
+    assert!(
+        alpha_pos < zeta_pos,
+        "appended blocks must stay in ascending logical key order:\n{rendered}"
+    );
+}
+
+#[test]
+fn table_at_mut_converts_inline_ancestors_before_placing_new_table() {
+    let mut doc: DocumentMut =
+        "accounts = { codex = { team-2 = {} } }\n\n[notifications]\n# tail\n"
+            .parse()
+            .unwrap();
+    table_at_mut(&mut doc, &parse_key("accounts.codex.team-1").unwrap())
+        .unwrap()
+        .set_implicit(false);
+    let rendered = doc.to_string();
+    let account_pos = rendered
+        .find("[accounts.codex.team-1]")
+        .expect("new account header");
+    let notifications_pos = rendered
+        .find("[notifications]")
+        .expect("notifications header");
+    assert!(
+        account_pos < notifications_pos,
+        "new table under converted inline ancestor must stay beside its section:\n{rendered}"
+    );
+}
+
+#[test]
+fn inline_into_block_clears_dotted_entry_key_and_value_decor() {
+    let (_dir, editor) =
+        inline_editor("[accounts]\ncodex = {\n  team-1 = {},\n  team-2.label   =   \"x\",\n}\n");
+    editor
+        .upsert_named_account(
+            &crate::ids::AgentKind::new_unchecked("codex"),
+            &"team-1".parse().unwrap(),
+            None,
+            None,
+            Some("one"),
+        )
+        .unwrap();
+    let rendered = std::fs::read_to_string(editor.files.core_path()).unwrap();
+    assert!(
+        rendered.contains("\nteam-2.label = \"x\"\n"),
+        "dotted entry must clear stale key suffix and value prefix decor:\n{rendered}"
+    );
+}
+
+#[test]
+fn preserve_removed_table_comments_receiver_inherits_prior_position() {
+    let mut doc: DocumentMut =
+        "[a]\nx = 1\n# over entry 0\n[[a.b]]\ny = 1\n# over entry 1\n[[a.b]]\ny = 2\n[d]\nw = 1\n"
+            .parse()
+            .unwrap();
+    doc["a"]["b"]
+        .as_array_of_tables_mut()
+        .unwrap()
+        .get_mut(1)
+        .unwrap()
+        .set_position(None);
+    doc["d"].as_table_mut().unwrap().set_position(None);
+
+    set_document_value(
+        &mut doc,
+        &parse_key("a.b").unwrap(),
+        parse_edit_value("[{ y = 3 }]"),
+    )
+    .unwrap();
+    assert_eq!(
+        doc.to_string(),
+        "[a]\nx = 1\n# over entry 0\n[[a.b]]\ny = 3\n# over entry 1\n[d]\nw = 1\n"
+    );
+}
+
+#[test]
+fn template_equality_and_multiline_pin_match_ignore_toml_decor() {
+    let (_merge_dir, merge_ed) =
+        inline_editor("[tmux]\nhistory_limit = 100_000\nset_clipboard = 'on'\n");
+    let report = merge_ed.merge_defaults().unwrap();
+    assert!(report.files[0].skipped.is_empty());
+    assert!(
+        matches!(report.files[0].action, MergeAction::Merged { kept: 0 }),
+        "semantically equal template overrides must not count as kept: {:?}",
+        report.files[0].action
+    );
+
+    let (_pin_dir, pin_ed) =
+        inline_editor("[palette]\npins = [\n  # favorite\n  { profile = \"coder\" },\n]\n");
+    let coder = super::super::CombinationKey::for_profile("coder").unwrap();
+    assert!(
+        pin_ed.remove_pin(&coder).unwrap(),
+        "pin_value_matches must ignore leading array-element comment decor"
+    );
+    let loaded =
+        MachineConfig::load_from(pin_ed.files.core_path(), pin_ed.files.agents_home()).unwrap();
+    assert!(loaded.palette.pins().is_empty());
+}
+
+#[test]
+fn receipt_value_escapes_multiline_strings_and_del_control_chars() {
+    let (_nl_dir, nl_ed) =
+        inline_editor("[harness]\ncompact_instruction = \"\"\"\nline one\nline two\"\"\"\n");
+    let nl_receipt = nl_ed.unset("harness.compact_instruction").unwrap();
+    assert_eq!(
+        nl_receipt,
+        "unset harness.compact_instruction  (was \"line one\\nline two\"; no default)"
+    );
+
+    let (_del_dir, del_ed) =
+        inline_editor("[harness]\ncompact_instruction = \"\"\"\nline\\u007f\ntwo\"\"\"\n");
+    let del_receipt = del_ed.unset("harness.compact_instruction").unwrap();
+    assert_eq!(
+        del_receipt,
+        "unset harness.compact_instruction  (was \"line\\u007f\\ntwo\"; no default)"
+    );
+}
+
+#[test]
+fn built_in_default_reports_each_skipped_theme_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("agents-home"),
+    ));
+
+    editor.set("theme.display.popup.max_cols", "120").unwrap();
+    assert_eq!(
+        editor.unset("theme.display.popup.max_cols").unwrap(),
+        "unset theme.display.popup.max_cols  (was 120; default 160)"
+    );
+
+    editor.set("theme.mode", "truecolor").unwrap();
+    assert_eq!(
+        editor.unset("theme.mode").unwrap(),
+        "unset theme.mode  (was \"truecolor\"; default \"auto\")"
+    );
+
+    editor.set("theme.animations.unread", "blink").unwrap();
+    assert_eq!(
+        editor.unset("theme.animations").unwrap(),
+        "unset theme.animations  (was { unread = \"blink\" }; default {})"
+    );
+
+    editor.set("theme.pets.enabled", "true").unwrap();
+    assert_eq!(
+        editor.unset("theme.pets.enabled").unwrap(),
+        "unset theme.pets.enabled  (was true; default false)"
+    );
+
+    assert_eq!(
+        built_in_default("theme.glyphs").unwrap(),
+        Some(toml::Value::Table(toml::Table::new()))
+    );
+}
