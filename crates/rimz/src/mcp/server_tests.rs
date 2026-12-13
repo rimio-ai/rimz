@@ -123,7 +123,9 @@ fn test_server(runner: Arc<dyn Runner>) -> (Arc<Server>, std::fs::File, std::fs:
             wording,
         },
         calls: Calls::default(),
-        out: Mutex::new(Out::Private(std::fs::File::from(out_write))),
+        out: Mutex::new(ProtocolOut::new(Out::Private(std::fs::File::from(
+            out_write,
+        )))),
         input: std::fs::File::from(in_read),
         runner,
     });
@@ -219,4 +221,101 @@ fn cancel_notification_without_request_id_leaves_null_id_call_live() {
         &server,
     );
     assert!(!server.calls.answerable(null_seq));
+}
+
+#[test]
+fn close_for_exit_waits_for_in_flight_send_and_suppresses_later_writes() {
+    use std::sync::mpsc;
+
+    let (server, _in_write, out_read) = test_server(Arc::new(Flaky));
+    let seq = server.calls.begin(json!(1)).unwrap();
+    let hold = server.out.lock().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let closer = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let acquired = server.close_for_exit().is_some();
+            done_tx.send(acquired).unwrap();
+        })
+    };
+    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while server.calls.answerable(seq) {
+        assert!(
+            Instant::now() < deadline,
+            "close_for_exit did not close calls"
+        );
+        std::thread::yield_now();
+    }
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+        "close_for_exit returned while protocol output was locked"
+    );
+    drop(hold);
+    assert!(
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        "close_for_exit did not acquire protocol output after in-flight send finished"
+    );
+    closer.join().unwrap();
+
+    server.send(&json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    assert!(
+        read_replies(server, out_read).is_empty(),
+        "send wrote after close_for_exit"
+    );
+}
+
+#[test]
+fn close_for_exit_returns_after_deadline_when_output_pipe_is_blocked() {
+    use std::sync::mpsc;
+
+    assert_eq!(EXIT_OUT_WAIT, Duration::from_secs(1));
+    let (server, _in_write, out_read) = test_server(Arc::new(Flaky));
+    let seq = server.calls.begin(json!(1)).unwrap();
+    let big = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": "x".repeat(2 * 1024 * 1024),
+    });
+    let sender = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || server.send(&big))
+    };
+    let lock_deadline = Instant::now() + Duration::from_secs(2);
+    while server.out.try_lock().is_ok() {
+        assert!(
+            Instant::now() < lock_deadline,
+            "sender did not block on full output pipe"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let bound = Duration::from_millis(60);
+    let (done_tx, done_rx) = mpsc::channel();
+    let closer = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let acquired = server.close_for_exit_within(bound).is_some();
+            let _ = done_tx.send((acquired, started.elapsed()));
+        })
+    };
+
+    let timed_out = done_rx.recv_timeout(Duration::from_secs(2));
+    drop(out_read);
+    sender.join().unwrap();
+    closer.join().unwrap();
+
+    let (acquired, elapsed) = timed_out.expect("close_for_exit hung past its deadline");
+    assert!(
+        !acquired,
+        "close_for_exit should give up when output stays blocked"
+    );
+    assert!(
+        elapsed >= bound,
+        "close_for_exit returned before its bound ({elapsed:?} < {bound:?})"
+    );
+    assert!(!server.calls.answerable(seq));
 }

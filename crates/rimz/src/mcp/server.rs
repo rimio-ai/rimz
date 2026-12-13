@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ const INVALID_PARAMS: i64 = -32602;
 const FOLLOWED_ENV: &str = "RIMZ_MCP_FOLLOWED";
 
 const QUIET_POLL: Duration = Duration::from_millis(50);
+const EXIT_OUT_WAIT: Duration = Duration::from_secs(1);
+const EXIT_OUT_POLL: Duration = Duration::from_millis(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeErr {
@@ -57,14 +59,14 @@ pub fn serve(
             wording,
         },
         calls: Calls::default(),
-        out: Mutex::new(out),
+        out: Mutex::new(ProtocolOut::new(out)),
         input,
         runner,
     });
     let signal_server = Arc::clone(&server);
     let signals = vec![signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM];
     if let Err(err) = crate::child_process::register_signal_wake(signals, move |_| {
-        signal_server.calls.close();
+        let _out = signal_server.close_for_exit();
         std::process::exit(0);
     }) {
         tracing::warn!(%err, "rimz mcp serve: SIGINT and SIGTERM will not end the server");
@@ -73,16 +75,30 @@ pub fn serve(
         server.send(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
     }
     let result = read_requests(&server);
-    server.calls.close();
+    drop(server.close_for_exit());
     result
 }
 
 struct Server {
     served: Served,
     calls: Calls,
-    out: Mutex<Out>,
+    out: Mutex<ProtocolOut>,
     input: std::fs::File,
     runner: Arc<dyn Runner>,
+}
+
+struct ProtocolOut {
+    writer: Out,
+    closed: bool,
+}
+
+impl ProtocolOut {
+    fn new(writer: Out) -> Self {
+        Self {
+            writer,
+            closed: false,
+        }
+    }
 }
 
 struct Served {
@@ -456,7 +472,10 @@ impl Server {
             .out
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let handed = self.hand_over(&out);
+        if out.closed {
+            return io::Error::new(io::ErrorKind::BrokenPipe, "protocol output closed");
+        }
+        let handed = self.hand_over(&out.writer);
         let err = match handed {
             Ok(()) => crate::child_process::command(target)
                 .args(crate::utils::env::process::args_os().skip(1))
@@ -464,7 +483,7 @@ impl Server {
                 .exec(),
             Err(err) => err,
         };
-        if matches!(*out, Out::Private(_))
+        if matches!(out.writer, Out::Private(_))
             && let Err(stuck) = nix::unistd::dup2_stdout(io::stderr())
         {
             tracing::warn!(%stuck, "rimz mcp serve: descriptor 1 stays the protocol's");
@@ -481,6 +500,35 @@ impl Server {
         }
         nix::unistd::dup2_stdin(&self.input)?;
         Ok(())
+    }
+
+    fn close_for_exit(&self) -> Option<MutexGuard<'_, ProtocolOut>> {
+        self.close_for_exit_within(EXIT_OUT_WAIT)
+    }
+
+    fn close_for_exit_within(&self, wait: Duration) -> Option<MutexGuard<'_, ProtocolOut>> {
+        self.calls.close();
+        let deadline = Instant::now() + wait;
+        loop {
+            match self.out.try_lock() {
+                Ok(mut out) => {
+                    out.closed = true;
+                    return Some(out);
+                }
+                Err(TryLockError::Poisoned(err)) => {
+                    let mut out = err.into_inner();
+                    out.closed = true;
+                    return Some(out);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return None;
+                    }
+                    std::thread::sleep(remaining.min(EXIT_OUT_POLL));
+                }
+            }
+        }
     }
 
     fn send_result(&self, id: &Value, result: Value) {
@@ -500,7 +548,14 @@ impl Server {
             .out
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Err(err) = out.write_all(line.as_bytes()).and_then(|()| out.flush()) {
+        if out.closed {
+            return;
+        }
+        if let Err(err) = out
+            .writer
+            .write_all(line.as_bytes())
+            .and_then(|()| out.writer.flush())
+        {
             tracing::debug!(%err, "rimz mcp serve: the client stopped reading");
         }
     }
