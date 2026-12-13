@@ -59,7 +59,7 @@ pub fn rebuild_spending_history(
         &context,
         FleetWalk::Rebuild(&mut rebuild),
         progress,
-        &files,
+        std::sync::Arc::from(files),
         now_secs,
     );
     rebuild.report
@@ -260,46 +260,65 @@ fn compute_fleet_spending(
     let publish = _guard.is_some();
     let provider = read_provider_spending_cache(&provider_path);
     let now_secs = crate::agents::spending::unix_secs_now();
-    let files = walker.discover_spending_files(now_secs);
-    if provider.is_fresh(unix_now_ms())
-        && let Some(workspace) = workspace_cache_from_shared_entries_inner(
+    let mut discovered: Option<std::sync::Arc<[SpendingFile]>> = None;
+    if provider.is_fresh(unix_now_ms()) {
+        let Some(scope_hash) = scope_hash.as_deref() else {
+            return SpendingCaches {
+                provider: provider.into(),
+                workspace: Default::default(),
+            };
+        };
+        let scope_files = match walker.published_discovery_for(
+            &runtime.shared_spending_cursor_path(),
+            provider.refreshed_at_ms,
+        ) {
+            Some(files) => files,
+            None => std::sync::Arc::clone(discovered.insert(std::sync::Arc::from(
+                walker.discover_spending_files(now_secs),
+            ))),
+        };
+        if let Some(workspace) = workspace_cache_from_shared_entries_inner(
             walker,
             runtime,
             &provider,
             &scope,
-            scope_hash.as_deref(),
-            &files,
+            Some(scope_hash),
+            &scope_files,
             context.headline,
             &context.origin_overrides,
             publish,
             now_secs,
-        )
-    {
-        return SpendingCaches {
-            provider: provider.into(),
-            workspace,
-        };
+        ) {
+            return SpendingCaches {
+                provider: provider.into(),
+                workspace,
+            };
+        }
     }
     if publish {
+        let files = discovered
+            .unwrap_or_else(|| std::sync::Arc::from(walker.discover_spending_files(now_secs)));
         return walk_fleet_spending_files(
             walker,
             runtime,
             context,
             FleetWalk::Publish,
             progress,
-            &files,
+            files,
             now_secs,
         );
     }
     served_within_grace(runtime, scope_hash.as_deref()).unwrap_or_else(|| {
         if context.allow_local_fallback {
+            let files = discovered
+                .unwrap_or_else(|| std::sync::Arc::from(walker.discover_spending_files(now_secs)));
             walk_fleet_spending_files(
                 walker,
                 runtime,
                 context,
                 FleetWalk::Local,
                 progress,
-                &files,
+                files,
                 now_secs,
             )
         } else {
@@ -372,7 +391,15 @@ fn walk_fleet_spending_context(
     } else {
         FleetWalk::Local
     };
-    walk_fleet_spending_files(walker, runtime, context, mode, progress, &files, now_secs)
+    walk_fleet_spending_files(
+        walker,
+        runtime,
+        context,
+        mode,
+        progress,
+        std::sync::Arc::from(files),
+        now_secs,
+    )
 }
 
 #[cfg(test)]
@@ -399,7 +426,7 @@ fn walk_fleet_spending_files(
     context: &SpendingRequestContext<'_>,
     mode: FleetWalk<'_>,
     progress: &mut dyn FnMut(SpendProgress),
-    files: &[SpendingFile],
+    files: std::sync::Arc<[SpendingFile]>,
     now_secs: u64,
 ) -> crate::agents::spending::SpendingCaches {
     use crate::agents::pricing;
@@ -430,6 +457,7 @@ fn walk_fleet_spending_files(
         // authoritative empty index publishes recorded days without live rows.
         let published = read_provider_spending_cache(&provider_path);
         if !walker.spending_discovery_is_authoritative() && !published.spending.total.is_zero() {
+            walker.clear_published_discovery();
             let _maintenance = publish
                 .then(|| super::history::maintain(&runtime.spending_history, now_secs))
                 .flatten();
@@ -449,7 +477,7 @@ fn walk_fleet_spending_files(
     let prices = if files.is_empty() {
         Default::default()
     } else if publish {
-        let unknowns = walker.recorded_unknown_models(&cache_path, files, now_secs);
+        let unknowns = walker.recorded_unknown_models(&cache_path, &files, now_secs);
         pricing::load_for_spending(runtime, &unknowns)
     } else {
         pricing::cached_book(&runtime.shared_pricing_table_path())
@@ -457,7 +485,7 @@ fn walk_fleet_spending_files(
     let user_inputs = walker.user_inputs();
     let req = WalkRequest {
         history: &runtime.spending_history,
-        files,
+        files: &files,
         prices: &prices,
         now_secs,
         origin_overrides: &context.origin_overrides,
@@ -471,7 +499,7 @@ fn walk_fleet_spending_files(
         publishing = PublishingWalkObserver {
             runtime,
             provider_path: provider_path.clone(),
-            files,
+            files: &files,
             user_inputs: user_inputs.as_slice(),
             now_secs,
             scope: Some(&scope),
@@ -495,7 +523,11 @@ fn walk_fleet_spending_files(
     if publish {
         // Stamp the empty result too: an agentless machine must not re-run
         // the (empty) discovery readdirs every tick.
-        write_provider_spending_cache(&provider_path, &provider);
+        if write_provider_spending_cache(&provider_path, &provider) {
+            walker.remember_published_discovery(refreshed_at_ms, files);
+        } else {
+            walker.clear_published_discovery();
+        }
         if let Some(scope_hash) = scope_hash.as_deref() {
             publish_workspace(runtime, scope_hash, &workspace);
         }

@@ -209,7 +209,7 @@ fn empty_fleet_publication_includes_effort_and_maintains_old_segments() {
         &context,
         super::FleetWalk::Publish,
         &mut |_| {},
-        &[],
+        std::sync::Arc::from([]),
         now_secs,
     );
     let roles = serde_json::to_value(&result.provider.roles).unwrap();
@@ -279,7 +279,7 @@ fn empty_fleet_and_checkpoint_publications_include_closed_days() {
         &context,
         super::FleetWalk::Publish,
         &mut |_| {},
-        &[],
+        std::sync::Arc::from([]),
         now_secs,
     );
     assert_eq!(result.provider.spending.total.month.usd, 2.0);
@@ -328,7 +328,7 @@ fn authoritative_empty_fleet_replaces_a_nonzero_prior_publication() {
         &super::request_context(&request, true),
         super::FleetWalk::Publish,
         &mut |_| {},
-        &[],
+        std::sync::Arc::from([]),
         now_secs,
     );
     assert_eq!(result.provider.spending.total.month.usd, 2.0);
@@ -354,7 +354,7 @@ fn unscoped_walks_return_a_bare_stamped_workspace_cache() {
         &super::request_context(&request, true),
         super::FleetWalk::Publish,
         &mut |_| {},
-        &[],
+        std::sync::Arc::from([]),
         now_secs,
     );
     assert_eq!(empty.workspace, bare(&empty));
@@ -419,7 +419,7 @@ fn empty_fleet_still_publishes_when_shared_maintenance_is_unavailable() {
             &context,
             super::FleetWalk::Publish,
             &mut |_| {},
-            &[],
+            std::sync::Arc::from([]),
             now_secs,
         );
         assert_eq!(
@@ -2262,7 +2262,7 @@ impl RebuildFixture {
             &context,
             super::FleetWalk::Publish,
             &mut |_| {},
-            &files,
+            std::sync::Arc::from(files.as_slice()),
             now_secs,
         );
         Self {
@@ -2339,13 +2339,208 @@ fn scope_only_return_leaves_the_complete_reconciliation_for_a_publishing_walk() 
         &context,
         super::FleetWalk::Publish,
         &mut |_| {},
-        &fixture.files,
+        std::sync::Arc::from(fixture.files.as_slice()),
         fixture.now_secs,
     );
     assert_eq!(
         fixture.walker.rebuild_checked_at, complete,
         "the next publishing walk must consume it"
     );
+    assert_ne!(complete, checked);
+}
+
+#[test]
+fn fresh_publication_derives_other_rooms_without_rediscovering() {
+    let fixture = MultiRoomFixture::new(["a", "b", "c"]);
+    let _discovered = override_discovered_spending_files_for_test(fixture.files.clone());
+    let spec = HeadlineSpec {
+        mode: SpendWindowMode::Today,
+        timezone: Some(safe_local_zone(fixture.now_secs).into()),
+    };
+    let discoveries = &crate::testkit::WORK_COUNTERS.spending_discoveries;
+    let folds = &crate::testkit::WORK_COUNTERS.spending_fleet_folds;
+    let mut walker = SpendingWalker::new();
+    let mut discovery_deltas = Vec::new();
+    let mut fold_deltas = Vec::new();
+    let mut results = Vec::new();
+    for (project, runtime) in fixture.projects.iter().zip(&fixture.runtimes) {
+        let before_discoveries = discoveries.load(Ordering::Relaxed);
+        let before_folds = folds.load(Ordering::Relaxed);
+        results.push(compute_fleet_spending_with_walker(
+            &mut walker,
+            runtime,
+            Some(project),
+            &spec,
+        ));
+        discovery_deltas.push(discoveries.load(Ordering::Relaxed) - before_discoveries);
+        fold_deltas.push(folds.load(Ordering::Relaxed) - before_folds);
+    }
+    assert_eq!(
+        discovery_deltas,
+        vec![1, 0, 0],
+        "publishing room discovers once; scope-only rooms must reuse its file list"
+    );
+    assert!(
+        fold_deltas[0] >= 1,
+        "the first room must walk: {fold_deltas:?}"
+    );
+    assert_eq!(
+        &fold_deltas[1..],
+        &[0, 0],
+        "fresh rooms must derive only their slice"
+    );
+
+    let raw = read_spending_cache(&fixture.runtimes[0].shared_spending_cursor_path());
+    let counted = super::super::dedup_cached_entries(&fixture.files, &raw).into_counted();
+    for ((project, runtime), result) in fixture.projects.iter().zip(&fixture.runtimes).zip(results)
+    {
+        let scope = SpendScope::from_roots(Some(project), &[]);
+        let walked = super::super::aggregate_counted_rollups(
+            &fixture.files,
+            &raw,
+            &counted,
+            &super::super::contested_session_locations(&fixture.files, &raw),
+            Some(&scope),
+            super::super::HeadlineContext {
+                user_inputs: &[],
+                now_secs: fixture.now_secs,
+                spec: &spec,
+            },
+            Default::default(),
+        );
+        let expected = crate::agents::spending::WorkspaceSpendingCache::from_scoped(
+            &scope.hash(),
+            result.provider.refreshed_at_ms,
+            walked.workspace,
+        );
+        assert_eq!(result.workspace, expected);
+        assert_eq!(
+            read_workspace_spending_cache(&runtime.workspace_spending_path(&scope.hash())),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn scope_only_discovers_when_walker_did_not_produce_publication() {
+    let fixture = MultiRoomFixture::new(["a", "b"]);
+    let _discovered = override_discovered_spending_files_for_test(fixture.files);
+    let spec = HeadlineSpec::default();
+    let discoveries = &crate::testkit::WORK_COUNTERS.spending_discoveries;
+    let folds = &crate::testkit::WORK_COUNTERS.spending_fleet_folds;
+
+    let mut publisher = SpendingWalker::new();
+    let published = compute_fleet_spending_with_walker(
+        &mut publisher,
+        &fixture.runtimes[0],
+        Some(&fixture.projects[0]),
+        &spec,
+    );
+
+    let mut other_walker = SpendingWalker::new();
+    let before_discoveries = discoveries.load(Ordering::Relaxed);
+    let before_folds = folds.load(Ordering::Relaxed);
+    let derived = compute_fleet_spending_with_walker(
+        &mut other_walker,
+        &fixture.runtimes[1],
+        Some(&fixture.projects[1]),
+        &spec,
+    );
+    assert_eq!(discoveries.load(Ordering::Relaxed) - before_discoveries, 1);
+    assert_eq!(folds.load(Ordering::Relaxed) - before_folds, 0);
+    assert_eq!(
+        derived.provider.refreshed_at_ms,
+        published.provider.refreshed_at_ms
+    );
+    assert!((derived.workspace.tally.year.usd - 2.25).abs() < 1e-9);
+
+    let scope_b_hash = SpendScope::from_roots(Some(&fixture.projects[1]), &[]).hash();
+    std::fs::remove_file(fixture.runtimes[1].workspace_spending_path(&scope_b_hash)).unwrap();
+    let mut disk_cache = read_spending_cache(&fixture.runtimes[0].shared_spending_cursor_path());
+    disk_cache
+        .rebuild_days
+        .insert(jiff::civil::date(2026, 1, 1));
+    assert!(write_spending_cache(
+        &fixture.runtimes[0].shared_spending_cursor_path(),
+        &disk_cache
+    ));
+
+    let before_reload_discoveries = discoveries.load(Ordering::Relaxed);
+    let before_reload_folds = folds.load(Ordering::Relaxed);
+    let after_reload = compute_fleet_spending_with_walker(
+        &mut publisher,
+        &fixture.runtimes[1],
+        Some(&fixture.projects[1]),
+        &spec,
+    );
+    assert_eq!(
+        discoveries.load(Ordering::Relaxed) - before_reload_discoveries,
+        1
+    );
+    assert_eq!(folds.load(Ordering::Relaxed) - before_reload_folds, 0);
+    assert!((after_reload.workspace.tally.year.usd - 2.25).abs() < 1e-9);
+}
+
+#[test]
+fn scope_only_fallthrough_to_full_walk_discovers() {
+    let fixture = MultiRoomFixture::new(["a", "b"]);
+    let _discovered = override_discovered_spending_files_for_test(fixture.files);
+    let spec = HeadlineSpec::default();
+    let discoveries = &crate::testkit::WORK_COUNTERS.spending_discoveries;
+    let folds = &crate::testkit::WORK_COUNTERS.spending_fleet_folds;
+
+    let mut walker = SpendingWalker::new();
+    let _first = compute_fleet_spending_with_walker(
+        &mut walker,
+        &fixture.runtimes[0],
+        Some(&fixture.projects[0]),
+        &spec,
+    );
+    walker.cache.files.clear();
+    walker.cache.mark_changed();
+
+    let before_discoveries = discoveries.load(Ordering::Relaxed);
+    let before_folds = folds.load(Ordering::Relaxed);
+    let second = compute_fleet_spending_with_walker(
+        &mut walker,
+        &fixture.runtimes[1],
+        Some(&fixture.projects[1]),
+        &spec,
+    );
+    assert_eq!(discoveries.load(Ordering::Relaxed) - before_discoveries, 1);
+    assert!(folds.load(Ordering::Relaxed) - before_folds >= 1);
+    assert!((second.workspace.tally.year.usd - 2.25).abs() < 1e-9);
+}
+
+#[test]
+fn reused_discovery_scope_only_leaves_complete_reconciliation_for_publishing_walk() {
+    let mut fixture = RebuildFixture::new();
+    let checked = fixture.walker.rebuild_checked_at;
+    fixture.files = RebuildFixture::discover(&mut fixture.walker, &fixture.home, fixture.now_secs);
+    let complete = fixture.walker.discovery.last_complete();
+    let _discovery = override_discovered_spending_files_for_test(fixture.files.clone());
+    let discoveries = &crate::testkit::WORK_COUNTERS.spending_discoveries;
+    let before_discoveries = discoveries.load(Ordering::Relaxed);
+    compute_fleet_spending_with_walker(
+        &mut fixture.walker,
+        &fixture.runtime,
+        Some(&fixture.home),
+        &HeadlineSpec::default(),
+    );
+    assert_eq!(discoveries.load(Ordering::Relaxed) - before_discoveries, 0);
+    assert_eq!(fixture.walker.rebuild_checked_at, checked);
+    let request = service_request(&fixture.runtime, None, &HeadlineSpec::default());
+    let context = super::request_context(&request, true);
+    super::walk_fleet_spending_files(
+        &mut fixture.walker,
+        &fixture.runtime,
+        &context,
+        super::FleetWalk::Publish,
+        &mut |_| {},
+        std::sync::Arc::from(fixture.files.as_slice()),
+        fixture.now_secs,
+    );
+    assert_eq!(fixture.walker.rebuild_checked_at, complete);
     assert_ne!(complete, checked);
 }
 
@@ -2372,7 +2567,7 @@ fn pending_rebuild_finishes_with_the_new_dollars_in_the_durable_publication() {
         &context,
         super::FleetWalk::Rebuild(&mut run),
         &mut |_| {},
-        &fixture.files,
+        std::sync::Arc::from(fixture.files.as_slice()),
         fixture.now_secs,
     );
     assert_eq!(run.report.unwrap().rebuilt.len(), 1);

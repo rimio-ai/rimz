@@ -351,8 +351,14 @@ pub struct SpendingWalker {
     rebuild_checked_at: Option<Instant>,
     memo: Option<SpendingMemo>,
     discovery: discovery::SpendingDiscoveryIndex,
+    published_discovery: Option<PublishedDiscovery>,
     closed_days: closed_days::ClosedDays,
     user_inputs: Option<user_input::UserInputLedger>,
+}
+
+struct PublishedDiscovery {
+    refreshed_at_ms: u64,
+    files: std::sync::Arc<[SpendingFile]>,
 }
 
 #[derive(Clone, Debug)]
@@ -400,9 +406,41 @@ impl SpendingWalker {
             rebuild_checked_at: None,
             memo: None,
             discovery: discovery::SpendingDiscoveryIndex::default(),
+            published_discovery: None,
             closed_days: closed_days::ClosedDays::default(),
             user_inputs: None,
         }
+    }
+
+    fn remember_published_discovery(
+        &mut self,
+        refreshed_at_ms: u64,
+        files: std::sync::Arc<[SpendingFile]>,
+    ) {
+        self.published_discovery = Some(PublishedDiscovery {
+            refreshed_at_ms,
+            files,
+        });
+    }
+
+    fn clear_published_discovery(&mut self) {
+        self.published_discovery = None;
+    }
+
+    fn published_discovery_for(
+        &mut self,
+        cache_path: &Path,
+        refreshed_at_ms: u64,
+    ) -> Option<std::sync::Arc<[SpendingFile]>> {
+        if refreshed_at_ms == 0 {
+            return None;
+        }
+        let mut stats = WalkStats::default();
+        self.sync_from_disk(cache_path, &mut stats);
+        self.published_discovery
+            .as_ref()
+            .filter(|published| published.refreshed_at_ms == refreshed_at_ms)
+            .map(|published| std::sync::Arc::clone(&published.files))
     }
 
     fn user_inputs(&mut self) -> std::sync::Arc<Vec<user_input::UserInputRecord>> {
@@ -416,6 +454,10 @@ impl SpendingWalker {
     /// Discover the historical spend stores through this walker's warm,
     /// process-local directory frontier.
     fn discover_spending_files(&mut self, now_secs: u64) -> Vec<SpendingFile> {
+        #[cfg(feature = "testkit")]
+        crate::testkit::WORK_COUNTERS
+            .spending_discoveries
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(any(test, feature = "testkit"))]
         if let Some(files) = DISCOVER_SPENDING_FILES_OVERRIDE
             .lock()
@@ -540,6 +582,7 @@ impl SpendingWalker {
     ) -> SpendingWalkResult {
         let persist = !matches!(mode, FleetWalk::Local);
         let rebuilding = matches!(mode, FleetWalk::Rebuild(_));
+        self.published_discovery = None;
         let mut stats = WalkStats::default();
         self.sync_from_disk(cache_path, &mut stats);
         let prior_generation = self.cache.generation;
@@ -772,6 +815,7 @@ impl SpendingWalker {
         self.cache = SpendingDiskCache::default();
         self.closed_days.invalidate_recording();
         self.memo = None;
+        self.published_discovery = None;
         self.cache = read_spending_cache(cache_path);
         self.rebuild_days_dirty = false;
         self.cache_stamp = stamp;
