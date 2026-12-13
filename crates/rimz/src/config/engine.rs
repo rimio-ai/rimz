@@ -131,7 +131,7 @@ impl Selection {
 
     /// Sets which models can take a launch now.
     #[must_use]
-    pub fn availability(
+    pub(crate) fn availability(
         mut self,
         unavailable: impl Fn(&str, &str) -> Option<TierSkipReason> + Send + Sync + 'static,
     ) -> Self {
@@ -144,7 +144,7 @@ impl Selection {
     /// Sets which models can take a launch now, keyed by provider kind and
     /// optional login (`None` means the room's selected login for that kind).
     #[must_use]
-    pub fn availability_by_login(
+    pub(crate) fn availability_by_login(
         mut self,
         unavailable: impl Fn(&str, Option<&crate::ids::LoginName>, &str) -> Option<TierSkipReason>
         + Send
@@ -196,15 +196,15 @@ impl Selection {
         })
     }
 
-    pub fn harness_flag(&self) -> Option<agents::Runtime> {
+    pub(crate) fn harness_flag(&self) -> Option<agents::Runtime> {
         self.harness
     }
 
-    pub fn model_flag(&self) -> Option<&str> {
+    pub(crate) fn model_flag(&self) -> Option<&str> {
         self.model.as_deref()
     }
 
-    pub fn tier_flag(&self) -> Option<ModelTier> {
+    pub(crate) fn tier_flag(&self) -> Option<ModelTier> {
         self.tier
     }
 

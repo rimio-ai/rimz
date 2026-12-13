@@ -228,7 +228,7 @@ impl GlyphOverrides {
         self.0.get(&role).map(String::as_str)
     }
 
-    pub fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
@@ -353,7 +353,7 @@ pub struct ThemeGlyphsConfig {
 }
 
 impl ThemeGlyphsConfig {
-    pub fn is_unset(&self) -> bool {
+    pub(super) fn is_unset(&self) -> bool {
         *self == Self::default()
     }
 

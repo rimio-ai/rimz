@@ -45,7 +45,7 @@ pub enum EffectiveConfigErr {
 
 impl EffectiveConfigErr {
     /// The classified TOML failure carried directly or through project trust.
-    pub fn diagnosis(&self) -> Option<&ConfigFileDiagnosis> {
+    fn diagnosis(&self) -> Option<&ConfigFileDiagnosis> {
         match self {
             Self::Trust(source) => source.diagnosis(),
             Self::Parse { diagnosis, .. } => Some(diagnosis),
@@ -54,7 +54,7 @@ impl EffectiveConfigErr {
     }
 }
 
-pub type Result<T> = std::result::Result<T, EffectiveConfigErr>;
+type Result<T> = std::result::Result<T, EffectiveConfigErr>;
 
 #[derive(Default)]
 struct RepoConfig {
@@ -84,7 +84,7 @@ pub struct ProjectTaskFailures {
 /// definitions are inert until trust is granted.
 #[derive(Clone)]
 pub struct LaunchAgents {
-    pub env_reminder: bool,
+    pub(crate) env_reminder: bool,
     /// Volatile Environment facts arrive at prompt submit where the adapter can carry them.
     pub runtime_env: bool,
     pub allow_routine_rimz: bool,
@@ -565,7 +565,7 @@ pub fn project_task_failures(project_root: &Path, config_root: &Path) -> Project
     }
 }
 
-pub fn project_tasks_from_value(
+pub(crate) fn project_tasks_from_value(
     project_root: &Path,
     config_path: &Path,
     state: TrustState,
@@ -1096,7 +1096,7 @@ impl LaunchAgents {
         sources.teams.extend(self.repo_sources.teams.clone());
     }
 
-    pub fn profiles_for(&self, scope: ProfileScope) -> &ProfilesConfig {
+    pub(crate) fn profiles_for(&self, scope: ProfileScope) -> &ProfilesConfig {
         match scope {
             ProfileScope::Agents => &self.profiles,
             ProfileScope::Subagents => &self.subagent_profiles,
