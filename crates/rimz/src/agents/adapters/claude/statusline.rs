@@ -510,7 +510,6 @@ fn context_from_fields(
         let mut tokens = AgentTokenUsage {
             context_window_size: map_u64(cw, "context_window_size"),
             used_percentage: clamp_pct(map_f64(cw, "used_percentage")),
-            remaining_percentage: clamp_pct(map_f64(cw, "remaining_percentage")),
             current_context_tokens: None,
             current_usage: map_obj(cw, "current_usage").map(|usage| AgentCurrentUsage {
                 input_tokens: map_u64(usage, "input_tokens"),
@@ -572,7 +571,6 @@ fn rescale_percentages_to_full_window(tokens: &mut AgentTokenUsage) {
         .zip(tokens.context_window_size.filter(|window| *window > 0))
         .and_then(|(used, window)| clamp_pct(Some(used as f64 * 100.0 / window as f64)));
     tokens.used_percentage = tokens.used_percentage.and(used);
-    tokens.remaining_percentage = tokens.remaining_percentage.and(used.map(|used| 100 - used));
 }
 
 #[cfg(test)]

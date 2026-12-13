@@ -571,14 +571,31 @@ pub struct AgentUsageSummary {
     pub context_pct_exact: Option<f64>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reading_is_estimate: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reading_cleared: bool,
 }
 
 impl AgentUsageSummary {
-    #[cfg(test)]
     pub(crate) fn from_reading(reading: ContextReading) -> Self {
         let mut usage = Self::default();
         usage.write_reading(reading);
         usage
+    }
+
+    pub(crate) fn cleared() -> Self {
+        Self {
+            reading_cleared: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) const fn is_reading_cleared(&self) -> bool {
+        self.reading_cleared
+    }
+
+    pub(in crate::agents) fn with_context_window(mut self, window: Option<u64>) -> Self {
+        self.context_window = window;
+        self
     }
 
     pub(in crate::agents) fn raw_call_split(&self) -> Option<CallSplit> {
@@ -591,6 +608,9 @@ impl AgentUsageSummary {
     }
 
     pub(in crate::agents) fn decode_reading(&self, observed_at: jiff::Timestamp) -> DecodedReading {
+        if self.reading_cleared {
+            return DecodedReading::default();
+        }
         let raw_call = self.raw_call_split();
         let pct = self
             .context_pct_exact
@@ -668,9 +688,9 @@ impl AgentUsageSummary {
         self.reading_shape = None;
         self.context_pct_exact = None;
         self.reading_is_estimate = false;
+        self.reading_cleared = false;
     }
 
-    #[cfg(test)]
     pub(crate) fn write_reading(&mut self, reading: ContextReading) {
         self.write_reading_with_legacy(reading, None, None);
     }
@@ -723,6 +743,7 @@ impl AgentUsageSummary {
 
     pub(crate) fn same_provider_facts(&self, other: &Self) -> bool {
         self.reading() == other.reading()
+            && self.reading_cleared == other.reading_cleared
             && self.context_window == other.context_window
             && self.context_capacity == other.context_capacity
             && self.run_total_tokens == other.run_total_tokens
@@ -737,7 +758,14 @@ impl AgentUsageSummary {
         };
         let run_total_tokens = self.run_total_tokens.or(prior.run_total_tokens);
         let incoming_has_reading = self.reading().is_some();
-        let mut merged = if incoming_has_reading {
+        let mut merged = if self.reading_cleared {
+            Self {
+                context_window,
+                context_capacity,
+                run_total_tokens,
+                ..Self::default()
+            }
+        } else if incoming_has_reading {
             Self {
                 context_pct: self.context_pct,
                 context_window,
@@ -751,6 +779,7 @@ impl AgentUsageSummary {
                 reading_shape: self.reading_shape,
                 context_pct_exact: self.context_pct_exact,
                 reading_is_estimate: self.reading_is_estimate,
+                reading_cleared: false,
             }
         } else {
             Self {
@@ -766,6 +795,7 @@ impl AgentUsageSummary {
                 reading_shape: prior.reading_shape,
                 context_pct_exact: prior.context_pct_exact,
                 reading_is_estimate: prior.reading_is_estimate,
+                reading_cleared: false,
             }
         };
         let derived_pct = |usage: &Self| {
@@ -777,7 +807,9 @@ impl AgentUsageSummary {
             };
             ContextFill::from_reading(reading, window).display_percent()
         };
-        merged.context_pct = if incoming_has_reading {
+        merged.context_pct = if self.reading_cleared {
+            None
+        } else if incoming_has_reading {
             self.context_pct.or_else(|| derived_pct(&merged))
         } else if self.context_window.is_some() {
             derived_pct(&merged).or(prior.context_pct)
@@ -1367,7 +1399,7 @@ fn normalize_correlated_subagent_signal(observation: &mut AgentLifecycleObservat
 /// is the one adapter that reports a percentage directly; Claude and Codex omit
 /// it and let the snapshot fold derive the gauge from tokens over the resolved
 /// window, so the bar can never disagree with the window it is drawn against.
-pub(crate) fn payload_context_pct(payload: &Value, fallback: Option<u8>) -> Option<u8> {
+pub(in crate::agents) fn payload_context_pct(payload: &Value, fallback: Option<u8>) -> Option<u8> {
     payload
         .get("context_pct")
         .or_else(|| payload.get("context_window_pct"))
@@ -1378,7 +1410,10 @@ pub(crate) fn payload_context_pct(payload: &Value, fallback: Option<u8>) -> Opti
 
 /// Resolve cumulative token usage: an explicit payload field wins
 /// (`total_tokens` / `token_count`), else the transcript-derived `fallback`.
-pub(crate) fn payload_total_tokens(payload: &Value, fallback: Option<u64>) -> Option<u64> {
+pub(in crate::agents) fn payload_total_tokens(
+    payload: &Value,
+    fallback: Option<u64>,
+) -> Option<u64> {
     payload
         .get("total_tokens")
         .or_else(|| payload.get("token_count"))
@@ -1388,7 +1423,7 @@ pub(crate) fn payload_total_tokens(payload: &Value, fallback: Option<u64>) -> Op
 
 /// Whether a hook payload carries any canonical context observation field.
 /// Presence is evidence even when the provider explicitly reports JSON null.
-pub(crate) fn payload_has_context_observation(payload: &Value) -> bool {
+pub(in crate::agents) fn payload_has_context_observation(payload: &Value) -> bool {
     [
         "model",
         "model_provider",

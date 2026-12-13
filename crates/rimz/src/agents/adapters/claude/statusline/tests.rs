@@ -80,7 +80,6 @@ fn full_payload_projects_every_field() {
     let tokens = ctx.tokens.unwrap();
     assert_eq!(tokens.context_window_size, Some(200000));
     assert_eq!(tokens.used_percentage, Some(8));
-    assert_eq!(tokens.remaining_percentage, Some(92));
     let usage = tokens.current_usage.unwrap();
     assert_eq!(usage.input_tokens, Some(8500));
     assert_eq!(usage.output_tokens, Some(1200));
@@ -136,7 +135,7 @@ fn claude_2_1_345_context_percentages_are_shares_of_the_full_window() {
             frame["version"] = json!(version);
         }
         let tokens = parse(frame).tokens.expect("the frame carries a window");
-        (tokens.used_percentage, tokens.remaining_percentage)
+        tokens.used_percentage
     };
     let default_threshold = json!({
         "total_input_tokens": 31705,
@@ -188,30 +187,21 @@ fn claude_2_1_345_context_percentages_are_shares_of_the_full_window() {
 
     assert_eq!(
         percentages(Some("2.1.345"), &default_threshold),
-        (Some(3), Some(97)),
+        Some(3),
         "31,705 of 1,000,000 reported as 8 of the auto-compact window"
     );
     assert_eq!(
         percentages(Some("2.1.345"), &autocompact_100000),
-        (Some(4), Some(96)),
+        Some(4),
         "35,348 of 1,000,000 reported as 35 of a 100,000 auto-compact window"
     );
-    assert_eq!(
-        percentages(Some("2.1.345"), &compacted),
-        (Some(0), Some(100))
-    );
-    assert_eq!(
-        percentages(Some("2.1.345"), &before_first_call),
-        (None, None)
-    );
-    assert_eq!(
-        percentages(Some("2.1.336"), &default_threshold),
-        (Some(3), Some(97))
-    );
+    assert_eq!(percentages(Some("2.1.345"), &compacted), Some(0));
+    assert_eq!(percentages(Some("2.1.345"), &before_first_call), None);
+    assert_eq!(percentages(Some("2.1.336"), &default_threshold), Some(3));
     for version in [Some("2.1.335"), Some("unknown"), None] {
         assert_eq!(
             percentages(version, &default_threshold),
-            (Some(8), Some(92)),
+            Some(8),
             "a frame from {version:?} keeps the percentages it reports"
         );
     }

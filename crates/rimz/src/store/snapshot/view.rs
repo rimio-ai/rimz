@@ -811,7 +811,7 @@ impl SidebarSnapshot {
                 agent.subagent_cost_usd = context.cost_usd;
                 agent.subagent_started_at = context.started_at;
                 if let Some(mut usage) = context.usage {
-                    if usage.reading_shape.is_none() {
+                    if usage.reading_shape.is_none() && !usage.is_reading_cleared() {
                         normalize_child_usage_with_shim(
                             agent.kind.as_str(),
                             ReadingChannel::Mod,

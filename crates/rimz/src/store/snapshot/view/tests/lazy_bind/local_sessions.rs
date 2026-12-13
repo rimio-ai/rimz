@@ -21,7 +21,7 @@ fn observation(
         fresh_binding_at: fresh_binding_secs_ago.map(ago),
         first_event_at: event_at,
         last_activity: event_at.unwrap_or_else(|| ago(created_secs_ago)),
-        projection: LocalSessionProjection::Lifecycle(LocalSessionState {
+        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
             status: if event_at.is_some() {
                 AgentStatus::Running
             } else {
@@ -35,8 +35,11 @@ fn observation(
             latest_prompt: event_at.map(|_| "ping".to_owned()),
             native_prompt_detail: None,
             waiting_since: None,
-            context_pct: event_at.map(|_| 12),
-        }),
+            usage: event_at.map(|_| crate::agents::AgentUsageSummary {
+                context_pct: Some(12),
+                ..Default::default()
+            }),
+        })),
     }
 }
 
@@ -2077,7 +2080,7 @@ fn current_local_lifecycle_without_percentage_preserves_antigravity_durable_read
     let projected = lifecycle_state(&mut local);
     projected.status = AgentStatus::Running;
     projected.phase = TurnPhase::Acting;
-    projected.context_pct = None;
+    projected.usage = None;
 
     let snapshot = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane1), vec![local])
@@ -2149,7 +2152,7 @@ fn disappearing_local_percentage_clears_kiro_percentage_reading() {
     let projected = lifecycle_state(&mut local);
     projected.status = AgentStatus::Idle;
     projected.phase = TurnPhase::Idle;
-    projected.context_pct = None;
+    projected.usage = None;
 
     let snapshot = room(vec![durable])
         .with_local_sessions(std::slice::from_ref(&pane1), vec![local])
@@ -2174,4 +2177,49 @@ fn disappearing_local_percentage_clears_kiro_percentage_reading() {
     let adopted = rollup_agent(&adopted_snapshot, "kiro-real");
     assert_eq!(adopted.context_fill(), None);
     assert_eq!(adopted.usage_reading_at, None);
+}
+
+#[test]
+fn local_session_usage_carries_exact_marked_percent_and_explicit_clear() {
+    use crate::agents::AgentUsageSummary;
+    use crate::agents::context::reading::{ContextReading, Occupancy, OccupancyMeasure};
+
+    let mut pane1 = pane("%1", "kiro-cli", "/repo/main");
+    pane1.pane_process_start = Some(ago(21));
+    let reading_at = ago(10);
+    let mut local = observation("kiro-exact", 20, Some(10), Some(20));
+    local.kind = AgentKind::new_unchecked("kiro");
+    let projected = lifecycle_state(&mut local);
+    projected.status = AgentStatus::Success;
+    projected.phase = TurnPhase::Idle;
+    projected.usage = Some(AgentUsageSummary::from_reading(
+        ContextReading::occupancy_only(
+            Occupancy::percent(12.6).unwrap(),
+            OccupancyMeasure::ProviderFigure,
+            jiff::Timestamp::UNIX_EPOCH,
+        ),
+    ));
+
+    let snapshot = room(Vec::new())
+        .with_local_sessions(std::slice::from_ref(&pane1), vec![local])
+        .with_live_panes(vec![pane1.clone()], None);
+    let folded = rollup_agent(&snapshot, "kiro-exact");
+    let fill = folded
+        .context_fill()
+        .expect("exact marked local percentage survives local session fold");
+    assert_eq!(fill.exact_percent(), Some(12.6));
+    assert_eq!(fill.display_percent(), Some(12));
+    assert_eq!(folded.usage_reading_at, Some(reading_at));
+
+    let mut clear_obs = observation("kiro-exact", 20, Some(5), Some(20));
+    clear_obs.kind = AgentKind::new_unchecked("kiro");
+    let clear_state = lifecycle_state(&mut clear_obs);
+    clear_state.status = AgentStatus::Idle;
+    clear_state.phase = TurnPhase::Idle;
+    clear_state.usage = Some(AgentUsageSummary::cleared());
+    let cleared = snapshot.with_local_sessions(std::slice::from_ref(&pane1), vec![clear_obs]);
+    let cleared_agent = rollup_agent(&cleared, "kiro-exact");
+    assert_eq!(cleared_agent.context_fill(), None);
+    assert_eq!(cleared_agent.usage_reading_at, Some(ago(5)));
+    assert!(!cleared_agent.usage.is_reading_cleared());
 }

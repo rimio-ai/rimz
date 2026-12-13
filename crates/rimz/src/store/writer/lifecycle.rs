@@ -616,7 +616,8 @@ fn primary_lifecycle_decision(
         transition,
         observation.parent_agent_id.is_some()
             || observation.background_scripts.is_some()
-            || observation.background_shells.is_some(),
+            || observation.background_shells.is_some()
+            || observation.usage.is_reading_cleared(),
     );
     (transition, append_primary)
 }

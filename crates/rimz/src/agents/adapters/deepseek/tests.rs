@@ -1930,7 +1930,13 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
         Timestamp::from_millisecond(t0 + 3_000).unwrap(),
     );
     let log1 = read_session_log(&log_path).unwrap();
-    let card1 = card_from_context(record.context.clone(), fold_log(&log1).state.context_pct);
+    let card1 = card_from_context(
+        record.context.clone(),
+        fold_log(&log1)
+            .state
+            .usage
+            .and_then(|usage| usage.context_pct),
+    );
     assert_eq!(
         card1.context_fill().and_then(ContextFill::display_percent),
         Some(40)
@@ -1973,7 +1979,10 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     assert_eq!(
         card_from_context(
             record.context.clone(),
-            fold_log(&log_fail).state.context_pct
+            fold_log(&log_fail)
+                .state
+                .usage
+                .and_then(|usage| usage.context_pct)
         )
         .context_fill()
         .and_then(ContextFill::display_percent),
@@ -2046,7 +2055,7 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     );
     let log_cmp = read_session_log(&log_path).unwrap();
     let folded_cmp = fold_log(&log_cmp);
-    assert_eq!(folded_cmp.state.context_pct, None);
+    assert_eq!(folded_cmp.state.usage, None);
     let tokens_cmp = record
         .context
         .tokens
@@ -2057,9 +2066,12 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     assert_eq!(record.context.model_id.as_deref(), Some("deepseek-flash"));
     assert_eq!(record.context.effort.as_deref(), Some("high"));
     assert_eq!(
-        card_from_context(record.context.clone(), folded_cmp.state.context_pct)
-            .context_fill()
-            .and_then(ContextFill::display_percent),
+        card_from_context(
+            record.context.clone(),
+            folded_cmp.state.usage.and_then(|usage| usage.context_pct),
+        )
+        .context_fill()
+        .and_then(ContextFill::display_percent),
         None
     );
 
@@ -2095,11 +2107,21 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     );
     let log_next = read_session_log(&log_path).unwrap();
     let folded_next = fold_log(&log_next);
-    assert_eq!(folded_next.state.context_pct, Some(10));
     assert_eq!(
-        card_from_context(record.context.clone(), folded_next.state.context_pct)
-            .context_fill()
-            .and_then(ContextFill::display_percent),
+        folded_next
+            .state
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.context_pct),
+        Some(10)
+    );
+    assert_eq!(
+        card_from_context(
+            record.context.clone(),
+            folded_next.state.usage.and_then(|usage| usage.context_pct),
+        )
+        .context_fill()
+        .and_then(ContextFill::display_percent),
         Some(10)
     );
 }

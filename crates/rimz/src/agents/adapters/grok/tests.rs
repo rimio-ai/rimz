@@ -1978,7 +1978,6 @@ fn statusline_parses_full_2_0_6_capture_gauge_and_skips_session_usage() {
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.current_context_tokens, Some(20_345));
     assert_eq!(tokens.used_percentage, Some(8));
-    assert_eq!(tokens.remaining_percentage, Some(92));
     assert_eq!(tokens.current_usage, None);
     assert_eq!(
         tokens.session_usage, None,
@@ -2027,7 +2026,6 @@ fn statusline_parses_grok_4_7_shape_effort_and_clamped_percentages() {
     assert_eq!(obs.context.cost, None);
     let tokens = obs.context.tokens.expect("tokens");
     assert_eq!(tokens.used_percentage, Some(100));
-    assert_eq!(tokens.remaining_percentage, Some(0));
 
     let with_effort = json!({
         "session_id": "sess-4-6",
@@ -2104,7 +2102,6 @@ fn statusline_drops_malformed_optional_fields_tolerantly() {
     assert_eq!(tokens.context_window_size, None);
     assert_eq!(tokens.current_context_tokens, Some(12_345));
     assert_eq!(tokens.used_percentage, None);
-    assert_eq!(tokens.remaining_percentage, Some(95));
     assert_eq!(tokens.session_usage, None);
 }
 
@@ -2286,7 +2283,6 @@ fn statusline_live_gauge_and_metadata_survive_changed_stat_local_refresh() {
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.current_context_tokens, Some(20_345));
     assert_eq!(tokens.used_percentage, Some(8));
-    assert_eq!(tokens.remaining_percentage, Some(92));
     assert_eq!(
         record.context.model_display_name.as_deref(),
         Some("Grok 4.7")
@@ -2438,7 +2434,6 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.current_context_tokens, Some(18_000));
     assert_eq!(tokens.used_percentage, Some(7));
-    assert_eq!(tokens.remaining_percentage, Some(93));
     assert_eq!(
         record.context.cost.as_ref().and_then(|c| c.total_cost_usd),
         Some(0.15)

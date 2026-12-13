@@ -22,7 +22,6 @@ fn droid_local_merge_replaces_current_call_and_keeps_session_usage_monotonic() {
     prior.context.tokens = Some(AgentTokenUsage {
         context_window_size: Some(128_000),
         used_percentage: Some(42),
-        remaining_percentage: Some(58),
         current_context_tokens: None,
         current_usage: Some(current_usage(10, 2, 3, 40)),
         session_usage: Some(AgentSessionUsage {
@@ -43,7 +42,6 @@ fn droid_local_merge_replaces_current_call_and_keeps_session_usage_monotonic() {
             tokens: LocalTokenPatch::ReplaceCurrentPreservingSession(Some(AgentTokenUsage {
                 context_window_size: Some(200_000),
                 used_percentage: None,
-                remaining_percentage: None,
                 current_context_tokens: None,
                 current_usage: None,
                 session_usage: Some(AgentSessionUsage {
@@ -706,7 +704,6 @@ fn observed_context_merge_preserves_fields_cost_coverage_and_monotonicity() {
     partial_tokens.tokens = Some(AgentTokenUsage {
         context_window_size: Some(300_000),
         used_percentage: None,
-        remaining_percentage: None,
         current_context_tokens: None,
         current_usage: None,
         session_usage: None,
@@ -1091,13 +1088,12 @@ fn assert_exact_window(merged: &AgentContextRecord, _: Timestamp, _: Timestamp) 
 fn tokens(
     context_window_size: u64,
     used_percentage: u8,
-    remaining_percentage: u8,
+    _remaining_percentage: u8,
     current_usage: Option<AgentCurrentUsage>,
 ) -> AgentTokenUsage {
     AgentTokenUsage {
         context_window_size: Some(context_window_size),
         used_percentage: Some(used_percentage),
-        remaining_percentage: Some(remaining_percentage),
         current_context_tokens: None,
         current_usage,
         session_usage: None,
@@ -1183,7 +1179,6 @@ fn observed_context() -> AgentContext {
         tokens: Some(AgentTokenUsage {
             context_window_size: Some(272_000),
             used_percentage: Some(42),
-            remaining_percentage: None,
             current_context_tokens: None,
             current_usage: Some(AgentCurrentUsage {
                 input_tokens: Some(10),
@@ -2068,7 +2063,13 @@ fn apply_observation_marks_provider_and_call_and_preserves_newer_hook_reading() 
             tokens.reading(),
             Some(ContextReading::provider_and_call(
                 Occupancy::tokens(occ),
-                CallSplit::from_current_usage(&split).unwrap(),
+                CallSplit::new(
+                    split.input_tokens,
+                    split.cache_creation_input_tokens,
+                    split.cache_read_input_tokens,
+                    split.output_tokens,
+                )
+                .unwrap(),
                 t(20),
             )),
             "{kind}"

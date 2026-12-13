@@ -162,7 +162,6 @@ The managed statusline runs `RIMZ_AGENT_PID=$PPID exec rimz statusline feed --so
 | Display label and effort | `model.display_name`, with a trailing effort qualifier such as ` (high)` split off as the effort |
 | Window size | `displayed_context_limit`, `context_window_size` |
 | Fill | `current_context_used_percentage`, `used_percentage`, else `current_context_tokens` over a positive window size |
-| Remaining | `remaining_percentage` |
 | Occupied tokens | `current_context_tokens` |
 | Latest-call composition | `current_usage`, component for component |
 | Session tokens | the cumulative `total_*` counters, below |

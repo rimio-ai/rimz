@@ -63,8 +63,6 @@ struct ContextWindow {
     current_context_used_percentage: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_optional_f64_lossy")]
     used_percentage: Option<f64>,
-    #[serde(default, deserialize_with = "deserialize_optional_f64_lossy")]
-    remaining_percentage: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_optional_object_lossy")]
     current_usage: Option<CurrentUsage>,
     #[serde(default, deserialize_with = "deserialize_optional_u64_lossy")]
@@ -215,7 +213,6 @@ impl ContextWindow {
         let usage = AgentTokenUsage {
             context_window_size,
             used_percentage,
-            remaining_percentage: clamp_pct(self.remaining_percentage),
             current_context_tokens,
             current_usage,
             session_usage,
@@ -223,7 +220,6 @@ impl ContextWindow {
         };
         (usage.context_window_size.is_some()
             || usage.used_percentage.is_some()
-            || usage.remaining_percentage.is_some()
             || usage.current_context_tokens.is_some()
             || usage.current_usage.is_some()
             || usage.session_usage.is_some())
@@ -417,7 +413,6 @@ mod tests {
         let tokens = context.tokens.unwrap();
         assert_eq!(tokens.context_window_size, Some(128_000));
         assert_eq!(tokens.used_percentage, Some(38));
-        assert_eq!(tokens.remaining_percentage, Some(65));
         assert_eq!(
             tokens.reading().and_then(|r| r.occupancy_tokens()),
             Some(48_600)
@@ -502,7 +497,6 @@ mod tests {
         .tokens
         .unwrap();
         assert_eq!(clamped.used_percentage, Some(100));
-        assert_eq!(clamped.remaining_percentage, Some(0));
     }
 
     #[test]

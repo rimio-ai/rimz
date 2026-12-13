@@ -287,16 +287,19 @@ fn merged_path_local_observation(now: Timestamp) -> crate::agents::LocalSessionO
         fresh_binding_at: Some(now - SignedDuration::from_secs(20)),
         first_event_at: Some(now - SignedDuration::from_secs(10)),
         last_activity: now - SignedDuration::from_secs(10),
-        projection: crate::agents::LocalSessionProjection::Lifecycle(
+        projection: crate::agents::LocalSessionProjection::Lifecycle(Box::new(
             crate::agents::LocalSessionState {
                 status: AgentStatus::Running,
                 phase: crate::agents::lifecycle::TurnPhase::Reasoning,
                 latest_prompt: Some("ping".to_owned()),
                 native_prompt_detail: None,
                 waiting_since: None,
-                context_pct: Some(25),
+                usage: Some(crate::agents::AgentUsageSummary {
+                    context_pct: Some(25),
+                    ..Default::default()
+                }),
             },
-        ),
+        )),
     }
 }
 

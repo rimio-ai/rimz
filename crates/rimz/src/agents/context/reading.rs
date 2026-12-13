@@ -35,7 +35,7 @@ impl CallSplit {
         })
     }
 
-    pub(crate) fn from_current_usage(usage: &AgentCurrentUsage) -> Option<Self> {
+    pub(in crate::agents) fn from_current_usage(usage: &AgentCurrentUsage) -> Option<Self> {
         Self::new(
             usage.input_tokens,
             usage.cache_creation_input_tokens,
@@ -158,14 +158,14 @@ impl Occupancy {
         Self(OccupancyInner::Percent(clamped as f64))
     }
 
-    pub(crate) const fn as_tokens(self) -> Option<u64> {
+    pub(in crate::agents) const fn as_tokens(self) -> Option<u64> {
         match self.0 {
             OccupancyInner::Tokens(tokens) => Some(tokens),
             OccupancyInner::Percent(_) => None,
         }
     }
 
-    pub(crate) const fn as_percent(self) -> Option<f64> {
+    pub(in crate::agents) const fn as_percent(self) -> Option<f64> {
         match self.0 {
             OccupancyInner::Percent(percent) => Some(percent),
             OccupancyInner::Tokens(_) => None,
@@ -1368,12 +1368,18 @@ pub(super) fn normalize_tokens_with_shim(
     tokens: &mut AgentTokenUsage,
     observed_at: Timestamp,
 ) -> Option<ContextReading> {
+    if tokens.reading_shape.is_some() {
+        let at = *tokens.reading_observed_at.get_or_insert(observed_at);
+        return tokens.decode_reading(at).reading;
+    }
+    if tokens.explicit_clear_at().is_some() {
+        return None;
+    }
     let reading = legacy_reading_shim(kind, channel, tokens, observed_at);
     let legacy_pct = tokens.used_percentage;
-    let legacy_rem = tokens.remaining_percentage;
     tokens.clear_reading();
     if let Some(reading) = reading {
-        tokens.write_reading_with_legacy_percentages(reading, legacy_pct, legacy_rem);
+        tokens.write_reading_with_legacy_percentage(reading, legacy_pct);
     }
     reading
 }
@@ -1385,6 +1391,9 @@ fn shim_usage_with_policy(
     observed_at: Timestamp,
     allow_call_bare_total: bool,
 ) -> Option<ContextReading> {
+    if usage.is_reading_cleared() {
+        return None;
+    }
     if usage.reading_shape.is_some() {
         return usage.decode_reading(observed_at).reading;
     }
@@ -1430,6 +1439,12 @@ fn normalize_usage_with_policy(
     usage: &mut crate::agents::AgentUsageSummary,
     allow_call_bare_total: bool,
 ) -> Option<ContextReading> {
+    if usage.is_reading_cleared() {
+        return None;
+    }
+    if usage.reading_shape.is_some() {
+        return usage.decode_reading(Timestamp::UNIX_EPOCH).reading;
+    }
     let reading = shim_usage_with_policy(
         kind,
         channel,

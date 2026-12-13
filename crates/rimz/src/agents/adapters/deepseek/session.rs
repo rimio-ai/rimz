@@ -256,7 +256,12 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
             latest_prompt,
             native_prompt_detail,
             waiting_since,
-            context_pct: super::context::folded_context_pct(log),
+            usage: super::context::folded_context_pct(log).map(|pct| {
+                crate::agents::AgentUsageSummary {
+                    context_pct: Some(pct),
+                    ..Default::default()
+                }
+            }),
         },
     }
 }
@@ -565,7 +570,7 @@ fn build_observation(
         fresh_binding_at,
         first_event_at: folded.first_event_at,
         last_activity,
-        projection: LocalSessionProjection::Lifecycle(folded.state),
+        projection: LocalSessionProjection::Lifecycle(Box::new(folded.state)),
     }
 }
 

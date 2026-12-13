@@ -1590,9 +1590,10 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
     }) {
         state.compacted_unmeasured = false;
     }
-    let incoming_has_reading = observed_usage.reading().is_some();
+    let incoming_updates_reading =
+        observed_usage.reading().is_some() || observed_usage.is_reading_cleared();
     let usage = observed_usage.merge(carried_usage.as_ref(), default_window);
-    state.usage_reading_at = if incoming_has_reading {
+    state.usage_reading_at = if incoming_updates_reading {
         Some(input.event.timestamp)
     } else {
         carried_reading_at

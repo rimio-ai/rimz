@@ -6,9 +6,7 @@ use crate::agents::{
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
-use super::reading::{
-    ReadingChannel, ReadingUpdate, ReadingUpdateOutcome, normalize_tokens_with_shim,
-};
+use super::reading::{ReadingChannel, ReadingUpdate, normalize_tokens_with_shim};
 use super::{AgentAccount, AgentContext, FieldPatch};
 
 #[cfg(any(test, feature = "testkit"))]
@@ -76,7 +74,7 @@ impl ModReadings {
         let has_reading = context
             .tokens
             .as_ref()
-            .is_some_and(AgentTokenUsage::has_reading);
+            .is_some_and(|tokens| tokens.has_reading() || tokens.explicit_clear_at().is_some());
         Self {
             model: context.model_id.is_some(),
             version: context.agent_version.is_some(),
@@ -225,10 +223,13 @@ impl AgentContextRecord {
         if !self.mod_readings.owns_reading()
             && let Some(stored_tokens) = self.context.tokens.as_ref()
         {
-            let update = incoming_reading.map_or(
-                ReadingUpdate::ClearAt(context.observed_at),
-                ReadingUpdate::Replace,
-            );
+            let clear_at = context
+                .tokens
+                .as_ref()
+                .and_then(AgentTokenUsage::explicit_clear_at)
+                .unwrap_or(context.observed_at);
+            let update =
+                incoming_reading.map_or(ReadingUpdate::ClearAt(clear_at), ReadingUpdate::Replace);
             if stored_tokens.reading_rejected(update, fallback_at) {
                 let tokens = context.tokens.get_or_insert_with(AgentTokenUsage::default);
                 tokens.copy_reading_from(stored_tokens);
@@ -239,7 +240,7 @@ impl AgentContextRecord {
                 context
                     .tokens
                     .get_or_insert_with(AgentTokenUsage::default)
-                    .clear_reading_at(context.observed_at);
+                    .clear_reading_at(clear_at);
             }
         }
         self.stamp_incoming_windows(&mut context, owner_started_at);
@@ -371,18 +372,31 @@ impl AgentContextRecord {
         if context.turn_error.as_ref().map(|error| error.at) <= stored_error {
             context.turn_error = None;
         }
-        let compacted = context.tokens.as_ref().is_some_and(|tokens| {
-            tokens.context_window_size.is_some()
-                && tokens.current_context_tokens.is_none()
-                && tokens.current_usage.is_none()
-        });
-        if compacted && let Some(tokens) = context.tokens.as_mut() {
-            tokens.clear_reading();
-        }
         let observed_at = context.observed_at;
         let fallback_at = self.fallback_reading_observed_at();
+        let legacy_compacted = context.tokens.as_ref().is_some_and(|tokens| {
+            tokens.context_window_size.is_some()
+                && tokens.reading_shape.is_none()
+                && tokens.explicit_clear_at().is_none()
+                && tokens.current_context_tokens.is_none()
+                && tokens.used_percentage.is_none()
+                && tokens.current_usage.is_none()
+        });
+        if legacy_compacted && let Some(tokens) = context.tokens.as_mut() {
+            tokens.clear_reading_at(observed_at);
+        }
         if let Some(tokens) = context.tokens.as_mut() {
             normalize_tokens_with_shim(kind, ReadingChannel::Mod, tokens, observed_at);
+        }
+        if let Some(clear_at) = context
+            .tokens
+            .as_ref()
+            .and_then(AgentTokenUsage::explicit_clear_at)
+            && self.context.tokens.as_ref().is_some_and(|stored| {
+                stored.reading_rejected(ReadingUpdate::ClearAt(clear_at), fallback_at)
+            })
+        {
+            context.tokens = None;
         }
         let carried = ModReadings::carried_by(&context);
         let marks = self.mod_readings.union(carried);
@@ -390,23 +404,6 @@ impl AgentContextRecord {
         self.mod_readings = marks;
         if carried.model {
             changed |= self.context.model_display_name.take().is_some();
-        }
-        if compacted {
-            let stored = self
-                .context
-                .tokens
-                .get_or_insert_with(AgentTokenUsage::default);
-            let outcome = stored.apply_reading_update_with_legacy(
-                ReadingUpdate::ClearAt(observed_at),
-                fallback_at,
-                None,
-                None,
-            );
-            if outcome == ReadingUpdateOutcome::Rejected {
-                context.tokens = None;
-            } else {
-                changed |= outcome == ReadingUpdateOutcome::Applied;
-            }
         }
         self.merge_observed_with_channel(kind, ReadingChannel::Mod, context, observed_at) || changed
     }
@@ -571,12 +568,16 @@ fn merge_observed_tokens(
     fallback_at: Timestamp,
 ) -> bool {
     let legacy_pct = incoming.used_percentage;
-    let legacy_rem = incoming.remaining_percentage;
     let incoming_reading = normalize_tokens_with_shim(kind, channel, &mut incoming, observed_at);
     if incoming == AgentTokenUsage::default() {
         return false;
     }
-    let update = incoming_reading.map_or(ReadingUpdate::Keep, ReadingUpdate::Replace);
+    let update = match incoming_reading {
+        Some(reading) => ReadingUpdate::Replace(reading),
+        None => incoming
+            .explicit_clear_at()
+            .map_or(ReadingUpdate::Keep, ReadingUpdate::ClearAt),
+    };
     if let Some(existing) = prior.as_ref()
         && existing.reading_rejected(update, fallback_at)
     {
@@ -587,7 +588,7 @@ fn merge_observed_tokens(
     if incoming.context_window_size.is_some() {
         target.context_window_size = incoming.context_window_size;
     }
-    target.apply_reading_update_with_legacy(update, fallback_at, legacy_pct, legacy_rem);
+    target.apply_reading_update_with_legacy(update, fallback_at, legacy_pct);
     super::merge_session_usage(&mut target.session_usage, incoming.session_usage);
     *target != before
 }

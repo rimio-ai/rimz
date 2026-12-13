@@ -1018,7 +1018,6 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
         context.tokens = Some(crate::agents::AgentTokenUsage {
             context_window_size: Some(200_000),
             used_percentage: Some(percent),
-            remaining_percentage: Some(100 - percent),
             ..Default::default()
         });
         for used in [None, Some(0)] {
@@ -1026,7 +1025,6 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
             agent.attach_context(Some(context.clone()));
             let tokens = agent.context.as_ref().unwrap().tokens.as_ref().unwrap();
             assert_eq!(tokens.used_percentage, None);
-            assert_eq!(tokens.remaining_percentage, None);
             assert_eq!(agent.context_fill(), None);
             assert!(
                 agent.compacted_unmeasured,
