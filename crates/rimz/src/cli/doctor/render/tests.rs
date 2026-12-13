@@ -1,10 +1,11 @@
 use super::*;
 use crate::cli::doctor::model::{
-    AccountRow, DefinitionWarning, HookRow, Host, IncidentAgent, LastIncident, LegacySession,
-    LoopTaskRow, LoopTimer, MachineConfigProblem, MachineConfigProblemKind, MessageProblemRow,
-    MuxBinaries, MuxLogIssue, OpenCounts, OutdatedIntegration, PresenceCommandFailure,
-    PresencePluginRow, PresencePluginStatus, PresencePluginTelemetry, PresencePlugins, RemoteAgent,
-    StorageFolderView, StorageRoomView, StorageRootView, TmuxCaps, ZellijCaps, ZellijKittyGraphics,
+    AccountRow, DefinitionWarning, HookRow, Host, IncidentAgent, LastIncident,
+    LaunchMiddlewareCheck, LegacySession, LoopTaskRow, LoopTimer, MachineConfigProblem,
+    MachineConfigProblemKind, MessageProblemRow, MuxBinaries, MuxLogIssue, OpenCounts,
+    OutdatedIntegration, PresenceCommandFailure, PresencePluginRow, PresencePluginStatus,
+    PresencePluginTelemetry, PresencePlugins, RemoteAgent, StorageFolderView, StorageRoomView,
+    StorageRootView, TmuxCaps, ZellijCaps, ZellijKittyGraphics,
 };
 use rimz::ids::MuxName;
 
@@ -723,6 +724,7 @@ fn machine_config_section_keeps_the_classified_problem_compact() {
         }],
         definition_warnings: Vec::new(),
         launch_middleware: None,
+        launch_middleware_checks: Vec::new(),
     };
     let out = strip(|w| {
         let mut tally = Tally::default();
@@ -771,6 +773,7 @@ fn machine_config_section_keeps_the_classified_problem_compact() {
         ],
         definition_warnings: Vec::new(),
         launch_middleware: None,
+        launch_middleware_checks: Vec::new(),
     };
     let siblings_out = strip(|w| render_machine_config(w, &siblings, &mut Tally::default()));
     assert!(
@@ -804,6 +807,7 @@ fn machine_config_definition_problem_names_launch_precondition() {
         }],
         definition_warnings: Vec::new(),
         launch_middleware: None,
+        launch_middleware_checks: Vec::new(),
     };
     let out = strip(|w| {
         let mut tally = Tally::default();
@@ -840,6 +844,7 @@ fn machine_config_definition_path_stays_on_one_line() {
         }],
         definition_warnings: Vec::new(),
         launch_middleware: None,
+        launch_middleware_checks: Vec::new(),
     };
     let mut raw = Vec::new();
     let mut tally = Tally::default();
@@ -1043,6 +1048,7 @@ fn report_fixture() -> DoctorReport {
             broken_files: Vec::new(),
             definition_warnings: Vec::new(),
             launch_middleware: Some(Vec::new()),
+            launch_middleware_checks: Vec::new(),
         },
         packs: Probe::Ready(rimz::packs::CheckoutReport::default()),
         sandbox: super::super::model::Sandbox {
@@ -1543,6 +1549,7 @@ fn packs_section_counts_modified_and_unreadable_checkouts_but_not_clean_ones() {
                 broken_files: Vec::new(),
                 definition_warnings: Vec::new(),
                 launch_middleware: Some(Vec::new()),
+                launch_middleware_checks: Vec::new(),
             };
             let packs = if matches!(*case, "record" | "duplicate-record") {
                 if *case == "duplicate-record" {
@@ -4851,6 +4858,7 @@ fn machine_config_names_a_definition_whose_native_tool_wins() {
             },
         ],
         launch_middleware: Some(Vec::new()),
+        launch_middleware_checks: Vec::new(),
     };
     let out = strip(|w| {
         let mut tally = Tally::default();
@@ -4965,4 +4973,50 @@ fn collect_trust_and_render_count_unreadable_item_plus_separate_unreadable_confi
         "expected 2 unreadable (workflow:ship + config.toml):\n{text}"
     );
     assert_eq!(tally.alarms.len(), 1, "{text}");
+}
+
+#[test]
+fn machine_config_renders_launch_middleware_load_checks() {
+    let config = MachineConfigHealth {
+        broken_files: Vec::new(),
+        definition_warnings: Vec::new(),
+        launch_middleware: Some(vec!["good".to_owned(), "broken".to_owned()]),
+        launch_middleware_checks: vec![
+            LaunchMiddlewareCheck {
+                stem: "good".to_owned(),
+                file: "/home/eddie/.rimz/middleware/good.js".to_owned(),
+                ok: true,
+                error: None,
+            },
+            LaunchMiddlewareCheck {
+                stem: "broken".to_owned(),
+                file: "/home/eddie/.rimz/middleware/broken.js".to_owned(),
+                ok: false,
+                error: Some("line 3: unexpected token".to_owned()),
+            },
+        ],
+    };
+    let out = strip(|w| {
+        let mut tally = Tally::default();
+        render_machine_config(w, &config, &mut tally)?;
+        render_tally(w, &tally)
+    });
+
+    assert!(out.contains("launch middleware"), "{out}");
+    assert!(out.contains("good, broken"), "{out}");
+    assert!(
+        out.contains("good (/home/eddie/.rimz/middleware/good.js): loads"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "broken (/home/eddie/.rimz/middleware/broken.js): line 3: unexpected token; launches refuse until it loads"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("1 warning"), "{out}");
+    assert!(
+        out.contains("fix: repair or create the middleware file"),
+        "{out}"
+    );
 }

@@ -156,6 +156,17 @@ pub(super) struct MachineConfigHealth {
     pub(super) definition_warnings: Vec<DefinitionWarning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) launch_middleware: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) launch_middleware_checks: Vec<LaunchMiddlewareCheck>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct LaunchMiddlewareCheck {
+    pub(super) stem: String,
+    pub(super) file: String,
+    pub(super) ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

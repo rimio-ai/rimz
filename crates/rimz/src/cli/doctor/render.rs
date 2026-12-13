@@ -812,6 +812,24 @@ fn render_machine_config(
         kv.push("launch middleware", cell(joined));
     }
     kv.render(w)?;
+    for check in &config.launch_middleware_checks {
+        let stem = rimz::packs::one_line(&check.stem);
+        let path = rimz::packs::one_line(&home_relative(&check.file));
+        if check.ok {
+            note(w, Health::Ok, &format!("{stem} ({path}): loads"))?;
+        } else {
+            let error = rimz::packs::one_line(check.error.as_deref().unwrap_or("failed to load"));
+            let detail = format!("{stem} ({path}): {error}; launches refuse until it loads");
+            tally.record_subject(
+                Severity::Warning,
+                detail.clone(),
+                "repair or create the middleware file, or remove its name from `[middleware] launch` in config.toml",
+                path,
+            );
+            let (glyph, style) = Severity::Warning.parts();
+            writeln!(w, "    {}", paint(style, &format!("{glyph} {detail}")))?;
+        }
+    }
     for problem in &config.broken_files {
         let summary = problem
             .diagnosis

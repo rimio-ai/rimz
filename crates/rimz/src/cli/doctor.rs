@@ -421,10 +421,39 @@ fn collect_machine_config() -> model::MachineConfigHealth {
         .require_readable_core_for_launch()
         .ok()
         .map(|()| machine.middleware.launch.clone());
+    let launch_middleware_checks = match launch_middleware.as_deref() {
+        Some(stems) if !stems.is_empty() => {
+            let dir = rimz::disk::paths::middleware_dir();
+            rimz::harness::middleware::check_chain(&dir, stems)
+                .into_iter()
+                .map(|check| {
+                    let error = check.error.as_ref().map(format_middleware_check_error);
+                    model::LaunchMiddlewareCheck {
+                        stem: check.stem,
+                        file: check.file.display().to_string(),
+                        ok: error.is_none(),
+                        error,
+                    }
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     model::MachineConfigHealth {
         broken_files,
         definition_warnings,
         launch_middleware,
+        launch_middleware_checks,
+    }
+}
+
+fn format_middleware_check_error(err: &rimz::harness::middleware::ChainError) -> String {
+    match &err.location {
+        Some(loc) if loc.file == err.file.to_string_lossy() => {
+            format!("line {}: {}", loc.line, err.message)
+        }
+        Some(loc) => format!("{}:{}: {}", loc.file, loc.line, err.message),
+        None => err.message.clone(),
     }
 }
 
