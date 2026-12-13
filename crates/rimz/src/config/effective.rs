@@ -597,7 +597,7 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
         }
     }
     if !launch_targets.is_empty() {
-        let machine = MachineConfig::load_lenient();
+        let machine = MachineConfig::load_lenient_from_root(config_root);
         let launch = load_with_roots(&machine, project_root, config_root)?;
         for (name, kind, target) in launch_targets {
             let task_id = ItemId::new(ItemKind::Task, &name);
@@ -1345,24 +1345,37 @@ impl LaunchAgents {
         scope: ProfileScope,
     ) -> Result<()> {
         let name = name.trim();
-        match super::split_profile_key(name) {
+        let cell = name.split_once(':').map_or(name, |(cell, _)| cell);
+        let primary = self.profiles_for(scope);
+        let check_profile = |key: &str| -> Result<()> {
+            if let Some(refusal) = self.held_profile_exact(scope, key) {
+                return Err(EffectiveConfigErr::Held(refusal.clone()));
+            }
+            if !primary.0.contains_key(key)
+                && primary.failed(key).is_none()
+                && (scope != ProfileScope::Subagents
+                    || (!self.profiles.0.contains_key(key) && self.profiles.failed(key).is_none()))
+                && let Some(base) = agents_spec::fast_suffix_base(key)
+                && let Some(refusal) = self.held_profile_exact(scope, base)
+            {
+                return Err(EffectiveConfigErr::Held(refusal.clone()));
+            }
+            Ok(())
+        };
+        match super::split_profile_key(cell) {
             super::ProfileKey::Repo(bare) => {
                 if let Some((team, _)) = bare.split_once('.')
                     && let Some(refusal) = self.held_teams.get(team)
                 {
                     return Err(EffectiveConfigErr::Held(refusal.clone()));
                 }
-                if let Some(refusal) = self.held_profile_exact(scope, name) {
-                    return Err(EffectiveConfigErr::Held(refusal.clone()));
-                }
+                check_profile(cell)?;
             }
             super::ProfileKey::Workflow { workflow, .. } => {
                 if let Some(refusal) = self.held_workflows.get(workflow) {
                     return Err(EffectiveConfigErr::Held(refusal.clone()));
                 }
-                if let Some(refusal) = self.held_profile_exact(scope, name) {
-                    return Err(EffectiveConfigErr::Held(refusal.clone()));
-                }
+                check_profile(cell)?;
             }
             super::ProfileKey::Machine(_) => {}
         }
@@ -1380,21 +1393,98 @@ impl LaunchAgents {
     }
 
     fn lookup_held_profile(&self, scope: ProfileScope, name: &str) -> Option<&HeldItemRefusal> {
-        let map = match scope {
-            ProfileScope::Agents => &self.held_agents,
-            ProfileScope::Subagents => &self.held_subagents,
+        let (primary_held, other_held, primary_profiles) = match scope {
+            ProfileScope::Agents => (&self.held_agents, &self.held_subagents, &self.profiles),
+            ProfileScope::Subagents => (
+                &self.held_subagents,
+                &self.held_agents,
+                &self.subagent_profiles,
+            ),
         };
-        if let Some(refusal) = map.get(name) {
+        let lookup = |key: &str| {
+            primary_held.get(key).or_else(|| {
+                (!primary_profiles.0.contains_key(key) && primary_profiles.failed(key).is_none())
+                    .then(|| other_held.get(key))
+                    .flatten()
+            })
+        };
+        if let Some(refusal) = lookup(name) {
             return Some(refusal);
         }
         match super::split_profile_key(name) {
             super::ProfileKey::Machine(bare) => {
                 let repo_key = super::repo_profile_key(bare);
-                map.get(&repo_key)
+                lookup(&repo_key)
             }
             super::ProfileKey::Workflow { workflow, .. } => self.held_workflows.get(workflow),
             super::ProfileKey::Repo(_) => None,
         }
+    }
+
+    fn exact_cell_resolves(
+        &self,
+        scope: ProfileScope,
+        cell: &str,
+        commands: &CommandsConfig,
+    ) -> bool {
+        if commands.0.contains_key(cell)
+            || cell == "term"
+            || crate::agents::find_runtime(cell).is_some()
+        {
+            return true;
+        }
+        let has_profile = |table: &ProfilesConfig, word: &str| {
+            table.0.contains_key(table.key(word))
+                || table.failed(word).is_some()
+                || matches!(
+                    super::split_profile_key(word),
+                    super::ProfileKey::Machine(bare) if {
+                        let repo_key = super::repo_profile_key(bare);
+                        table.0.contains_key(&repo_key) || table.failed(&repo_key).is_some()
+                    }
+                )
+        };
+        if has_profile(self.profiles_for(scope), cell)
+            || (scope == ProfileScope::Subagents && has_profile(&self.profiles, cell))
+        {
+            return true;
+        }
+        let bare = super::split_repo_profile(cell).unwrap_or(cell);
+        if self.teams.0.contains_key(bare) {
+            return true;
+        }
+        if let Some((team, role)) = bare.split_once('.')
+            && self
+                .teams
+                .0
+                .get(team)
+                .is_some_and(|team| team.roles.iter().any(|entry| entry.role == role))
+        {
+            return true;
+        }
+        false
+    }
+
+    fn held_for_cell(
+        &self,
+        scope: ProfileScope,
+        candidate: &str,
+        commands: &CommandsConfig,
+    ) -> Option<&HeldItemRefusal> {
+        if commands.0.contains_key(candidate) {
+            return None;
+        }
+        if let Some(refusal) = self.lookup_held_profile(scope, candidate) {
+            return Some(refusal);
+        }
+        let bare = super::split_repo_profile(candidate).unwrap_or(candidate);
+        if let Some((team, _)) = bare.split_once('.')
+            && !commands.0.contains_key(team)
+            && let Some(refusal) = self.held_teams.get(team)
+        {
+            return Some(refusal);
+        }
+        None
     }
 
     fn first_held_in_spec(
@@ -1425,21 +1515,14 @@ impl LaunchAgents {
                 continue;
             }
             let (cell, _) = agents_spec::split_inline_role(token, primary, commands);
-            let cell_base = cell.strip_suffix("-fast").unwrap_or(cell);
-            for candidate in [cell, cell_base] {
-                if commands.0.contains_key(candidate) {
-                    continue;
-                }
-                if let Some(refusal) = self.lookup_held_profile(scope, candidate) {
-                    return Some(refusal);
-                }
-                let bare = super::split_repo_profile(candidate).unwrap_or(candidate);
-                if let Some((team, _)) = bare.split_once('.')
-                    && !commands.0.contains_key(team)
-                    && let Some(refusal) = self.held_teams.get(team)
-                {
-                    return Some(refusal);
-                }
+            if let Some(refusal) = self.held_for_cell(scope, cell, commands) {
+                return Some(refusal);
+            }
+            if !self.exact_cell_resolves(scope, cell, commands)
+                && let Some(cell_base) = agents_spec::fast_suffix_base(cell)
+                && let Some(refusal) = self.held_for_cell(scope, cell_base, commands)
+            {
+                return Some(refusal);
             }
         }
         None

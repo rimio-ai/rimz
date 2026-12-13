@@ -799,6 +799,14 @@ impl MachineConfig {
         Self::load_lenient_with_memo(files.core_path(), files.agents_home())
     }
 
+    pub(in crate::config) fn load_lenient_from_root(config_root: &Path) -> Arc<Self> {
+        if config_root == paths::rimz_home() {
+            Self::load_lenient()
+        } else {
+            Self::load_lenient_with_memo(&config_root.join(CONFIG_FILE), config_root)
+        }
+    }
+
     pub fn load_settings_lenient() -> Arc<Self> {
         let files = MachineConfigFiles::machine();
         Self::load_settings_lenient_from(

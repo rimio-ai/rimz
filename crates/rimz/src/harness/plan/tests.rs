@@ -8563,3 +8563,239 @@ fn launch_availability_check_account_reports_cached_status_and_strict_cache_erro
         }
     );
 }
+
+#[test]
+fn cross_namespace_held_profiles_refuse_with_grant_command_in_both_directions() {
+    let project = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(config.path().join("agents")).unwrap();
+    std::fs::create_dir_all(config.path().join("subagents")).unwrap();
+    std::fs::write(
+        config.path().join("agents/helper.md"),
+        "---\ndescription: Home agent helper\nharness: claude\n---\nHome agent.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config.path().join("subagents/helper.md"),
+        "---\ndescription: Home subagent helper\nharness: claude\n---\nHome subagent.\n",
+    )
+    .unwrap();
+    let machine =
+        MachineConfig::parse_text(&config.path().join("config.toml"), "", config.path()).unwrap();
+    let commands = &machine.agents.commands;
+    let selection = crate::config::Selection::default();
+
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/helper.md"),
+        "---\ndescription: Repo agent helper\nharness: claude\n---\nRepo agent.\n",
+    )
+    .unwrap();
+    let launch_held_agent =
+        crate::config::effective::load_with_roots(&machine, project.path(), config.path()).unwrap();
+    let subagent_check_err = check_subagent_profile_spec(
+        &launch_held_agent,
+        commands,
+        Some("helper"),
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            subagent_check_err.downcast_ref::<crate::config::effective::EffectiveConfigErr>(),
+            Some(crate::config::effective::EffectiveConfigErr::Held(refusal))
+                if refusal.grant_command() == "rimz trust grant agent:helper"
+        ),
+        "held repo agent must refuse subagent doorway with grant command, got: {subagent_check_err}"
+    );
+    let subagent_launch_err = super::resolve_launch(
+        &launch_held_agent,
+        crate::config::effective::ProfileScope::Subagents,
+        commands,
+        Some("helper"),
+        &selection,
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            subagent_launch_err,
+            ResolveLaunchError::Effective(crate::config::effective::EffectiveConfigErr::Held(
+                ref refusal
+            )) if refusal.grant_command() == "rimz trust grant agent:helper"
+        ),
+        "held repo agent must refuse subagent resolve_launch with grant command, got: {subagent_launch_err}"
+    );
+
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        config.path(),
+        &crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "helper"),
+    )
+    .unwrap();
+    let launch_granted_agent =
+        crate::config::effective::load_with_roots(&machine, project.path(), config.path()).unwrap();
+    super::resolve_launch(
+        &launch_granted_agent,
+        crate::config::effective::ProfileScope::Agents,
+        commands,
+        Some("helper"),
+        &selection,
+        EmbeddedAdmission::None,
+    )
+    .expect("granted repo agent must launch");
+    let wrong_doorway_sub = check_subagent_profile_spec(
+        &launch_granted_agent,
+        commands,
+        Some("helper"),
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        wrong_doorway_sub.contains("defined only in agents/"),
+        "granted repo agent via subagent doorway must give wrong-doorway error, got: {wrong_doorway_sub}"
+    );
+
+    let project_sub = tempfile::tempdir().unwrap();
+    let config_sub = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project_sub.path().join(".rimz/subagents")).unwrap();
+    std::fs::write(
+        project_sub.path().join(".rimz/subagents/helper.md"),
+        "---\ndescription: Repo subagent helper\nharness: claude\n---\nRepo subagent.\n",
+    )
+    .unwrap();
+    let launch_held_subagent =
+        crate::config::effective::load_with_roots(&machine, project_sub.path(), config_sub.path())
+            .unwrap();
+    let agent_launch_err = super::resolve_launch(
+        &launch_held_subagent,
+        crate::config::effective::ProfileScope::Agents,
+        commands,
+        Some("helper"),
+        &selection,
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            agent_launch_err,
+            ResolveLaunchError::Effective(crate::config::effective::EffectiveConfigErr::Held(
+                ref refusal
+            )) if refusal.grant_command() == "rimz trust grant subagent:helper"
+        ),
+        "held repo subagent must refuse agent doorway with grant command, got: {agent_launch_err}"
+    );
+
+    crate::trust::grant_item_with_roots(
+        project_sub.path(),
+        config_sub.path(),
+        &crate::trust::ItemId::new(crate::trust::ItemKind::Subagent, "helper"),
+    )
+    .unwrap();
+    let launch_granted_subagent =
+        crate::config::effective::load_with_roots(&machine, project_sub.path(), config_sub.path())
+            .unwrap();
+    check_subagent_profile_spec(
+        &launch_granted_subagent,
+        commands,
+        Some("helper"),
+        EmbeddedAdmission::None,
+    )
+    .expect("granted repo subagent must pass subagent check");
+    super::resolve_launch(
+        &launch_granted_subagent,
+        crate::config::effective::ProfileScope::Subagents,
+        commands,
+        Some("helper"),
+        &selection,
+        EmbeddedAdmission::None,
+    )
+    .expect("granted repo subagent must launch");
+}
+
+#[test]
+fn held_repo_agent_does_not_block_home_team_launch() {
+    let project = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(config.path().join("agents")).unwrap();
+    std::fs::write(
+        config.path().join("agents/reviewer.md"),
+        "---\ndescription: Reviewer\nharness: claude\n---\nReview.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(config.path().join("teams")).unwrap();
+    std::fs::write(
+        config.path().join("teams/crew.md"),
+        "---\ndescription: Home crew\nleader: lead\nstages: [Build]\nroles:\n  - { role: lead, profile: reviewer, owns: [Build] }\n---\nHome crew.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/agents/crew.md"),
+        "---\ndescription: Repo agent crew\nharness: claude\n---\nRepo agent.\n",
+    )
+    .unwrap();
+    let machine =
+        MachineConfig::parse_text(&config.path().join("config.toml"), "", config.path()).unwrap();
+    let launch =
+        crate::config::effective::load_with_roots(&machine, project.path(), config.path()).unwrap();
+    let selection = crate::config::Selection::default();
+
+    let resolved = resolve_team_launch(
+        &launch,
+        &machine.agents.commands,
+        Some("crew"),
+        &selection,
+        EmbeddedAdmission::None,
+    )
+    .expect("held repo agent must not block home team launch of the same name");
+    assert_eq!(resolved.team_name.as_deref(), Some("crew"));
+    let cell = resolved.layout.agent_cells().next().unwrap();
+    assert_eq!(cell.launch.profile.as_deref(), Some("crew.lead"));
+
+    let agent_err = super::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("crew"),
+        &selection,
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            agent_err,
+            ResolveLaunchError::Effective(crate::config::effective::EffectiveConfigErr::Held(
+                ref refusal
+            )) if refusal.grant_command() == "rimz trust grant agent:crew"
+        ),
+        "held repo agent must still refuse agent launch, got: {agent_err}"
+    );
+
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/crew.md"),
+        "---\ndescription: Repo crew\nleader: lead\nstages: [Build]\nroles:\n  - { role: lead, profile: reviewer, owns: [Build] }\n---\nRepo crew.\n",
+    )
+    .unwrap();
+    let launch_with_team =
+        crate::config::effective::load_with_roots(&machine, project.path(), config.path()).unwrap();
+    let err = resolve_team_launch(
+        &launch_with_team,
+        &machine.agents.commands,
+        Some("crew"),
+        &selection,
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ResolveLaunchError::Effective(crate::config::effective::EffectiveConfigErr::Held(
+                ref refusal
+            )) if refusal.grant_command() == "rimz trust grant team:crew"
+        ),
+        "held repo team must refuse team launch, got: {err}"
+    );
+}
