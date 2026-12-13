@@ -1,5 +1,3 @@
-//! Installed pack inventory and exclusion selection over the merged definition and skill chains.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -294,7 +292,6 @@ impl PackInventory {
     }
 }
 
-/// Whether the pack workflow at `dir` would run: it holds a script, and the script loads.
 fn script_loads(dir: &Path) -> Result<(), String> {
     let script = packs::require_script(dir)?;
     let text = std::fs::read_to_string(&script)
