@@ -62,7 +62,7 @@ You rarely open these by hand: `rimz config set` writes to them for you, and `ri
 
 Two more files in the directory are managed for you, and you reach both through their commands rather than by hand: `remote.toml` holds the named SSH room aliases [`rimz remote`](../reference/cli/remote.md#saved-aliases) writes; `trust/` holds the per-project grants [`rimz trust`](../internals/harness/trust.md) records.
 
-Alongside them, `~/.rimz/` holds `agents.d/` for plugins and `agents/`, `subagents/`, `teams/`, and `traits/` for [Markdown definitions](../reference/definitions.md), plus the shared `skills/` library, installed [packs](../reference/cli/packs.md) under `packs/`, the [`notes/`](../reference/cli/notes.md) store that `rimz notes add` writes, and `mcps/`, where a file replaces the wording of [RimZ's MCP tools](#rimz-tools-over-mcp). You edit your home Markdown files directly; `rimz config set` refuses profile and team definition keys.
+Alongside them, `~/.rimz/` holds `agents.d/` for plugins, `middleware/` for [launch middleware](#launch-middleware), and `agents/`, `subagents/`, `teams/`, and `traits/` for [Markdown definitions](../reference/definitions.md), plus the shared `skills/` library, installed [packs](../reference/cli/packs.md) under `packs/`, the [`notes/`](../reference/cli/notes.md) store that `rimz notes add` writes, and `mcps/`, where a file replaces the wording of [RimZ's MCP tools](#rimz-tools-over-mcp). You edit your home Markdown files directly; `rimz config set` refuses profile and team definition keys.
 
 Two environment variables move the directory. `RIMZ_HOME` moves the whole home. `RIMZ_AGENTS_HOME` moves only the definition trees, skill library, workflows, and packs, and it wins over `RIMZ_HOME` for them. `rimz doctor` lists it under HOME with the path it resolved to.
 
@@ -747,18 +747,40 @@ A `~/.rimz/config.toml` that still sets `check` or `check-timeout` under `[throt
 
 ### Launch middleware
 
-The machine-only `[middleware]` table in `~/.rimz/config.toml` declares an ordered list of launch middleware file stems, where each `<stem>` names `~/.rimz/middleware/<stem>.js`. RimZ records and reports the list and loads no file it names.
+Static config and definitions set defaults per profile and per room, while launch middleware lets you run local JavaScript over each fresh agent seat before RimZ opens a pane: inspect the resolved plan and cached account readiness, switch an account or model, hold a launch until capacity returns, or reject a launch with a message and fixes.
+
+The machine-only `[middleware]` table in `~/.rimz/config.toml` declares an ordered list of file stems, where each `<stem>` loads `~/.rimz/middleware/<stem>.js` as an ES module whose default export takes `(req, ctx, next)` and returns a plan from `next`, `reject(...)`, or `hold(...)`:
+
+```js
+// ~/.rimz/middleware/prefer-work.js
+export default function (req, ctx, next) {
+  const plan = next(req)
+  if (plan.kind === 'claude' && plan.ready === 'no' && plan.account === 'default') {
+    const fallback = attempt(() => next({ ...req, account: 'work' }))
+    if (fallback.plan && fallback.plan.ready === 'yes') {
+      return note(fallback.plan, 'switched to work account')
+    }
+  }
+  return plan
+}
+```
+
+Enable it in `~/.rimz/config.toml` (entries run outermost first):
 
 ```toml
 [middleware]
-launch = []
+launch = ["prefer-work"]
 ```
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `launch` | `[]` | Ordered list of non-empty file stems (`~/.rimz/middleware/<stem>.js`) containing no `/` or `\`. Absent table, absent key, or `[]` leaves the chain empty. |
+| `launch` | `[]` | Ordered list of non-empty file stems (`~/.rimz/middleware/<stem>.js`) containing no `/` or `\`. Absent table, absent key, or `[]` leaves the chain empty and loads no files. |
 
-Set or clear the list with `rimz config set middleware.launch '["audit"]'` and `rimz config set middleware.launch '[]'`, and inspect it with `rimz config get middleware.launch` or `rimz doctor` (`MACHINE CONFIG`, or JSON `machine_config.launch_middleware`). A non-list value, a non-string, empty, or slash-containing entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads with the key and file. A project `[middleware]` table warns as a machine-only key and is ignored.
+Set or clear the list with `rimz config set middleware.launch '["prefer-work"]'` and `rimz config set middleware.launch '[]'`, and inspect it with `rimz config get middleware.launch`. `rimz doctor` runs the same loader on every listed stem under `MACHINE CONFIG` and warns on any missing or broken file before a launch hits it. To disable middleware again, clear `middleware.launch` to `[]` (or remove the stem from the list); leaving the `.js` file on disk does nothing once unlisted.
+
+A non-list value, a non-string, empty, or separator-containing entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads with the key and file. A project `[middleware]` table in `.rimz/config.toml` warns as a machine-only key and is ignored.
+
+The [launch middleware reference](../reference/middleware.md) specifies the full contract: module imports, globals (`attempt`, `reject`, `hold`, `note`, `log`), request, plan, and context fields, composition, purity, limits, and output formats.
 
 ### Off-box error reporting
 
@@ -1355,3 +1377,4 @@ rm -rf ~/.config/rimz ~/.local/state/rimz ~/.local/share/rimz ~/.cache/rimz
 - [Zellij and tmux](./multiplexer.md): configuring your own multiplexer, outside the room RimZ manages.
 - [Config CLI reference](../reference/cli/config.md): every `rimz config` form, the value grammar, and what `set` refuses.
 - [Definition reference](../reference/definitions.md): every frontmatter key for profiles, subagents, teams, and traits.
+- [Launch middleware reference](../reference/middleware.md): module loading, globals, request, plan, and context shapes, composition, purity, limits, and results.

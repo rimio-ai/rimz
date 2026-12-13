@@ -1,0 +1,158 @@
+# Launch middleware
+
+Launch middleware is an ordered chain of machine-local JavaScript ES modules evaluated before RimZ admits a fresh agent seat. Each middleware receives a frozen seat request, a frozen launch context, and a `next` callback that invokes the next middleware or RimZ's own seat resolver, and returns an accepted plan, a rejection, or a hold.
+
+For an introduction with a working example, see [configuration → launch middleware](../guide/configuration.md#launch-middleware). For the architecture, boundaries, and design rationale, see [the middleware internals](../internals/harness/middleware.md).
+
+## Files and loading
+
+Declare the chain in `~/.rimz/config.toml` under `[middleware]`:
+
+```toml
+[middleware]
+launch = ["first", "second"]
+```
+
+- Each entry in `middleware.launch` is a non-empty file stem containing no `/`, `\`, or NUL byte, and cannot be `.` or `..`. Each stem `<stem>` resolves to `~/.rimz/middleware/<stem>.js` (`$RIMZ_HOME/middleware/<stem>.js` when `RIMZ_HOME` is set).
+- An absent `[middleware]` table, an absent `launch` key, or `launch = []` leaves the chain empty. An empty chain reads no files and creates no QuickJS runtime.
+- A non-list `launch` value, a non-string, empty, or separator-containing entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads. A `[middleware]` table in project `.rimz/config.toml` warns as a machine-only key and is ignored.
+- Each module must be a regular UTF-8 file inside the canonical `~/.rimz/middleware` directory (a symlink whose target leaves that directory is refused) and must fit within the 32 MiB memory limit.
+- Each module must export a default function: `export default function (req, ctx, next) { ... }`. Top-level `await` is refused.
+- Static relative imports starting with `./` or `../` are allowed when the target resolves canonically to a regular UTF-8 file inside the canonical `~/.rimz/middleware` directory. Import attributes (`with { ... }`) and dynamic `import()` are refused.
+- RimZ loads all listed stems and their static imports once per launch attempt and snapshots their source bytes in memory, so every seat in one attempt sees the same files. Each seat evaluates the chain in a fresh QuickJS runtime and context, so module-level variables never carry from one seat to another.
+- `rimz doctor` runs the same loader on every listed stem and reports each file under `MACHINE CONFIG` (and JSON `machine_config.launch_middleware_checks`).
+- Middleware runs on fresh launches (typed, supervised `-p`, subagent, MCP `agent`, `team`, and `subagent`, loop fire, workflow `agent` and `team` steps, and `rimz message --create`), including reconcile-only re-issues onto a live cohort (so a rejection, hold, refusal, or missing listed file blocks them). Command-only layouts load and validate the listed chain (refusing on a missing or broken file) without evaluating any agent seats. Non-fresh relaunches (resume of recorded seats, restart, molt, fork) do not run middleware.
+
+## Signature and globals
+
+Each middleware module's default export runs synchronously with three arguments:
+
+```js
+export default function (req, ctx, next) {
+  return next(req)
+}
+```
+
+- `req`: deep-frozen [request object](#request-object) for this seat.
+- `ctx`: deep-frozen [context object](#context-object) for this launch and seat.
+- `next(request)`: validates and freezes `request` as a request object, invokes the next middleware in the chain (or RimZ's seat resolver at the innermost layer), and returns a deep-frozen [plan object](#plan-object). `next` cannot be called re-entrantly or outside its own middleware invocation.
+
+Five global helpers are installed in every middleware runtime:
+
+| Global | Arguments | Returns | Notes |
+| --- | --- | --- | --- |
+| `attempt(fn)` | `fn`: zero-argument function | Deep-frozen `{ plan }`, `{ reject: { reason, fixes } }`, `{ hold: { reason, key } }`, or `{ refusal: { message } }` | Runs `fn()` synchronously and catches latched `reject`, `hold`, and resolver `refusal` outcomes. Does not catch script faults (throws, limit hits, request decode errors, refused globals, returned promises, or invalid returns). `fn` must return a plan from this invocation, `reject(...)`, or `hold(...)`. |
+| `reject(reason, fixes?)` | `reason`: non-empty string after trimming; `fixes`: optional array of strings | Opaque frozen rejection token | Returning the token from a middleware rejects the launch. |
+| `hold(reason, { key })` | `reason`: non-empty string after trimming; options object with only `key` (non-empty string after trimming) | Opaque frozen hold token | Unknown keys in the options object throw a `TypeError`. Returning the token holds the launch and re-evaluates on the hold cadence. |
+| `note(plan, text)` | `plan`: plan returned by `next` or `note` in the current middleware invocation; `text`: string (empty string allowed) | New deep-frozen plan with `text` appended to `plan.notes` | Notes attached to plans that are not returned from the chain are discarded. |
+| `log(...values)` | Any values | `undefined` | Formats each argument (strings raw, primitives via `String`, objects via `JSON.stringify` with `String` fallback), joins with single spaces, and appends to a bounded in-memory trace charged against the memory cap. |
+
+## Request object
+
+`req` is a deep-frozen plain object with camelCase keys. Unset fields are omitted rather than `null`. Passing an unknown key, a value of the wrong type, or an unparsable `harness`, `account`, `budget`, or `timeout` string to `next(request)` is a chain error attributed to the calling middleware and cannot be caught by `attempt`.
+
+| Field | Type | Values and ownership |
+| --- | --- | --- |
+| `profile` | `string` | Seat's own spec: the launch spec on a one-seat launch, `<team>.<role>` on a team role, the layout word on a non-role team layout cell, or the cell token without `:role` on an inline layout cell. Fixed on any seat of a multi-seat or team launch (changing it is a resolver refusal). Changing it on a one-seat layout must still resolve to a single agent cell (and never a team on a run-bearing layout). |
+| `harness` | `string` | Registered runtime or variant name (for example `"claude"` or `"opencode-mini"`). An unknown runtime name fails request decoding as a chain error; a runtime that cannot be pinned on a fresh launch (such as `"droid"` or `"deepseek"`) is a resolver refusal. |
+| `model` | `string` | Model name, model alias, or model tier name (`"intern"`, `"junior"`, `"senior"`, `"principal"`). Leading and trailing whitespace is trimmed on decode, and whitespace-only strings normalize to unset. |
+| `effort` | `string` | Absolute effort value. Leading and trailing whitespace is trimmed on decode, and whitespace-only strings normalize to unset. |
+| `account` | `string` | Provider login name (for example `"default"` or `"work"`). Validated per seat against that seat's resolved provider; an invalid login name syntax fails request decoding as a chain error, while an undeclared login is a resolver refusal. A typed `--account` on a mixed-provider layout still refuses before middleware runs. |
+| `mode` | `string` | Permission mode: `"auto"`, `"auto-approve"`, `"ask"`, `"plan"`, or `"yolo"`. |
+| `isolation` | `string` | Isolation posture: `"host"`, `"scoped"`, or `"sandbox"`. Subagent launches remain subject to parent isolation caps. |
+| `budget` | `string` | Session or daily dollar cap accepted by `BudgetSpec` (for example `"$5"`, `"5"`, `"$20/day"`, `"20/day"`). Seat-owned on standalone supervised seats; launch context on layout seats (changing it on a layout seat is a resolver refusal). |
+| `timeout` | `string` | Compact duration with unit `s`, `m`, `h`, or `d` (for example `"30s"`, `"90m"`, `"2h"`, `"1d"`). Seat-owned on subagent supervised seats; launch context on layout seats and non-subagent supervised runs (changing it there is a resolver refusal). |
+| `maxTurns` | `number` | Non-negative 32-bit integer turn cap. |
+| `fast` | `boolean` | Fast mode toggle. |
+
+## Plan object
+
+`next(request)` returns a deep-frozen plan describing what RimZ would launch for that seat.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `request` | `object` | The normalized request object that produced this plan. |
+| `kind` | `string` | Resolved provider kind (for example `"claude"`, `"codex"`, `"opencode"`). |
+| `harness` | `string` | Effective launch harness or variant name (for example `"opencode-mini"` or `"claude"`). |
+| `model` | `string \| null` | Resolved model string, or `null` when the launch carries no explicit model. |
+| `tier` | `string \| null` | Effective model tier (`"intern"`, `"junior"`, `"senior"`, or `"principal"`), reflecting the moved-to tier when a tier walk fell back, or `null` when not tier-routed. |
+| `account` | `string` | Effective provider login name (for example `"default"` or `"work"`). |
+| `mode` | `string \| null` | Effective permission mode (`"auto"`, `"auto-approve"`, `"ask"`, `"plan"`, or `"yolo"`), or `null` when unspecified on a layout seat. |
+| `isolation` | `string` | Effective isolation (`"host"`, `"scoped"`, or `"sandbox"`). |
+| `budget` | `string \| null` | Effective budget display string (for example `"$5.00"` or `"$20.00/day"`), or `null` when unset. |
+| `ready` | `string` | Cached readiness for the resolved provider, account, and model: `"yes"`, `"no"`, or `"unknown"`. |
+| `reason` | `string` (optional) | Absent when `ready` is `"yes"`. Present when `ready` is `"no"` or `"unknown"`, with the values below. |
+| `passes` | `array` | Ordered list of `{ model, reason, error? }` entries passed over during tier resolution (excluding the chosen entry). `reason` is `"logged_out"`, `"exhausted"`, `"daily_cap"`, or `"unbuildable"`; `error` is present only when `reason` is `"unbuildable"`. Empty when no tier entry was passed over. |
+| `readAt` | `string \| null` | RFC 3339 timestamp of the cached account probe reading, or `null` when no reading timestamp exists. |
+| `notes` | `string[]` | Notes attached to this plan with `note(plan, text)` in order. |
+
+Values of `plan.reason` when `plan.ready` is `"no"`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `"logged_out"` | Cached probe shows the account is logged out (including a recent logout retained across a failed recheck within 10 minutes). |
+| `"exhausted"` | Applicable usage window is spent with no usable credit or banked reset remaining, or the model was refused on that account. |
+| `"daily_cap"` | Applicable account daily dollar cap is reached. |
+
+Values of `plan.reason` when `plan.ready` is `"unknown"`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `"no_record"` | Cache parsed, but holds no entry for this provider and login. |
+| `"ambiguous_login"` | Cache holds entries without a matching login key to disambiguate this login. |
+| `"stale_probe"` | Cached probe reading is older than the freshness bound. |
+| `"failed_probe"` | Latest probe attempt failed without a recent logout standing. |
+| `"cache_missing"` | Provider accounts cache file does not exist. |
+| `"cache_unreadable"` | Provider accounts cache file could not be read. |
+| `"cache_corrupt"` | Provider accounts cache file could not be parsed. |
+
+## Context object
+
+`ctx` is a deep-frozen plain object populated once per seat evaluation from that attempt's facts.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `origin` | `string` | Launch origin: `"workflow"`, `"loop"`, `"agent"`, or `"typed"`. When more than one applies, precedence is `workflow` > `loop` > `agent` > `typed`. |
+| `loop` | `{ task: string } \| null` | Loop task metadata when the launch comes from a loop fire or loop-started workflow, otherwise `null`. |
+| `workflow` | `{ run: string, step: string \| null } \| null` | Workflow run metadata when launched by a workflow step (`step` is `"<step>.<attempt>"`) or under `RIMZ_WORKFLOW_RUN` (`step` is trimmed `RIMZ_WORKFLOW_STEP` or `null`), otherwise `null`. A loop-started workflow sets both `loop` and `workflow`. |
+| `caller` | `{ profile: string \| null, kind: string, account: string, mode: string \| null, isolation: string \| null } \| null` | Calling agent metadata when started by an agent, otherwise `null`. |
+| `launch` | `{ cwd: string, checkout: string, worktree: string \| null, team: string \| null, seats: array }` | Launch-wide context. `cwd` and `checkout` are directory paths; `worktree` and `team` are names or `null` (for a bare `-w` that generates a worktree name at settlement, `worktree` is `null` and `cwd` and `checkout` point to the current checkout); `seats` holds `{ request, plan }` for every seat in the launch in order, with each seat's base `request` and `plan` initially `null` until that seat completes evaluation in the attempt. |
+| `seat` | `{ index: number, role: string \| null, prompt: string \| null }` | Current seat identity: 0-based seat index, role name or `null`, and seat prompt or `null` (on layout launches, `prompt` is populated only on the prompt leader seat when non-empty). |
+| `now` | `string` | RFC 3339 timestamp for the attempt's facts instant. |
+
+## Composition
+
+- Middleware entries wrap outermost first: `middleware.launch[0]` runs first, its `next` calls `middleware.launch[1]`, and the last entry's `next` calls RimZ's seat resolver.
+- A middleware may call `next` zero times (returning `reject(...)` or `hold(...)` directly), once, or multiple times (for example inside `attempt` to try a fallback request), up to the resolver call cap.
+- Rejections, holds, and resolver refusals from an inner call latch on the host side. Catching an error with a plain JavaScript `try`/`catch` does not clear a latched outcome; only `attempt(fn)` consumes it and returns its tagged result object.
+- Script faults (uncaught throws, limit hits, refused globals, request decode failures, returned promises or thenables, invalid return values, re-entrant or out-of-invocation `next` calls) terminate evaluation as a chain error and cannot be caught by `try`/`catch` or `attempt`.
+- Every middleware must return a plan produced by its own invocation's `next` calls (directly, via `attempt`, or via `note`), `reject(...)`, or `hold(...)`. Returning a plain object, a cloned plan, or a plan from another invocation is a chain error.
+- Resolver warnings, subagent isolation or permission clamps, and `note(...)` entries take effect only for the accepted plan; dropped candidates emit nothing.
+
+## Purity
+
+Middleware evaluation is synchronous and deterministic against its inputs:
+
+- `Date()`, `new Date()`, and `Date.now()` are refused. Use `ctx.now` for the attempt's timestamp.
+- Local time-zone operations on `Date` are refused: multi-argument `new Date(year, month, ...)`, unzoned strings in `new Date(s)` or `Date.parse(s)`, local getters and setters (`getHours`, `setDate`, `getYear`, `setYear`, and peers), `getTimezoneOffset`, `toString`, `toDateString`, `toTimeString`, `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, and string/default `Symbol.toPrimitive`. UTC and explicitly zoned operations work: `new Date(ms)`, `new Date(otherDate)`, `new Date(zonedIsoOrRfc2822Gmt)`, `Date.parse(zonedString)`, `Date.UTC(...)`, `getUTC*`/`setUTC*`, `getTime`, `valueOf`, `toISOString`, and `toUTCString`.
+- `Math.random()` is refused.
+- Timers (`setTimeout`, `setInterval`, and peers) are absent.
+- `WeakMap` and `WeakSet` are absent.
+- Returning a `Promise` or any thenable (`typeof value.then === "function"`) from a middleware or an `attempt` callback is a chain error, as is top-level `await`.
+
+## Limits
+
+| Limit | Value | Scope and behaviour |
+| --- | --- | --- |
+| Memory | 32 MiB | Applies to QuickJS allocations plus tracked host accounting (loaded and evaluated module source bytes, stored plan handles, note string bytes, and `log` entries with their formatted text) during each file load and each seat evaluation; other host allocations are not counted. Exceeding it fails with a chain error. |
+| Wall time | 5 s | Applies per file during loading and per seat during evaluation, including host time spent inside `next`. Exceeding it fails with a chain error. |
+| Resolver calls | 16 | Maximum innermost seat-resolver invocations per seat across the entire chain (a multi-middleware passthrough spends 1 call). Exceeding it fails with a chain error. |
+| Hold re-evaluation | Every 500 ms within `[throttle] wait-timeout` | Default `wait-timeout` is `4m`, maximum `9m`, measured from the first attempt. Each retry reloads the chain and reads fresh attempt facts. |
+
+## Results
+
+- **Accepted with edits**: RimZ emits one warning per seat whose accepted request differs from its base request: `rimz: middleware changed <seat>: <field> <before> -> <after>, ...` (using `unset` where a field is absent). When a profile or routing edit changes the effective `mode` or `isolation`, the notice names those effective changes as well (or appends the accepted effective `mode` and `isolation` when the base request was never resolved). Launch history still records the typed launch ask rather than middleware edits.
+- **Reject**: the launch fails immediately without creating a worktree, pane, or store record, formatted as `middleware <file> rejected <seat>: <reason>` followed by each fix on its own line.
+- **Hold**: formatted as `middleware <file> held <seat>: <reason>`. Typed and automated launches wait in the start-gate attempt loop, printing `rimz: waiting to start: <reason>` whenever the hold reason changes, and fail on timeout with `start held for <duration>: <last hold>`. Typed launches wait on middleware holds without taking a machine start-throttle turn. A workflow step held by middleware fails immediately with that hold reason.
+- **Refusal**: when no middleware changed any field between the base request and the refused request, the resolver's error surfaces directly (and CLI rendering still rewrites harness refusals into `--harness`/`--model`/`--tier` wording). When one or more middleware files changed fields of the refused request, the error is wrapped as `after middleware <file> changed <fields>; ...: <cause>`, preserving the resolver's request-field wording and cause.
+- **Chain error**: formatted as `middleware <file>:<line>: <message>` when the fault frame is in the entry file, `middleware <entry> (<imported>:<line>): <message>` when the fault frame is in an imported helper, or `middleware <file>: <message>` when no stack frame applies. A missing middleware file fails naming its path.
