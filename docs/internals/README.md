@@ -57,6 +57,7 @@ Each of these subsystems is one page at the top of `docs/internals/`.
 
 | Page | What it owns |
 | --- | --- |
+| [config.md](./config.md) | Configuration: machine and repository tiers, strict and lenient loaders, health checks, unknown and removed keys, load memoization, at-use validation, and profile table failure and built-in base lookup. |
 | [theme.md](./theme.md) | The theme core: the four-layer color pipeline and its five renderers, perceptual color math, palette resolution, color depth and degradation, glyphs, provider identity, the interface language, shared value formats, and the theme boundaries. |
 | [store.md](./store.md) | The durable state engine: the on-disk tiers and the workspace record, the event log, hook ingress, the write path and write classes, the read path, session death, maintenance, and what survives what. |
 | [sandbox.md](./sandbox.md) | Linux agent mount views: choosing the isolation and the subagent cap, provider sandbox flags, bubblewrap preflight, the launch plan, mount order, live protected-bind repair, reachable host paths, environment pins, temp units, the system SSH-config mirror, the launch reminder, toolchain homes, and profile skill views. |
@@ -89,7 +90,7 @@ Thirteen trees under `crates/rimz/src/` carry their own `AGENTS.md` contract, wh
 | [`agents/`](../../crates/rimz/src/agents/AGENTS.md) | [adapter.md](./agents/adapter.md), then the other [agent-layer pages](#the-agent-layer) |
 | `child_process.rs`, `child_process/` | [processes.md](./processes.md) |
 | [`cli/`](../../crates/rimz/src/cli/AGENTS.md) | No internals page. The commands are in the [CLI reference](../reference/cli.md), the shared command grammar in [cli-scenes.md](../contributing/cli-scenes.md), and the house rules in [rust-conventions.md](../contributing/rust-conventions.md). |
-| [`config/`](../../crates/rimz/src/config/AGENTS.md) | No internals page. The `//!` header of `config.rs` is its documentation. |
+| [`config/`](../../crates/rimz/src/config/AGENTS.md) | [config.md](./config.md) |
 | `cli/stats/` | [stats.md](./stats.md) |
 | `daemon_view.rs`, `daemon_view/`, `daemon_content.rs` | [rimzd.md](./rimzd.md) |
 | [`diag/`](../../crates/rimz/src/diag/AGENTS.md), `observability.rs`, `observability/` | [diagnostics.md](./diagnostics.md) |
