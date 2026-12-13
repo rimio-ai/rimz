@@ -206,19 +206,24 @@ pub struct RoleTallies {
 }
 
 impl RoleTallies {
-    fn entry(&mut self, placement: session_roles::Placement<'_>) -> &mut RoleTally {
+    fn with_entry(
+        &mut self,
+        placement: session_roles::Placement<'_>,
+        update: impl FnOnce(&mut RoleTally),
+    ) {
         use session_roles::Placement;
 
         match placement {
-            Placement::Solo { profile } => self.agents.entry(profile.to_owned()).or_default(),
-            Placement::Team { team, role } => self
-                .teams
-                .entry(team.to_owned())
-                .or_default()
-                .entry(role.to_owned())
-                .or_default(),
+            Placement::Solo { profile } => {
+                aggregate::with_borrowed_entry(&mut self.agents, profile, str::to_owned, update);
+            }
+            Placement::Team { team, role } => {
+                aggregate::with_borrowed_entry(&mut self.teams, team, str::to_owned, |roles| {
+                    aggregate::with_borrowed_entry(roles, role, str::to_owned, update)
+                });
+            }
             Placement::Subagent { profile } => {
-                self.subagents.entry(profile.to_owned()).or_default()
+                aggregate::with_borrowed_entry(&mut self.subagents, profile, str::to_owned, update);
             }
         }
     }
