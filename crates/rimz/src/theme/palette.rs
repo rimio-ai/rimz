@@ -129,7 +129,7 @@ impl Palette {
         let slot = |override_color: Option<ThemeColor>, builtin| {
             override_color
                 .map(|color| theme_color(color, depth, &raw))
-                .unwrap_or_else(|| rgb_color(builtin, depth))
+                .unwrap_or_else(|| Tone::from_rgb(builtin, depth))
         };
         let heat_ramp = [
             derived_rgb_slot(theme.good, tones.good, &raw),
@@ -145,14 +145,14 @@ impl Palette {
         // redder still. Take it directly, enrich its chroma in place (a rotation
         // of zero holds the hue), then deepen its lightness — a hotter red on the
         // same hue that lands its own cell at any depth.
-        let expense = rgb_color(
+        let expense = Tone::from_rgb(
             oklab::lift_lightness(
                 oklab::warm_toward(heat_ramp[3], heat_ramp[3], 0.0, INPUT_EXPENSE_CHROMA),
                 INPUT_EXPENSE_DEEPEN,
             ),
             depth,
         );
-        let cache_expired = rgb_color(
+        let cache_expired = Tone::from_rgb(
             oklab::blend(
                 heat_ramp[3],
                 derived_rgb_slot(theme.muted, tones.muted, &raw),
@@ -175,7 +175,7 @@ impl Palette {
             alarm: slot(theme.alarm, tones.alarm),
             expense,
             cache_expired,
-            budget_exhausted: rgb_color(
+            budget_exhausted: Tone::from_rgb(
                 oklab::blend(heat_ramp[3], raw.background, BUDGET_EXHAUSTED_DIM),
                 depth,
             ),
@@ -195,13 +195,13 @@ impl Palette {
     /// Resolve an external-identity tone at the palette's depth. The base hue is
     /// fixed; only the truecolor-vs-indexed emission differs.
     pub fn identity(&self, id: Identity) -> Tone {
-        rgb_color(id.base_rgb(), self.depth)
+        self.rgb_tone(id.base_rgb())
     }
 
     /// A palette-role tone at the palette's depth — a provider brand pinned to a
     /// scheme role tracks the active palette.
     pub(crate) fn role_tone(&self, role: PaletteRole) -> Tone {
-        rgb_color(self.raw.role_rgb(role), self.depth)
+        self.rgb_tone(self.raw.role_rgb(role))
     }
 
     pub(crate) fn animation_color(&self, color: AnimationColor) -> Tone {
@@ -218,7 +218,7 @@ impl Palette {
             AnimationColor::Faint => self.faint,
             AnimationColor::Clay => self.identity(Identity::Claude),
             AnimationColor::Indexed(index) => Tone::Indexed(index),
-            AnimationColor::Rgb(red, green, blue) => rgb_color((red, green, blue), self.depth),
+            AnimationColor::Rgb(red, green, blue) => self.rgb_tone((red, green, blue)),
             AnimationColor::Role(role) => self.role_tone(role),
         }
     }
@@ -426,7 +426,7 @@ fn contrast_direction(background: (u8, u8, u8)) -> f32 {
 fn readable_rgb(mut rgb: (u8, u8, u8), depth: ColorDepth, background: (u8, u8, u8)) -> Tone {
     let direction = contrast_direction(background);
     let mut step = READABLE_CONTRAST_STEP;
-    let mut tone = rgb_color(rgb, depth);
+    let mut tone = Tone::from_rgb(rgb, depth);
     // At most one unit of lightness: lift_lightness clamps at either endpoint.
     for _ in 0..100 {
         if oklab::contrast_ratio(emitted_rgb(tone), background) >= MIN_READABLE_CONTRAST {
@@ -439,7 +439,7 @@ fn readable_rgb(mut rgb: (u8, u8, u8), depth: ColorDepth, background: (u8, u8, u
         }
         rgb = next;
         step = READABLE_CONTRAST_STEP;
-        tone = rgb_color(rgb, depth);
+        tone = Tone::from_rgb(rgb, depth);
     }
     tone
 }
@@ -496,9 +496,9 @@ fn raw_palette_for_theme(theme: &ThemeConfig) -> RawPalette {
 
 fn theme_color(color: ThemeColor, depth: ColorDepth, raw: &RawPalette) -> Tone {
     match color {
-        ThemeColor::Role(role) => rgb_color(raw.role_rgb(role), depth),
+        ThemeColor::Role(role) => Tone::from_rgb(raw.role_rgb(role), depth),
         ThemeColor::Indexed(index) => Tone::Indexed(index),
-        ThemeColor::Rgb(red, green, blue) => rgb_color((red, green, blue), depth),
+        ThemeColor::Rgb(red, green, blue) => Tone::from_rgb((red, green, blue), depth),
     }
 }
 
@@ -513,10 +513,6 @@ fn derived_rgb_slot(
         Some(ThemeColor::Indexed(index)) if index >= 16 => xterm_rgb(index),
         Some(ThemeColor::Indexed(_)) | None => builtin,
     }
-}
-
-fn rgb_color(rgb: (u8, u8, u8), depth: ColorDepth) -> Tone {
-    Tone::from_rgb(rgb, depth)
 }
 
 /// The RGB a terminal shows for `tone`: an indexed cell's xterm value.
@@ -908,7 +904,7 @@ mod tests {
         for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
             let palette = Palette::resolve(&ThemeConfig::default(), depth);
             let warm = |amount| {
-                rgb_color(
+                Tone::from_rgb(
                     ramp_tone(
                         &palette.heat_ramp,
                         HEAT_RAMP_WARM_START + amount * (1.0 - HEAT_RAMP_WARM_START),
@@ -916,7 +912,7 @@ mod tests {
                     depth,
                 )
             };
-            let cool = |amount| rgb_color(ramp_tone(&palette.calm_ramp, amount), depth);
+            let cool = |amount| Tone::from_rgb(ramp_tone(&palette.calm_ramp, amount), depth);
             let defaults = BudgetBurnRateConfig::default();
             let tuned = BudgetBurnRateConfig {
                 yellow: 80,
@@ -964,7 +960,7 @@ mod tests {
     fn budget_tone_lands_each_zone_on_its_ramp_stop_and_degrades_worst_first() {
         for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
             let palette = Palette::resolve(&ThemeConfig::default(), depth);
-            let stop = |amount| rgb_color(ramp_tone(&palette.heat_ramp, amount), depth);
+            let stop = |amount| Tone::from_rgb(ramp_tone(&palette.heat_ramp, amount), depth);
             let tuned = BudgetBarConfig {
                 yellow: 80,
                 amber: 40,
@@ -1020,7 +1016,7 @@ mod tests {
             ] {
                 assert_eq!(
                     Palette::resolve(&theme, depth).budget_exhausted,
-                    rgb_color(oklab::blend(alarm, raw.background, 0.55), depth),
+                    Tone::from_rgb(oklab::blend(alarm, raw.background, 0.55), depth),
                     "alarm {alarm:?} at {depth:?}"
                 );
             }
@@ -1044,7 +1040,7 @@ mod tests {
             ] {
                 assert_eq!(
                     Palette::resolve(&theme, depth).cache_expired,
-                    rgb_color(oklab::blend(alarm, muted, 0.5), depth),
+                    Tone::from_rgb(oklab::blend(alarm, muted, 0.5), depth),
                     "alarm {alarm:?} and muted {muted:?} at {depth:?}"
                 );
             }

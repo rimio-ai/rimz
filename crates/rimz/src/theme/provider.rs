@@ -82,20 +82,16 @@ pub fn resolve_provider_identity(
 ) -> ResolvedProviderIdentity {
     let emblem = emblem_for(kind);
     let brand = resolve_provider_brand(kind, styles);
-    let mut resolved = spec_by_kind(kind).map_or_else(
-        || ResolvedProviderIdentity {
-            product_name: provider_title_case(kind),
-            art: emblem.lines.clone(),
-            art_tints: emblem.tints.clone(),
-            brand,
-        },
-        |definition| ResolvedProviderIdentity {
-            product_name: definition.display_name.to_owned(),
-            art: emblem.lines.clone(),
-            art_tints: emblem.tints.clone(),
-            brand,
-        },
+    let product_name = spec_by_kind(kind).map_or_else(
+        || provider_title_case(kind),
+        |definition| definition.display_name.to_owned(),
     );
+    let mut resolved = ResolvedProviderIdentity {
+        product_name,
+        art: emblem.lines,
+        art_tints: emblem.tints,
+        brand,
+    };
     let Some(style) = styles.get(kind) else {
         return resolved;
     };
