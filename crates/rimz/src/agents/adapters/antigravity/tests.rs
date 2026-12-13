@@ -13202,7 +13202,9 @@ mod pane {
             "2025-01-02T00:01:00Z",
             "owner v1",
         );
+        let index_path = temp.path().join("cache/last_conversations.json");
         write_index(temp.path(), &[("/workspace/project", OWNER)]);
+        set_mtime_secs(&index_path, 1_700_000_000);
 
         let now = Instant::now();
         let mut cache = session::PaneDiscoveryCacheHarness::new();
@@ -13241,6 +13243,7 @@ mod pane {
             "recent",
         );
         write_index(temp.path(), &[("/workspace/project", RECENT)]);
+        set_mtime_secs(&index_path, 1_700_000_001);
         let reopen = demand_for(
             "/workspace/project",
             &[],
