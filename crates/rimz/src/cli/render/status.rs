@@ -180,9 +180,7 @@ pub(crate) fn trust_items_summary(
             ItemState::Removed => removed += 1,
         }
     }
-    if unreadable == 0 {
-        unreadable = extra_unreadable;
-    }
+    unreadable += extra_unreadable;
     let mut parts = Vec::new();
     for (count, label) in [
         (granted, "granted"),
@@ -307,6 +305,18 @@ mod tests {
         assert_eq!(
             trust_items_summary([ItemState::Removed], 0),
             ("1 removed".to_owned(), StateRole::Waiting)
+        );
+    }
+
+    #[test]
+    fn trust_items_summary_adds_extra_unreadable_to_unreadable_items() {
+        assert_eq!(
+            trust_items_summary([ItemState::Unreadable], 1),
+            ("2 unreadable".to_owned(), StateRole::Failed)
+        );
+        assert_eq!(
+            trust_items_summary([ItemState::Granted], 1),
+            ("1 granted, 1 unreadable".to_owned(), StateRole::Failed)
         );
     }
 }

@@ -64,7 +64,7 @@ pub fn check_startup(
                 outcome: Outcome::Held {
                     item: refusal.held().selector(),
                     state: refusal.state(),
-                    fix: format!("run `{}`", refusal.grant_command()),
+                    fix: refusal.remedy(),
                 },
             });
         }
@@ -356,5 +356,34 @@ mod tests {
                 crate::proc::ProcessLiveness::Dead
             );
         }
+    }
+
+    #[test]
+    fn check_startup_unreadable_held_server_directs_to_fix_readability() {
+        let root = tempfile::tempdir().unwrap();
+        let held = BTreeMap::from([(
+            "rust".to_owned(),
+            HeldItemRefusal::direct(
+                crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "rust"),
+                ItemState::Unreadable,
+                Some("cannot parse .rimz/config.toml".to_owned()),
+                Some(root.path().to_path_buf()),
+            ),
+        )]);
+        let checks = check_startup(root.path(), &BTreeMap::new(), &held, &[]);
+        assert_eq!(checks.len(), 1);
+        assert!(
+            matches!(
+                &checks[0].outcome,
+                Outcome::Held {
+                    item,
+                    state: ItemState::Unreadable,
+                    fix,
+                } if item == "lsp:rust"
+                    && fix == "fix readability, then run `rimz trust grant lsp:rust`"
+            ),
+            "{:?}",
+            checks[0]
+        );
     }
 }

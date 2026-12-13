@@ -235,24 +235,24 @@ fn needs_you(
                 .collect::<Vec<_>>()
                 .join(" · "),
             Attention::Blocked => {
-                let items: std::collections::BTreeSet<String> = rows
+                let hints: std::collections::BTreeSet<String> = rows
                     .iter()
                     .filter(|row| row.attention == Some(Attention::Blocked))
-                    .filter_map(|row| {
-                        row.task
-                            .as_ref()?
-                            .held()
-                            .map(|refusal| refusal.held().display_escaped())
+                    .filter_map(|row| row.task.as_ref()?.held())
+                    .map(|refusal| {
+                        if refusal.state() == rimz::trust::ItemState::Unreadable {
+                            refusal.remedy().replacen("`rimz ", &format!("`{rimz} "), 1)
+                        } else {
+                            refusal
+                                .grant_command()
+                                .replacen("rimz ", &format!("{rimz} "), 1)
+                        }
                     })
                     .collect();
-                if items.is_empty() {
+                if hints.is_empty() {
                     format!("{rimz} trust grant")
                 } else {
-                    items
-                        .into_iter()
-                        .map(|item| format!("{rimz} trust grant {item}"))
-                        .collect::<Vec<_>>()
-                        .join(" · ")
+                    hints.into_iter().collect::<Vec<_>>().join(" · ")
                 }
             }
             Attention::Held => format!("{rimz} doctor"),

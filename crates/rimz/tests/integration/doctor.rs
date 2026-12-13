@@ -5071,3 +5071,33 @@ fn doctor_reports_launch_middleware_chain_and_omits_it_when_core_is_unreadable()
         );
     }
 }
+
+#[test]
+fn doctor_json_reports_extra_unreadable_count_beside_granted_items() {
+    let env = Env::new();
+    let coder = env.project_root.join(".rimz/agents/coder.md");
+    std::fs::create_dir_all(coder.parent().unwrap()).unwrap();
+    std::fs::write(&coder, "---\ndescription: Coder\nharness: claude\n---\n").unwrap();
+    env.rimz().args(["trust", "grant"]).assert().success();
+
+    let clean = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    assert!(
+        clean["trust"]["ready"]
+            .get("extra_unreadable_count")
+            .is_none(),
+        "clean repo must omit extra_unreadable_count:\n{clean}"
+    );
+
+    std::fs::write(env.project_root.join(".rimz/config.toml"), "[[broken\n").unwrap();
+    std::fs::write(
+        env.project_root.join(".rimz/workflows"),
+        "not a directory\n",
+    )
+    .unwrap();
+
+    let broken = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    assert_eq!(
+        broken["trust"]["ready"]["extra_unreadable_count"], 2,
+        "broken config.toml and non-directory workflows beside granted items must appear in doctor JSON:\n{broken}"
+    );
+}

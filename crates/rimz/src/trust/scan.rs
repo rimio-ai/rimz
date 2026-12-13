@@ -344,6 +344,7 @@ fn mark_config_scope_unreadable(
         path: config_path.to_path_buf(),
         workflow: None,
         reason: file_reason.to_owned(),
+        scope: super::UnreadableScope::Config,
     });
     scanned.warnings.push(warning);
 }
@@ -574,6 +575,7 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                 path,
                 workflow: None,
                 reason: source.to_string(),
+                scope: super::UnreadableScope::DotRimz,
             });
             scanned.warnings.push(reason);
             return;
@@ -621,6 +623,7 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                             path: path.clone(),
                             workflow: None,
                             reason: reason.clone(),
+                            scope: super::UnreadableScope::Item(id.clone()),
                         });
                         scanned.items.insert(
                             id,
@@ -633,17 +636,29 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                 }
             }
             RepoDefinitionEntry::Refused {
+                kind,
+                is_file,
                 path,
                 reason,
                 symlink_target,
                 ..
             } => {
-                scanned.warnings.push(format!(
+                let warning = format!(
                     "repository definition at {} links to {} ({})",
                     display_path(&path),
                     display_path(&symlink_target),
                     crate::packs::one_line(&reason),
-                ));
+                );
+                if !is_file && let Some(item_kind) = ItemKind::from_definition_item_type(kind) {
+                    scanned.unreadable_files.push(UnreadableRepoFile {
+                        path,
+                        workflow: None,
+                        reason,
+                        scope: super::UnreadableScope::Kind(item_kind),
+                    });
+                    scanned.unreadable_scopes.insert(item_kind, warning.clone());
+                }
+                scanned.warnings.push(warning);
             }
             RepoDefinitionEntry::Unreadable {
                 kind,
@@ -655,15 +670,22 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                 let Some(item_kind) = ItemKind::from_definition_item_type(kind) else {
                     continue;
                 };
-                scanned.unreadable_files.push(UnreadableRepoFile {
-                    path: path.clone(),
-                    workflow: None,
-                    reason: reason.clone(),
-                });
                 if is_file {
                     let Some(id) = definition_item_id(kind, &relative) else {
+                        scanned.unreadable_files.push(UnreadableRepoFile {
+                            path,
+                            workflow: None,
+                            reason,
+                            scope: super::UnreadableScope::Kind(item_kind),
+                        });
                         continue;
                     };
+                    scanned.unreadable_files.push(UnreadableRepoFile {
+                        path: path.clone(),
+                        workflow: None,
+                        reason: reason.clone(),
+                        scope: super::UnreadableScope::Item(id.clone()),
+                    });
                     scanned.items.insert(
                         id,
                         ScannedItem::Unreadable {
@@ -672,6 +694,12 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                         },
                     );
                 } else {
+                    scanned.unreadable_files.push(UnreadableRepoFile {
+                        path: path.clone(),
+                        workflow: None,
+                        reason: reason.clone(),
+                        scope: super::UnreadableScope::Kind(item_kind),
+                    });
                     let warning = format!(
                         "cannot read {}: {}",
                         display_path(&path),
@@ -741,13 +769,15 @@ fn record_unreadable_workflow(
 ) {
     let detail = format!("cannot read {}: {source}", display_path(&path));
     scanned.refused_workflows.insert(name.clone(), detail);
+    let id = ItemId::new(ItemKind::Workflow, name.clone());
     scanned.unreadable_files.push(UnreadableRepoFile {
         path: path.clone(),
-        workflow: Some(name.clone()),
+        workflow: Some(name),
         reason: source.to_string(),
+        scope: super::UnreadableScope::Item(id.clone()),
     });
     scanned.items.insert(
-        ItemId::new(ItemKind::Workflow, name),
+        id,
         ScannedItem::Unreadable {
             reason: source.to_string(),
             source_path: Some(path),
@@ -769,6 +799,7 @@ fn mark_workflows_scope_unreadable(
         path: dir.to_path_buf(),
         workflow: None,
         reason: file_reason.to_owned(),
+        scope: super::UnreadableScope::Kind(ItemKind::Workflow),
     });
     scanned.warnings.push(warning);
 }
@@ -811,8 +842,7 @@ fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut Sc
                 reason,
             }) => {
                 let msg = format_refused_workflow_link(&dir, &link_target, &reason);
-                scanned.refused_workflows_dir = Some(msg.clone());
-                scanned.warnings.push(msg);
+                mark_workflows_scope_unreadable(scanned, &dir, &reason, msg);
                 return;
             }
             Err((err_path, source)) => {

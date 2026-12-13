@@ -3063,12 +3063,16 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
             unavailable(tally, Severity::Problem, error, fix)
         }
         Probe::Ready(Trust {
-            items, granted_at, ..
+            items,
+            granted_at,
+            extra_unreadable_count,
+            ..
         }) => {
             let (summary, role) = crate::cli::render::status::trust_items_summary(
                 items.iter().map(|item| item.state),
-                0,
+                *extra_unreadable_count,
             );
+            let fix = || trust_section_fix(items, *extra_unreadable_count);
             match role {
                 crate::cli::render::status::StateRole::Neutral => verdict(Health::Neutral, summary),
                 crate::cli::render::status::StateRole::Success => verdict(
@@ -3078,18 +3082,10 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
                         None => summary,
                     },
                 ),
-                crate::cli::render::status::StateRole::Failed => counted_verdict(
-                    tally,
-                    Severity::Problem,
-                    summary,
-                    "review project items with `rimz trust`, then run `rimz trust grant`",
-                ),
-                _ => counted_verdict(
-                    tally,
-                    Severity::Warning,
-                    summary,
-                    "review project items with `rimz trust`, then run `rimz trust grant`",
-                ),
+                crate::cli::render::status::StateRole::Failed => {
+                    counted_verdict(tally, Severity::Problem, summary, fix())
+                }
+                _ => counted_verdict(tally, Severity::Warning, summary, fix()),
             }
         }
     };
@@ -3166,6 +3162,37 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
         }
     }
     Ok(())
+}
+
+fn trust_section_fix(items: &[super::model::TrustItem], extra_unreadable: usize) -> String {
+    let has_grantable = items.iter().any(|item| {
+        matches!(
+            item.state,
+            ItemState::New | ItemState::Changed | ItemState::Removed
+        )
+    });
+    let unreadable_items: Vec<_> = items
+        .iter()
+        .filter(|item| item.state == ItemState::Unreadable)
+        .collect();
+    if !has_grantable {
+        if extra_unreadable == 0 && unreadable_items.len() == 1 {
+            let item = unreadable_items[0];
+            return rimz::trust::HeldItemRefusal::direct(
+                rimz::trust::ItemId::new(item.kind, &item.name),
+                item.state,
+                item.reason.clone(),
+                None,
+            )
+            .remedy();
+        }
+        return "fix readability, then review with `rimz trust`".to_owned();
+    }
+    if !unreadable_items.is_empty() || extra_unreadable > 0 {
+        "fix readability of unreadable files, review project items with `rimz trust`, then run `rimz trust grant`".to_owned()
+    } else {
+        "review project items with `rimz trust`, then run `rimz trust grant`".to_owned()
+    }
 }
 
 fn render_agents(w: &mut impl Write, report: &DoctorReport, tally: &mut Tally) -> io::Result<()> {

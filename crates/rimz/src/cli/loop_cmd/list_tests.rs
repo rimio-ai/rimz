@@ -900,3 +900,88 @@ fn closed_room_forge_notice_renders_per_task_without_changing_json_or_heading() 
         anstream::adapter::strip_str(std::str::from_utf8(&open_out).unwrap()).to_string();
     assert!(!open_rendered.contains(hint), "{open_rendered}");
 }
+
+#[cfg(unix)]
+#[test]
+fn needs_you_and_held_view_for_unreadable_item_direct_to_fix_readability() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    std::fs::create_dir_all(repo.join(".rimz/workflows/ship")).unwrap();
+    std::fs::write(
+        repo.join(".rimz/config.toml"),
+        "[tasks.audit]\ncron = '0 * * * *'\nkind = 'workflow'\ntarget = 'ship'\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        "workflow.toml",
+        repo.join(".rimz/workflows/ship/workflow.toml"),
+    )
+    .unwrap();
+    rimz::trust::grant_item(
+        &repo,
+        &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "audit"),
+    )
+    .unwrap();
+
+    let state = StatePaths::for_project_root(&repo).unwrap();
+    let catalog = TaskCatalog::load_room_lenient(&repo, &state);
+    let task = catalog
+        .visible()
+        .get("audit")
+        .expect("project task")
+        .clone();
+    let refusal = task.held().expect("blocked by unreadable workflow:ship");
+    assert_eq!(refusal.state(), rimz::trust::ItemState::Unreadable);
+
+    let view = HeldTaskView::from(refusal);
+    let view_json = serde_json::to_value(&view).unwrap();
+    assert!(
+        view_json.get("grant_command").is_none(),
+        "unreadable held task must omit grant_command: {view_json}"
+    );
+    assert_eq!(
+        view_json["remedy"],
+        "fix readability, then run `rimz trust grant workflow:ship`"
+    );
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let mut row = TaskRow::rowless("audit".into(), InProgress::Locked(None), None);
+    row.section = Section::NeedsYou;
+    row.state = TaskState::Live;
+    row.in_progress = None;
+    row.attention = Some(Attention::Blocked);
+    row.reason = "blocked · reaches workflow:ship unreadable".into();
+    row.head = "every hour".into();
+    row.task = Some(task);
+
+    let model = ListModel {
+        rooms: vec![Room {
+            root: repo.clone(),
+            open: true,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks: vec![row],
+            retired: Vec::new(),
+        }],
+        caller_root: Some(repo),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+    };
+    let mut out = Vec::new();
+    text::write(
+        &mut out,
+        &model,
+        &[&model.rooms[0]],
+        false,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let rendered = anstream::adapter::strip_str(std::str::from_utf8(&out).unwrap()).to_string();
+    assert!(
+        rendered.contains("→ fix readability, then run `rimz trust grant workflow:ship`"),
+        "unreadable blocked task must not emit a bare grant hint:\n{rendered}"
+    );
+}

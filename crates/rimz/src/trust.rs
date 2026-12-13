@@ -187,10 +187,19 @@ impl TrustErr {
 pub type Result<T> = std::result::Result<T, TrustErr>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum UnreadableScope {
+    Item(ItemId),
+    Config,
+    DotRimz,
+    Kind(ItemKind),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnreadableRepoFile {
     pub path: PathBuf,
     pub workflow: Option<String>,
     pub reason: String,
+    pub(super) scope: UnreadableScope,
 }
 
 impl UnreadableRepoFile {
@@ -236,6 +245,32 @@ pub struct TrustReport {
     pub warnings: Vec<String>,
     pub legacy_notice_due: bool,
     pub config_diagnosis: Option<ConfigFileDiagnosis>,
+}
+
+impl TrustReport {
+    pub fn extra_unreadable_count(&self) -> usize {
+        self.unreadable_files
+            .iter()
+            .filter(|file| !self.unreadable_file_represented(file))
+            .count()
+    }
+
+    fn unreadable_file_represented(&self, file: &UnreadableRepoFile) -> bool {
+        self.items
+            .iter()
+            .filter(|item| item.state == ItemState::Unreadable)
+            .any(|item| match &file.scope {
+                UnreadableScope::Item(id) => &item.id == id,
+                UnreadableScope::Config => {
+                    item.id.kind.is_config_item() && item.source_path.is_none()
+                }
+                UnreadableScope::DotRimz => {
+                    (item.id.kind.is_definition_item() || item.id.kind == ItemKind::Workflow)
+                        && item.source_path.is_none()
+                }
+                UnreadableScope::Kind(kind) => item.id.kind == *kind && item.source_path.is_none(),
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
