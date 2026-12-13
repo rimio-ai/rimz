@@ -1,5 +1,3 @@
-//! Palette launch combination key and tolerant `[[palette.pins]]` config parsing.
-
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
@@ -8,7 +6,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::agents::definition::PermissionMode;
 use crate::config::tiers::ModelTier;
 
-/// Unvalidated inputs for constructing a [`CombinationKey`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CombinationFields {
     pub profile: String,
@@ -20,7 +17,6 @@ pub struct CombinationFields {
     pub mode: Option<PermissionMode>,
 }
 
-/// Validation failure when constructing or decoding a [`CombinationKey`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CombinationKeyErr {
     #[error("profile cannot be empty")]
@@ -33,11 +29,6 @@ pub enum CombinationKeyErr {
     UnsupportedMode { mode: PermissionMode },
 }
 
-/// Canonical key for one launch combination ("how", never "what for").
-///
-/// Absent optional fields mean the profile's default. Construction and deserialization enforce
-/// non-empty `profile`, mutual exclusion of `model` and `tier`, non-empty optional string fields,
-/// and `mode` restricted to `ask`, `auto-approve`, or `yolo`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CombinationKey {
     profile: String,
@@ -117,8 +108,6 @@ impl CombinationKey {
         self.mode
     }
 
-    /// Stable human-readable label: profile then each explicit field in canonical flag order,
-    /// joined by ` · `. Used for recents tie-breaking and palette notices.
     pub fn display_text(&self) -> String {
         let mut parts: Vec<String> = Vec::with_capacity(6);
         parts.push(self.profile.clone());
@@ -202,10 +191,8 @@ impl<'de> Deserialize<'de> for CombinationKey {
     }
 }
 
-/// One pin row that could not be loaded (structural error or unknown profile).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PinNotice {
-    /// 1-based row index in `[[palette.pins]]`.
     pub index: usize,
     pub reason: String,
 }
@@ -258,7 +245,6 @@ impl<'de> Deserialize<'de> for PalettePins {
     }
 }
 
-/// `[palette]` settings in machine `config.toml`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PaletteConfig {
@@ -286,7 +272,6 @@ impl PaletteConfig {
         &self.pins.invalid
     }
 
-    /// Valid pins paired with their 1-based row index in `[[palette.pins]]`.
     pub fn indexed_pins(&self) -> impl Iterator<Item = (usize, &CombinationKey)> {
         self.pins
             .valid_indices
