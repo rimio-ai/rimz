@@ -376,11 +376,43 @@ impl From<&run_log::HeardSignal> for Heard {
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub(super) struct HeldTaskView {
+    pub(super) item: String,
+    pub(super) kind: rimz::trust::ItemKind,
+    pub(super) name: String,
+    pub(super) state: rimz::trust::ItemState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) requested: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reason: Option<String>,
+    pub(super) grant_command: String,
+}
+
+impl From<&rimz::trust::HeldItemRefusal> for HeldTaskView {
+    fn from(refusal: &rimz::trust::HeldItemRefusal) -> Self {
+        let held = refusal.held();
+        Self {
+            item: held.selector(),
+            kind: held.kind,
+            name: held.name.clone(),
+            state: refusal.state(),
+            requested: refusal.requested().map(rimz::trust::ItemId::selector),
+            reason: refusal.reason().map(str::to_owned),
+            grant_command: refusal.grant_command(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct TaskRow {
     name: String,
     section: Section,
     kind: TaskKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<HeldTaskView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     condition: Option<rimz::harness::when::ConditionCount>,
     /// Each unread forge key of an unmet condition with its reason.
@@ -803,6 +835,8 @@ impl TaskRow {
             name: name.into(),
             section,
             kind: task.kind(),
+            source: Some(task.source().label()),
+            held: task.held().map(HeldTaskView::from),
             condition: timing.condition_count().filter(|_| !entry.each_worktree),
             unread: timing.unread().clone(),
             attention,
@@ -915,6 +949,8 @@ impl TaskRow {
             name,
             section: Section::Done,
             kind: TaskKind::OneOff,
+            source: None,
+            held: None,
             condition: None,
             unread: BTreeMap::new(),
             attention: None,

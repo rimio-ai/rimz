@@ -69,7 +69,7 @@ pub struct LaunchAgents {
     pub lsp_servers: BTreeMap<String, super::LspServerConfig>,
     pub untrusted_lsp_servers: Vec<String>,
     pub held_lsp_servers: BTreeMap<String, HeldItemRefusal>,
-    pub lsp_config_unreadable: bool,
+    pub lsp_config_unreadable: Option<String>,
     pub profiles: ProfilesConfig,
     pub subagent_profiles: ProfilesConfig,
     pub teams: TeamsConfig,
@@ -362,7 +362,7 @@ fn load_with_snapshot(
     }
 
     let untrusted_lsp_servers: Vec<String> = held_lsp_servers.keys().cloned().collect();
-    let lsp_config_unreadable = snapshot.unreadable_scopes.contains_key(&ItemKind::Lsp);
+    let lsp_config_unreadable = snapshot.unreadable_scopes.get(&ItemKind::Lsp).cloned();
 
     let resolved = super::definitions::resolve_repo_definitions(
         super::definitions::RepoDefinitionsInput {
@@ -809,7 +809,7 @@ impl LaunchAgents {
             lsp_servers: machine.lsp.servers.clone(),
             untrusted_lsp_servers: Vec::new(),
             held_lsp_servers: BTreeMap::new(),
-            lsp_config_unreadable: false,
+            lsp_config_unreadable: None,
             profiles: machine.agents.profiles.clone(),
             subagent_profiles: machine.subagents.profiles.clone(),
             teams: machine.agents.teams.clone(),

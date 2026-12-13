@@ -200,6 +200,24 @@ impl From<rimz::agents::RoomLoginErr> for super::model::AccountProblem {
             rimz::agents::RoomLoginErr::Config(error) => error.into(),
             rimz::agents::RoomLoginErr::Login(error) => error.into(),
             rimz::agents::RoomLoginErr::Birth(error) => error.as_ref().into(),
+            rimz::agents::RoomLoginErr::Blocked(refusal) => {
+                let text = refusal.to_string();
+                let summary = match refusal.reason() {
+                    Some(reason) => format!(
+                        "repository item {} is held ({}: {})",
+                        refusal.held().display_escaped(),
+                        refusal.state().as_str(),
+                        rimz::packs::one_line(reason),
+                    ),
+                    None => format!(
+                        "repository item {} is held ({})",
+                        refusal.held().display_escaped(),
+                        refusal.state().as_str(),
+                    ),
+                };
+                let fix = format!("run `{}`", refusal.grant_command());
+                Self { text, summary, fix }
+            }
             _ => error.to_string().into(),
         }
     }

@@ -441,7 +441,7 @@ fn a_mistyped_project_row_refuses_alone_beside_trust_and_its_siblings() {
     )
     .unwrap();
     let status = loop_ok(&env, &["trust", "status"]);
-    assert!(status.contains("untrusted"), "{status}");
+    assert!(status.contains("trust: 2 new"), "{status}");
     grant_project_trust(&env);
     let list = env.rimz().args(["loop", "list"]).output().unwrap();
     let text = format!(

@@ -392,8 +392,10 @@ fn startup_checks_count_failures_but_only_warn_for_timeouts() {
             Check {
                 server: "project".into(),
                 root: "/checkout".into(),
-                outcome: Outcome::Untrusted {
-                    fix: "run rimz trust".into(),
+                outcome: Outcome::Held {
+                    item: "lsp:project".into(),
+                    state: rimz::trust::ItemState::New,
+                    fix: "run `rimz trust grant lsp:project`".into(),
                 },
             },
             Check {
@@ -4053,16 +4055,17 @@ fn lsp_section_escapes_a_project_server_name_before_trust() {
     let shown = r"\u{1b}]0;pwned\u{7}x";
     let ignored = |name: &str| {
         format!(
-            "project config declares language server {name}: project entry ignored until trusted; run rimz trust"
+            "project config declares language server {name}: project entry ignored until trusted; run rimz trust grant lsp:{name}"
         )
     };
-    // Admission records the refusal with the name raw; doctor reads it back from that record.
     let lsp = Probe::Ready(super::super::model::Lsp {
         checks: vec![Check {
             server: name.into(),
             root: "/checkout".into(),
-            outcome: Outcome::Untrusted {
-                fix: "run rimz trust".into(),
+            outcome: Outcome::Held {
+                item: format!("lsp:{name}"),
+                state: rimz::trust::ItemState::New,
+                fix: format!("run `rimz trust grant lsp:{name}`"),
             },
         }],
         checks_error: None,
@@ -4086,10 +4089,14 @@ fn lsp_section_escapes_a_project_server_name_before_trust() {
     assert_eq!(
         findings,
         [
-            format!("{shown}: project configuration is untrusted"),
+            format!("{shown}: repository item lsp:{shown} is held (new)"),
             format!("/checkout {shown} refused 2h ago: {}", ignored(shown)),
         ],
         "{rendered}"
+    );
+    assert_eq!(
+        tally.alarms[0].fix,
+        format!("run `rimz trust grant lsp:{shown}`")
     );
     for finding in &findings {
         assert!(rendered.contains(finding.as_str()), "{rendered}");
@@ -4549,10 +4556,55 @@ fn trust_section_renders_repo_definition_files() {
     let mut tally = Tally::default();
     let text = strip(|w| render_trust(w, &trust, &mut tally));
     assert!(
+        text.contains("1 new") && text.contains("task:noop  new"),
+        "{text}"
+    );
+    assert!(
         text.contains("definitions:")
             && text.contains(r"agents/coder.md, teams/tri\u{1b}[31mage.md"),
         "{text}"
     );
+}
+
+#[test]
+fn trust_section_renders_per_item_counts_and_lists_held_items() {
+    let trust = Probe::Ready(Trust {
+        items: vec![
+            sample_trust_item(ItemState::Granted),
+            crate::cli::doctor::model::TrustItem {
+                id: "workflow:ship".to_owned(),
+                kind: rimz::trust::ItemKind::Workflow,
+                name: "ship".to_owned(),
+                state: ItemState::Changed,
+                granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
+                reason: None,
+            },
+            crate::cli::doctor::model::TrustItem {
+                id: "agent:coder".to_owned(),
+                kind: rimz::trust::ItemKind::Agent,
+                name: "coder".to_owned(),
+                state: ItemState::New,
+                granted_at: None,
+                reason: None,
+            },
+        ],
+        granted_at: Some("2026-01-01T00:00:00Z".to_owned()),
+        definitions: Vec::new(),
+        definition_errors: Vec::new(),
+        workflow_definition_errors: Vec::new(),
+        unread_keys: Vec::new(),
+    });
+    let mut tally = Tally::default();
+    let text = strip(|w| render_trust(w, &trust, &mut tally));
+    assert!(
+        text.contains("1 granted, 1 new, 1 changed")
+            && text.contains("workflow:ship  changed")
+            && text.contains("agent:coder  new")
+            && !text.contains("task:noop"),
+        "{text}"
+    );
+    assert_eq!(tally.alarms.len(), 1, "{text}");
+    assert_eq!(tally.warns.len(), 0, "{text}");
 }
 
 #[test]

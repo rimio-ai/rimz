@@ -255,7 +255,7 @@ fn collect_lsp_checks(
     ws: &rimz::ResolvedWorkspace,
     globals: &GlobalFlags,
     entries: &[rimz::lsp::registry::Entry],
-) -> Result<Vec<rimz::lsp::broker::probe::Check>> {
+) -> Result<(Vec<rimz::lsp::broker::probe::Check>, Option<String>)> {
     let cwd = match &globals.root {
         Some(root) => root.clone(),
         None => std::env::current_dir()?,
@@ -264,12 +264,13 @@ fn collect_lsp_checks(
     let root = rimz::lsp::registry::enclosing_checkout(&cwd, entries).unwrap_or(&ws.worktree_root);
     let machine = rimz::config::MachineConfig::load_lenient();
     let effective = rimz::config::effective::load(&machine, ws.launch_repo_root())?;
-    Ok(rimz::lsp::broker::probe::check_startup(
+    let checks = rimz::lsp::broker::probe::check_startup(
         root,
         &effective.lsp_servers,
-        &effective.untrusted_lsp_servers,
+        &effective.held_lsp_servers,
         entries,
-    ))
+    );
+    Ok((checks, effective.lsp_config_unreadable))
 }
 
 fn collect_lsp(
@@ -280,7 +281,7 @@ fn collect_lsp(
         let entries = rimz::lsp::registry::read_entries()?;
         let (checks, checks_error) = match ws.map(|ws| collect_lsp_checks(ws, globals, &entries)) {
             None => (Vec::new(), None),
-            Some(Ok(checks)) => (checks, None),
+            Some(Ok((checks, checks_error))) => (checks, checks_error),
             Some(Err(error)) => (Vec::new(), Some(error.to_string())),
         };
         let last_refusal = rimz::diag::lsp::recent()

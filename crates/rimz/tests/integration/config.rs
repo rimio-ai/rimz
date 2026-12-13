@@ -2022,7 +2022,8 @@ fn setup_config_only_writes_default_config_without_hook_or_trust_side_effects() 
         .unwrap();
     assert!(trust.status.success());
     let trust: serde_json::Value = serde_json::from_slice(&trust.stdout).unwrap();
-    assert_eq!(trust["state"], "untrusted");
+    assert_eq!(trust["items"][0]["id"], "task:noop", "{trust}");
+    assert_eq!(trust["items"][0]["state"], "new", "{trust}");
     let theme_text = std::fs::read_to_string(theme_config_path(&env)).expect("read theme config");
     assert!(
         !theme_text

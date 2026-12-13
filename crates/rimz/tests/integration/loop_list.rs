@@ -1337,7 +1337,7 @@ fn other_room_hints_act_on_that_room() {
         .map(|line| shlex::split(line).unwrap())
         .collect::<Vec<_>>();
     for suffix in [
-        vec!["trust", "grant"],
+        vec!["trust", "grant", "task:blocked"],
         vec!["loop", "show", "failed"],
         vec!["loop", "remove", "missing"],
     ] {
