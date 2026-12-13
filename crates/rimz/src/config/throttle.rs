@@ -120,15 +120,11 @@ fn deserialize_wait_timeout<'de, D>(deserializer: D) -> Result<Option<String>, D
 where
     D: Deserializer<'de>,
 {
-    let raw = Option::<String>::deserialize(deserializer)?;
-    if let Some(value) = raw.as_deref() {
-        let duration = throttle_duration(value).map_err(D::Error::custom)?;
-        if duration.is_zero() {
-            return Err(D::Error::custom("must be greater than zero"));
-        }
-        if duration > WAIT_TIMEOUT_MAX {
-            return Err(D::Error::custom("must be at most 9m"));
-        }
+    let raw = deserialize_throttle_duration(deserializer)?;
+    if let Some(value) = raw.as_deref()
+        && throttle_duration(value).is_ok_and(|duration| duration > WAIT_TIMEOUT_MAX)
+    {
+        return Err(D::Error::custom("must be at most 9m"));
     }
     Ok(raw)
 }

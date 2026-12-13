@@ -10,7 +10,6 @@ const DEFAULT_AFK_AFTER_SECS: u32 = 15 * 60;
 pub struct SidebarConfig {
     /// The cockpit and provider stats headline window: the current session
     /// burst, trailing 24 hours, or the local calendar day.
-    #[serde(default)]
     pub spend_window: crate::agents::spending::SpendWindowMode,
     /// The global multiplexer chord that focuses the sidebar from any pane — a
     /// toggle, so pressing it again returns to your last working pane. RimZ
@@ -36,8 +35,8 @@ impl Default for SidebarConfig {
     fn default() -> Self {
         Self {
             spend_window: Default::default(),
-            focus_key: default_focus_key(),
-            zoom_key: default_zoom_key(),
+            focus_key: "Alt+p".to_owned(),
+            zoom_key: "Alt+g".to_owned(),
             afk_after_secs: NonZeroU32::new(DEFAULT_AFK_AFTER_SECS)
                 .expect("non-zero default afk window"),
         }
@@ -58,15 +57,4 @@ impl SidebarConfig {
     pub(crate) fn afk_after_ms(&self) -> u64 {
         u64::from(self.afk_after_secs.get()) * 1_000
     }
-}
-
-/// The shipped default focus-sidebar chord: `Alt+p`, a toggle that reaches the
-/// sidebar and returns to the last pane. `Alt` survives the terminal and
-/// Zellij's locked mode; the user can rebind or disable it.
-fn default_focus_key() -> String {
-    "Alt+p".to_owned()
-}
-
-fn default_zoom_key() -> String {
-    "Alt+g".to_owned()
 }

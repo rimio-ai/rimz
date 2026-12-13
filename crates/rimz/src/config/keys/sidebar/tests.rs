@@ -23,7 +23,7 @@ fn action(map: &SidebarKeymap, raw: &str) -> SequenceMatch {
 fn every_action_has_one_name_and_a_label() {
     for (name, action, label) in ACTIONS {
         assert_eq!(SidebarAction::parse(name), Some(*action));
-        assert_eq!(action.name(), *name);
+        assert_eq!(action.entry().0, *name);
         assert!(!label.is_empty(), "{name}");
     }
     let mut names = ACTIONS.iter().map(|(name, ..)| *name).collect::<Vec<_>>();
