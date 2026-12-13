@@ -390,6 +390,12 @@ fn unknown_agent_failure(error: &anyhow::Error, include_roles: bool) -> Option<F
 }
 
 fn unknown_spec(error: &anyhow::Error) -> Option<&UnknownSpec> {
+    if error
+        .chain()
+        .any(|cause| cause.is::<crate::launcher::MiddlewareRefusal>())
+    {
+        return None;
+    }
     error.chain().find_map(|cause| {
         let layout = cause.downcast_ref::<LayoutErr>().or_else(|| {
             match cause.downcast_ref::<ResolveLaunchError>() {
@@ -797,6 +803,33 @@ mod tests {
                 "{word}: {}",
                 failure.error
             );
+        }
+    }
+
+    #[test]
+    fn unknown_agent_failure_preserves_middleware_refusal() {
+        let u = || {
+            Box::new(UnknownSpec {
+                word: "workr".into(),
+                candidates: vec![],
+            })
+        };
+        let change = crate::harness::middleware::MiddlewareChange {
+            stem: "route".into(),
+            file: PathBuf::from("/mw/route.js"),
+            fields: vec![crate::harness::middleware::RequestField::Profile],
+        };
+        for include_roles in [true, false] {
+            for source in [
+                anyhow::Error::from(LayoutErr::UnknownSpec(u())),
+                anyhow::Error::from(ResolveLaunchError::Layout(LayoutErr::UnknownSpec(u()))),
+            ] {
+                let mw = crate::launcher::MiddlewareRefusal::new(source, vec![change.clone()]);
+                let err = anyhow::Error::new(mw);
+                assert!(unknown_agent_failure(&err, include_roles).is_none());
+                let msg = with_worktree_entry_hint(err, TaskKind::Agent).error;
+                assert!(msg.contains("/mw/route.js") && msg.contains("profile"));
+            }
         }
     }
 

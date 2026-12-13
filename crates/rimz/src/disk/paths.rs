@@ -1710,6 +1710,10 @@ pub fn loops_dir() -> PathBuf {
     rimz_home().join("loops")
 }
 
+pub fn middleware_dir() -> PathBuf {
+    rimz_home().join("middleware")
+}
+
 fn launch_history_dir_under(home: &Path) -> PathBuf {
     home.join("launch-history")
 }

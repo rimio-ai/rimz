@@ -177,3 +177,41 @@ fn agents_scene_recognizes_both_layout_error_shapes() {
         );
     }
 }
+
+#[test]
+fn middleware_refusal_of_unknown_spec_keeps_middleware_attribution() {
+    for bare in [true, false] {
+        for source in [
+            anyhow::Error::from(LayoutErr::UnknownSpec(Box::new(catalog("per")))),
+            anyhow::Error::from(rimz::harness::plan::ResolveLaunchError::Layout(
+                LayoutErr::UnknownSpec(Box::new(catalog("per"))),
+            )),
+        ] {
+            let error = anyhow::Error::new(rimz::launcher::MiddlewareRefusal::new(
+                source,
+                vec![rimz::harness::middleware::MiddlewareChange {
+                    stem: "route".to_owned(),
+                    file: std::path::PathBuf::from("/mw/route.js"),
+                    fields: vec![rimz::harness::middleware::RequestField::Profile],
+                }],
+            ));
+            let rendered = agents_error(error, bare);
+            assert!(
+                rendered.downcast_ref::<UsageError>().is_none(),
+                "bare={bare}: {rendered:#}"
+            );
+            assert!(
+                rendered
+                    .chain()
+                    .any(|cause| cause.is::<rimz::launcher::MiddlewareRefusal>()),
+                "bare={bare}: {rendered:#}"
+            );
+            let line = crate::cli::render::error_line(&rendered);
+            assert!(
+                line.starts_with("after middleware /mw/route.js changed profile:"),
+                "bare={bare}: {line}"
+            );
+            assert!(!line.contains("rimz agents perf"), "bare={bare}: {line}");
+        }
+    }
+}

@@ -12,6 +12,8 @@ mod history;
 mod layout_launch;
 pub mod lsp_admission;
 pub mod message_recovery;
+mod middleware;
+pub use middleware::MiddlewareRefusal;
 pub mod molt;
 pub mod placement;
 mod reconcile;
@@ -739,8 +741,10 @@ fn prepare_layout_with_clock(
         mut layout,
         teams,
         team_name,
+        typed_team_name,
         inferred_lane,
         qualified_spec,
+        change_notices,
         warnings,
         resolved_seats,
         projection,
@@ -759,6 +763,7 @@ fn prepare_layout_with_clock(
                 teams_scene: args.launch.teams_scene,
                 one_seat: args.launch.one_seat,
                 call: args.launch.call.as_ref(),
+                leader_default_mode: None,
             };
             let start_class = start_gate::classify_start(
                 args.starter,
@@ -773,6 +778,7 @@ fn prepare_layout_with_clock(
                 automation_stamped: automation.is_some(),
                 skip_capacity: args.skip_capacity,
             };
+            let launch_caller = launch_caller.cloned();
             let mut initial_projection = Some(projection);
             let ((pass, projection), throttle_turn) = start_gate::run_attempts(
                 start_class,
@@ -789,6 +795,7 @@ fn prepare_layout_with_clock(
                     } else {
                         None
                     };
+                    let chain = middleware::load_launch_chain(&machine_config.middleware)?;
                     let facts = seat_resolver::ResolveFacts::read(
                         store.runtime_paths(),
                         store.paths(),
@@ -796,12 +803,33 @@ fn prepare_layout_with_clock(
                         &machine_config,
                         attempt_now,
                     );
-                    let pass = seat_resolver::resolve_layout_pass(
+                    let ctx_input = middleware::build_launch_ctx_input(
+                        &chain,
+                        middleware::LaunchCtxParams {
+                            starter: args.starter,
+                            workflow_pin: args
+                                .leader_run
+                                .as_ref()
+                                .and_then(|run| run.workflow_step.as_ref()),
+                            loop_task: loop_task.as_deref().or(args.launch.loop_task.as_deref()),
+                            fire_env: fire_env.as_ref(),
+                            has_loop_fire,
+                            caller: launch_caller.as_ref(),
+                            cwd: cwd.as_deref().or(args.workflow_base.as_deref()),
+                            workspace,
+                            worktree_config: &machine_config.agents.worktree,
+                            worktree_name: explicit_worktree_name.as_deref(),
+                            now: attempt_now,
+                        },
+                    )?;
+                    let pass = match seat_resolver::resolve_layout_pass_with_chain(
                         &pass_request,
                         snapshot.as_ref(),
                         &machine_config,
                         &effective,
                         &facts,
+                        &chain,
+                        ctx_input.as_ref(),
                     )
                     .map_err(|err| {
                         for warning in &err.warnings {
@@ -813,7 +841,12 @@ fn prepare_layout_with_clock(
                             );
                         }
                         err.source
-                    })?;
+                    })? {
+                        seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
+                        seat_resolver::LayoutPassOutcome::Hold { reason } => {
+                            return Ok(start_gate::AttemptStep::Hold { reason });
+                        }
+                    };
                     let admission = if start_gate::should_gate(start_class) {
                         let pass_cells = cohort_cells(&pass.layout);
                         let pass_inputs = reconcile::reconcile_inputs(
@@ -878,8 +911,10 @@ fn prepare_layout_with_clock(
                 pass.layout,
                 pass.teams,
                 pass.team_name,
+                pass.typed_team_name,
                 pass.inferred_lane,
                 pass.qualified_spec,
+                pass.change_notices,
                 pass.warnings,
                 Some(pass.seats),
                 projection,
@@ -950,12 +985,15 @@ fn prepare_layout_with_clock(
                 layout,
                 team_name,
             } = resolved;
+            let typed_team_name = team_name.clone();
             (
                 layout,
                 teams,
                 team_name,
+                typed_team_name,
                 inferred_lane,
                 qualified_spec,
+                Vec::new(),
                 warnings,
                 None,
                 projection,
@@ -966,6 +1004,9 @@ fn prepare_layout_with_clock(
     let raw_spec = args.launch.ask.spec().map(str::to_owned);
     if let Some(spec) = qualified_spec {
         args.launch.ask.set_spec(spec);
+    }
+    for notice in &change_notices {
+        interaction.notice(Notice::Warning(notice))?;
     }
     for warning in &warnings {
         emit_launch_warning(fresh_launch, warning, interaction, &mut reported_warnings)?;
@@ -1011,7 +1052,7 @@ fn prepare_layout_with_clock(
         machine_config: &machine_config,
         layout: &layout,
         raw_spec: raw_spec.as_deref(),
-        team_name: team_name.as_deref(),
+        team_name: typed_team_name.as_deref(),
         teams_scene: args.launch.teams_scene,
         subagent: false,
         subagent_profile: args.launch.subagent_profile,

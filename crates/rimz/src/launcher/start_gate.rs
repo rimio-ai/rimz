@@ -123,11 +123,9 @@ pub(super) enum AttemptStep<T> {
         value: T,
         admission: Option<MachineAdmission>,
     },
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "constructed by launch middleware holds")
-    )]
-    Hold { reason: String },
+    Hold {
+        reason: String,
+    },
 }
 
 enum AdmissionCall {

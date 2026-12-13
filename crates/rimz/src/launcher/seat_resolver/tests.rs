@@ -698,7 +698,7 @@ fn broken_named_account_still_keeps_default_availability_for_replay_and_resolver
 }
 
 #[test]
-fn resolve_layout_pass_holds_unsupported_max_turns_for_later_finalize_errors_and_warnings() {
+fn resolve_layout_pass_stops_at_first_seat_refusal_including_unsupported_max_turns() {
     let dir = tempfile::tempdir().unwrap();
     let base_prompt = dir.path().join("base.md");
     let append_prompt = dir.path().join("append.md");
@@ -747,6 +747,7 @@ fn resolve_layout_pass_holds_unsupported_max_turns_for_later_finalize_errors_and
             teams_scene: false,
             one_seat: false,
             call: None,
+            leader_default_mode: None,
         },
         None,
         &machine,
@@ -754,18 +755,19 @@ fn resolve_layout_pass_holds_unsupported_max_turns_for_later_finalize_errors_and
         &facts,
     )
     .err()
-    .expect("cell 1 finalize error must fail layout pass");
+    .expect("cell 0 unsupported max-turns must stop layout pass immediately");
     assert!(
         matches!(
             err.source
                 .downcast_ref::<crate::harness::plan::LaunchFinalizeError>(),
             Some(
-                crate::harness::plan::LaunchFinalizeError::MissingSystemPromptBase {
-                    agent: "claude"
+                crate::harness::plan::LaunchFinalizeError::UnsupportedMaxTurns {
+                    agent: "codex",
+                    ..
                 }
             )
         ),
-        "expected cell 1 MissingSystemPromptBase ahead of cell 0 UnsupportedMaxTurns, got: {:#}",
+        "expected cell 0 UnsupportedMaxTurns ahead of cell 1 finalize error, got: {:#}",
         err.source
     );
     assert!(
@@ -796,6 +798,7 @@ fn resolve_layout_pass_holds_unsupported_max_turns_for_later_finalize_errors_and
             teams_scene: false,
             one_seat: false,
             call: None,
+            leader_default_mode: None,
         },
         None,
         &machine,
@@ -803,7 +806,7 @@ fn resolve_layout_pass_holds_unsupported_max_turns_for_later_finalize_errors_and
         &facts,
     )
     .err()
-    .expect("unsupported max-turns must fail after collecting all cell warnings");
+    .expect("cell 0 unsupported max-turns must stop before cell 1");
     assert!(
         matches!(
             max_turns_err
@@ -826,8 +829,8 @@ fn resolve_layout_pass_holds_unsupported_max_turns_for_later_finalize_errors_and
         .collect();
     assert!(
         rendered.iter().any(|line| line.contains("codex"))
-            && rendered.iter().any(|line| line.contains("pi")),
-        "warnings from both cell 0 and cell 1 must be collected: {rendered:?}"
+            && !rendered.iter().any(|line| line.contains("pi")),
+        "only seat 0 warnings must be collected when seat 0 refuses: {rendered:?}"
     );
 }
 
@@ -1067,6 +1070,7 @@ fn resolve_seat_writes_nothing_and_starts_nothing() {
             teams_scene: false,
             one_seat: false,
             call: None,
+            leader_default_mode: None,
         };
         let team_first = resolve_layout_pass(&team_pass, None, &machine, &effective, facts)
             .expect("team pass 1");
@@ -3173,6 +3177,7 @@ fn all_unavailable_tier_seat_carries_non_durable_walk_trace_without_recording_a_
             teams_scene: false,
             one_seat: true,
             call: None,
+            leader_default_mode: None,
         },
         None,
         &machine,
@@ -3234,4 +3239,391 @@ fn all_unavailable_tier_seat_carries_non_durable_walk_trace_without_recording_a_
         assert!(wire["tier"].get("passes").is_none());
         assert!(wire["tier"].get("skipped").is_none());
     }
+}
+
+#[test]
+fn seat_own_spec_routing_matches_base_pass_for_team_and_inline_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let id = crate::WorkspaceId::from_project_root(&workspace.project_root);
+    let cache_root = dir.path().join(".rimz-test");
+    let config_home = dir.path().join("config-home");
+    let runtime = RuntimePaths::under(id.clone(), &cache_root).unwrap();
+    let state = StatePaths::under(id, &cache_root).unwrap();
+    std::fs::create_dir_all(config_home.join("agents")).unwrap();
+    std::fs::create_dir_all(config_home.join("teams")).unwrap();
+    for (rel, content) in [
+        (
+            "agents/lead_prof.md",
+            "---\ndescription: Lead\ntier: senior\n---\nLead.\n",
+        ),
+        (
+            "agents/worker_prof.md",
+            "---\ndescription: Worker\nmodel: gpt-5.4\n---\nWorker.\n",
+        ),
+        (
+            "teams/duo.md",
+            "---\ndescription: Fixture team\nstages: [Plan, Build]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Plan]\n  - role: worker\n    profile: worker_prof\n    owns: [Build]\nleader: lead\nlayout: lead,worker,term\n---\nDuo.\n",
+        ),
+    ] {
+        std::fs::write(config_home.join(rel), content).unwrap();
+    }
+    let machine = MachineConfig::parse_text(
+        &config_home.join("config.toml"),
+        "[tiers]\nrouting = \"fallback\"\nsenior = [\"opus\", \"astra\"]\n",
+        &config_home,
+    )
+    .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, &workspace.project_root, &config_home)
+            .unwrap();
+
+    let now = jiff::Timestamp::from_millisecond(1_700_000_000_000).unwrap();
+    let facts = ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
+    let knobs = LaunchKnobs::default();
+    let preset = LaunchPreset::default();
+
+    for spec in ["duo", "claude-yolo,codex:lead"] {
+        let seat_req = SeatRequest::for_profile(spec);
+        let inputs = seat_req.to_seat_inputs_with_knobs(Some(&knobs));
+        let mut selection = super::super::resolve::selection_of(&machine, &inputs.overrides);
+        let availability = Arc::clone(&facts.availability);
+        selection =
+            selection.availability(move |kind, model| availability.unavailable(kind, model));
+        let (resolved, _, qualified_spec) = super::super::resolve::qualify_and_resolve(
+            None,
+            &machine,
+            &effective,
+            ProfileScope::Agents,
+            inputs.spec.as_deref(),
+            None,
+            &selection,
+            EmbeddedAdmission::None,
+            false,
+        )
+        .unwrap();
+        let effective_spec = qualified_spec.as_deref().or(inputs.spec.as_deref());
+        let (slots, _) = extract_layout_seat_slots(
+            &resolved,
+            effective_spec,
+            &effective,
+            ProfileScope::Agents,
+            &machine.agents.commands,
+            false,
+        );
+        let cohort_cells: Vec<(Option<String>, Option<String>)> = resolved
+            .layout
+            .agent_cells()
+            .map(|cell| (cell.launch.team.clone(), cell.launch.profile.clone()))
+            .collect();
+        let base_cells: Vec<AgentCell> = resolved.layout.agent_cells().cloned().collect();
+        assert_eq!(slots.len(), base_cells.len(), "{spec}");
+        for (slot_index, (slot, base_cell)) in slots.iter().zip(&base_cells).enumerate() {
+            let mut own_req = seat_req.clone();
+            own_req.profile = Some(slot.base_profile.clone());
+            let own_inputs = own_req.to_seat_inputs_with_knobs(Some(&knobs));
+            let ctx = LayoutSeatContext {
+                layout: &resolved.layout,
+                slot_index,
+                slot,
+                base_request: &own_req,
+                cohort_cells: &cohort_cells,
+                team_name: resolved.team_name.as_deref(),
+                scope: ProfileScope::Agents,
+                knobs: &knobs,
+                preset: &preset,
+                passthrough: &[],
+                budget: None,
+                default_mode: None,
+                snapshot: None,
+                lane: None,
+                embedded: EmbeddedAdmission::None,
+                machine: &machine,
+                effective: &effective,
+            };
+            let routed_cell = route_layout_seat_alone(&own_req, &own_inputs, &ctx, &facts)
+                .unwrap_or_else(|err| panic!("{spec} seat {slot_index} failed: {err}"))
+                .cell;
+            assert_eq!(
+                routed_cell, *base_cell,
+                "{spec} seat {slot_index} ({}) routed cell must match base pass",
+                slot.base_profile
+            );
+        }
+    }
+}
+
+#[test]
+fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_root = dir.path().join("repo");
+    let config_home = dir.path().join("config-home");
+    let cache_root = dir.path().join(".rimz-test");
+    std::fs::create_dir_all(repo_root.join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(repo_root.join(".rimz/teams")).unwrap();
+    std::fs::create_dir_all(config_home.join("agents")).unwrap();
+    std::fs::create_dir_all(config_home.join("teams")).unwrap();
+    std::fs::create_dir_all(config_home.join("middleware")).unwrap();
+
+    for (path, content) in [
+        (
+            config_home.join("agents/lead_prof.md"),
+            "---\ndescription: Home lead\nharness: claude\n---\nHome lead.\n",
+        ),
+        (
+            config_home.join("agents/worker.md"),
+            "---\ndescription: Home worker\nharness: claude\nmodel: sonnet\n---\nHome worker.\n",
+        ),
+        (
+            config_home.join("teams/home_duo.md"),
+            "---\ndescription: Home duo\nstages: [Build]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Build]\nleader: lead\nlayout: lead,worker\n---\nHome duo.\n",
+        ),
+        (
+            repo_root.join(".rimz/agents/repo_lead.md"),
+            "---\ndescription: Repo lead\nharness: claude\n---\nRepo lead.\n",
+        ),
+        (
+            repo_root.join(".rimz/agents/worker.md"),
+            "---\ndescription: Repo worker\nharness: codex\nmodel: gpt-5.4\n---\nRepo worker.\n",
+        ),
+        (
+            repo_root.join(".rimz/teams/repo_duo.md"),
+            "---\ndescription: Repo duo\nstages: [Build]\nroles:\n  - role: lead\n    profile: repo_lead\n    owns: [Build]\nleader: lead\nlayout: lead,worker\n---\nRepo duo.\n",
+        ),
+        (
+            config_home.join("middleware/effort.js"),
+            r#"
+            export default function (req, _ctx, next) {
+                if (req.profile === "worker") {
+                    return next({ ...req, effort: "low" });
+                }
+                return next(req);
+            }
+            "#,
+        ),
+    ] {
+        std::fs::write(path, content).unwrap();
+    }
+
+    crate::trust::grant_with_roots(&repo_root, &config_home).unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&repo_root, None).unwrap();
+    let id = crate::WorkspaceId::from_project_root(&workspace.project_root);
+    let runtime = RuntimePaths::under(id.clone(), &cache_root).unwrap();
+    let state = StatePaths::under(id, &cache_root).unwrap();
+    let machine = MachineConfig::parse_text(
+        &config_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"effort\"]\n",
+        &config_home,
+    )
+    .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, &workspace.project_root, &config_home)
+            .unwrap();
+    let now = Timestamp::from_millisecond(1_700_000_000_000).unwrap();
+    let facts = ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
+    let chain = crate::harness::middleware::Chain::load(
+        &config_home.join("middleware"),
+        &machine.middleware.launch,
+    )
+    .unwrap();
+    let ctx_input = super::super::middleware::build_launch_ctx_input(
+        &chain,
+        super::super::middleware::LaunchCtxParams {
+            starter: super::super::Starter::Human,
+            workflow_pin: None,
+            loop_task: None,
+            fire_env: None,
+            has_loop_fire: false,
+            caller: None,
+            cwd: Some(&repo_root),
+            workspace: &workspace,
+            worktree_config: &machine.agents.worktree,
+            worktree_name: None,
+            now,
+        },
+    )
+    .unwrap();
+    let knobs = LaunchKnobs::default();
+
+    let run_team = |team_spec: &str| {
+        let request = SeatRequest::for_profile(team_spec);
+        let outcome = resolve_layout_pass_with_chain(
+            &LayoutPassRequest {
+                seat: &request,
+                knobs: &knobs,
+                scope: ProfileScope::Agents,
+                prompt: None,
+                budget: None,
+                lane: None,
+                enforce_name_cardinality: false,
+                embedded: EmbeddedAdmission::None,
+                teams_scene: false,
+                one_seat: false,
+                call: None,
+                leader_default_mode: None,
+                disallow_team: false,
+            },
+            None,
+            &machine,
+            &effective,
+            &facts,
+            &chain,
+            ctx_input.as_ref(),
+        )
+        .unwrap_or_else(|err| panic!("{team_spec} failed: {err:#}"));
+        let LayoutPassOutcome::Ready(pass) = outcome else {
+            panic!("{team_spec} unexpectedly held");
+        };
+        pass
+    };
+
+    let home_pass = run_team("home_duo");
+    assert_eq!(home_pass.seats.len(), 2);
+    let home_worker = &home_pass.seats[1].cell;
+    assert_eq!(home_worker.kind.as_str(), "claude");
+    assert_eq!(home_worker.launch.profile.as_deref(), Some("worker"));
+    assert_eq!(home_worker.launch.model.as_deref(), Some("sonnet"));
+    assert_eq!(home_worker.launch.effort.as_deref(), Some("low"));
+
+    let repo_pass = run_team("repo_duo");
+    assert_eq!(repo_pass.seats.len(), 2);
+    let repo_worker = &repo_pass.seats[1].cell;
+    assert_eq!(repo_worker.kind.as_str(), "codex");
+    assert_eq!(repo_worker.launch.profile.as_deref(), Some("~worker"));
+    assert_eq!(repo_worker.launch.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(repo_worker.launch.effort.as_deref(), Some("low"));
+}
+
+#[test]
+fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_root = dir.path().join("repo");
+    let config_home = dir.path().join("config-home");
+    let cache_root = dir.path().join(".rimz-test");
+    std::fs::create_dir_all(&repo_root).unwrap();
+    std::fs::create_dir_all(config_home.join("agents")).unwrap();
+    std::fs::create_dir_all(config_home.join("teams")).unwrap();
+    std::fs::create_dir_all(config_home.join("middleware")).unwrap();
+
+    std::fs::write(
+        config_home.join("agents/claude_rev.md"),
+        "---\ndescription: Reviewer\nharness: claude\n---\nReview.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("teams/forge.md"),
+        "---\ndescription: Forge\nstages: [Review]\nroles:\n  - role: reviewer\n    profile: claude_rev\n    owns: [Review]\nleader: reviewer\n---\nForge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config_home.join("middleware/swap.js"),
+        r#"
+        export default function (req, _ctx, next) {
+            if (req.profile === "forge.reviewer") {
+                return next({ ...req, profile: "codex" });
+            }
+            if (req.profile === "codex") {
+                return next({ ...req, profile: "reviewer" });
+            }
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&repo_root, None).unwrap();
+    let id = crate::WorkspaceId::from_project_root(&workspace.project_root);
+    let runtime = RuntimePaths::under(id.clone(), &cache_root).unwrap();
+    let state = StatePaths::under(id.clone(), &cache_root).unwrap();
+    let machine = MachineConfig::parse_text(
+        &config_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"swap\"]\n",
+        &config_home,
+    )
+    .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, &workspace.project_root, &config_home)
+            .unwrap();
+    let now = Timestamp::from_millisecond(1_700_000_000_000).unwrap();
+    let facts = ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
+    let chain = crate::harness::middleware::Chain::load(
+        &config_home.join("middleware"),
+        &machine.middleware.launch,
+    )
+    .unwrap();
+    let ctx_input = super::super::middleware::build_launch_ctx_input(
+        &chain,
+        super::super::middleware::LaunchCtxParams {
+            starter: super::super::Starter::Human,
+            workflow_pin: None,
+            loop_task: None,
+            fire_env: None,
+            has_loop_fire: false,
+            caller: None,
+            cwd: Some(&repo_root),
+            workspace: &workspace,
+            worktree_config: &machine.agents.worktree,
+            worktree_name: None,
+            now,
+        },
+    )
+    .unwrap();
+
+    let lane: LaneName = "forge".parse().unwrap();
+    let mut live_member = AgentState::stub("claude", "lead", AgentStatus::Running);
+    live_member.lane = Some(
+        crate::ids::Lane::own(crate::ids::LaneHome::Trunk, repo_root.to_string_lossy())
+            .named(lane.clone()),
+    );
+    live_member.team = Some("forge".to_owned());
+    let snapshot =
+        crate::store::snapshot::SidebarSnapshot::build_with_agents(id, vec![live_member], now);
+    let knobs = LaunchKnobs::default();
+    let run_spec = |spec: &str| {
+        let request = SeatRequest::for_profile(spec);
+        let outcome = resolve_layout_pass_with_chain(
+            &LayoutPassRequest {
+                seat: &request,
+                knobs: &knobs,
+                scope: ProfileScope::Agents,
+                prompt: None,
+                budget: None,
+                lane: Some(&lane),
+                enforce_name_cardinality: false,
+                embedded: EmbeddedAdmission::None,
+                teams_scene: false,
+                one_seat: false,
+                call: None,
+                leader_default_mode: None,
+                disallow_team: false,
+            },
+            Some(&snapshot),
+            &machine,
+            &effective,
+            &facts,
+            &chain,
+            ctx_input.as_ref(),
+        )
+        .unwrap_or_else(|err| panic!("{spec} failed: {err:#}"));
+        let LayoutPassOutcome::Ready(pass) = outcome else {
+            panic!("{spec} unexpectedly held");
+        };
+        pass
+    };
+
+    let to_standalone = run_spec("reviewer");
+    assert_eq!(to_standalone.seats[0].cell.kind.as_str(), "codex");
+    assert_eq!(to_standalone.team_name, None);
+    assert_eq!(to_standalone.inferred_lane, None);
+    assert_eq!(to_standalone.qualified_spec, None);
+
+    let to_role = run_spec("codex");
+    assert_eq!(to_role.seats[0].cell.kind.as_str(), "claude");
+    assert_eq!(
+        to_role.seats[0].cell.launch.role.as_deref(),
+        Some("reviewer")
+    );
+    assert_eq!(to_role.team_name.as_deref(), Some("forge"));
+    assert_eq!(to_role.inferred_lane, Some(lane));
+    assert_eq!(to_role.qualified_spec.as_deref(), Some("forge.reviewer"));
 }
