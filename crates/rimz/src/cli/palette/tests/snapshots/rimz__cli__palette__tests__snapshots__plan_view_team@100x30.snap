@@ -22,7 +22,7 @@ expression: buffer_text(&buffer)
    provider argv claude --model fable --effort high --autocompact 272000 --permission-mode auto -…
    via           bash (56 values)
 
- PROMPT  system prompt 10.0 KB · reminder 882 B · no task prompt
+ PROMPT  system prompt 10 KB · reminder 882 B · no task prompt
  SANDBOX  host
 
  ─────────────────────────────────────────────────────────────────────────────────────────────────

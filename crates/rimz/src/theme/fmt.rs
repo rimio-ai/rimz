@@ -37,16 +37,14 @@ pub fn fmt_bytes(bytes: u64) -> String {
     }
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
+    while value >= 1023.5 && unit + 1 < UNITS.len() {
         value /= 1024.0;
         unit += 1;
     }
-    if value.fract() == 0.0 {
+    if value.fract() == 0.0 || value * 10.0 >= 99.5 {
         format!("{value:.0} {}", UNITS[unit])
-    } else if value < 10.0 {
-        format!("{value:.1} {}", UNITS[unit])
     } else {
-        format!("{value:.0} {}", UNITS[unit])
+        format!("{value:.1} {}", UNITS[unit])
     }
 }
 
@@ -460,6 +458,36 @@ mod tests {
         assert_eq!(fmt_bytes(13_018), "13 KB");
         assert_eq!(fmt_bytes(1_503_238_553), "1.4 GB");
         assert_eq!(fmt_bytes(18 * 1024 * 1024), "18 MB");
+    }
+
+    #[test]
+    fn fmt_bytes_promotes_values_that_round_to_the_next_tier() {
+        const KB: u64 = 1024;
+        const MB: u64 = 1024 * KB;
+        const GB: u64 = 1024 * MB;
+        const TB: u64 = 1024 * GB;
+        let cases: &[(u64, &str)] = &[
+            (1_023, "1023 B"),
+            (1_024, "1 KB"),
+            (1_025, "1.0 KB"),
+            (10_188, "9.9 KB"),
+            (10_189, "10 KB"),
+            (10_199, "10 KB"),
+            (10 * KB, "10 KB"),
+            (10_445, "10 KB"),
+            (1_048_063, "1023 KB"),
+            (1_048_064, "1.0 MB"),
+            (MB - 1, "1.0 MB"),
+            (MB, "1 MB"),
+            (MB + 1, "1.0 MB"),
+            (10 * MB - 51 * KB, "10 MB"),
+            (GB - 1, "1.0 GB"),
+            (TB - 1, "1.0 TB"),
+            (1024 * TB - 1, "1024 TB"),
+        ];
+        let actual: Vec<_> = cases.iter().map(|&(n, _)| (n, fmt_bytes(n))).collect();
+        let expected: Vec<_> = cases.iter().map(|&(n, s)| (n, s.to_owned())).collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]
