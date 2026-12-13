@@ -2,7 +2,16 @@ use std::num::NonZeroU16;
 
 use serde::{Deserialize, Serialize};
 
-use super::{DEFAULT_REFRESH_MS, MAX_REFRESH_MS, MIN_REFRESH_MS};
+/// Default render base grid: 100ms, or 10Hz.
+pub(super) const DEFAULT_REFRESH_MS: u16 = 100;
+
+/// Minimum accepted render base grid. Prevents accidental busy-spins from
+/// config typos while leaving room for faster test or local tuning.
+pub(super) const MIN_REFRESH_MS: u16 = 16;
+
+/// Maximum accepted render base grid. Higher values make input and overlay
+/// event latency visibly worse, so keep slow data polling on `--tick-seconds`.
+pub(super) const MAX_REFRESH_MS: u16 = 1_000;
 
 /// `[theme.display] scrollbar`: when the agent cards overflow their viewport,
 /// how the right-margin scrollbar shows. Display-only.

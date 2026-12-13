@@ -184,17 +184,6 @@ pub use tool_rules::ToolRule;
 use web::WebPrefs;
 pub use worktree::{WorktreeBase, WorktreeConfig, WorktreeHooks, WorktreeHooksConfigErr};
 
-/// Default render base grid: 100ms, or 10Hz.
-const DEFAULT_REFRESH_MS: u16 = 100;
-
-/// Minimum accepted render base grid. Prevents accidental busy-spins from
-/// config typos while leaving room for faster test or local tuning.
-const MIN_REFRESH_MS: u16 = 16;
-
-/// Maximum accepted render base grid. Higher values make input and overlay
-/// event latency visibly worse, so keep slow data polling on `--tick-seconds`.
-const MAX_REFRESH_MS: u16 = 1_000;
-
 const CONFIG_FILE: &str = "config.toml";
 const THEME_FILE: &str = "theme.toml";
 const LOOP_FILE: &str = "loop.toml";
