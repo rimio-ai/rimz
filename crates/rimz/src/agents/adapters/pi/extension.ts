@@ -305,6 +305,9 @@ export default function rimz(pi) {
         if (entry?.type === "session_info" && typeof entry?.name === "string") {
           name = entry.name;
         }
+        if (entry?.type === "compaction") {
+          lastUsage = undefined;
+        }
         const message = entry?.message;
         if (message?.role === "assistant") {
           lastUsage = message.usage ?? lastUsage;
@@ -711,7 +714,9 @@ export default function rimz(pi) {
     }),
   );
   pi.on("session_compact", (ev, ctx) => {
-    addSessionCost(sessionId(ctx), ev?.compactionEntry?.usage);
+    const id = sessionId(ctx);
+    usageBySession.delete(id);
+    addSessionCost(id, ev?.compactionEntry?.usage);
     feed("session_compact", ctx, {
       compaction_reason: ev?.reason,
       compaction_will_retry: ev?.willRetry,

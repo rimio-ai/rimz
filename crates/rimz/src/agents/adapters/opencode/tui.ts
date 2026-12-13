@@ -136,6 +136,14 @@ function activate(ctx: Context, rimz: string): Cleanup {
     state.usageRevision++;
   }
 
+  function clearGaugeUsage(state: Session): void {
+    state.gauge = {
+      ...state.gauge,
+      input: undefined, output: undefined, cacheRead: undefined, cacheWrite: undefined, total: undefined,
+    };
+    state.usageRevision++;
+  }
+
   async function rememberModel(state: Session, model: ModelRef): Promise<void> {
     const prior = state.gauge;
     const same = prior.model === model.id && prior.providerID === model.providerID;
@@ -160,9 +168,19 @@ function activate(ctx: Context, rimz: string): Cleanup {
   async function enrich(sessionID: string, state: Session): Promise<void> {
     const revision = state.usageRevision;
     await ctx.data.session.message.sync(sessionID);
-    let message = [...ctx.data.session.message.list(sessionID)].reverse().find((item) =>
-      item.type === "assistant" && tokenTotal(item.tokens) > 0);
-    if (!message) {
+    let message: any;
+    let sawCompaction = false;
+    for (const item of [...ctx.data.session.message.list(sessionID)].reverse()) {
+      if (item.type === "compaction" && item.status !== "failed" && item.status !== "running") {
+        sawCompaction = true;
+        break;
+      }
+      if (item.type === "assistant" && tokenTotal(item.tokens) > 0) {
+        message = item;
+        break;
+      }
+    }
+    if (!message && !sawCompaction) {
       let cursor: string | undefined;
       do {
         if (disposed || sessions.get(sessionID) !== state) return;
@@ -381,8 +399,11 @@ function activate(ctx: Context, rimz: string): Cleanup {
         send(base("session_compacting", sessionID));
         break;
       case "session.compaction.ended":
+        clearGaugeUsage(state);
+        send(base("session_compacted", sessionID, { is_error: false }));
+        break;
       case "session.compaction.failed":
-        send(base("session_compacted", sessionID, { is_error: event.type === "session.compaction.failed" }));
+        send(base("session_compacted", sessionID, { is_error: true }));
         break;
     }
   }

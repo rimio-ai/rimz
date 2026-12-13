@@ -83,13 +83,9 @@ impl ReplayAgent {
 
     fn register(self) -> Value {
         match self {
-            Self::Pi => pi_session_start(
-                self.session(),
-                self.model(),
-                self.effort(),
-                self.branch(),
-                54,
-            ),
+            Self::Pi => {
+                pi_session_start(self.session(), self.model(), self.effort(), self.branch())
+            }
             Self::Claude | Self::Codex => {
                 session_start(self.session(), self.model(), self.effort(), self.branch())
             }
@@ -236,10 +232,15 @@ fn replay_full_lifecycle(agent: ReplayAgent) {
 
     match agent.context_via() {
         ContextVia::Payload => {
-            let screen = room.wait_for(has_context_gauge, SETTLE);
+            let shows_call_input = |screen: &str| {
+                screen
+                    .lines()
+                    .any(|line| has_context_gauge(line) && line.contains(" 40.0%"))
+            };
+            let screen = room.wait_for(shows_call_input, SETTLE);
             assert!(
-                has_context_gauge(&screen),
-                "payload context renders the gauge:\n{screen}"
+                shows_call_input(&screen),
+                "the Pi gauge shows 40.0% from the call input, excluding output:\n{screen}"
             );
         }
         ContextVia::Statusline => {

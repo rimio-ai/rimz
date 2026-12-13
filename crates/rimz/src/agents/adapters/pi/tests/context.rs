@@ -42,7 +42,13 @@ fn cache_write_envelopes_are_tolerant_and_absence_keeps_the_observation() {
 fn normalized_context(mut payload: Value) -> Option<AgentContext> {
     payload["session_id"] = json!("sess-1");
     let mut context = PiAdapter.observe_context("pi", &payload)?.context;
-    context.observed_at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let frozen = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    context.observed_at = frozen;
+    if let Some(tokens) = context.tokens.as_mut()
+        && tokens.reading_observed_at.is_some()
+    {
+        tokens.reading_observed_at = Some(frozen);
+    }
     Some(context)
 }
 
@@ -104,13 +110,14 @@ fn observed_context_projects_the_extension_envelope() {
           },
           "tokens": {
             "context_window_size": 272000,
-            "used_percentage": 42,
             "current_usage": {
               "input_tokens": 10,
               "output_tokens": 2,
               "cache_creation_input_tokens": 4,
               "cache_read_input_tokens": 30
-            }
+            },
+            "reading_shape": "call",
+            "reading_observed_at": "2023-11-14T22:13:20Z"
           },
           "rate_limits": {
             "windows": [
@@ -156,9 +163,15 @@ fn observed_context_omits_absent_and_zero_sections() {
     .expect("context without cost");
     assert!(without_cost.cost.is_none());
     assert_eq!(
-        without_cost.tokens.as_ref().unwrap().used_percentage,
-        Some(7)
+        without_cost
+            .tokens
+            .as_ref()
+            .unwrap()
+            .reading()
+            .and_then(|reading| reading.occupancy_tokens()),
+        Some(9)
     );
+    assert_eq!(without_cost.tokens.as_ref().unwrap().used_percentage, None);
 
     let without_rate_limits = normalized_context(json!({
         "context_pct": 12,
@@ -172,8 +185,9 @@ fn observed_context_omits_absent_and_zero_sections() {
         without_rate_limits
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.current_usage.as_ref())
-            .and_then(|usage| usage.input_tokens),
+            .and_then(|tokens| tokens.reading())
+            .and_then(|reading| reading.call())
+            .map(|call| call.fresh_input()),
         Some(6)
     );
 
@@ -186,8 +200,9 @@ fn observed_context_omits_absent_and_zero_sections() {
         "output_tokens": 0
     }))
     .expect("zero split still carries the window");
-    assert!(
-        zero_split.tokens.as_ref().unwrap().current_usage.is_none(),
+    assert_eq!(
+        zero_split.tokens.as_ref().unwrap().reading(),
+        None,
         "all-zero token split drops the per-call breakdown"
     );
 
@@ -316,4 +331,122 @@ fn router_envelope_preserves_selected_model_provider_separately_from_physical_pr
     record.merge_observed("pi", unknown_select, Timestamp::now());
     assert_eq!(record.context.model_id.as_deref(), Some("gpt-5"));
     assert_eq!(record.context.model_provider, None);
+}
+
+#[test]
+fn pi_readings_use_call_split_ignore_output_inclusive_totals_and_clear_on_compaction() {
+    use crate::agents::context::reading::CallSplit;
+
+    let call_payload = json!({
+        "session_id": "sess-1",
+        "context_window": 272_000,
+        "context_pct": 42,
+        "total_tokens": 114_000,
+        "input_tokens": 100,
+        "cache_write_input_tokens": 40,
+        "cache_read_input_tokens": 30,
+        "output_tokens": 20,
+    });
+    let expected_call = CallSplit::new(Some(100), Some(40), Some(30), Some(20)).unwrap();
+    let sidecar_tokens = PiAdapter
+        .observe_context("pi", &call_payload)
+        .expect("sidecar observation")
+        .context
+        .tokens
+        .expect("sidecar tokens");
+    let sidecar_reading = sidecar_tokens.reading().expect("sidecar call reading");
+    assert_eq!(sidecar_reading.call(), Some(expected_call));
+    assert_eq!(sidecar_reading.occupancy_tokens(), Some(170));
+    assert_eq!(sidecar_reading.occupancy_percent(), None);
+    assert_eq!(sidecar_tokens.context_window_size, Some(272_000));
+
+    let lifecycle_out = decode("agent_settled", &call_payload);
+    let lifecycle = lifecycle_out.lifecycle().expect("lifecycle observation");
+    let durable_reading = lifecycle.usage.reading().expect("durable call reading");
+    assert_eq!(durable_reading.call(), Some(expected_call));
+    assert_eq!(durable_reading.occupancy_tokens(), Some(170));
+    assert_eq!(durable_reading.occupancy_percent(), None);
+    assert_eq!(lifecycle.usage.context_window, Some(272_000));
+
+    let estimate_only = json!({
+        "session_id": "sess-1",
+        "context_window": 200_000,
+        "context_pct": 55,
+        "total_tokens": 99_000,
+    });
+    let estimate_sidecar = PiAdapter
+        .observe_context("pi", &estimate_only)
+        .expect("window-only observation")
+        .context
+        .tokens
+        .expect("window-only tokens");
+    assert_eq!(estimate_sidecar.reading(), None);
+    assert_eq!(estimate_sidecar.context_window_size, Some(200_000));
+    let estimate_out = decode("session_start", &estimate_only);
+    let estimate_lifecycle = estimate_out.lifecycle().expect("session_start lifecycle");
+    assert_eq!(estimate_lifecycle.usage.reading(), None);
+    assert_eq!(estimate_lifecycle.usage.context_window, Some(200_000));
+
+    let compacted = json!({
+        "session_id": "sess-1",
+        "hook_event_name": "session_compact",
+        "context_window": 272_000,
+        "compaction_reason": "manual",
+    });
+    let compacted_decoded = decode("session_compact", &compacted);
+    let compacted_tokens = compacted_decoded
+        .observed_context()
+        .expect("compaction sidecar clear")
+        .context
+        .tokens
+        .as_ref()
+        .expect("compaction sidecar tokens");
+    assert_eq!(compacted_tokens.reading(), None);
+    assert!(compacted_tokens.explicit_clear_at().is_some());
+    assert_eq!(compacted_tokens.context_window_size, Some(272_000));
+    let compacted_lifecycle = compacted_decoded.lifecycle().expect("compaction lifecycle");
+    assert!(compacted_lifecycle.usage.is_reading_cleared());
+    assert_eq!(compacted_lifecycle.usage.reading(), None);
+    assert_eq!(compacted_lifecycle.usage.context_window, Some(272_000));
+
+    let bare_compacted_decoded = decode("session_compact", &json!({ "session_id": "sess-1" }));
+    let bare_compacted_tokens = bare_compacted_decoded
+        .observed_context()
+        .expect("bare compaction sidecar clear")
+        .context
+        .tokens
+        .as_ref()
+        .expect("bare compaction sidecar tokens");
+    assert_eq!(bare_compacted_tokens.reading(), None);
+    assert!(bare_compacted_tokens.explicit_clear_at().is_some());
+    assert_eq!(bare_compacted_tokens.context_window_size, None);
+    assert!(
+        bare_compacted_decoded
+            .lifecycle()
+            .expect("bare compaction lifecycle")
+            .usage
+            .is_reading_cleared()
+    );
+
+    assert!(
+        decode(
+            "tool_execution_end",
+            &json!({ "session_id": "sess-1", "tool_name": "bash" }),
+        )
+        .observed_context()
+        .is_none()
+    );
+
+    let stopped_out = decode(
+        "subagent_stopped",
+        &json!({
+            "session_id": "parent-1",
+            "subagent_id": "child-1",
+            "total_tokens": 1234,
+        }),
+    );
+    assert!(stopped_out.observed_context().is_none());
+    let stopped_child = stopped_out.lifecycle().expect("subagent_stopped lifecycle");
+    assert_eq!(stopped_child.usage.run_total_tokens, None);
+    assert_eq!(stopped_child.usage.reading(), None);
 }

@@ -219,10 +219,8 @@ fn observation_carries_prompt_model_effort_and_usage() {
     );
     assert_eq!(started.launch.model.as_deref(), Some("gpt-5.5"));
     assert_eq!(started.launch.effort.as_deref(), Some("medium"));
-    // An out-of-range gauge clamps rather than rendering past full.
-    assert_eq!(started.usage.context_pct, Some(100));
+    assert_eq!(started.usage.reading(), None);
     assert_eq!(started.usage.context_window, Some(272_000));
-    assert_eq!(started.usage.total_tokens, Some(8160));
     assert_eq!(started.parent_agent_id, None);
 
     let prompt = observe(
@@ -259,11 +257,12 @@ fn observation_carries_prompt_model_effort_and_usage() {
         }),
     );
     assert_eq!(settled.launch.model.as_deref(), Some("gpt-5"));
-    assert_eq!(settled.usage.total_tokens, Some(4200));
-    assert_eq!(settled.usage.fresh_input_tokens, Some(100));
-    assert_eq!(settled.usage.cache_write_input_tokens, Some(40));
-    assert_eq!(settled.usage.cache_read_input_tokens, Some(30));
-    assert_eq!(settled.usage.output_tokens, Some(20));
+    let reading = settled.usage.reading().expect("call reading");
+    assert_eq!(
+        reading.call(),
+        crate::agents::context::reading::CallSplit::new(Some(100), Some(40), Some(30), Some(20))
+    );
+    assert_eq!(reading.occupancy_tokens(), Some(170));
 }
 
 /// Regression, `9acad2888 fix(pi): follow final settled lifecycle`. Supervised
@@ -303,7 +302,8 @@ fn subagent_lifecycle_normalizes_identity_and_quarantines_drift() {
     assert_eq!(started.signal, LifecycleSignal::SubagentStarted);
     assert_eq!(started.task.as_deref(), Some("reviewer"));
     assert_eq!(started.worktree_path.as_deref(), Some("/work/project"));
-    assert_eq!(started.usage.total_tokens, None);
+    assert_eq!(started.usage.run_total_tokens, None);
+    assert_eq!(started.usage.reading(), None);
 
     let stopped = observe(
         "subagent_stopped",
@@ -324,7 +324,8 @@ fn subagent_lifecycle_normalizes_identity_and_quarantines_drift() {
         LifecycleSignal::SubagentStopped { errored: true }
     );
     assert_eq!(stopped.task.as_deref(), Some("reviewer"));
-    assert_eq!(stopped.usage.total_tokens, Some(1234));
+    assert_eq!(stopped.usage.run_total_tokens, None);
+    assert_eq!(stopped.usage.reading(), None);
 
     // Regression, `985018e6d fix(pi): unify tintinweb child session rows`: a
     // child that cannot name a distinct parent is dropped rather than

@@ -43,7 +43,9 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::AskKind;
-use super::context::reading::{ChannelReadingShape, ContextReadingShape};
+use super::context::reading::{
+    CallSplit, ChannelReadingShape, ContextReading, ContextReadingShape,
+};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -54,6 +56,7 @@ use super::definition::{
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::LifecycleSignal;
 use super::managed_source::RIMZ_MANAGED_MARKER;
+use super::observation::AgentUsageSummary;
 use super::pricing::PriceBook;
 use super::{
     AgentContext, AgentErr, AgentLifecycleObservation, HookInstallFilePreview,
@@ -1126,20 +1129,35 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
             observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
             observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
         }
+        let errored = payloads::errored(&parsed);
         observation.launch.model = parsed.model.clone();
         observation.launch.effort = parsed.effort;
-        observation.usage.context_window = parsed
+        let context_window = parsed
             .context_window
             .or_else(|| context_window_for(parsed.model.as_deref()));
-        observation.usage.context_capacity = parsed
+        let context_capacity = parsed
             .context_window
             .and(parsed.context_capacity)
             .filter(|capacity| *capacity > 0);
-        observation.usage.total_tokens = parsed.total_tokens;
-        observation.usage.cache_read_input_tokens = parsed.cache_read_input_tokens;
-        observation.usage.cache_write_input_tokens = parsed.cache_write_input_tokens;
-        observation.usage.fresh_input_tokens = parsed.input_tokens;
-        observation.usage.output_tokens = parsed.output_tokens;
+        let call = CallSplit::new(
+            parsed.input_tokens,
+            parsed.cache_write_input_tokens,
+            parsed.cache_read_input_tokens,
+            parsed.output_tokens,
+        )
+        .filter(|call| !call.is_zero_input());
+        if let Some(call) = call {
+            observation.usage = AgentUsageSummary::from_reading(ContextReading::from_call(
+                call,
+                Timestamp::UNIX_EPOCH,
+            ))
+            .with_context_window(context_window);
+        } else if event_name == "session_compacted" && !errored {
+            observation.usage = AgentUsageSummary::cleared().with_context_window(context_window);
+        } else {
+            observation.usage.context_window = context_window;
+        }
+        observation.usage.context_capacity = context_capacity;
         decoded.set_final_message(if matches!(event_name, "session_idle" | "session_error") {
             observation.agent_id.as_ref().and_then(|session_id| {
                 let path = observation

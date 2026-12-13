@@ -14,6 +14,8 @@ const claimLaunchReminders = () => {
 };
 const number = (value) => value == null || !Number.isFinite(Number(value)) ? undefined : Number(value);
 const rounded = (value) => number(value) == null ? undefined : Math.round(Number(value));
+const hasMeasuredInput = (usage) =>
+  (number(usage?.input) ?? 0) + (number(usage?.cacheRead) ?? 0) + (number(usage?.cacheWrite) ?? 0) > 0;
 const visibleText = (message) => {
   if (typeof message?.content === "string") return message.content.trim() || undefined;
   if (!Array.isArray(message?.content)) return undefined;
@@ -36,7 +38,7 @@ export default function rimz(pi) {
   let activeId;
   let settled = false;
   let lastUsage;
-  let fresh = false;
+  let postCompactionEstimate = false;
   let windows = [];
   let lastPush = 0;
   let lastGauge;
@@ -45,9 +47,13 @@ export default function rimz(pi) {
   const hydrate = (ctx) => {
     const branch = ctx.sessionManager.getBranch();
     if (!Array.isArray(branch)) return;
-    const assistant = branch.map(entry => entry?.message).findLast(message => message?.role === "assistant");
+    const compactionIndex = branch.findLastIndex(entry => entry?.type === "compaction");
+    const postCompaction = compactionIndex >= 0 ? branch.slice(compactionIndex + 1) : branch;
+    const assistant = postCompaction
+      .map(entry => entry?.message)
+      .findLast(message => message?.role === "assistant" && hasMeasuredInput(message?.usage));
     lastUsage = assistant?.usage;
-    fresh = !assistant;
+    postCompactionEstimate = compactionIndex >= 0 && !assistant;
   };
   const envelope = (event, ctx, fields = {}) => {
     const usage = ctx.getContextUsage();
@@ -57,13 +63,14 @@ export default function rimz(pi) {
       cwd: ctx.sessionManager.getCwd(),
       model: ctx.model?.id,
       effort: pi.getThinkingLevel(),
-      context_pct: rounded(usage?.percent) ?? (fresh ? 0 : undefined),
+      context_pct: rounded(usage?.percent),
       context_window: rounded(usage?.contextWindow ?? ctx.model?.contextWindow),
-      total_tokens: rounded(usage?.tokens) ?? (fresh ? 0 : undefined),
+      total_tokens: rounded(usage?.tokens),
       input_tokens: rounded(lastUsage?.input),
       output_tokens: rounded(lastUsage?.output),
       cache_read_input_tokens: rounded(lastUsage?.cacheRead),
       cache_write_input_tokens: rounded(lastUsage?.cacheWrite),
+      context_is_estimate: postCompactionEstimate || undefined,
       rate_limits: windows.length ? windows : undefined,
       ...fields,
     };
@@ -123,6 +130,7 @@ export default function rimz(pi) {
       output_tokens: undefined,
       cache_read_input_tokens: undefined,
       cache_write_input_tokens: undefined,
+      context_is_estimate: undefined,
       rate_limits: undefined,
     });
   });
@@ -135,8 +143,7 @@ export default function rimz(pi) {
   pi.on("agent_end", (ev, ctx) => {
     if (ctx.agent?.kind === "sub") return;
     const assistant = ev.messages?.findLast(message => message?.role === "assistant");
-    if (assistant?.usage) lastUsage = assistant.usage;
-    if (assistant) fresh = false;
+    if (hasMeasuredInput(assistant?.usage)) { lastUsage = assistant.usage; postCompactionEstimate = false; }
     settled = ev.willContinue !== true;
     feed("agent_end", ctx, {
       stop_reason: assistant?.stopReason,
@@ -147,14 +154,14 @@ export default function rimz(pi) {
   });
   pi.on("turn_end", (ev, ctx) => {
     if (ctx.agent?.kind === "sub") return;
-    if (ev.message?.usage) { lastUsage = ev.message.usage; fresh = false; }
+    if (hasMeasuredInput(ev.message?.usage)) { lastUsage = ev.message.usage; postCompactionEstimate = false; }
     feed("turn_end", ctx);
   });
   pi.on("message_update", (ev, ctx) => {
     if (ctx.agent?.kind === "sub") return;
-    if (ev.message?.usage) { lastUsage = ev.message.usage; fresh = false; }
+    if (hasMeasuredInput(ev.message?.usage)) { lastUsage = ev.message.usage; postCompactionEstimate = false; }
     const snapshot = envelope("message_update", ctx);
-    const gauge = JSON.stringify([snapshot.context_pct, snapshot.total_tokens, snapshot.input_tokens, snapshot.output_tokens, snapshot.cache_read_input_tokens, snapshot.cache_write_input_tokens]);
+    const gauge = JSON.stringify([snapshot.context_pct, snapshot.total_tokens, snapshot.input_tokens, snapshot.output_tokens, snapshot.cache_read_input_tokens, snapshot.cache_write_input_tokens, snapshot.context_is_estimate]);
     const now = Date.now();
     if (gauge === lastGauge || now - lastPush < 1000) return;
     lastGauge = gauge;
@@ -200,6 +207,8 @@ export default function rimz(pi) {
   pi.on("session_compact", (_ev, ctx) => {
     if (ctx.agent?.kind === "sub") return;
     hydrate(ctx);
+    if (!lastUsage) postCompactionEstimate = true;
+    lastGauge = undefined;
     feed("session_compact", ctx);
   });
   pi.on("auto_compaction_end", (ev, ctx) => {

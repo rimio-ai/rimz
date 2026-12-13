@@ -230,6 +230,15 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
     void send(base("SubagentStart", sessionID, { parent_session_id: parent }));
   }
 
+  function clearGaugeUsage(sessionID: string): void {
+    const prior = gauges.get(sessionID);
+    if (!prior) return;
+    gauges.set(sessionID, {
+      ...prior,
+      input: undefined, output: undefined, cacheRead: undefined, cacheWrite: undefined, total: undefined,
+    });
+  }
+
   function forget(sessionID: string): void {
     roots.delete(sessionID);
     children.delete(sessionID);
@@ -368,8 +377,11 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
         void send(base("session_compacting", sessionID));
         break;
       case "session.compaction.ended":
+        clearGaugeUsage(sessionID);
+        void send(base("session_compacted", sessionID, { is_error: false }));
+        break;
       case "session.compaction.failed":
-        void send(base("session_compacted", sessionID, { is_error: event.type === "session.compaction.failed" }));
+        void send(base("session_compacted", sessionID, { is_error: true }));
         break;
       case "permission.asked": {
         const feed = send(base("permission_ask", sessionID, {

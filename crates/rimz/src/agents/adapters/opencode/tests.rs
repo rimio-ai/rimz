@@ -1311,11 +1311,12 @@ fn opencode_observes_lifecycle_enrichment_and_boundaries() {
     assert_eq!(registered.launch.effort.as_deref(), Some("xhigh"));
     assert_eq!(registered.usage.context_window, Some(200_000));
     assert_eq!(registered.usage.context_capacity, None);
-    assert_eq!(registered.usage.fresh_input_tokens, Some(100));
-    assert_eq!(registered.usage.cache_write_input_tokens, Some(40));
-    assert_eq!(registered.usage.cache_read_input_tokens, Some(30));
-    assert_eq!(registered.usage.output_tokens, Some(20));
-    assert_eq!(registered.usage.total_tokens, Some(190));
+    let reading = registered.usage.reading().expect("call reading");
+    assert_eq!(
+        reading.call(),
+        crate::agents::context::reading::CallSplit::new(Some(100), Some(40), Some(30), Some(20))
+    );
+    assert_eq!(reading.occupancy_tokens(), Some(170));
 
     // A non-Claude session has no local fallback window. The plugin stamps
     // the usable window and published total from the same catalog entry.
@@ -2222,4 +2223,77 @@ fn opencode_2_0_0_shell_and_legacy_bash_classify_as_mutating() {
             "{tool_name}"
         );
     }
+}
+
+#[test]
+fn opencode_decode_hook_emits_marked_call_reading_and_clears_on_compaction() {
+    use crate::agents::context::reading::{CallSplit, ReadingShapeMarker};
+
+    let idle = hook_lifecycle(
+        &OpencodeAdapter,
+        "session_idle",
+        &json!({
+            "session_id": "ses_1",
+            "context_window": 200_000,
+            "input_tokens": 100,
+            "cache_write_input_tokens": 40,
+            "cache_read_input_tokens": 30,
+            "output_tokens": 20,
+            "total_tokens": 190
+        }),
+    );
+    let expected_call = CallSplit::new(Some(100), Some(40), Some(30), Some(20)).unwrap();
+    assert_eq!(idle.usage.reading_shape, Some(ReadingShapeMarker::Call));
+    let reading = idle.usage.reading().expect("marked call reading");
+    assert_eq!(reading.call(), Some(expected_call));
+    assert_eq!(reading.occupancy_tokens(), Some(170));
+
+    let zero_input = hook_lifecycle(
+        &OpencodeAdapter,
+        "session_idle",
+        &json!({
+            "session_id": "ses_1",
+            "context_window": 200_000,
+            "input_tokens": 0,
+            "output_tokens": 15,
+            "total_tokens": 15
+        }),
+    );
+    assert_eq!(zero_input.usage.reading(), None);
+
+    let compacted = hook_lifecycle(
+        &OpencodeAdapter,
+        "session_compacted",
+        &json!({
+            "session_id": "ses_1",
+            "context_window": 200_000,
+            "context_capacity": 400_000,
+            "is_error": false
+        }),
+    );
+    assert!(compacted.usage.is_reading_cleared());
+    assert_eq!(compacted.usage.reading(), None);
+    assert_eq!(compacted.usage.context_window, Some(200_000));
+    assert_eq!(compacted.usage.context_capacity, Some(400_000));
+
+    let failed_compaction = hook_lifecycle(
+        &OpencodeAdapter,
+        "session_compacted",
+        &json!({
+            "session_id": "ses_1",
+            "context_window": 200_000,
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "total_tokens": 120,
+            "is_error": true
+        }),
+    );
+    assert!(!failed_compaction.usage.is_reading_cleared());
+    assert_eq!(
+        failed_compaction
+            .usage
+            .reading()
+            .and_then(|reading| reading.occupancy_tokens()),
+        Some(100)
+    );
 }

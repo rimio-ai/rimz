@@ -69,10 +69,6 @@ pub(super) struct PiHookPayload {
     /// Every event: the model's context window in tokens, from
     /// `ctx.getContextUsage()`.
     pub context_window: Option<u64>,
-    /// Every event: cumulative session tokens from `ctx.getContextUsage()`
-    /// (rounded on the wire); `agent_end` overrides with the last assistant
-    /// message's `usage.totalTokens` when present.
-    pub total_tokens: Option<u64>,
     /// Every event after the first turn: cumulative session cost the extension
     /// accumulates from `usage.cost.total`; resumed branches are hydrated.
     pub total_cost_usd: Option<f64>,
@@ -255,11 +251,11 @@ mod tests {
         // rather than erroring — enrichment, never correctness.
         let typed = parse_payload(&json!({
             "total_cost_usd": "not a number",
-            "total_tokens": 10,
+            "input_tokens": 10,
             "prompt": "p"
         }));
         assert!(typed.total_cost_usd.is_none());
-        assert!(typed.total_tokens.is_none());
+        assert!(typed.input_tokens.is_none());
         assert!(typed.prompt.is_none());
     }
 

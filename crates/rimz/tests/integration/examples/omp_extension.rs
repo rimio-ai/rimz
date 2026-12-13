@@ -185,3 +185,201 @@ console.log(JSON.stringify(delivered));
             .success()
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn extension_drops_stale_split_across_compaction_and_omits_fresh_zero_sentinel() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        crate::common::skip("node not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let extension = dir.path().join("rimz.mjs");
+    std::fs::write(
+        &extension,
+        include_str!("../../../src/agents/adapters/omp/extension.ts"),
+    )
+    .unwrap();
+    let harness = dir.path().join("harness.mjs");
+    std::fs::write(&harness, r#"
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import {EventEmitter} from "node:events";
+import {syncBuiltinESMExports} from "node:module";
+import {pathToFileURL} from "node:url";
+
+const delivered = [];
+process.env.RIMZ_BIN = "capture";
+childProcess.spawn = () => {
+  const child = new EventEmitter();
+  child.stdout = {resume() {}};
+  child.stderr = {resume() {}};
+  child.unref = () => {};
+  child.stdin = new EventEmitter();
+  child.stdin.end = body => {
+    delivered.push(JSON.parse(body));
+    setImmediate(() => child.emit("close", 0));
+  };
+  return child;
+};
+syncBuiltinESMExports();
+const {default: rimz} = await import(pathToFileURL(process.argv[2]));
+const handlers = new Map();
+rimz({on: (name, handler) => handlers.set(name, handler), getThinkingLevel: () => "high"});
+let branch = [];
+let usage = {contextWindow: 32768};
+const ctx = {
+  agent: {kind: "main"},
+  hasUI: true,
+  model: {id: "probe", contextWindow: 32768},
+  sessionManager: {getSessionId: () => "main-1", getCwd: () => "/work", getBranch: () => branch},
+  getContextUsage: () => usage,
+};
+const fire = (name, event = {}) => handlers.get(name)(event, ctx);
+
+fire("session_start");
+branch = [
+  {type: "message", message: {role: "assistant", usage: {input: 100, cacheRead: 200, cacheWrite: 50, output: 10}}},
+];
+usage = {percent: 20, tokens: 350, contextWindow: 32768};
+fire("turn_end", {message: {role: "assistant", usage: {input: 100, cacheRead: 200, cacheWrite: 50, output: 10}}});
+branch.push({type: "compaction"});
+usage = {percent: 5, tokens: 1200, contextWindow: 32768};
+fire("session_compact");
+usage = {percent: 10, tokens: 3000, contextWindow: 32768};
+fire("turn_end", {message: {role: "assistant", usage: {input: 400, cacheRead: 2500, cacheWrite: 100, output: 20}}});
+await fire("session_shutdown");
+
+const start = delivered.find(ev => ev.hook_event_name === "session_start");
+assert.equal(start.total_tokens, undefined, "fresh session with missing tokens must not fabricate 0");
+assert.equal(start.context_pct, undefined, "fresh session with missing percent must not fabricate 0");
+
+const compact = delivered.find(ev => ev.hook_event_name === "session_compact");
+assert.equal(compact.input_tokens, undefined, "compaction must clear pre-compaction call split");
+assert.equal(compact.cache_read_input_tokens, undefined);
+assert.equal(compact.context_is_estimate, true, "post-compaction usage without a post-compaction call must be marked estimate");
+assert.equal(compact.total_tokens, 1200);
+
+const turns = delivered.filter(ev => ev.hook_event_name === "turn_end");
+assert.equal(turns.length, 2);
+assert.equal(turns[0].input_tokens, 100);
+assert.equal(turns[0].context_is_estimate, undefined);
+assert.equal(turns[1].input_tokens, 400);
+assert.equal(turns[1].context_is_estimate, undefined, "post-compaction call must clear the estimate flag");
+"#).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&harness)
+        .arg(&extension)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn extension_preserves_estimate_on_zero_usage() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        crate::common::skip("node not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let extension = dir.path().join("rimz.mjs");
+    std::fs::write(
+        &extension,
+        include_str!("../../../src/agents/adapters/omp/extension.ts"),
+    )
+    .unwrap();
+    let harness = dir.path().join("harness.mjs");
+    std::fs::write(&harness, r#"
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import {EventEmitter} from "node:events";
+import {syncBuiltinESMExports} from "node:module";
+import {pathToFileURL} from "node:url";
+
+const delivered = [];
+process.env.RIMZ_BIN = "capture";
+childProcess.spawn = () => {
+  const child = new EventEmitter();
+  child.stdout = {resume() {}};
+  child.stderr = {resume() {}};
+  child.unref = () => {};
+  child.stdin = new EventEmitter();
+  child.stdin.end = body => {
+    delivered.push(JSON.parse(body));
+    setImmediate(() => child.emit("close", 0));
+  };
+  return child;
+};
+syncBuiltinESMExports();
+const {default: rimz} = await import(pathToFileURL(process.argv[2]));
+const handlers = new Map();
+rimz({on: (name, handler) => handlers.set(name, handler), getThinkingLevel: () => "high"});
+const branch = [
+  {type: "message", message: {role: "assistant", usage: {input: 100, cacheRead: 200, cacheWrite: 50, output: 10}}},
+  {type: "compaction"},
+  {type: "message", message: {role: "assistant", usage: {input: 0, cacheRead: 0, cacheWrite: 0, output: 0}}},
+];
+let usage = {percent: 12, tokens: 1200, contextWindow: 32768};
+const ctx = {
+  agent: {kind: "main"},
+  hasUI: true,
+  model: {id: "probe", contextWindow: 32768},
+  sessionManager: {getSessionId: () => "main-1", getCwd: () => "/work", getBranch: () => branch},
+  getContextUsage: () => usage,
+};
+const fire = (name, event = {}) => handlers.get(name)(event, ctx);
+
+fire("session_start");
+const zeroUsage = {input: 0, output: 0, cacheRead: 0, cacheWrite: 0};
+fire("message_update", {message: {role: "assistant", usage: zeroUsage}});
+fire("turn_end", {message: {role: "assistant", usage: zeroUsage}});
+fire("agent_end", {messages: [{role: "assistant", usage: zeroUsage}]});
+
+usage = {percent: 25, tokens: 8000, contextWindow: 32768};
+fire("turn_end", {message: {role: "assistant", usage: {input: 5000, cacheRead: 2500, cacheWrite: 500, output: 40}}});
+await fire("session_shutdown");
+
+const start = delivered.find(ev => ev.hook_event_name === "session_start");
+assert.equal(start.context_is_estimate, true, "hydrate must ignore zero-input assistant after compaction");
+assert.equal(start.input_tokens, undefined, "hydrate must not attach zero-input assistant usage");
+
+const update = delivered.find(ev => ev.hook_event_name === "message_update");
+assert.equal(update.context_is_estimate, true, "zero-usage message_update must not clear postCompactionEstimate");
+assert.equal(update.input_tokens, undefined, "zero-usage message_update must not set lastUsage");
+
+const turns = delivered.filter(ev => ev.hook_event_name === "turn_end");
+assert.equal(turns[0].context_is_estimate, true, "zero-usage turn_end must not clear postCompactionEstimate");
+assert.equal(turns[0].input_tokens, undefined);
+assert.equal(turns[1].context_is_estimate, undefined, "measured turn_end clears postCompactionEstimate");
+assert.equal(turns[1].input_tokens, 5000);
+
+const agentEnd = delivered.find(ev => ev.hook_event_name === "agent_end");
+assert.equal(agentEnd.context_is_estimate, true, "zero-usage agent_end must not clear postCompactionEstimate");
+assert.equal(agentEnd.input_tokens, undefined);
+"#).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&harness)
+        .arg(&extension)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
