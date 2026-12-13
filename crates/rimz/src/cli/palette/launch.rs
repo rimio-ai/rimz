@@ -1444,6 +1444,53 @@ fn clean_clause(clause: &str, fallback: &str) -> String {
     }
 }
 
+const CONTINUE_REASONS_MIDDLE: &[(&[&str], &str)] = &[
+    (&["worktree gone"], "worktree gone"),
+    (&["working directory no longer exists"], "worktree gone"),
+    (&["saved working directory is gone"], "worktree gone"),
+    (&["no resumable session"], "no saved session"),
+    (&["session missing"], "no saved session"),
+    (&["no ", "session", "found"], "no saved session"),
+    (
+        &["no saved working directory"],
+        "no saved working directory",
+    ),
+    (&["parent", "is gone"], "parent session is gone"),
+    (&["parent", "has ended"], "parent has ended"),
+    (&["has no live pane"], "parent has no live pane"),
+    (&["has no bound pane"], "parent has no live pane"),
+    (&["process is still running"], "process is still running"),
+];
+
+const CONTINUE_REASONS_TAIL: &[(&[&str], &str)] = &[
+    (&["is still live"], "still live"),
+    (&["is already live"], "still live"),
+    (&["private pid namespace"], "cannot verify seat state"),
+    (&["provider-native subagent"], "provider-native subagent"),
+    (&["reopened pane did not bind"], "pane did not bind"),
+    (&["held by"], "held by a workflow"),
+];
+
+fn simple_continue_reason(first_clause: &str, short: &str) -> ContinueReason {
+    ContinueReason {
+        short: short.to_owned(),
+        detail: clean_clause(first_clause, short),
+    }
+}
+
+fn match_simple_reason(
+    lower: &str,
+    first_clause: &str,
+    rules: &[(&[&str], &str)],
+) -> Option<ContinueReason> {
+    rules.iter().find_map(|(needles, short)| {
+        needles
+            .iter()
+            .all(|needle| lower.contains(needle))
+            .then(|| simple_continue_reason(first_clause, short))
+    })
+}
+
 pub(super) fn classify_continue_reason(raw: &str) -> ContinueReason {
     let trimmed = raw.trim();
     let cleaned = trimmed.strip_prefix("error:").map_or(trimmed, str::trim);
@@ -1457,10 +1504,7 @@ pub(super) fn classify_continue_reason(raw: &str) -> ContinueReason {
     let lower = cleaned.to_ascii_lowercase();
 
     if lower.contains("nothing to resume") {
-        return ContinueReason {
-            short: "no saved session".to_owned(),
-            detail: clean_clause(first_clause, "no saved session"),
-        };
+        return simple_continue_reason(first_clause, "no saved session");
     }
     if lower.contains("has no resumable session") {
         let detail = match second_clause {
@@ -1483,55 +1527,8 @@ pub(super) fn classify_continue_reason(raw: &str) -> ContinueReason {
             detail,
         };
     }
-    if lower.contains("worktree gone")
-        || lower.contains("working directory no longer exists")
-        || lower.contains("saved working directory is gone")
-    {
-        return ContinueReason {
-            short: "worktree gone".to_owned(),
-            detail: clean_clause(first_clause, "worktree gone"),
-        };
-    }
-    if lower.contains("no resumable session")
-        || lower.contains("session missing")
-        || (lower.contains("no ") && lower.contains("session") && lower.contains("found"))
-    {
-        return ContinueReason {
-            short: "no saved session".to_owned(),
-            detail: clean_clause(first_clause, "no saved session"),
-        };
-    }
-    if lower.contains("no saved working directory") {
-        return ContinueReason {
-            short: "no saved working directory".to_owned(),
-            detail: clean_clause(first_clause, "no saved working directory"),
-        };
-    }
-    if lower.contains("parent session is gone")
-        || (lower.contains("parent") && lower.contains("is gone"))
-    {
-        return ContinueReason {
-            short: "parent session is gone".to_owned(),
-            detail: clean_clause(first_clause, "parent session is gone"),
-        };
-    }
-    if lower.contains("parent") && lower.contains("has ended") {
-        return ContinueReason {
-            short: "parent has ended".to_owned(),
-            detail: clean_clause(first_clause, "parent has ended"),
-        };
-    }
-    if lower.contains("has no live pane") || lower.contains("has no bound pane") {
-        return ContinueReason {
-            short: "parent has no live pane".to_owned(),
-            detail: clean_clause(first_clause, "parent has no live pane"),
-        };
-    }
-    if lower.contains("process is still running") {
-        return ContinueReason {
-            short: "process is still running".to_owned(),
-            detail: clean_clause(first_clause, "process is still running"),
-        };
+    if let Some(reason) = match_simple_reason(&lower, first_clause, CONTINUE_REASONS_MIDDLE) {
+        return reason;
     }
     if lower.contains("cannot resume") && lower.contains("still live:") {
         let detail = match second_clause {
@@ -1549,35 +1546,8 @@ pub(super) fn classify_continue_reason(raw: &str) -> ContinueReason {
             detail,
         };
     }
-    if lower.contains("is still live") || lower.contains("is already live") {
-        return ContinueReason {
-            short: "still live".to_owned(),
-            detail: clean_clause(first_clause, "still live"),
-        };
-    }
-    if lower.contains("private pid namespace") {
-        return ContinueReason {
-            short: "cannot verify seat state".to_owned(),
-            detail: clean_clause(first_clause, "cannot verify seat state"),
-        };
-    }
-    if lower.contains("provider-native subagent") {
-        return ContinueReason {
-            short: "provider-native subagent".to_owned(),
-            detail: clean_clause(first_clause, "provider-native subagent"),
-        };
-    }
-    if lower.contains("reopened pane did not bind") {
-        return ContinueReason {
-            short: "pane did not bind".to_owned(),
-            detail: clean_clause(first_clause, "pane did not bind"),
-        };
-    }
-    if lower.contains("held by") {
-        return ContinueReason {
-            short: "held by a workflow".to_owned(),
-            detail: clean_clause(first_clause, "held by a workflow"),
-        };
+    if let Some(reason) = match_simple_reason(&lower, first_clause, CONTINUE_REASONS_TAIL) {
+        return reason;
     }
     let fallback = clean_clause(first_clause, "could not resume");
     ContinueReason {
