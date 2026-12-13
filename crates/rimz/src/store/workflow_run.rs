@@ -1190,7 +1190,7 @@ fn materialize_cached_homes(
 }
 
 fn read_home_record(id: &WorkflowRunId, record_path: &Path) -> Option<(FileStamp, ListedHome)> {
-    let (read_stamp, bytes) = match super::run::read_stamped(record_path) {
+    let (read_stamp, bytes) = match crate::disk::parse_cache::read_stamped_bytes(record_path) {
         Ok(read) => read,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(source) => {

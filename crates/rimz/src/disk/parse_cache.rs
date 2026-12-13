@@ -292,7 +292,7 @@ impl<T: DeserializeOwned> KeyedParseCache<T> {
     }
 }
 
-fn read_stamped_bytes(path: &Path) -> io::Result<(FileStamp, Vec<u8>)> {
+pub(crate) fn read_stamped_bytes(path: &Path) -> io::Result<(FileStamp, Vec<u8>)> {
     let mut file = std::fs::File::open(path)?;
     read_stamped_from(&mut file, |file| {
         Ok(FileStamp::from_metadata(&file.metadata()?))
