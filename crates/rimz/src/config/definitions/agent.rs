@@ -69,30 +69,13 @@ pub struct DefinitionSource {
 
 impl PartialEq for DefinitionSource {
     fn eq(&self, other: &Self) -> bool {
-        if Arc::ptr_eq(&self.inner, &other.inner) {
-            return true;
-        }
-        let (a, b) = (self.inner.as_ref(), other.inner.as_ref());
-        a.name == b.name
-            && a.path == b.path
-            && a.namespace == b.namespace
-            && a.chain == b.chain
-            && a.frontmatter == b.frontmatter
-            && a.writers == b.writers
-            && a.crafts == b.crafts
-            && a.original_kind == b.original_kind
-            && a.natural_kind == b.natural_kind
-            && a.natural_variant == b.natural_variant
-            && a.preference == b.preference
-            && a.runtime_kind == b.runtime_kind
-            && a.seat == b.seat
-            && a.context == b.context
+        Arc::ptr_eq(&self.inner, &other.inner) || self.inner == other.inner
     }
 }
 
 impl Eq for DefinitionSource {}
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct DefinitionSourceInner {
     name: String,
     path: PathBuf,

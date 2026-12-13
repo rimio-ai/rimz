@@ -8972,3 +8972,36 @@ fn conflicting_pack_team_claims_mark_team_failed_for_effective_and_launch_lookup
         );
     }
 }
+
+#[test]
+fn definition_source_equality_compares_failed_subagents() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/agents/worker.md",
+        "---\ndescription: Worker\nharness: pi\n---\nWork.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/broken.md",
+        "---\ndescription: Broken\nextends: missing_one\n---\nBroken.\n",
+    );
+    let (_, first) = load_trusted_project(home.path(), project.path(), "", "");
+
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/broken.md",
+        "---\ndescription: Broken\nextends: missing_two\n---\nBroken.\n",
+    );
+    let (_, second) = load_trusted_project(home.path(), project.path(), "", "");
+    let (_, third) = load_trusted_project(home.path(), project.path(), "", "");
+
+    let first_worker = first.profiles.0.get("~worker").expect("first ~worker");
+    let second_worker = second.profiles.0.get("~worker").expect("second ~worker");
+    let third_worker = third.profiles.0.get("~worker").expect("third ~worker");
+    assert_ne!(first_worker.definition, second_worker.definition);
+    assert_ne!(first_worker, second_worker);
+    assert_eq!(second_worker.definition, third_worker.definition);
+    assert_eq!(second_worker, third_worker);
+}
