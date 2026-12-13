@@ -212,6 +212,65 @@ impl ResolvedEntry {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum ProfileSurfaces {
+    Agents(ResolvedEntry),
+    Subagents(ResolvedEntry),
+    Both {
+        agents: ResolvedEntry,
+        subagents: ResolvedEntry,
+    },
+}
+
+impl ProfileSurfaces {
+    fn namespace(&self) -> &'static str {
+        match self {
+            Self::Agents(_) => "agents",
+            Self::Subagents(_) => "subagents",
+            Self::Both { .. } => "agents/subagents",
+        }
+    }
+
+    fn grants(&self, machine: Isolation) -> EffectiveGrants {
+        match self {
+            Self::Agents(entry) | Self::Subagents(entry) | Self::Both { agents: entry, .. } => {
+                entry.grants(machine)
+            }
+        }
+    }
+
+    fn agents_entry(&self) -> Option<&ResolvedEntry> {
+        match self {
+            Self::Agents(entry) | Self::Both { agents: entry, .. } => Some(entry),
+            Self::Subagents(_) => None,
+        }
+    }
+
+    fn subagents_entry(&self) -> Option<&ResolvedEntry> {
+        match self {
+            Self::Subagents(entry)
+            | Self::Both {
+                subagents: entry, ..
+            } => Some(entry),
+            Self::Agents(_) => None,
+        }
+    }
+
+    fn widened_from(&self, previous: Option<&Self>, machine: Isolation) -> Vec<&'static str> {
+        let mut widened = BTreeSet::new();
+        if let Some(entry) = self.agents_entry() {
+            widened.extend(entry.widened_from(previous.and_then(Self::agents_entry), machine));
+        }
+        if let Some(entry) = self.subagents_entry() {
+            widened.extend(entry.widened_from(previous.and_then(Self::subagents_entry), machine));
+        }
+        ["mode", "isolation", "tools", "allowed-tools"]
+            .into_iter()
+            .filter(|field| widened.contains(field))
+            .collect()
+    }
+}
+
 pub fn compare(
     home: &Path,
     check: SkillCheck<'_>,
@@ -235,17 +294,16 @@ pub fn compare(
     let new = profiles(&loaded, after);
     let profiles = new
         .into_iter()
-        .filter_map(|(name, (namespace, resolved))| {
+        .filter_map(|(name, resolved)| {
             let previous = old.get(&name);
-            if previous.is_some_and(|(scope, entry)| *scope == namespace && *entry == resolved) {
+            if previous == Some(&resolved) {
                 return None;
             }
             let grants = resolved.grants(machine.agents.isolation);
-            let widened =
-                resolved.widened_from(previous.map(|(_, entry)| entry), machine.agents.isolation);
+            let widened = resolved.widened_from(previous, machine.agents.isolation);
             Some(ProfileChange {
                 name,
-                namespace,
+                namespace: resolved.namespace(),
                 grants,
                 widened,
             })
@@ -276,42 +334,56 @@ fn normalize_prompt_paths(resolved: &mut ResolvedProfile, packs: &ResolvedPacks)
     }
 }
 
+fn resolve_entry(
+    name: &str,
+    raw: &crate::config::Profile,
+    profiles: &super::ProfilesConfig,
+    packs: &ResolvedPacks,
+) -> Option<ResolvedEntry> {
+    if raw.inherit_model && raw.agent.is_empty() {
+        let mut by_kind = BTreeMap::new();
+        for kind in crate::agents::known_kinds() {
+            let Ok(mut resolved) =
+                crate::harness::spec::resolve_profile_on_kind(name, kind, profiles)
+            else {
+                continue;
+            };
+            normalize_prompt_paths(&mut resolved, packs);
+            by_kind.insert(kind.to_owned(), resolved);
+        }
+        (!by_kind.is_empty()).then_some(ResolvedEntry::ByKind(by_kind))
+    } else {
+        let mut resolved = crate::harness::spec::resolve_profile(name, profiles).ok()?;
+        normalize_prompt_paths(&mut resolved, packs);
+        Some(ResolvedEntry::Single(Box::new(resolved)))
+    }
+}
+
 fn profiles(
     loaded: &super::LoadedDefinitions,
     packs: &ResolvedPacks,
-) -> BTreeMap<String, (&'static str, ResolvedEntry)> {
-    let mut result = BTreeMap::<String, (&'static str, ResolvedEntry)>::new();
-    for (namespace, profiles) in [
-        ("agents", &loaded.agent_profiles),
-        ("subagents", &loaded.subagent_profiles),
+) -> BTreeMap<String, ProfileSurfaces> {
+    let mut result = BTreeMap::<String, ProfileSurfaces>::new();
+    for (subagent, profiles) in [
+        (false, &loaded.agent_profiles),
+        (true, &loaded.subagent_profiles),
     ] {
         for (name, raw) in &profiles.0 {
-            let entry = if raw.inherit_model && raw.agent.is_empty() {
-                let mut by_kind = BTreeMap::new();
-                for kind in crate::agents::known_kinds() {
-                    let Ok(mut resolved) =
-                        crate::harness::spec::resolve_profile_on_kind(name, kind, profiles)
-                    else {
-                        continue;
-                    };
-                    normalize_prompt_paths(&mut resolved, packs);
-                    by_kind.insert(kind.to_owned(), resolved);
-                }
-                if by_kind.is_empty() {
-                    continue;
-                }
-                ResolvedEntry::ByKind(by_kind)
-            } else {
-                let Ok(mut resolved) = crate::harness::spec::resolve_profile(name, profiles) else {
-                    continue;
-                };
-                normalize_prompt_paths(&mut resolved, packs);
-                ResolvedEntry::Single(Box::new(resolved))
+            let Some(entry) = resolve_entry(name, raw, profiles, packs) else {
+                continue;
             };
-            result
-                .entry(name.clone())
-                .and_modify(|(scope, _)| *scope = "agents/subagents")
-                .or_insert((namespace, entry));
+            let surface = if subagent {
+                match result.remove(name) {
+                    Some(ProfileSurfaces::Agents(agents)) => ProfileSurfaces::Both {
+                        agents,
+                        subagents: entry,
+                    },
+                    _ => ProfileSurfaces::Subagents(entry),
+                }
+            } else {
+                ProfileSurfaces::Agents(entry)
+            };
+            result.insert(name.clone(), surface);
         }
     }
     result
