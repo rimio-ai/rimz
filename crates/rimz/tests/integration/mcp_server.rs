@@ -1,5 +1,5 @@
 //! `rimz mcp serve` integration tests: the stdio protocol a provider speaks to
-//! a spawned server, and the tool calls it runs in its own process.
+//! a spawned server, and the tool calls it serves.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
@@ -66,13 +66,17 @@ pub(crate) struct McpServer {
 }
 
 impl McpServer {
-    pub(crate) fn spawn(mut command: Command) -> Self {
+    pub(crate) fn spawn(command: Command) -> Self {
+        Self::spawn_with_stderr(command, Stdio::null())
+    }
+
+    fn spawn_with_stderr(mut command: Command, stderr: Stdio) -> Self {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .expect("spawn rimz mcp serve");
         let stdout = child.stdout.take().expect("server stdout");
@@ -452,9 +456,9 @@ fn child_of_caller() -> rimz::agents::LaunchParams {
     }
 }
 
-/// A `subagent` call launches the child in the server's own process, in the caller's room and
-/// recorded as the caller's child, from a server whose process cwd is outside the room; `tasks`
-/// then lists it under the id the launch answered. A subagent's call answers the library's
+/// A `subagent` call launches the child in a one-shot `rimz mcp run-one` child, in the caller's
+/// room and recorded as the caller's child, from a server whose process cwd is outside the room;
+/// `tasks` then lists it under the id the launch answered. A subagent's call answers the library's
 /// refusal and launches nothing.
 #[cfg(unix)]
 #[test]
@@ -9841,6 +9845,352 @@ fn a_schedule_the_tool_books_is_listed_and_stopped_by_its_caller() {
     let (stopped, _) = server.answer(7, "stop", json!({"id": "schedule:later"}));
     assert_eq!(stopped["status"], json!("stopped"), "{stopped}");
     server.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn host_forwarded_tool_runs_in_run_one_child_without_forwarded_view() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let env = schedule_room();
+    let sub = env.project_root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let expected_sub = std::fs::canonicalize(&sub).unwrap();
+
+    let log = env.home_root.join("run-one-calls.log");
+    let server_stderr = env.home_root.join("server-stderr.log");
+    let wrapper = env.home_root.join("rimz-run-one-wrapper");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {log:?}\nprintf 'child-stderr-marker\\n' >&2\nexec {real:?} \"$@\"\n",
+            log = log.display().to_string(),
+            real = env.rimz_bin().display().to_string(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut command = crate::common::wait::agent_wait(&env);
+    command
+        .current_dir(&env.home_root)
+        .env("RIMZ_BIN", &wrapper)
+        .env("RIMZ_MCP_SERVE", "rimz-loop")
+        .env("RIMZ_MCP_CWD", &env.project_root)
+        .args(["mcp", "serve", "--launch-env"]);
+    let stderr_file = std::fs::File::create(&server_stderr).unwrap();
+    let mut server = McpServer::spawn_with_stderr(command, Stdio::from(stderr_file));
+    server.initialize();
+
+    let (before, is_error) = server.answer(1, "tasks", json!({}));
+    assert!(!is_error, "{before}");
+    assert_eq!(before, json!({"tasks": []}), "{before}");
+    assert!(
+        !log.exists(),
+        "non-forwarded `tasks` must not spawn `rimz mcp run-one`, log={:?}",
+        std::fs::read_to_string(&log)
+    );
+
+    let (booked, is_error) = server.answer(
+        2,
+        "schedule",
+        json!({
+            "name": "host-child",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {"profile": "worker", "prompt": "check", "cwd": "sub"},
+        }),
+    );
+    assert!(!is_error, "{booked}");
+    assert_eq!(booked["id"], json!("schedule:host-child"), "{booked}");
+
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
+    assert_eq!(
+        logged.lines().collect::<Vec<_>>(),
+        vec!["mcp run-one"],
+        "expected exactly one `mcp run-one` child invocation, got log: {logged:?}"
+    );
+
+    let rows = loop_rows(&env);
+    let args = rows["host-child"]["args"]
+        .as_array()
+        .expect("booked args array");
+    let cwd_flag = format!("--cwd={}", expected_sub.display());
+    assert!(
+        args.iter().any(|v| v.as_str() == Some(cwd_flag.as_str())),
+        "expected host-resolved `{cwd_flag}` in {args:?}"
+    );
+
+    let (after, is_error) = server.answer(3, "tasks", json!({}));
+    assert!(!is_error, "{after}");
+    assert_eq!(task_ids(&after), ["schedule:host-child"], "{after}");
+    server.close();
+    let captured_stderr = std::fs::read_to_string(&server_stderr).unwrap_or_default();
+    assert!(
+        captured_stderr.contains("child-stderr-marker"),
+        "expected child stderr copied to server stderr, got: {captured_stderr:?}"
+    );
+
+    let stderr_runner = env.home_root.join("rimz-stderr-fail");
+    std::fs::write(
+        &stderr_runner,
+        "#!/bin/sh\necho 'runner boom' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stderr_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut failing = crate::common::wait::agent_wait(&env);
+    failing
+        .env("RIMZ_BIN", &stderr_runner)
+        .args(["mcp", "serve"]);
+    let mut failing_server = McpServer::spawn(failing);
+    failing_server.initialize();
+    let (err_answer, is_error) = failing_server.answer(
+        1,
+        "schedule",
+        json!({
+            "name": "boom",
+            "trigger": "at",
+            "value": "10m",
+            "tool": "agent",
+            "arguments": {"profile": "worker", "prompt": "check"},
+        }),
+    );
+    assert!(is_error, "expected runner failure, got: {err_answer}");
+    assert_eq!(err_answer["error"], json!("runner boom"), "{err_answer}");
+    let (still_alive, is_error) = failing_server.answer(2, "tasks", json!({}));
+    assert!(!is_error, "{still_alive}");
+    assert_eq!(
+        task_ids(&still_alive),
+        ["schedule:host-child"],
+        "{still_alive}"
+    );
+    failing_server.close();
+
+    let silent_runner = env.home_root.join("rimz-silent-fail");
+    std::fs::write(&silent_runner, "#!/bin/sh\nexit 7\n").unwrap();
+    std::fs::set_permissions(&silent_runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut silent = crate::common::wait::agent_wait(&env);
+    silent
+        .env("RIMZ_BIN", &silent_runner)
+        .args(["mcp", "serve"]);
+    let mut silent_server = McpServer::spawn(silent);
+    silent_server.initialize();
+    let (silent_answer, is_error) = silent_server.answer(
+        1,
+        "schedule",
+        json!({
+            "name": "silent-boom",
+            "trigger": "at",
+            "value": "10m",
+            "tool": "agent",
+            "arguments": {"profile": "worker", "prompt": "check"},
+        }),
+    );
+    assert!(
+        is_error,
+        "expected silent runner failure, got: {silent_answer}"
+    );
+    let silent_err = silent_answer["error"].as_str().unwrap_or("");
+    assert!(
+        silent_err.starts_with("host MCP runner failed (") && silent_err.contains('7'),
+        "expected exit-status failure naming 7, got: {silent_answer}"
+    );
+    silent_server.close();
+}
+
+#[cfg(unix)]
+fn write_gated_rimz_wrapper(
+    env: &Env,
+    name: &str,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let wrapper = env.home_root.join(format!("rimz-gated-{name}"));
+    let started = env.home_root.join(format!("rimz-gated-{name}.started"));
+    let started_tmp = env.home_root.join(format!("rimz-gated-{name}.started.tmp"));
+    let release = env.home_root.join(format!("rimz-gated-{name}.release"));
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > {tmp:?} && mv {tmp:?} {started:?}\ni=0\nwhile [ ! -f {release:?} ] && [ \"$i\" -lt 1500 ]; do\n  i=$((i + 1))\n  sleep 0.02\ndone\nexec {real:?} \"$@\"\n",
+            tmp = started_tmp.display().to_string(),
+            started = started.display().to_string(),
+            release = release.display().to_string(),
+            real = env.rimz_bin().display().to_string(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (wrapper, started, release)
+}
+
+#[cfg(unix)]
+fn wait_for_path(path: &std::path::Path, label: &str) {
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn wait_for_schedule_row(env: &Env, name: &str) {
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    loop {
+        if loop_rows(env).contains_key(name) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "schedule `{name}` never landed; rows={:?}",
+            loop_rows(env)
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn host_forwarded_call_cancelled_mid_flight_gets_no_reply_and_still_lands() {
+    let env = schedule_room();
+    let (wrapper, started, release) = write_gated_rimz_wrapper(&env, "cancel");
+
+    let mut command = crate::common::wait::agent_wait(&env);
+    command.env("RIMZ_BIN", &wrapper).args(["mcp", "serve"]);
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    server.start_call(
+        1,
+        "schedule",
+        json!({
+            "name": "cancelled-host",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {"profile": "worker", "prompt": "check"},
+        }),
+    );
+    wait_for_path(&started, "cancelled run-one child start");
+
+    server.send(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": 1, "reason": "test"},
+    }));
+    assert_eq!(server.request(2, "ping", json!({}))["result"], json!({}));
+
+    std::fs::write(&release, "go").unwrap();
+    wait_for_schedule_row(&env, "cancelled-host");
+
+    server.assert_silent_for(Duration::from_millis(300));
+    assert_eq!(server.request(3, "ping", json!({}))["result"], json!({}));
+    let (status, lines) = server.close();
+    assert_eq!(status.code(), Some(0));
+    assert!(
+        lines.iter().all(|line| !line.contains("\"id\":1,")),
+        "a cancelled forwarded call is not answered: {lines:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn host_forwarded_call_survives_server_stdin_eof_and_process_group_sigterm() {
+    let env = schedule_room();
+
+    let (eof_wrapper, eof_started, eof_release) = write_gated_rimz_wrapper(&env, "eof");
+    let mut eof_cmd = crate::common::wait::agent_wait(&env);
+    eof_cmd.env("RIMZ_BIN", &eof_wrapper).args(["mcp", "serve"]);
+    let mut eof_server = McpServer::spawn(eof_cmd);
+    eof_server.initialize();
+    eof_server.start_call(
+        1,
+        "schedule",
+        json!({
+            "name": "after-eof",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {"profile": "worker", "prompt": "check"},
+        }),
+    );
+    wait_for_path(&eof_started, "stdin-eof run-one child start");
+    let (eof_status, _) = eof_server.close();
+    assert_eq!(eof_status.code(), Some(0));
+    std::fs::write(&eof_release, "go").unwrap();
+    wait_for_schedule_row(&env, "after-eof");
+
+    let (sig_wrapper, sig_started, sig_release) = write_gated_rimz_wrapper(&env, "sigterm");
+    let mut sig_cmd = crate::common::wait::agent_wait(&env);
+    sig_cmd.env("RIMZ_BIN", &sig_wrapper).args(["mcp", "serve"]);
+    let mut sig_server = McpServer::spawn(sig_cmd);
+    sig_server.initialize();
+    sig_server.start_call(
+        1,
+        "schedule",
+        json!({
+            "name": "after-sigterm",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {"profile": "worker", "prompt": "check"},
+        }),
+    );
+    wait_for_path(&sig_started, "sigterm run-one child start");
+    nix::sys::signal::killpg(
+        nix::unistd::Pid::from_raw(sig_server.pid() as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .unwrap();
+    assert_eq!(sig_server.wait_exit().code(), Some(0));
+    std::fs::write(&sig_release, "go").unwrap();
+    wait_for_schedule_row(&env, "after-sigterm");
+}
+
+#[test]
+fn run_one_preserves_del_byte_on_piped_stdout() {
+    let env = Env::new();
+    let payload = json!({
+        "tool": "self_molt",
+        "arguments": {"prompt": "hi", "when_idle": "bad\x7fval"},
+        "start_dir": env.project_root,
+        "pinned_room": null,
+    });
+    let mut child = env
+        .rimz()
+        .args(["mcp", "run-one"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn rimz mcp run-one");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&payload).unwrap())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "run-one failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let wire: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "invalid wire JSON ({err}): {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    });
+    assert_eq!(wire["kind"], json!("failure"), "{wire}");
+    let error = wire["error"].as_str().unwrap_or("");
+    assert!(
+        error.contains("bad\x7fval"),
+        "expected DEL byte preserved on piped stdout, got error: {error:?}"
+    );
 }
 
 /// A machine team whose layout cell resolves nowhere is refused as a schedule's team target with

@@ -1,11 +1,13 @@
-//! The runner `rimz mcp serve` is handed: it carries out each tool call in
-//! the server's process by calling the library function that owns the job,
-//! the one the CLI command of the same job prints, and answers with the value
-//! that function returns. Nothing here writes to stdout, which is the
-//! protocol's channel, or ends the process, which serves every tool of the
-//! agent. A process-wide memo outlives the call: a tool that writes what one
-//! caches (the loop config's `LOOP_MEMO`, the machine config's `LOAD_MEMO`)
-//! invalidates it, and a claim stamped with this process's pid reads as live
+//! The runner `rimz mcp serve` is handed: it carries out each tool call by
+//! calling the library function that owns the job, the one the CLI command of
+//! the same job prints, and answers with the value that function returns. The
+//! launch-bearing tools (`is_forwarded_tool`) run in a one-shot `rimz mcp
+//! run-one` child; every other tool runs in the server's process. Nothing here
+//! writes to stdout, which is the protocol's channel, or ends the process,
+//! which serves every tool of the agent. A process-wide memo outlives the call:
+//! a tool that writes what one caches (the loop config's `LOOP_MEMO`, the
+//! machine config's `LOAD_MEMO`) invalidates it, as the server does after each
+//! one-shot child, and a claim stamped with the server's pid reads as live
 //! until the server exits. `tasks`, `join`, and `stop` act on what the agent
 //! started, and `stop` also withdraws the caller's own raised ask, by an id
 //! `start` defines and only on what `owned` traces back to the caller.
@@ -156,10 +158,79 @@ impl Tools {
         };
         answered.unwrap_or_else(Answer::Failure)
     }
+
+    fn run_host_one_shot(&self, tool: &str, raw_arguments: serde_json::Value) -> Answer {
+        use std::io::Write as _;
+        use std::process::Stdio;
+
+        use crate::sandbox::relay::{McpAnswerWire, McpOneShotRequest};
+
+        let payload = McpOneShotRequest {
+            tool: tool.to_owned(),
+            arguments: raw_arguments,
+            start_dir: self.start_dir.clone(),
+            pinned_room: self.pinned_room.clone(),
+            caller_view: None,
+            view_cwd: None,
+        };
+        let payload_bytes = match serde_json::to_vec(&payload) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return Answer::Failure(Failure::new(format!("encoding host MCP request: {err}")));
+            }
+        };
+
+        let mut cmd = crate::child_process::command(crate::proc::rimz_exe());
+        cmd.args(["mcp", "run-one"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                return Answer::Failure(Failure::new(format!("starting host MCP runner: {err}")));
+            }
+        };
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&payload_bytes);
+        }
+        let output = match child.wait_with_output() {
+            Ok(output) => output,
+            Err(err) => {
+                return Answer::Failure(Failure::new(format!(
+                    "waiting for host MCP runner: {err}"
+                )));
+            }
+        };
+
+        match serde_json::from_slice::<McpAnswerWire>(output.stdout.trim_ascii()) {
+            Ok(wire) => {
+                if !output.stderr.is_empty() {
+                    let _ = std::io::stderr().write_all(&output.stderr);
+                }
+                wire.into_answer()
+            }
+            Err(_) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let detail = stderr.trim();
+                let message = if detail.is_empty() {
+                    format!("host MCP runner failed ({})", output.status)
+                } else {
+                    detail.to_owned()
+                };
+                Answer::Failure(Failure::new(message))
+            }
+        }
+    }
 }
 
-/// Whether `tool` belongs to the closed Contract 6 set of MCP tools forwarded
-/// across `RIMZ_HOST_RELAY`.
+/// Whether `tool` belongs to the closed set of launch-bearing MCP tools run
+/// through one-shot `rimz mcp run-one` (directly on the host or across
+/// `RIMZ_HOST_RELAY` inside a mount view).
 pub fn is_forwarded_tool(tool: &str) -> bool {
     matches!(
         tool,
@@ -181,10 +252,11 @@ pub fn run_one_shot(input: &str) -> Result<String, String> {
         ))));
         return serde_json::to_string(&wire).map_err(|err| err.to_string());
     }
-    crate::sandbox::install_forwarded_session(crate::sandbox::ForwardedSession::without_verify(
-        req.caller_view,
-        req.view_cwd,
-    ));
+    if let Some(caller_view) = req.caller_view {
+        crate::sandbox::install_forwarded_session(
+            crate::sandbox::ForwardedSession::without_verify(caller_view, req.view_cwd),
+        );
+    }
     let Some(tool) = crate::mcp::catalog::find_tool(&req.tool) else {
         let wire = McpAnswerWire::from_answer(Answer::Failure(Failure::new(format!(
             "unknown tool: {:?}",
@@ -210,17 +282,23 @@ impl Runner for Tools {
         call: Call,
         cancelled: &dyn Fn() -> bool,
     ) -> Answer {
-        if crate::config::Isolation::process_in_mount_view() && is_forwarded_tool(tool) {
-            let ignore_hangup = matches!(call, Call::SelfMolt(_));
-            return crate::sandbox::relay::forward_mcp(
-                tool,
-                raw_arguments,
-                &self.start_dir,
-                self.pinned_room.as_deref(),
-                ignore_hangup,
-                cancelled,
-            )
-            .unwrap_or_else(Answer::Failure);
+        if is_forwarded_tool(tool) {
+            let answer = if crate::config::Isolation::process_in_mount_view() {
+                let ignore_hangup = matches!(call, Call::SelfMolt(_));
+                crate::sandbox::relay::forward_mcp(
+                    tool,
+                    raw_arguments,
+                    &self.start_dir,
+                    self.pinned_room.as_deref(),
+                    ignore_hangup,
+                    cancelled,
+                )
+                .unwrap_or_else(Answer::Failure)
+            } else {
+                self.run_host_one_shot(tool, raw_arguments)
+            };
+            crate::config::forget_loop_memos();
+            return answer;
         }
         self.run_local(call, cancelled)
     }
@@ -309,10 +387,10 @@ mod tests {
                 arguments: serde_json::json!({}),
                 start_dir: PathBuf::from("."),
                 pinned_room: None,
-                caller_view: CallerView {
+                caller_view: Some(CallerView {
                     temp_unit_dir: None,
                     host_bound_paths: Vec::new(),
-                },
+                }),
                 view_cwd: None,
             };
             let raw = run_one_shot(&serde_json::to_string(&req).unwrap()).unwrap();
@@ -326,6 +404,96 @@ mod tests {
                 }
                 other => panic!("expected failure for non-forwarded tool `{tool}`, got: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn run_one_shot_host_payload_leaves_forwarded_view_unset() {
+        let host_json = serde_json::json!({
+            "tool": "schedule",
+            "arguments": {},
+            "start_dir": ".",
+            "pinned_room": null,
+        })
+        .to_string();
+        let raw = run_one_shot(&host_json).expect("host payload without caller_view should decode");
+        assert!(
+            !crate::sandbox::is_forwarded(),
+            "host run_one_shot must not install a forwarded mount-view session"
+        );
+        let answer: McpAnswerWire = serde_json::from_str(&raw).unwrap();
+        assert!(
+            matches!(answer, McpAnswerWire::Failure { .. }),
+            "expected argument failure wire, got: {answer:?}"
+        );
+
+        let relay_json = serde_json::json!({
+            "tool": "schedule",
+            "arguments": {},
+            "start_dir": ".",
+            "pinned_room": null,
+            "caller_view": {"temp_unit_dir": null, "host_bound_paths": []},
+            "view_cwd": null,
+        })
+        .to_string();
+        let relay_req: McpOneShotRequest =
+            serde_json::from_str(&relay_json).expect("legacy relay payload should decode");
+        assert!(
+            relay_req.caller_view.is_some(),
+            "legacy relay payload with caller_view object must decode as Some"
+        );
+    }
+
+    #[test]
+    fn mcp_answer_wire_round_trips_all_variants() {
+        let mut data = serde_json::Map::new();
+        data.insert("id".to_owned(), serde_json::json!("schedule:nightly"));
+        let mut extra = serde_json::Map::new();
+        extra.insert("warnings".to_owned(), serde_json::json!(["heads up"]));
+        let cases = [
+            (
+                Answer::Data(data.clone()),
+                Answer::Data(data),
+                serde_json::json!({"kind": "data", "data": {"id": "schedule:nightly"}}),
+            ),
+            (
+                Answer::Text("plain answer".to_owned()),
+                Answer::Text("plain answer".to_owned()),
+                serde_json::json!({"kind": "text", "text": "plain answer"}),
+            ),
+            (
+                Answer::Failure(Failure {
+                    error: "something broke".to_owned(),
+                    hint: Some("try again".to_owned()),
+                    extra: extra.clone(),
+                }),
+                Answer::Failure(Failure {
+                    error: "something broke".to_owned(),
+                    hint: Some("try again".to_owned()),
+                    extra,
+                }),
+                serde_json::json!({
+                    "kind": "failure",
+                    "error": "something broke",
+                    "hint": "try again",
+                    "extra": {"warnings": ["heads up"]},
+                }),
+            ),
+        ];
+        for (input, expected, expected_json) in cases {
+            let wire = McpAnswerWire::from_answer(input);
+            let encoded = serde_json::to_string(&wire).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
+                expected_json,
+                "wire JSON mismatch for {encoded}"
+            );
+            let decoded: McpAnswerWire = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(
+                decoded.into_answer(),
+                expected,
+                "round-trip mismatch for {encoded}"
+            );
         }
     }
 }

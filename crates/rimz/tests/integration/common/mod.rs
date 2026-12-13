@@ -330,8 +330,25 @@ fn process_holds_inode_open(pid: u32, target: &std::fs::Metadata) -> bool {
         })
 }
 
-/// Waits until `child` holds `lock_path` open in `/proc/<pid>/fd` (proving it reached a held
-/// `WorkspaceLock::acquire`), or falls back to a 500 ms sleep off Linux.
+#[cfg(target_os = "linux")]
+fn process_tree_holds_inode_open(root_pid: u32, target: &std::fs::Metadata) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![root_pid];
+    while let Some(pid) = stack.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        if process_holds_inode_open(pid, target) {
+            return true;
+        }
+        stack.extend(rimz::proc::children(pid));
+    }
+    false
+}
+
+/// Waits until `child` or one of its descendants holds `lock_path` open in `/proc/<pid>/fd`
+/// (proving it reached a held `WorkspaceLock::acquire`), or falls back to a 500 ms sleep off
+/// Linux.
 ///
 /// Returns `Ok(None)` once the child is observed waiting on the lock (or survived the off-Linux
 /// sleep), `Ok(Some(status))` if the child exited before opening `lock_path`, or `Err(timeout)`
@@ -346,7 +363,7 @@ pub(crate) fn wait_for_child_on_lock(
         let target = std::fs::metadata(lock_path)
             .unwrap_or_else(|err| panic!("stat lock {}: {err}", lock_path.display()));
         let deadline = std::time::Instant::now() + timeout;
-        while !process_holds_inode_open(child.id(), &target) {
+        while !process_tree_holds_inode_open(child.id(), &target) {
             if let Some(status) = child.try_wait().expect("poll child waiting on lock") {
                 return Ok(Some(status));
             }

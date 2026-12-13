@@ -127,7 +127,8 @@ pub struct McpOneShotRequest {
     pub arguments: serde_json::Value,
     pub start_dir: PathBuf,
     pub pinned_room: Option<PathBuf>,
-    pub caller_view: CallerView,
+    #[serde(default)]
+    pub caller_view: Option<CallerView>,
     /// Caller's unmapped start directory in its mount view, used to resolve relative `cwd`
     /// parameters before mapping them onto the host.
     #[serde(default)]
@@ -623,7 +624,8 @@ const RELAY_POLL_SLICE: Duration = Duration::from_millis(200);
 
 /// Forward one MCP tool call over `RIMZ_HOST_RELAY` to the requesting agent's host wrapper.
 ///
-/// Pure socket I/O (starts no process in `mcp_tools`, preserving the MCP boundary).
+/// Pure socket I/O on the mount-view path (starts no process in `mcp_tools`; the host wrapper
+/// owns the host child).
 pub fn forward_mcp(
     tool: &str,
     arguments: serde_json::Value,
