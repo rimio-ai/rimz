@@ -347,7 +347,7 @@ pub enum SequenceMatch {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SidebarKeymap {
     bindings: Vec<(Vec<SidebarChord>, SidebarAction)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip)]
     user_bindings: Vec<Vec<SidebarChord>>,
 }
 

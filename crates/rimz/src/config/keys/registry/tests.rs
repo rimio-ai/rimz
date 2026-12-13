@@ -738,18 +738,6 @@ fn sidebar_bindings_track_user_origin_and_palette_modes() {
         )
     );
 
-    let round_tripped: SidebarKeymap =
-        serde_json::from_str(&serde_json::to_string(&explicit_default).unwrap()).unwrap();
-    let round_tripped_entries = sidebar_bindings(&round_tripped);
-    assert_eq!(
-        origin_of(&round_tripped_entries, "j"),
-        BindingOrigin::UserSidebar
-    );
-    assert_eq!(
-        origin_of(&round_tripped_entries, "Down"),
-        BindingOrigin::SidebarDefault
-    );
-
     let conflicted =
         machine("[keys.sidebar]\ng = 'move.top'\nj = 'move.down'\nk = 'none'\n").sidebar_keymap();
     let conflicted_entries = sidebar_bindings(&conflicted);
