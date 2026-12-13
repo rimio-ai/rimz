@@ -764,6 +764,7 @@ fn prepare_layout_with_clock(
                 one_seat: args.launch.one_seat,
                 call: args.launch.call.as_ref(),
                 leader_default_mode: None,
+                disallow_team: false,
             };
             let start_class = start_gate::classify_start(
                 args.starter,
@@ -1631,6 +1632,7 @@ fn settle_layout(
         fallback_assist: None,
         history: if joining_live_cohort { None } else { history },
         call: args.launch.call.clone(),
+        accepted_seat: None,
     })))
 }
 
