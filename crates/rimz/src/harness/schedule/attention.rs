@@ -190,7 +190,7 @@ pub fn decide(facts: &Facts<'_>) -> Option<(Attention, String)> {
 }
 
 fn held_attention_label(refusal: &crate::trust::HeldItemRefusal) -> String {
-    if refusal.requested().is_some() {
+    let base = if refusal.requested().is_some() {
         format!(
             "reaches {} {}",
             refusal.held().display_escaped(),
@@ -202,6 +202,13 @@ fn held_attention_label(refusal: &crate::trust::HeldItemRefusal) -> String {
             refusal.held().display_escaped(),
             refusal.state().as_str()
         )
+    };
+    if refusal.state() == crate::trust::ItemState::Unreadable
+        && let Some(reason) = refusal.reason()
+    {
+        format!("{base}: {}", one_line(reason))
+    } else {
+        base
     }
 }
 

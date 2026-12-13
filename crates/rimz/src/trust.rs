@@ -1029,7 +1029,7 @@ pub(crate) fn project_snapshot_with_roots(
 }
 
 pub(crate) struct ProjectTaskStatuses {
-    pub config_doc: toml::Value,
+    pub config_doc: Option<toml::Value>,
     pub statuses: BTreeMap<ItemId, RepoItemStatus>,
     pub unreadable_scope: Option<String>,
 }
@@ -1045,33 +1045,43 @@ pub(crate) fn project_task_statuses_with_roots(
     project_root: &Path,
     config_root: &Path,
 ) -> Result<Option<ProjectTaskStatuses>> {
-    let Some((config_doc, extracted)) =
-        scan::read_config_kind_strict(project_root, config_root, ItemKind::Task)?
-    else {
+    let scanned = scan::scan_config_kind_only(project_root, config_root, ItemKind::Task);
+    let unreadable_scope = scanned.unreadable_scopes.get(&ItemKind::Task).cloned();
+    if scanned.config_doc.is_none() && unreadable_scope.is_none() {
         return Ok(None);
-    };
+    }
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut statuses = BTreeMap::new();
-    for (id, item) in extracted.items {
-        let live = match item {
-            cache::CachedConfigItem::Ready { ref digest } => scan::LiveItem::Ready { digest },
-            cache::CachedConfigItem::Unreadable { reason } => scan::LiveItem::Unreadable { reason },
-        };
+    for (id, item) in &scanned.items {
+        if id.kind != ItemKind::Task {
+            continue;
+        }
         if let Some(status) = decide_repo_item_status(
             project_root,
             config_root,
             &workspace_id,
-            &id,
-            Some(live),
+            id,
+            Some(live_from_scanned(item)),
             None,
         )? {
-            statuses.insert(id, status);
+            statuses.insert(id.clone(), status);
+        }
+    }
+    if let Some(reason) = &unreadable_scope {
+        for (id, refusal) in unreadable_scope_refusals(
+            project_root,
+            config_root,
+            &workspace_id,
+            ItemKind::Task,
+            reason,
+        )? {
+            statuses.entry(id).or_insert(RepoItemStatus::Held(refusal));
         }
     }
     Ok(Some(ProjectTaskStatuses {
-        config_doc,
+        config_doc: scanned.config_doc,
         statuses,
-        unreadable_scope: extracted.unreadable_scope,
+        unreadable_scope,
     }))
 }
 

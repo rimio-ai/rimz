@@ -52,6 +52,7 @@ pub struct ProjectTasks {
     pub tasks: Tasks,
     pub held: BTreeMap<String, HeldItemRefusal>,
     pub config_path: PathBuf,
+    pub(crate) source_unavailable: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -540,6 +541,35 @@ fn load_with_snapshot(
     })
 }
 
+fn unreadable_project_tasks(
+    project_root: &Path,
+    config_path: &Path,
+    statuses: &BTreeMap<ItemId, trust::RepoItemStatus>,
+) -> ProjectTasks {
+    let mut tasks = Tasks::default();
+    let mut held = BTreeMap::new();
+    for (id, status) in statuses {
+        if id.kind == ItemKind::Task
+            && let trust::RepoItemStatus::Held(refusal) = status
+        {
+            tasks.0.insert(
+                id.name.clone(),
+                super::TaskEntry {
+                    root: project_root.to_path_buf(),
+                    ..super::TaskEntry::default()
+                },
+            );
+            held.insert(id.name.clone(), refusal.clone());
+        }
+    }
+    ProjectTasks {
+        tasks,
+        held,
+        config_path: config_path.to_path_buf(),
+        source_unavailable: true,
+    }
+}
+
 pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<ProjectTasks>> {
     if crate::disk::paths::holds_rimz_home(project_root, config_root) {
         return Ok(None);
@@ -549,8 +579,21 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
     else {
         return Ok(None);
     };
-    let Some(mut project) =
-        project_tasks_from_value(project_root, &config_path, &task_trust.config_doc)?
+    if task_trust.unreadable_scope.is_some() {
+        return Ok(Some(unreadable_project_tasks(
+            project_root,
+            &config_path,
+            &task_trust.statuses,
+        )));
+    }
+    let Some(config_doc) = task_trust.config_doc.as_ref() else {
+        return Ok(Some(unreadable_project_tasks(
+            project_root,
+            &config_path,
+            &task_trust.statuses,
+        )));
+    };
+    let Some(mut project) = project_tasks_from_value(project_root, &config_path, config_doc)?
     else {
         return Ok(None);
     };
@@ -693,6 +736,7 @@ pub(crate) fn project_tasks_from_value(
         tasks,
         held: BTreeMap::new(),
         config_path: config_path.to_path_buf(),
+        source_unavailable: false,
     }))
 }
 

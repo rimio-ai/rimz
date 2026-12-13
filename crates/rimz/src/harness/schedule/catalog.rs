@@ -358,6 +358,7 @@ pub struct TaskCatalog {
     /// keeps a live task record for.
     row_bindings: BTreeSet<Binding>,
     project_root: Option<PathBuf>,
+    project_tasks_unavailable: bool,
 }
 
 impl TaskCatalog {
@@ -448,6 +449,9 @@ impl TaskCatalog {
                 Binding::for_task(name, TaskSource::Project, &entry.resolved_root())
             }));
         }
+        let project_tasks_unavailable = project
+            .as_ref()
+            .is_some_and(|project| project.source_unavailable);
         let (mut visible, mut shadowed) = merge_base(instances, machine);
         if let Some(mut project) = project {
             for (name, entry) in project.tasks.0 {
@@ -464,6 +468,7 @@ impl TaskCatalog {
             skipped_machine: Tasks::default(),
             row_bindings,
             project_root: project_root.map(Path::to_path_buf),
+            project_tasks_unavailable,
         }
     }
 
@@ -832,7 +837,11 @@ impl TaskCatalog {
     /// retired record once every fire it marked is recorded, each only once nothing shows it
     /// (`Shown`). Also removes the files the task record replaced.
     pub fn prune_records(&self) -> Result<usize> {
-        let scopes = Scope::known(self.project_root.as_deref());
+        let scopes = Scope::known(
+            (!self.project_tasks_unavailable)
+                .then_some(self.project_root.as_deref())
+                .flatten(),
+        );
         let records = super::task_record::load()?;
         let shown = Shown::read(&records);
         let now = Timestamp::now();
