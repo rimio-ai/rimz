@@ -3021,6 +3021,33 @@ fn harness_global_keep_warm_validation_accepts_only_off_and_durations() {
 }
 
 #[test]
+fn harness_global_keep_warm_accepts_bare_false_as_off() {
+    let key = parse_key("harness.keep_warm").unwrap();
+    for raw in ["false", " false "] {
+        let parsed = parse_set_value(&key, raw);
+        assert_eq!(parsed.as_str(), Some("off"), "{raw}");
+        validate_set_value(&key, &parsed).unwrap();
+    }
+    for raw in ["true", "\"false\"", "'false'"] {
+        let result = validate_set_value(&key, &parse_set_value(&key, raw));
+        assert!(result.is_err(), "invalid global keep-warm accepted: {raw}");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "harness.keep_warm must be off or a duration such as 2h"
+        );
+    }
+
+    let (dir, editor) = inline_editor("[harness]\nkeep_warm = \"2h\"\n");
+    editor.set("harness.keep_warm", "false").unwrap();
+    assert_eq!(
+        editor.get(Some("harness.keep_warm")).unwrap(),
+        toml::Value::String("off".to_owned())
+    );
+    let written = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+    assert!(written.contains("keep_warm = \"off\""), "{written}");
+}
+
+#[test]
 fn harness_keep_warm_floor_validation_accepts_off_and_durations() {
     let floor = parse_key("harness.keep_warm_min_ttl").expect("floor key");
     for value in ["off", "15m", "1h"] {
