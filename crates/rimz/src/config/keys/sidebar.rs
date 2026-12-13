@@ -411,6 +411,9 @@ impl SidebarKeymap {
     }
 
     pub fn lookup(&self, sequence: &[SidebarChord]) -> SequenceMatch {
+        if sequence.is_empty() {
+            return SequenceMatch::Unbound;
+        }
         if let Some((_, action)) = self.bindings.iter().find(|(bound, _)| bound == sequence) {
             return SequenceMatch::Action(*action);
         }
