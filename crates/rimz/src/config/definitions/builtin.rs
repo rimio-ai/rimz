@@ -1,11 +1,3 @@
-//! The harness bases RimZ ships, one Markdown file per provider in `builtin/`, compiled in. A
-//! kind that takes a system prompt and has no home or pack base takes its own file, or, without
-//! one, the body of `claude.md`; a kind whose prompt appends to the provider's own takes an
-//! empty body. None lists tools or capabilities, so a launch on one keeps the provider's own
-//! tools. Each loads through the checks a home base passes
-//! (`super::BaseLoad::rows`) and reaches a launch only under a definition
-//! (`super::DefinitionSource::built_in_base`), never as a profile row.
-
 use std::borrow::Cow;
 
 use crate::agents::AgentDefinition;
@@ -31,7 +23,6 @@ pub(super) fn text(definition: &AgentDefinition) -> Option<Cow<'static, str>> {
     let body = if crate::agents::system_prompt_appends(kind) {
         ""
     } else {
-        // The embedded files parse, as the suite's test over every built-in base proves.
         super::frontmatter::split(&PromptSource::built_in_origin("claude"), CLAUDE)
             .map_or("", |(_, body)| body)
     };

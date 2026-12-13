@@ -1,5 +1,3 @@
-//! Home overrides of shipped definitions and skill trees.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -404,9 +402,6 @@ impl<'a> PackOverride<'a> {
     }
 }
 
-/// Writes an override of each item and returns their paths in order. Every item is checked
-/// first, so a refusal writes nothing. `fields` are `--set` pairs written into each
-/// inheriting override; a copy refuses them.
 pub fn customize(
     home: &Path,
     items: &[&PackItem],
@@ -473,8 +468,6 @@ pub fn reset_identical<'a>(
     outcomes
 }
 
-/// One `key: value` line per entry. JSON is YAML flow syntax, so strings keep their punctuation and
-/// whitespace verbatim and a list stays one value.
 fn yaml_lines(entries: &[(String, serde_json::Value)]) -> String {
     entries
         .iter()
@@ -539,7 +532,6 @@ fn remove_entry(path: &Path, metadata: &fs::Metadata) -> Result<(), OverrideErr>
     atomic::sync_dir(path.parent().expect("home entry has a parent")).map_err(Into::into)
 }
 
-/// Whether an item of `kind` is a directory, copied, compared, and reset as a whole tree.
 fn is_tree(kind: ItemType) -> bool {
     matches!(kind, ItemType::Skills | ItemType::Workflows)
 }
@@ -647,7 +639,6 @@ fn tree_files(root: &Path, show_symlinks: bool) -> Result<BTreeMap<PathBuf, Vec<
     Ok(files)
 }
 
-/// An override written to its stage, awaiting a no-replace publish. Dropping it removes the stage.
 struct Staged {
     _stage: Stage,
     staged: PathBuf,

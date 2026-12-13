@@ -1,10 +1,3 @@
-//! Machine-tier Markdown definitions, resolved into the existing profile schema.
-//! Errors without a `failed` owner refuse every launch; pack-scoped diagnostics use
-//! `DefinitionCause::PackProblem` to retain reporting without failing the definition set.
-//!
-//! A Markdown profile merges in `frontmatter.rs` (`AgentFrontmatter::inherit` and
-//! `inherit_base`), then resolves and lowers in `agent.rs` (`finish_profile`).
-
 mod agent;
 mod builtin;
 mod catalog;
@@ -43,19 +36,6 @@ use crate::config::effective::ProfileScope;
 use crate::packs::{ClaimResolution, ItemFate, PackItem, PackName, Problem, ResolvedPacks};
 use frontmatter::AgentFrontmatter;
 
-/// A user-shell launch that can reach a provider account's hook-trust prompt.
-///
-/// Team seats always use the bare `kind` with `--account <account>` when set: a team launch or
-/// seat resume takes the unattended `Team` launch class and refuses untrusted hooks again, and a
-/// bare profile or role name run in a live team's lane is lane-qualified back to the team spec or
-/// refused as ambiguous, while a built-in kind cannot be a role handle. A launch is a team seat
-/// when `team` is set (the caller launches, molts, or resumes it as a team seat), or when
-/// `relaunch` is `Some((agent, "resume", _))` with team and role on `agent` or a dotted
-/// `profile`. Fresh non-team launches (`relaunch` is `None`) keep a non-dotted `profile` only
-/// when it resolves in `profiles` to a non-failed, non-base, non-tiered agent row matching `kind`;
-/// otherwise they fall back to `kind`, with `--account <account>` when set. Other relaunches keep
-/// `rimz agents <action> @<handle>`, adding `--account` only when `relaunch` carries an explicit
-/// override.
 pub fn hook_trust_fix(
     kind: &crate::ids::AgentKind,
     profile: Option<&str>,
@@ -126,8 +106,6 @@ fn standalone_profile<'a>(
         return None;
     }
     let row = profiles.0.get(effective_key)?;
-    // Tiered profiles walk across providers when launched without `--harness`, so their bare
-    // command is not guaranteed to reach `kind`.
     let tiered = row.model_tier.is_some()
         || row
             .definition
@@ -136,12 +114,6 @@ fn standalone_profile<'a>(
     (row.agent == kind.as_str() && !row.kind_base && !tiered).then_some(display)
 }
 
-/// Whether enforced skill lists resolve against the provider root under `env`, then the
-/// project skills of `cwd`'s checkout, then the RimZ skill chain derived from the loader's
-/// home. With no `cwd` a listed name none of those roots holds passes, since the launch's own
-/// checkout decides it. Enforcement uses inherited isolation, then `machine_isolation`; off
-/// Linux every definition runs on the host. The check reads host roots; callers inside a
-/// scoped view must skip it.
 #[derive(Clone, Copy, Debug)]
 pub enum SkillCheck<'a> {
     Skip,
@@ -235,8 +207,6 @@ impl SkillCatalog {
             .clone()
     }
 
-    /// The project skills a launch of `kind` from the check's `cwd` reaches; `None` without a
-    /// `cwd`, when the launch's own checkout decides them.
     fn project(&self, kind: &str) -> Result<Option<crate::agents::skills::ProjectTier>, String> {
         let OwnedSkillCheck::Check { cwd: Some(cwd), .. } = &self.check else {
             return Ok(None);
@@ -253,7 +223,6 @@ impl SkillCatalog {
         .map_err(|error| error.to_string())
     }
 
-    /// The skills a launch of `kind` resolves, for a scoped view when `scoped`.
     fn enumerate(&self, kind: &str, scoped: bool) -> Result<Option<SkillInventory>, String> {
         let OwnedSkillCheck::Check { env, .. } = &self.check else {
             return Ok(None);
@@ -291,10 +260,7 @@ pub struct LoadedDefinitions {
     pub sources: AgentSpecSources,
     pub errors: Vec<DefinitionErr>,
     pub failed: BTreeMap<String, BTreeSet<PathBuf>>,
-    /// The scope whose tree alone declares each failed name it holds; a name both trees declare,
-    /// a harness base, a team, or a team seat fails in both tables.
     pub failed_trees: BTreeMap<String, ProfileScope>,
-    /// The failed names that name a team file, each of which shadows a built-in team.
     pub failed_teams: BTreeSet<String>,
     pub rows: Vec<DefinitionRow>,
     pack_items: Vec<PackItem>,
@@ -311,27 +277,21 @@ pub struct DefinitionErr {
     pub cause: DefinitionCause,
 }
 
-/// Why a definition could not load, for surfaces that group failures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefinitionCause {
-    /// A listed skill is absent from every root the check searched.
     MissingSkill {
         skill: super::SkillName,
         roots: Vec<PathBuf>,
     },
-    /// A parent, harness base, allowed subagent, or team role's agent failed to load.
-    DependsOnFailed { name: String, subagent: bool },
-    /// A pack-scoped diagnostic that does not refuse unrelated launches.
+    DependsOnFailed {
+        name: String,
+        subagent: bool,
+    },
     PackProblem,
-    /// A workflow-tree diagnostic that does not refuse unrelated launches.
     WorkflowProblem,
-    /// The message describes a failure that has no more specific grouping.
     Invalid,
 }
 
-/// The refusal of a launch that runs on the harness base of `kind` as the tables hold it, when that
-/// base `failed` (a conflict over the kind whole, else the file to fix caused by its load
-/// failure, both typed as depending on that failed base) or the kind has none.
 pub(crate) fn missing_base(kind: &str, failed: Option<&DefinitionErr>) -> DefinitionErr {
     if let Some(error) = failed {
         return DefinitionErr {
@@ -361,7 +321,6 @@ pub(crate) fn missing_base(kind: &str, failed: Option<&DefinitionErr>) -> Defini
     )
 }
 
-/// The refusal for a harness base whose prompt body is empty, raw or rendered.
 fn empty_kind_base(stem: &str) -> String {
     format!(
         "harness base has no prompt body — write the system prompt every {stem} definition starts \
@@ -369,8 +328,6 @@ fn empty_kind_base(stem: &str) -> String {
     )
 }
 
-/// The refusal for a definition on `kind`, which has no home or loaded pack base, while a
-/// recorded pack is broken: it may ship that base, so the built-in one does not stand in.
 fn broken_pack_base(kind: &str, problem: &Problem, home: &Path) -> DefinitionErr {
     DefinitionErr::new(
         &problem.path,
@@ -389,8 +346,6 @@ fn broken_pack_base(kind: &str, problem: &Problem, home: &Path) -> DefinitionErr
     })
 }
 
-/// The tail of every refusal for a definition whose harness base exists but failed to load,
-/// so the user fixes that file rather than creating it again.
 fn failed_kind_base(path: &Path) -> String {
     format!(
         "whose harness base {} failed to load; fix that file",
@@ -399,9 +354,6 @@ fn failed_kind_base(path: &Path) -> String {
 }
 
 impl DefinitionErr {
-    /// Folds every whitespace run (newlines included) to one space, so a refusal is always one
-    /// line; render a multi-line source (such as a serde-saphyr snippet) as single-line text
-    /// before passing it.
     pub(in crate::config) fn new(path: &Path, message: impl AsRef<str>) -> Self {
         Self {
             path: path.to_owned(),
@@ -419,9 +371,6 @@ impl DefinitionErr {
         self
     }
 
-    /// Whether this harness base failure is packs claiming `kind` at once, or a broken recorded
-    /// pack holding the built-in base back from `kind`, which a dependent repeats whole: no one
-    /// file is the one to fix.
     fn is_conflict_over(&self, kind: &str) -> bool {
         matches!(
             &self.cause,
@@ -447,7 +396,6 @@ pub struct DefinitionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier_fallback: Option<bool>,
     pub effort: Option<String>,
-    /// Whether the definition launches in the provider's fast mode.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub fast: bool,
     pub source: PathBuf,
@@ -514,9 +462,6 @@ fn check_lookup_ref(
     Ok(())
 }
 
-/// Markdown files under `home` that are not definitions: contributor notes in
-/// definition trees, and the inspection copy of the built-in consensus RimZ
-/// publishes into `teams/`. Home traits alone admit contributor-note names.
 fn reserved(home: &Path, path: &Path) -> bool {
     matches!(
         path.file_name().and_then(|name| name.to_str()),
@@ -868,17 +813,11 @@ pub(super) fn source_paths(agents_home: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// Immutable state from one definitions load, retained by stored definitions so on-demand
-/// builds reuse harness bases, tiers, and the skill catalog without rereading disk.
 #[derive(Debug, PartialEq, Eq)]
 struct SharedLoadState {
     home: PathBuf,
-    /// Every harness base's frontmatter, a built-in one included.
     bases: BTreeMap<String, AgentFrontmatter>,
-    /// The file of each home or pack harness base; a built-in one has none.
     base_paths: BTreeMap<String, PathBuf>,
-    /// The rows of each built-in harness base in the agents and the subagents namespace, which a
-    /// definition's launch takes as its parent and no profile table lists.
     built_in: BTreeMap<String, (Profile, Profile)>,
     failed_bases: BTreeMap<String, DefinitionErr>,
     skills: Arc<SkillCatalog>,
@@ -886,8 +825,6 @@ struct SharedLoadState {
     auto_compact_default: Option<super::AutoCompactDefault>,
 }
 
-/// The subagent-namespace names and diagnostics needed to validate a direct definition's
-/// `subagents:` list after the load returns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SubagentCheck {
     defined: BTreeSet<String>,
@@ -895,7 +832,6 @@ struct SubagentCheck {
     problems: BTreeMap<String, DefinitionErr>,
     packs: BTreeSet<String>,
     allowed: BTreeSet<String>,
-    /// The machine `subagents/` directory, where a listed name can be defined.
     machine_dir: PathBuf,
     project_subagents_dir: Option<PathBuf>,
 }
@@ -917,8 +853,6 @@ impl SubagentCheck {
         }
     }
 
-    /// Refuses the `unknown` names a `subagents` list in `source` gives, with where each can be
-    /// defined.
     fn unknown_err(&self, source: &Path, unknown: &[&String]) -> DefinitionErr {
         if let [one] = unknown
             && let Some((workflow, bare)) = super::split_embedded_profile(one)
@@ -980,7 +914,6 @@ impl SubagentCheck {
     }
 }
 
-/// Per-namespace load context shared across all retained definitions of one load.
 #[derive(Debug, PartialEq, Eq)]
 struct LoadContext {
     shared: Arc<SharedLoadState>,
@@ -1041,14 +974,12 @@ impl Default for LoadContexts {
     }
 }
 
-/// The inputs every resolver and seat loader in one [`load`] shares.
 #[derive(Clone, Copy)]
 struct LoadScope<'a> {
     context: &'a Arc<LoadContext>,
     traits: &'a BTreeMap<String, ClaimResolution>,
 }
 
-/// The parts of a load every harness base's rows build against.
 struct BaseLoad<'a> {
     home: &'a Path,
     skills: &'a Arc<SkillCatalog>,
@@ -1077,8 +1008,6 @@ impl BaseLoad<'_> {
         })
     }
 
-    /// The harness base `name` from its split text, checked as every harness base is, with its
-    /// row in each namespace. A built-in base (`builtin`) may leave its body empty.
     fn rows(
         &self,
         path: &Path,
@@ -1177,10 +1106,6 @@ impl BaseLoad<'_> {
         Ok((fm, rows))
     }
 
-    /// The built-in base of every kind that takes a system prompt and has no home or pack base,
-    /// its frontmatter added to `bases`. One that fails to load joins `failed_bases`, and so
-    /// does every such kind while a recorded pack is broken (`broken_pack`), since that pack
-    /// may ship the base the built-in one would stand in for.
     fn built_ins(
         &self,
         bases: &mut BTreeMap<String, AgentFrontmatter>,
@@ -1221,16 +1146,12 @@ impl BaseLoad<'_> {
     }
 }
 
-/// A harness base that loaded, held back until its `subagents:` names check.
 struct PendingBase<'a> {
     item: &'a catalog::Item,
-    /// Its names, the canonical kind first.
     keys: Vec<String>,
-    /// Its rows in the agents table and in the subagents table.
     rows: (Profile, Profile),
 }
 
-/// Where an item that failed to load is recorded.
 struct Failed<'a> {
     tree: &'a mut Namespace,
     failed_bases: &'a mut BTreeMap<String, DefinitionErr>,
@@ -1248,7 +1169,6 @@ impl Failed<'_> {
         let (path, name) = (&item.path, &item.name);
         let error = if item.pack.is_some() && error.cause != DefinitionCause::PackProblem {
             let owned = item.error(error.message);
-            // A launch refusal follows a typed cause to the file to fix.
             match error.cause {
                 DefinitionCause::Invalid => owned,
                 cause => owned.with_cause(cause),
@@ -1286,8 +1206,6 @@ impl Failed<'_> {
     }
 }
 
-/// Refuses a written reference carrying `~` (the separator reserved for workflow-embedded
-/// definitions), before internal qualification runs.
 fn refuse_embedded_reference(path: &Path, name: &str) -> Result<(), DefinitionErr> {
     let name = name.trim();
     if name.contains('~') {
@@ -1402,7 +1320,6 @@ struct EmbeddedFolderTarget<'a> {
     names: &'a mut BTreeMap<String, PathBuf>,
 }
 
-/// Failure reported by [`load_embedded_workflow_folder`].
 enum EmbeddedLoadError {
     Tree(DefinitionErr),
     File {
@@ -1433,8 +1350,6 @@ fn check_repo_embedded_file(path: &Path, root: &Path) -> Result<(), DefinitionEr
     }
 }
 
-/// Load one workflow folder's embedded `agents/` and `subagents/` Markdown definitions into
-/// `target`, reporting directory and per-file errors through `on_error`.
 fn load_embedded_workflow_folder(
     workflow: &str,
     dir: &Path,
@@ -1515,8 +1430,6 @@ fn load_embedded_workflow_folder(
                 .and_then(|stem| stem.to_str())
                 .unwrap_or_default()
                 .to_owned();
-            // Check repository symlink confinement before reading any bytes so an escaping link
-            // is never read and cannot spoof frontmatter `name:`.
             if let Some(root) = repo_root.as_deref()
                 && let Err(error) = check_repo_embedded_file(&path, root)
             {
@@ -1652,7 +1565,6 @@ fn load_embedded_workflows(
     }
 }
 
-/// `commands` are the `[agents.commands]` names checked for collisions and team role references.
 pub fn load(
     agents_home: &Path,
     skills: SkillCheck<'_>,
@@ -1915,7 +1827,6 @@ fn load_resolved(
         &mut names,
         &mut loaded,
     );
-    // A recorded pack that failed to resolve, or to list its `agents/`, may ship a harness base.
     let broken_pack = packs.problems.first().cloned().or_else(|| {
         loaded
             .pack_problems
@@ -1924,12 +1835,7 @@ fn load_resolved(
             .find(|problem| problem.path.ends_with("agents"))
             .cloned()
     });
-    // Every kind left without a base takes its built-in one before the probe below, since a
-    // base's child can run on another kind's built-in base.
     let built_in = base_load.built_ins(&mut bases, &mut failed_bases, broken_pack.as_ref());
-    // A base's `subagents:` names a subagent that loads. A base that names a failed one fails,
-    // which fails its kind's subagents in turn, so this settles before either tree resolves.
-    // A subagent's first error here predates any refusal its own failure causes.
     let mut first_errors: Vec<DefinitionErr> = Vec::new();
     let written = |bases: &BTreeMap<String, AgentFrontmatter>, base: &PendingBase<'_>| {
         bases.get(&base.keys[0]).and_then(|fm| fm.subagents.clone())
@@ -1998,8 +1904,6 @@ fn load_resolved(
         (&mut loaded.subagent_profiles, true),
     ] {
         profiles.set_failed_bases(failed_bases.clone());
-        // Only the harness base rows inserted above move onto another kind's base; a table with
-        // none keeps no built-in rows, so it compares equal to an empty table.
         if profiles.0.is_empty() {
             continue;
         }
@@ -2015,7 +1919,6 @@ fn load_resolved(
                 .collect(),
         );
     }
-    // A public name belongs to exactly one tree; neither copy is loadable.
     for name in agents.definitions.keys() {
         if subagents.failed.contains(name) || subagents.definitions.contains_key(name) {
             agents.failed.insert(name.clone());
@@ -2032,7 +1935,6 @@ fn load_resolved(
         traits: &sources.claims["traits"],
     };
     let resolved_from = loaded.errors.len();
-    // Children resolve first so an agent's `subagents:` checks against what loaded.
     agent::resolve_namespace(
         agent::Resolver::new(subagents_scope, "subagents", [&subagents, &agents]),
         &mut loaded,
@@ -2054,14 +1956,11 @@ fn load_resolved(
         agent::Resolver::new(agents_scope, "agents", [&agents, &subagents]),
         &mut loaded,
     );
-    // Restore any first error recorded during the harness-base probe across both trees,
-    // including a `subagents/` child's failed `agents/` parent.
     for error in &mut loaded.errors[resolved_from..] {
         if let Some(first) = first_errors.iter().find(|first| first.path == error.path) {
             *error = first.clone();
         }
     }
-    // The resolver knows paths, not pack items; team::load appends its own fixes.
     for error in &mut loaded.errors[resolved_from..] {
         if let Some(item) = sources
             .items
@@ -2153,7 +2052,6 @@ fn load_resolved(
 }
 
 impl LoadedDefinitions {
-    /// Each kind at least one definition runs on through its built-in harness base.
     pub fn built_in_base_kinds(&self) -> BTreeSet<&str> {
         self.agent_profiles
             .0
@@ -2208,7 +2106,6 @@ impl LoadedDefinitions {
             }),
             tier: profile.model_tier.as_ref().map(|tier| tier.tier),
             tier_fallback: profile.model_tier.as_ref().map(|tier| tier.fell_back),
-            // Set by `list_tuning` once every definition, its harness base included, has loaded.
             effort: None,
             fast: false,
             source: source.to_owned(),

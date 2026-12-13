@@ -1,5 +1,3 @@
-//! Chain resolution and profile materialization for both definition namespaces.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,8 +15,6 @@ use super::{
     Namespace, OwnedSkillCheck, SkillCatalog, SubagentCheck, frontmatter, traits,
 };
 
-/// Chain member names that wrote each tuning field on a definition, and the files of the chain
-/// that wrote its lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TuningWriters {
     pub model: Option<String>,
@@ -59,7 +55,6 @@ impl TuningWriters {
         self.lists.inherit(&parent.lists);
     }
 
-    /// These writers under `fm`, which `name` writes in `path`.
     pub(super) fn overlay_from(&mut self, fm: &AgentFrontmatter, name: &str, path: &Path) {
         let mut own = Self::from_frontmatter(fm, name, path);
         own.inherit(self);
@@ -67,8 +62,6 @@ impl TuningWriters {
     }
 }
 
-/// Retained definition state for rebuilding a stored profile row under an override,
-/// target kind, or model without rereading disk.
 #[derive(Clone, Debug)]
 pub struct DefinitionSource {
     inner: Arc<DefinitionSourceInner>,
@@ -108,7 +101,6 @@ struct DefinitionSourceInner {
     frontmatter: AgentFrontmatter,
     writers: TuningWriters,
     crafts: Vec<PromptSource>,
-    /// The kind this definition resolved to at load, preserved across on-demand rebuilds.
     original_kind: String,
     natural_kind: String,
     natural_variant: Option<&'static agents::Variant>,
@@ -116,8 +108,6 @@ struct DefinitionSourceInner {
     runtime_kind: Option<String>,
     seat: Option<SeatInfo>,
     context: Arc<LoadContext>,
-    /// The detail of each subagent that failed in the trusted project this definition launches
-    /// in, which a build that depends on one names as its cause.
     failed_subagents: Arc<BTreeMap<String, String>>,
 }
 
@@ -163,8 +153,6 @@ fn lists_agent_tool(fm: &AgentFrontmatter) -> bool {
 }
 
 impl DefinitionSource {
-    /// Pre-base merged frontmatter captured before lowering, used by Markdown team seats to
-    /// overlay role fields onto the selected profile's already-resolved chain.
     pub(super) fn frontmatter(&self) -> &AgentFrontmatter {
         &self.inner.frontmatter
     }
@@ -201,12 +189,10 @@ impl DefinitionSource {
         &self.inner.writers
     }
 
-    /// The file this definition is read from: a team file for a seat.
     pub fn path(&self) -> &Path {
         &self.inner.path
     }
 
-    /// The file of the harness base `kind`, where a home or pack base stands for it.
     pub(crate) fn base_path(&self, kind: &str) -> Option<&Path> {
         self.inner
             .context
@@ -216,8 +202,6 @@ impl DefinitionSource {
             .map(PathBuf::as_path)
     }
 
-    /// Each capability this definition leaves to the provider's own tool, which its lists name
-    /// beside a blanket RimZ grant, with the warning that says so.
     pub(crate) fn native_wins(&self) -> Vec<super::NativeWin> {
         let inner = &self.inner;
         let shared = &inner.context.shared;
@@ -226,7 +210,6 @@ impl DefinitionSource {
             return Vec::new();
         }
         let mut fm = inner.frontmatter.clone();
-        // Impossible to refuse: the load lowered these same lists and refused neither step.
         settle_lists(
             shared,
             kind,
@@ -249,9 +232,6 @@ impl DefinitionSource {
         .unwrap_or_default()
     }
 
-    /// This definition with its on-demand builds checking against `context`, the agents context
-    /// of the trusted project it launches in, where `failed_subagents` holds the detail of each
-    /// subagent that failed.
     pub(super) fn in_project(
         &self,
         context: &Arc<LoadContext>,
@@ -266,8 +246,6 @@ impl DefinitionSource {
         }
     }
 
-    /// The built-in harness base of `kind` as a row of this definition's namespace, where no home
-    /// or pack base stands for that kind.
     pub(crate) fn built_in_base(&self, kind: &str) -> Option<&Profile> {
         let rows = self.inner.context.shared.built_in.get(kind)?;
         Some(if self.inner.namespace == "subagents" {
@@ -277,13 +255,10 @@ impl DefinitionSource {
         })
     }
 
-    /// The tier table this definition's walks read.
     pub(crate) fn tiers(&self) -> &crate::config::tiers::TierConfig {
         &self.inner.context.shared.tiers
     }
 
-    /// The entries of its tier, and of the tiers above it, that this definition cannot run, each
-    /// with the refusal of a build under that entry's kind: none for a definition with no tier.
     pub fn tier_exclusions(&self) -> Vec<engine::TierExclusion> {
         let Some(tier) = self.written_tier() else {
             return Vec::new();
@@ -303,8 +278,6 @@ impl DefinitionSource {
         )
     }
 
-    /// Builds this definition again under an optional `--harness` pin on the kind the engine
-    /// already chose, with a model. Nothing is cached: each call builds.
     pub(crate) fn build(
         &self,
         harness: Option<agents::Runtime>,
@@ -317,8 +290,6 @@ impl DefinitionSource {
     }
 }
 
-/// The render a tier walk picked, carrying the tier's model and provenance and the chain's
-/// effort.
 fn tiered((engine, mut render): (Engine, Profile), effort: Option<&str>) -> Profile {
     render.model = engine.model.named().map(str::to_owned);
     render.effort = effort.map(str::to_owned);
@@ -330,7 +301,6 @@ fn tiered((engine, mut render): (Engine, Profile), effort: Option<&str>) -> Prof
 }
 
 impl DefinitionSourceInner {
-    /// `error` with the detail of the failed project subagent it depends on, when it does.
     fn name_failed_subagent(&self, error: DefinitionErr) -> DefinitionErr {
         let DefinitionCause::DependsOnFailed {
             name,
@@ -381,8 +351,6 @@ impl DefinitionSourceInner {
     ) -> Result<Profile, DefinitionErr> {
         let mut fm = self.frontmatter.clone();
         if attach_definition {
-            // Launch-time builds have already resolved the kind and model (or `Model::FromBase`),
-            // so allow the chosen harness base to fill `model` when `model` is `None`.
             fm.inherit_model = false;
         }
         if let Some(explicit_model) = model {
@@ -462,7 +430,6 @@ pub(super) fn empty_profile(kind: &str) -> Profile {
     }
 }
 
-/// Resolves every definition of one tree into `loaded`.
 pub(super) fn resolve_namespace(mut resolver: Resolver<'_>, loaded: &mut LoadedDefinitions) {
     for name in resolver
         .tree
@@ -476,7 +443,6 @@ pub(super) fn resolve_namespace(mut resolver: Resolver<'_>, loaded: &mut LoadedD
             let mut dependency = name.clone();
             let mut in_foreign = false;
             let mut seen = BTreeSet::new();
-            // Failed qualified ancestors have no launchable name to own their diagnostics.
             while seen.insert((in_foreign, dependency.clone())) {
                 let definition = if in_foreign {
                     &resolver.foreign.definitions[&dependency]
@@ -647,9 +613,6 @@ pub(super) fn resolve_repo_namespace(
     )
 }
 
-/// Resolves every workflow-embedded (`<workflow>~<name>`) definition in `resolver`'s tree against
-/// parents available in its trees, returning loaded rows with provenance, per-name errors, and
-/// foreign-namespace errors for embedded keys only.
 pub(super) fn resolve_embedded_namespace(
     resolver: Resolver<'_>,
 ) -> (
@@ -728,7 +691,6 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// Team seat identity and frontmatter edits carried across precomputed and on-demand seat builds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SeatInfo {
     pub edits: SeatEdits,
@@ -738,18 +700,12 @@ pub(super) struct SeatInfo {
     pub profile_name: String,
 }
 
-/// What a Markdown team seat changes in its resolved frontmatter, applied below the harness base
-/// so tools and skills the base supplies are changed too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SeatEdits {
-    /// Only the leader keeps the question tool.
     leader: bool,
-    /// A team running the shipped reflect consensus adds `rimz-reflect` to a non-empty skills
-    /// list.
     reflects: bool,
 }
 
-/// The capability every Markdown team seat's built-in consensus names (`rimz(message)`).
 const CONSENSUS_SKILL: &str = "rimz-message";
 
 #[derive(Clone, Copy, Default)]
@@ -759,9 +715,6 @@ struct SeatSkillEdits {
 }
 
 impl SeatEdits {
-    /// Builds seat edits for `handle` on `team`, taking the leader from
-    /// [`crate::config::Team::leader`] so seat edits share one leader definition with the
-    /// served-capability and launch switch-off rules.
     pub(super) fn for_seat(team: &crate::config::Team, handle: &str, reflects: bool) -> Self {
         Self {
             leader: team.leader.as_deref() == Some(handle),
@@ -769,9 +722,6 @@ impl SeatEdits {
         }
     }
 
-    /// Applies seat edits to resolved frontmatter and reports whether the seat should append an
-    /// optional `CONSENSUS_SKILL` entry to `profile.skills` after `skill_policy` checks the
-    /// author-written entries (and whether the seat also appended `rimz-reflect`).
     fn edit(self, fm: &mut AgentFrontmatter) -> SeatSkillEdits {
         if !self.leader
             && let Some(tools) = &mut fm.tools
@@ -822,8 +772,6 @@ pub(super) struct Resolver<'a> {
     namespace: &'static str,
     tree: &'a Namespace,
     foreign: &'a Namespace,
-    /// When resolving an `agents/` parent on behalf of a `subagents/` child, the parent's own
-    /// `subagents:` list is dropped and never validated for the child.
     skip_subagents: bool,
     collect_row_errors: bool,
     repo_workflows: BTreeSet<String>,
@@ -840,7 +788,6 @@ pub(super) struct Resolver<'a> {
     row_errors: BTreeMap<String, DefinitionErr>,
 }
 
-/// The names of `resolver`'s tree that load and the errors of the rest, recording neither.
 pub(super) fn loadable(mut resolver: Resolver<'_>) -> (BTreeSet<String>, Vec<DefinitionErr>) {
     let names: Vec<String> = resolver
         .tree
@@ -932,8 +879,6 @@ impl Resolver<'_> {
             .resolve(name)
     }
 
-    /// Whether `name` is claimed (loaded, failed, or with a pack problem) in this resolver's own
-    /// tree and, for subagents, in the foreign `agents` tree.
     fn parent_trees(&self, name: &str) -> (bool, bool) {
         let in_tree = |ns: &Namespace| {
             ns.problems.contains_key(name)
@@ -1142,8 +1087,6 @@ impl Resolver<'_> {
                 }
                 crafts = parent.crafts;
                 if let Some(runtime) = own_harness {
-                    // Nearest wins: a child's `harness` clears an inherited model that runtime
-                    // cannot run, while keeping models no provider owns (D7) and models it keeps.
                     if !own_model
                         && let Some(inherited) = fm.model.as_deref()
                         && !runtime.runs_model(inherited)
@@ -1276,7 +1219,6 @@ impl Resolver<'_> {
                 |kind: &str, _: Option<&'static agents::Variant>, model: Option<&str>| {
                     source.build_with_craft(None, kind, model, &mut craft_state, false)
                 };
-            // The probe covers native families and model-client engines; the walk skips refusals.
             let chosen = engine::file(
                 &lines,
                 tier,
@@ -1382,14 +1324,11 @@ pub(super) fn kind_base(
                 super::empty_kind_base(name),
             ));
         }
-        // An appending kind's built-in base has no body, yet stands as the base its
-        // definitions' crafts and team text compose onto.
         profile.system_prompt_file = Some(PromptSource::Text {
             origin: definition.path.clone(),
             text: String::new(),
         });
     }
-    // Its tuning fills below written values at launch, so it sets no definition defaults.
     profile.kind_defaults = false;
     profile.auto_compact_default = None;
     Ok(profile)
@@ -1446,8 +1385,6 @@ fn finish_profile(
         settle_lists(shared, kind, namespace, kind_base, seat, &mut fm)
             .map_err(|message| DefinitionErr::new(path, message))?
     } else {
-        // Kindless `model: inherit` subagents have no harness base until launch, so keep pending
-        // `+` lists on the definition source and only validate their syntax here.
         let added = AddedNames {
             skills: take_plus_list(&mut fm.skills),
             mcps: take_plus_list(&mut fm.mcps),
@@ -1515,8 +1452,6 @@ fn finish_profile(
                     .chain(added)
                     .flatten()
                     .map(|entry| entry.trim());
-                // No list may name a RimZ-served capability (`rimz-blackboard`, `rimz-submit`), so
-                // its entry goes rather than into the grant.
                 if let Some((entry, refusal)) = entries.clone().find_map(|entry| {
                     let capability = Capability::from_name(frontmatter::marked_name(entry))?;
                     Some((entry, crate::config::unlisted_refusal(capability)?))
@@ -1554,7 +1489,6 @@ fn finish_profile(
         }
         None => None,
     };
-    // A built-in harness base lists no tools, so a launch on it keeps the provider's own.
     let on_built_in_base = has_kind && shared.built_in.contains_key(kind);
     if has_kind
         && lowered.is_none()
@@ -1577,7 +1511,6 @@ fn finish_profile(
             None => None,
         },
     };
-    // A harness base may leave a required list to each definition.
     if has_kind && (tools.is_some() || !(profile.kind_base || on_built_in_base)) {
         agents::render_tool_args(kind, tools.as_ref())
             .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
@@ -1616,8 +1549,6 @@ fn finish_profile(
             OwnedSkillCheck::Skip => None,
         };
         profile.skills = match fm.skills.as_deref() {
-            // `capabilities:` beside `skills: []` keeps the empty list; its RimZ capabilities
-            // live in the grant.
             Some([]) if fm.capabilities.is_some() => Some(Vec::new()),
             Some(_) if agents::skills_lack_skill_tool(kind, tools.as_ref()) => {
                 return Err(DefinitionErr::new(
@@ -1628,8 +1559,6 @@ fn finish_profile(
             }
             listed => skill_policy(path, kind, listed, skill_check, &shared.skills)?,
         };
-        // A `+` list nothing below added to stays absent, which admits every skill, and its names
-        // take a plain list's checks.
         skill_policy(
             path,
             kind,
@@ -1824,9 +1753,6 @@ fn parse_maybe_plus<T>(
     Ok((!has_plus).then_some(parsed))
 }
 
-/// Settles `fm`'s lists as `finish_profile` lowers them: its harness base filled in below the chain
-/// unless `fm` is that base, each `+` list settled, then its seat's edits, which come back with
-/// the names of each `+` list left absent.
 fn settle_lists(
     shared: &super::SharedLoadState,
     kind: &str,
@@ -1843,8 +1769,6 @@ fn settle_lists(
     Ok((edits, added))
 }
 
-/// The contests of `fm`'s settled lists, which `writers` and the harness base below them wrote
-/// (`contest::settle`).
 fn settle_contests(
     shared: &super::SharedLoadState,
     kind: &str,
@@ -1871,9 +1795,6 @@ fn settle_contests(
     })
 }
 
-/// The `subagents:` field `finish_profile` lowers `listed` to under `validator`. A `+` list nothing
-/// below added to leaves the field absent, which admits every child, and fails only on a name
-/// that failed to load.
 fn subagent_list(
     path: &Path,
     listed: &[String],
@@ -1890,7 +1811,6 @@ fn subagent_list(
         }
         return Ok(None);
     }
-    // A harness base's names check once the subagents tree has resolved.
     if kind_base {
         return names(path, "subagents", listed).map(Some);
     }
@@ -1900,8 +1820,6 @@ fn subagent_list(
     }
 }
 
-/// A harness base's `subagents:` field once the subagents tree has resolved, from its written
-/// `listed`: a plain list's checked names, or a `+` list's absent field.
 pub(super) fn base_subagents(
     path: &Path,
     listed: &[String],
@@ -1910,8 +1828,6 @@ pub(super) fn base_subagents(
     subagent_list(path, listed, false, Some(subagents))
 }
 
-/// Refuses the first of `names` that `subagents` records as failed to load, checking an entry
-/// spelled as a kind alias no subagent name shadows as that kind, the row the runtime offers.
 fn refuse_failed(
     path: &Path,
     names: &[String],
@@ -1948,7 +1864,6 @@ fn refuse_failed(
     }))
 }
 
-/// A `subagents:` list's names, each a loaded subagent in `subagents.allowed` or a kind.
 fn subagent_names(
     path: &Path,
     listed: &[String],
@@ -2013,7 +1928,6 @@ fn auto_compact(path: &Path, value: &str) -> Result<String, DefinitionErr> {
     Ok(text.to_owned())
 }
 
-/// The words of a `capabilities:` list, each with the tool bases it lowers to.
 const WORDS: [(&str, &[&str]); 5] = [
     ("bash", &["Bash"]),
     ("read", &["Read", "Grep", "Glob", "LS"]),
@@ -2022,8 +1936,6 @@ const WORDS: [(&str, &[&str]); 5] = [
     ("web", &["WebSearch", "WebFetch"]),
 ];
 
-/// Whether a `capabilities:` list implies the Skill tool: unless `skills` is `[]` and no
-/// entry grants a RimZ capability.
 fn skill_implied(capabilities: &[String], skills: Option<&[String]>) -> bool {
     skills.is_none_or(|skills| !skills.is_empty())
         || capabilities.iter().any(|entry| {
@@ -2032,15 +1944,8 @@ fn skill_implied(capabilities: &[String], skills: Option<&[String]>) -> bool {
         })
 }
 
-/// The capability `rimz-shell` and `rimz-watch` replaced.
 const RETIRED_WAIT: &str = "rimz-wait";
 
-/// Lowers a resolved `capabilities:` list to the tools value it stands for: each word's tool
-/// bases in written order, then `Skill` where [`skill_implied`], carrying each listed
-/// capability with its own mark as the RimZ grant. `rimz` adds every capability of
-/// `Capability::LISTED` left unlisted, then itself with its mark, which marks each capability
-/// that has none of its own (`ExecRequest::served_marks`) and reaches a provider's MCP code as it
-/// does from `mcps`.
 fn lower_capabilities(
     path: &Path,
     written: &[String],
@@ -2170,8 +2075,6 @@ fn skill_policy(
     let mut skills = Vec::new();
     let definition = agents::find_definition(kind);
     let scoped = check.unwrap_or(false);
-    // A host kind without a switch enforces no list, so its launch refuses only a listed name
-    // whose copy sits in a project folder the kind never reads.
     let enforced = scoped
         || definition.is_none_or(|definition| {
             matches!(
@@ -2254,8 +2157,6 @@ fn skill_policy(
                         roots.push(root);
                     }
                 }
-                // Discovery skips RimZ's own link and a broken link in the provider root, so
-                // neither is a broken entry.
                 let broken = |root: &PathBuf| {
                     let entry = root.join(&name);
                     entry.symlink_metadata().is_ok()
@@ -2266,8 +2167,6 @@ fn skill_policy(
                                     .owned_link(&entry)
                                     .is_ok_and(|owned| owned.is_some())))
                 };
-                // With no `cwd` the launch's own checkout may hold the name, so only a broken
-                // entry of that name, which no project copy repairs, fails here.
                 if project.is_none() && !roots.iter().any(broken) {
                     skills.push(skill);
                     continue;
@@ -2342,8 +2241,6 @@ fn skill_policy(
 mod tests {
     use super::*;
 
-    /// The launch-time and offline contest paths assume a `capabilities:` grant never yields to a
-    /// native tool; this guards that premise whenever `WORDS` or `agents::native_tool` changes.
     #[test]
     fn no_capabilities_word_lowers_to_a_paired_native_tool() {
         for (word, tools) in WORDS {

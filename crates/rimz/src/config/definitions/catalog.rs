@@ -1,5 +1,3 @@
-//! Name claims shared by the definition trees, traits, and harness bases.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -35,13 +33,10 @@ impl Item {
         error
     }
 
-    /// The `; run ...` tail naming the command that excludes this pack item;
-    /// empty for a home item.
     pub(super) fn exclusion_fix(&self) -> String {
         let Some(pack) = &self.pack else {
             return String::new();
         };
-        // YAML can carry NUL, which argv cannot; the command excludes the type then.
         format!(
             "; run `{}`",
             crate::packs::exclude_command(pack.as_str(), &self.name, self.kind)
@@ -59,8 +54,6 @@ impl Item {
     }
 }
 
-/// Whether `path` is the base of kind `name`: an `agents/` file named by the kind or one of
-/// its aliases, which claims the canonical kind.
 pub(super) fn kind_base(kind: ItemType, path: &Path, name: &str) -> bool {
     kind == ItemType::Agents
         && path
