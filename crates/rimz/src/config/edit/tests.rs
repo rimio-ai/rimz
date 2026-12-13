@@ -7179,3 +7179,45 @@ fn unset_reports_scheme_default_only_for_scheme_color_keys() {
         );
     }
 }
+
+#[test]
+fn throttle_byte_size_keys_parse_bare_numbers_as_strings_and_validate() {
+    for raw_key in ["throttle.min-memory", "throttle.min-disk"] {
+        let key = parse_key(raw_key).unwrap();
+        assert_eq!(
+            parse_set_value(&key, "1024").as_str(),
+            Some("1024"),
+            "{raw_key} must keep bare numbers as strings"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("definitions"),
+    ));
+
+    editor.set("throttle.min-memory", "1024").unwrap();
+    assert_eq!(
+        editor.get(Some("throttle.min-memory")).unwrap().as_str(),
+        Some("1024")
+    );
+    editor.set("throttle.min-disk", "4096").unwrap();
+    assert_eq!(
+        editor.get(Some("throttle.min-disk")).unwrap().as_str(),
+        Some("4096")
+    );
+    editor.set("throttle.min-memory", "8GB").unwrap();
+    assert_eq!(
+        editor.get(Some("throttle.min-memory")).unwrap().as_str(),
+        Some("8GB")
+    );
+    editor.set("throttle.min-disk", "20GiB").unwrap();
+    assert_eq!(
+        editor.get(Some("throttle.min-disk")).unwrap().as_str(),
+        Some("20GiB")
+    );
+
+    assert!(editor.set("throttle.min-memory", "0").is_err());
+    assert!(editor.set("throttle.min-disk", "3PB").is_err());
+}
