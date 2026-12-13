@@ -103,7 +103,7 @@ pub(super) fn run(
 
     loop {
         let launch = if let Some((session, display_name, spec)) = initial_attach.take() {
-            Launch::Attach(session, display_name, spec)
+            Launch::Attach(session, display_name, Box::new(spec))
         } else {
             if Instant::now() >= next_probe {
                 match probe_inventory(&mut readers) {
@@ -127,7 +127,7 @@ pub(super) fn run(
                 Action::Quit => return Ok(true),
                 Action::Attach(session, display_name, mux) => {
                     let spec = rimz::mux::backend_for(mux).attach_existing_command(&session);
-                    Launch::Attach(session, display_name, spec)
+                    Launch::Attach(session, display_name, Box::new(spec))
                 }
                 Action::Create(path) => Launch::Create(path),
             }
@@ -351,7 +351,7 @@ struct RoomRow {
 }
 
 enum Launch {
-    Attach(String, String, rimz::mux::CommandSpec),
+    Attach(String, String, Box<rimz::mux::CommandSpec>),
     Create(PathBuf),
 }
 
