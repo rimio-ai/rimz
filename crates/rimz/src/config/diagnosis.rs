@@ -1,12 +1,9 @@
-//! Actionable diagnoses for malformed user-owned TOML files.
-
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const SNIPPET_MAX_CHARS: usize = 72;
 
-/// A TOML failure classified while both the parser error and source text are available.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigFileDiagnosis {
     path: PathBuf,
@@ -86,7 +83,6 @@ impl ConfigFileDiagnosis {
         &self.raw_message
     }
 
-    /// A one-line problem description for notices that already carry their own fix.
     pub fn summary(&self) -> String {
         self.line.map_or_else(
             || self.problem.clone(),
