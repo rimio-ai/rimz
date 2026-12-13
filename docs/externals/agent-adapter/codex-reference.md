@@ -851,129 +851,129 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | --- | --- | --- |
 | `state.card_before_first_prompt` | no upstream surface (`SessionStart` is queued until the first turn and a fresh thread's rollout is deferred until its first durable append, so a TUI session fires no hook and writes no record before the first prompt: [`core/src/session/turn.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/session/turn.rs), [`rollout/src/recorder.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/rollout/src/recorder.rs); only an app-server client can list the loaded thread earlier, through [`thread/loaded/list`](#read-methods)) | |
 | `state.hand_started_session` | [Rollout files](#rollout-files), [Events](#events) | |
-| `state.resumed_session_attaches` | [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork), [Rollout files](#rollout-files) | `resume_session` |
+| `state.resumed_session_attaches` | [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork), [Rollout files](#rollout-files) | untested: login ruling |
 | `state.daemon_session_tracked` | [App-server daemon](#app-server-daemon), [Read methods](#read-methods) | |
 | `state.turn_starts` | [Events](#events), [Rollout records](#rollout-records) | `turn_starts` |
 | `state.prompt_shown` | [Events](#events), [Rollout records](#rollout-records) | `turn_starts` |
-| `state.mid_turn_description_updates` | [Events](#events), [Method index](#method-index) | `mid_turn_steer` |
+| `state.mid_turn_description_updates` | [Events](#events), [Method index](#method-index) | untested: login ruling |
 | `state.turn_ends` | [Events](#events), [Rollout records](#rollout-records) | `turn_ends` |
-| `state.turn_error_label` | [Rollout records](#rollout-records), [Method index](#method-index) | `turn_error` |
-| `state.turn_limit_outcome` | [Rollout records](#rollout-records) | `turn_limit` |
-| `state.denial_vs_interrupt` | [Events](#events), [Rollout records](#rollout-records) | `denial_vs_interrupt` |
-| `state.pre_tool_activity` | [Events](#events), [Tool names](#tool-names) | `pre_tool_progress` |
-| `state.tool_call_counted` | [Events](#events), [Tool names](#tool-names) | `tool_progress` |
-| `state.tool_loop_warning` | [Events](#events), [Tool names](#tool-names) | `tool_loop` |
-| `state.tool_effect_phase` | [Tool names](#tool-names), [Events](#events) | `tool_progress` |
-| `state.manual_compact_starts` | [Events](#events) | `manual_compact` |
-| `state.compaction_finishes` | [Events](#events), [Rollout records](#rollout-records) | `manual_compact` |
-| `state.clean_session_exit` | [Events](#events) | `clean_exit` |
+| `state.turn_error_label` | [Rollout records](#rollout-records), [Method index](#method-index) | untested: login ruling |
+| `state.turn_limit_outcome` | [Rollout records](#rollout-records) | untested: login ruling |
+| `state.denial_vs_interrupt` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.pre_tool_activity` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
+| `state.tool_call_counted` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
+| `state.tool_loop_warning` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
+| `state.tool_effect_phase` | [Tool names](#tool-names), [Events](#events) | untested: login ruling |
+| `state.manual_compact_starts` | [Events](#events) | untested: login ruling |
+| `state.compaction_finishes` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.clean_session_exit` | [Events](#events) | untested: login ruling |
 | `state.closed_daemon_reaped` | [Read methods](#read-methods) | |
-| `state.hookless_turn_error` | [Rollout records](#rollout-records) | `hookless_turn_error` |
-| `state.no_request_alert` | [Events](#events) | `no_request_alert` |
-| `state.follows_fresh_clear` | [Events](#events), [Rollout records](#rollout-records) | `fresh_clear` |
-| `state.follows_same_pane_fork` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork), [Rollout records](#rollout-records) | `same_pane_fork` |
+| `state.hookless_turn_error` | [Rollout records](#rollout-records) | untested: login ruling |
+| `state.no_request_alert` | [Events](#events) | untested: reader gap |
+| `state.follows_fresh_clear` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.follows_same_pane_fork` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork), [Rollout records](#rollout-records) | untested: login ruling |
 | `state.follows_compact_rotation` | no upstream surface (compaction runs in place on the same session id: [`core/src/compact.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/compact.rs)) | |
-| `state.rewind_updates_card` | [Rollout files](#rollout-files), [Method index](#method-index) | `conversation_rewind` |
-| `state.model_live_switches` | [Common input](#common-input), [Rollout records](#rollout-records) | `model_switch` |
-| `state.reasoning_effort` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `turn_ends` |
+| `state.rewind_updates_card` | [Rollout files](#rollout-files), [Method index](#method-index) | untested: login ruling |
+| `state.model_live_switches` | [Common input](#common-input), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.reasoning_effort` | [Rollout records](#rollout-records), [Read methods](#read-methods) | untested: login ruling |
 | `state.thinking_label` | no upstream surface (reasoning uses named `ReasoningEffort` levels without a separate boolean thinking toggle: [`protocol/src/openai_models.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/openai_models.rs)) | |
-| `state.fast_mode_live` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | `fast_mode_toggle` |
-| `state.session_title_description` | [Session index](#session-index), [Read methods](#read-methods) | `session_title` |
-| `state.usage_limit_pauses` | [Rollout records](#rollout-records), [Method index](#method-index) | `usage_limit_pause` |
-| `state.overload_pauses` | [Rollout records](#rollout-records), [Method index](#method-index) | `overload_pause` |
-| `state.late_tool_ignored` | [Common input](#common-input), [Events](#events) | `late_tool_after_stop` |
-| `state.editing_phase` | [Tool names](#tool-names), [Events](#events) | `tool_progress` |
-| `state.non_edit_progress` | [Tool names](#tool-names), [Events](#events) | `tool_progress` |
-| `state.hookless_review_settles` | [Events](#events), [Rollout records](#rollout-records) | `hookless_review` |
-| `state.manual_compact_releases` | [Events](#events), [Rollout records](#rollout-records) | `manual_compact` |
+| `state.fast_mode_live` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.session_title_description` | [Session index](#session-index), [Read methods](#read-methods) | untested: login ruling |
+| `state.usage_limit_pauses` | [Rollout records](#rollout-records), [Method index](#method-index) | untested: login ruling |
+| `state.overload_pauses` | [Rollout records](#rollout-records), [Method index](#method-index) | untested: login ruling |
+| `state.late_tool_ignored` | [Common input](#common-input), [Events](#events) | untested: login ruling |
+| `state.editing_phase` | [Tool names](#tool-names), [Events](#events) | untested: login ruling |
+| `state.non_edit_progress` | [Tool names](#tool-names), [Events](#events) | untested: login ruling |
+| `state.hookless_review_settles` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.manual_compact_releases` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
 | `state.safety_outage_pauses` | no upstream surface (no retryable safety-classifier no-verdict outage error pauses a turn: [`protocol/src/codex_error_info.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/codex_error_info.rs)) | |
-| `state.side_question_isolated` | [Events](#events), [Rollout records](#rollout-records) | `side_question` |
+| `state.side_question_isolated` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
 | `live_figures.context_fill` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `context_fill` |
 | `live_figures.context_window_size` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.compaction_point_scale` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | `context_fill` |
-| `live_figures.post_compaction_estimate` | [Rollout records](#rollout-records) | `manual_compact` |
+| `live_figures.post_compaction_estimate` | [Rollout records](#rollout-records) | untested: login ruling |
 | `live_figures.latest_fresh_input` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.latest_output_tokens` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.latest_cache_read` | [Rollout records](#rollout-records) | `context_fill` |
-| `live_figures.latest_cache_write` | [Rollout records](#rollout-records) | `context_fill` |
+| `live_figures.latest_cache_write` | [Rollout records](#rollout-records) | untested: login ruling |
 | `live_figures.session_token_totals` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.session_cache_hit` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.prompt_cache_countdown` | no upstream surface (`PromptCacheTtl` is a turn-request option only; hooks, rollouts, and app-server emit no cache expiry ceiling: [`protocol/src/turn_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/turn_input.rs)) | |
 | `live_figures.session_elapsed_times` | no upstream surface (rollouts record per-turn `duration_ms` and `time_to_first_token_ms`, with no cumulative session wall or API duration counters: [`protocol/src/protocol.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/protocol.rs)) | |
 | `live_figures.session_lines_changed` | no upstream surface (`FileChange` items and `turn/diff/updated` carry diffs with no `total_lines_added` or `total_lines_removed` counts: [`protocol/src/items.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/items.rs)) | |
-| `live_figures.live_session_cost` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `context_fill` |
+| `live_figures.live_session_cost` | [Rollout records](#rollout-records), [Read methods](#read-methods) | untested: login ruling |
 | `live_figures.default_window_fill` | no upstream surface (`task_started` and `token_count` report per-model `model_context_window` with no single provider-wide fallback window: [`protocol/src/protocol.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/protocol.rs)) | |
 | `history.details_effort_tokens` | [Rollout records](#rollout-records) | `context_fill` |
 | `history.replay_finds_transcript` | [Rollout files](#rollout-files) | `context_fill` |
-| `history.replay_readable_messages` | [Rollout records](#rollout-records) | `tool_progress` |
-| `history.stats_outside_rimz` | [Rollout files](#rollout-files) | `outside_rimz_spend` |
-| `history.spend_project_origin` | [Rollout records](#rollout-records) | `spend_project_origin` |
+| `history.replay_readable_messages` | [Rollout records](#rollout-records) | untested: login ruling |
+| `history.stats_outside_rimz` | [Rollout files](#rollout-files) | untested: login ruling |
+| `history.spend_project_origin` | [Rollout records](#rollout-records) | untested: login ruling |
 | `history.historical_input_output` | [Rollout records](#rollout-records) | `context_fill` |
 | `history.historical_cache_reads` | [Rollout records](#rollout-records) | `context_fill` |
-| `history.historical_cache_writes` | [Rollout records](#rollout-records) | `context_fill` |
-| `history.model_spend_dollars` | [Rollout records](#rollout-records) | `context_fill` |
-| `history.fast_mode_pricing` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | `fast_mode_toggle` |
-| `history.spend_dedup` | [Rollout records](#rollout-records) | `same_pane_fork` |
-| `history.subagent_historical_spend` | [Rollout files](#rollout-files), [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
-| `history.stats_tool_counts` | [Rollout files](#rollout-files), [Rollout records](#rollout-records) | `tool_progress` |
-| `history.model_tokens_per_sec` | [Rollout records](#rollout-records) | `context_fill` |
-| `account.provider_login_id` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | `account_status` |
-| `account.subscription_plan` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Plans](#plans) | `account_status` |
-| `account.billing_mode` | [`auth.json`](#authjson), [Login status](#login-status) | `billing_mode` |
-| `account.signed_out_status` | [`auth.json`](#authjson), [Login status](#login-status) | `signed_out` |
-| `account.five_hour_window` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `account_status` |
-| `account.weekly_window` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `account_status` |
-| `account.other_duration_windows` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `other_rate_window` |
-| `account.model_sub_limit` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `model_sub_limit` |
-| `account.extra_credits` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | `extra_credits` |
-| `account.gateway_spend_limit` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | `gateway_spend_limit` |
-| `account.weekly_allowance_size` | [Plans](#plans), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | `account_status` |
-| `account.lapsed_subscription` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | `lapsed_subscription` |
-| `account.credential_change_isolation` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | `credential_switch` |
-| `asks.waiting_clears` | [Events](#events), [Questions and plan approval](#questions-and-plan-approval) | `ask_answered` |
+| `history.historical_cache_writes` | [Rollout records](#rollout-records) | untested: login ruling |
+| `history.model_spend_dollars` | [Rollout records](#rollout-records) | untested: login ruling |
+| `history.fast_mode_pricing` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | untested: login ruling |
+| `history.spend_dedup` | [Rollout records](#rollout-records) | untested: login ruling |
+| `history.subagent_historical_spend` | [Rollout files](#rollout-files), [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
+| `history.stats_tool_counts` | [Rollout files](#rollout-files), [Rollout records](#rollout-records) | untested: login ruling |
+| `history.model_tokens_per_sec` | [Rollout records](#rollout-records) | untested: login ruling |
+| `account.provider_login_id` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: login ruling |
+| `account.subscription_plan` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Plans](#plans) | untested: login ruling |
+| `account.billing_mode` | [`auth.json`](#authjson), [Login status](#login-status) | untested: login ruling |
+| `account.signed_out_status` | [`auth.json`](#authjson), [Login status](#login-status) | untested: login ruling |
+| `account.five_hour_window` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
+| `account.weekly_window` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
+| `account.other_duration_windows` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
+| `account.model_sub_limit` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
+| `account.extra_credits` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods), [Responses rate-limit headers](#responses-rate-limit-headers) | untested: login ruling |
+| `account.gateway_spend_limit` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: login ruling |
+| `account.weekly_allowance_size` | [Plans](#plans), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | untested: login ruling |
+| `account.lapsed_subscription` | [ChatGPT usage endpoints](#chatgpt-usage-endpoints), [Read methods](#read-methods) | untested: login ruling |
+| `account.credential_change_isolation` | [`auth.json`](#authjson), [ChatGPT usage endpoints](#chatgpt-usage-endpoints) | untested: login ruling |
+| `asks.waiting_clears` | [Events](#events), [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |
 | `asks.permission_waiting` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | `permission_waiting` |
 | `asks.shell_permission_listed` | [Events](#events), [Tool names](#tool-names) | `permission_waiting` |
-| `asks.edit_permission_listed` | [Events](#events), [Tool names](#tool-names) | `edit_permission` |
-| `asks.network_permission_listed` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | `network_permission` |
-| `asks.auto_review_settles` | [Permission profiles and approval review](#permission-profiles-and-approval-review), [Events](#events), [Code mode and background terminals](#code-mode-and-background-terminals) | `auto_review_permission` |
-| `asks.plan_approval_waiting` | [Questions and plan approval](#questions-and-plan-approval) | `plan_approval` |
+| `asks.edit_permission_listed` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
+| `asks.network_permission_listed` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | untested: login ruling |
+| `asks.auto_review_settles` | [Permission profiles and approval review](#permission-profiles-and-approval-review), [Events](#events), [Code mode and background terminals](#code-mode-and-background-terminals) | untested: login ruling |
+| `asks.plan_approval_waiting` | [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |
 | `asks.question_waiting` | [Questions and plan approval](#questions-and-plan-approval), [Events](#events) | `question_waiting` |
-| `asks.question_context_shown` | [Questions and plan approval](#questions-and-plan-approval), [Rollout records](#rollout-records) | `question_waiting` |
+| `asks.question_context_shown` | [Questions and plan approval](#questions-and-plan-approval), [Rollout records](#rollout-records) | untested: login ruling |
 | `asks.question_options_shown` | [Questions and plan approval](#questions-and-plan-approval) | `question_waiting` |
 | `asks.multi_select_marked` | no upstream surface (`RequestUserInputQuestion` has mutually exclusive choices and no `multiSelect` field: [`protocol/src/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/request_user_input.rs)) | |
-| `asks.extra_questions_count` | [Questions and plan approval](#questions-and-plan-approval) | `multi_question` |
-| `asks.queued_questions_listed` | [Questions and plan approval](#questions-and-plan-approval), [Async questions (observed on 0.158.0)](#async-questions-observed-on-01580) | `queued_questions` |
+| `asks.extra_questions_count` | [Questions and plan approval](#questions-and-plan-approval) | untested: login ruling |
+| `asks.queued_questions_listed` | [Questions and plan approval](#questions-and-plan-approval), [Async questions (observed on 0.158.0)](#async-questions-observed-on-01580) | untested: login ruling |
 | `asks.plain_reply_not_ask` | [Events](#events), [Rollout records](#rollout-records) | `turn_ends` |
-| `asks.unrelated_tool_keeps_ask` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | `unrelated_tool_wait` |
-| `asks.pane_answers_recorded` | [Questions and plan approval](#questions-and-plan-approval), [Tool names](#tool-names) | `ask_answered` |
-| `asks.error_retires_ask` | [Rollout records](#rollout-records), [Events](#events) | `error_retires_ask` |
+| `asks.unrelated_tool_keeps_ask` | [Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review) | untested: login ruling |
+| `asks.pane_answers_recorded` | [Questions and plan approval](#questions-and-plan-approval), [Tool names](#tool-names) | untested: login ruling |
+| `asks.error_retires_ask` | [Rollout records](#rollout-records), [Events](#events) | untested: login ruling |
 | `asks.parked_keeps_ask` | no upstream surface (`Stop` carries no parked-on-background turn-end state: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs)) | |
-| `asks.resume_clears_stale_ask` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork) | `resume_clears_ask` |
-| `asks.child_permission_attributed` | [Common input](#common-input), [Events](#events), [Subagents](#subagents) | `child_permission` |
+| `asks.resume_clears_stale_ask` | [Events](#events), [Launch prompt, resume, and fork](#launch-prompt-resume-and-fork) | untested: login ruling |
+| `asks.child_permission_attributed` | [Common input](#common-input), [Events](#events), [Subagents](#subagents) | untested: login ruling |
 | `asks.child_question_ask_id` | no upstream surface (`request_user_input` and `request_user_input_async` are restricted to root threads: [`core/src/tools/handlers/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input.rs)) | |
-| `asks.untrusted_folder_guidance` | [Project directory trust](#project-directory-trust) | `untrusted_folder` |
-| `asks.hook_trust_consent` | [Trust state](#trust-state) | `untrusted_hooks` |
+| `asks.untrusted_folder_guidance` | [Project directory trust](#project-directory-trust) | untested: no trigger (declining folder trust writes no untrusted trust_level) |
+| `asks.hook_trust_consent` | [Trust state](#trust-state) | untested: login ruling |
 | `asks.detail_free_question_waits` | no upstream surface (`request_user_input` requires structured `questions` with `id`, `header`, `question`, and `options`, and Codex has no `Notification` elicitation hook: [`core/src/tools/handlers/request_user_input_spec.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input_spec.rs)) | |
-| `subagents.child_appears_at_start` | [Events](#events), [Subagents](#subagents) | `native_subagent` |
-| `subagents.child_settles_on_stop` | [Events](#events), [Subagents](#subagents) | `native_subagent` |
-| `subagents.interrupted_child_stops` | [Subagents](#subagents), [Rollout records](#rollout-records) | `interrupted_subagent` |
-| `subagents.child_name_or_type` | [Events](#events), [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
-| `subagents.child_task_description` | [Subagents](#subagents), [Rollout records](#rollout-records) | `native_subagent` |
-| `subagents.child_model` | [Common input](#common-input), [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
-| `subagents.child_effort` | [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
-| `subagents.child_own_tokens` | [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
+| `subagents.child_appears_at_start` | [Events](#events), [Subagents](#subagents) | untested: login ruling |
+| `subagents.child_settles_on_stop` | [Events](#events), [Subagents](#subagents) | untested: login ruling |
+| `subagents.interrupted_child_stops` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
+| `subagents.child_name_or_type` | [Events](#events), [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
+| `subagents.child_task_description` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
+| `subagents.child_model` | [Common input](#common-input), [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
+| `subagents.child_effort` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
+| `subagents.child_own_tokens` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
 | `subagents.child_lifecycle_states` | no upstream surface (child hooks cover working, waiting, compacting, and finished, with no parked-on-background state: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs)) | |
-| `subagents.child_stop_outcome` | [Subagents](#subagents), [Rollout records](#rollout-records) | `child_stop_outcome` |
-| `subagents.child_tool_credit` | [Common input](#common-input), [Events](#events) | `native_subagent` |
-| `subagents.child_compacting_isolated` | [Common input](#common-input), [Events](#events) | `child_compaction` |
-| `subagents.replayed_turn_deduped` | [Rollout records](#rollout-records), [Subagents](#subagents) | `subagent_turn_dedup` |
-| `subagents.child_dollar_cost` | [Rollout records](#rollout-records), [Subagents](#subagents) | `native_subagent` |
+| `subagents.child_stop_outcome` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
+| `subagents.child_tool_credit` | [Common input](#common-input), [Events](#events) | untested: login ruling |
+| `subagents.child_compacting_isolated` | [Common input](#common-input), [Events](#events) | untested: login ruling |
+| `subagents.replayed_turn_deduped` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
+| `subagents.child_dollar_cost` | [Rollout records](#rollout-records), [Subagents](#subagents) | untested: login ruling |
 | `subagents.parent_parked_on_child` | no upstream surface (`Stop` has no parked-on-background state and child completion delivers `InterAgentCommunication` with `trigger_turn: false`: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs), [`core/src/agent/control/completion.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/agent/control/completion.rs)) | |
 | `subagents.parked_parent_settles` | no upstream surface (no parked-on-background parent turn state: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs), [`core/src/agent/control/completion.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/agent/control/completion.rs)) | |
-| `subagents.background_shells_listed` | [Code mode and background terminals](#code-mode-and-background-terminals), [Method index](#method-index) | `background_shells` |
-| `subagents.background_shell_removed` | [Code mode and background terminals](#code-mode-and-background-terminals), [Method index](#method-index) | `background_shells` |
-| `subagents.background_script_shown` | [Code mode and background terminals](#code-mode-and-background-terminals) | `background_script` |
-| `subagents.heading_count_and_cost` | [Subagents](#subagents), [Rollout records](#rollout-records) | `native_subagent` |
-| `subagents.child_compaction_count` | [Common input](#common-input), [Events](#events) | `child_compaction` |
+| `subagents.background_shells_listed` | [Code mode and background terminals](#code-mode-and-background-terminals), [Method index](#method-index) | untested: login ruling |
+| `subagents.background_shell_removed` | [Code mode and background terminals](#code-mode-and-background-terminals), [Method index](#method-index) | untested: login ruling |
+| `subagents.background_script_shown` | [Code mode and background terminals](#code-mode-and-background-terminals) | untested: login ruling |
+| `subagents.heading_count_and_cost` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
+| `subagents.child_compaction_count` | [Common input](#common-input), [Events](#events) | untested: login ruling |
 | `subagents.child_clears_parent_wait` | no upstream surface (`PermissionRequest` has no `tool_use_id`, child permissions carry `agent_id` rather than a parent-keyed ask, and `request_user_input` is root-only: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs), [`core/src/tools/handlers/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input.rs)) | |
-| `control.interrupt_confirmed` | [Events](#events), [Rollout records](#rollout-records) | `denial_vs_interrupt` |
+| `control.interrupt_confirmed` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |

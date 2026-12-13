@@ -1055,7 +1055,7 @@ Claude Code 2.1.332 (installed binary) does not read `<project>/.agents/skills`:
 
 ## Element sources
 
-One row per catalog observation element that applies to Claude Code, in catalog order ([Element sources](../../contributing/agent-adapters.md#element-sources) defines the columns). A row links the sections that document the upstream surface the element rests on, whether or not a sample of it is checked in, and names the element's catalog scenario. `no upstream surface` marks an element whose surface Claude Code 2.1.345 does not have, with the evidence beside it.
+One row per catalog observation element that applies to Claude Code, in catalog order ([Element sources](../../contributing/agent-adapters.md#element-sources) defines the columns). A row links the sections that document the upstream surface the element rests on, whether or not a sample of it is checked in, and records its catalog scenario when observed in the support report or `untested: <category>` when anchored and checked but unobserved (leaving `no upstream surface` rows and elements without a catalog check empty). `no upstream surface` marks an element whose surface Claude Code 2.1.345 does not have, with the evidence beside it.
 
 | Element | Upstream surface | Scenario |
 | --- | --- | --- |
@@ -1069,7 +1069,7 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `state.turn_ends` | `Stop` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_ends` |
 | `state.turn_error_label` | `StopFailure` `error` and `last_assistant_message` ([Hooks RimZ wires](#hooks-rimz-wires)), and the flagged assistant line ([Transcript death certificate](#transcript-death-certificate)) | `turn_error` |
 | `state.turn_limit_outcome` | `StopFailure` with `error` `max_output_tokens` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_limit` |
-| `state.denial_vs_interrupt` | the interrupt line ([Transcript JSONL](#transcript-jsonl), [Observed event sequences](#observed-event-sequences)), the `Interrupt` event ([Full event catalog](#full-event-catalog)), and the denial flag ([Turn-ending tool denial](#turn-ending-tool-denial)) | `denial_vs_interrupt` |
+| `state.denial_vs_interrupt` | the interrupt line ([Transcript JSONL](#transcript-jsonl), [Observed event sequences](#observed-event-sequences)), the `Interrupt` event ([Full event catalog](#full-event-catalog)), and the denial flag ([Turn-ending tool denial](#turn-ending-tool-denial)) | untested: not captured |
 | `state.pre_tool_activity` | `PreToolUse` ([Hooks RimZ wires](#hooks-rimz-wires)) | `pre_tool_progress` |
 | `state.tool_call_counted` | `PostToolUse` `tool_name` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |
 | `state.tool_loop_warning` | `PostToolUse` `tool_name` and `tool_input` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_loop` |
@@ -1078,7 +1078,7 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `state.compaction_finishes` | `PostCompact` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `manual_compact` |
 | `state.clean_session_exit` | `SessionEnd` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `clean_exit` |
 | `state.closed_daemon_reaped` | background session state from `claude agents --json` ([Agent view](#agent-view)) |  |
-| `state.hookless_turn_error` | the flagged assistant line ([Transcript death certificate](#transcript-death-certificate)) | `hookless_turn_error` |
+| `state.hookless_turn_error` | the flagged assistant line ([Transcript death certificate](#transcript-death-certificate)) | untested: no trigger |
 | `state.no_request_alert` | `UserPromptSubmit` ([Hooks RimZ wires](#hooks-rimz-wires)) and `api-request` rows ([Transcript JSONL](#transcript-jsonl)) | `no_request_alert` |
 | `state.follows_fresh_clear` | `SessionEnd` with `reason` `clear`, then `SessionStart` with `source` `clear` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `fresh_clear` |
 | `state.follows_same_pane_fork` | `SessionStart` with `source` `fork` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `same_pane_fork` |
@@ -1089,18 +1089,18 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `state.thinking_label` | `thinking.enabled` ([Field reference](#field-reference)) | `thinking_mode` |
 | `state.fast_mode_live` | `fast_mode` ([Field reference](#field-reference), [Fast mode](#fast-mode)) | `fast_mode_toggle` |
 | `state.session_title_description` | `session_name` ([Field reference](#field-reference)) | `session_title` |
-| `state.usage_limit_pauses` | `StopFailure` with `error` `rate_limit` ([Hooks RimZ wires](#hooks-rimz-wires), [Transcript death certificate](#transcript-death-certificate)) | `usage_limit_pause` |
+| `state.usage_limit_pauses` | `StopFailure` with `error` `rate_limit` ([Hooks RimZ wires](#hooks-rimz-wires), [Transcript death certificate](#transcript-death-certificate)) | untested: no trigger |
 | `state.overload_pauses` | `StopFailure` with `error` `server_error` ([Hooks RimZ wires](#hooks-rimz-wires)) | `overload_pause` |
 | `state.late_tool_ignored` | no upstream surface: a tool hook names its turn by `prompt_id` ([Common input](#common-input), <https://code.claude.com/docs/en/hooks#common-input-fields>), and one follows that turn's `Stop` only when the `Stop` lists running work in `background_tasks[]`; none followed a `Stop` that listed no such work ([Observed event sequences](#observed-event-sequences)) |  |
 | `state.editing_phase` | `PreToolUse` `tool_name` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |
 | `state.non_edit_progress` | `PreToolUse` and `PostToolUse` ([Hooks RimZ wires](#hooks-rimz-wires)) | `tool_progress` |
 | `state.hookless_review_settles` | no upstream surface: `/review` is an alias of `/code-review`, a command that runs as a turn of the session (<https://code.claude.com/docs/en/commands>), and a finished turn fires `Stop` (<https://code.claude.com/docs/en/hooks#stop>, [Hooks RimZ wires](#hooks-rimz-wires)) |  |
-| `state.manual_compact_releases` | `PostCompact` with `trigger` `manual` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `manual_compact` |
-| `state.safety_outage_pauses` | the turn-ending denial line ([Turn-ending tool denial](#turn-ending-tool-denial)) | `safety_outage_pause` |
+| `state.manual_compact_releases` | `PostCompact` with `trigger` `manual` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | untested: no trigger |
+| `state.safety_outage_pauses` | the turn-ending denial line ([Turn-ending tool denial](#turn-ending-tool-denial)) | untested: no trigger |
 | `state.side_question_isolated` | the `SubagentStop` a `/btw` answer fires inside the running session ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `side_question` |
 | `live_figures.context_fill` | the input counts of `context_window.current_usage` and `context_window.context_window_size` ([Field reference](#field-reference)) | `context_fill` |
 | `live_figures.context_window_size` | `context_window.context_window_size` ([Field reference](#field-reference)) and `context_window` on tool and stop hooks ([Common input](#common-input)) | `context_fill` |
-| `live_figures.compaction_point_scale` | the window a launch sets with `--autocompact` ([Auto-compaction window](#auto-compaction-window)) and `context_window.context_window_size` ([Field reference](#field-reference)) | `context_fill` |
+| `live_figures.compaction_point_scale` | the window a launch sets with `--autocompact` ([Auto-compaction window](#auto-compaction-window)) and `context_window.context_window_size` ([Field reference](#field-reference)) | untested: not captured |
 | `live_figures.post_compaction_estimate` | `PostCompact` ([Hooks RimZ wires](#hooks-rimz-wires)), `current_usage` `null` after `/compact` ([Field reference](#field-reference)), and the `compact_boundary` row ([Transcript JSONL](#transcript-jsonl)) | `manual_compact` |
 | `live_figures.latest_fresh_input` | `context_window.current_usage.input_tokens` ([Field reference](#field-reference)) | `context_fill` |
 | `live_figures.latest_output_tokens` | `context_window.current_usage.output_tokens` ([Field reference](#field-reference)) | `context_fill` |
@@ -1112,7 +1112,7 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `live_figures.session_elapsed_times` | `cost.total_duration_ms` and `cost.total_api_duration_ms` ([Field reference](#field-reference)) | `context_fill` |
 | `live_figures.session_lines_changed` | `cost.total_lines_added` and `cost.total_lines_removed` ([Field reference](#field-reference)) | `tool_progress` |
 | `live_figures.live_session_cost` | `cost.total_cost_usd` ([Field reference](#field-reference)) | `context_fill` |
-| `live_figures.default_window_fill` | `message.usage` on an `assistant` line of a `-p` run, written before the run's first payload with `context_window` ([Common input](#common-input), [Transcript JSONL](#transcript-jsonl)) | `default_window_fill` |
+| `live_figures.default_window_fill` | `message.usage` on an `assistant` line of a `-p` run, written before the run's first payload with `context_window` ([Common input](#common-input), [Transcript JSONL](#transcript-jsonl)) | untested: no trigger |
 | `history.details_effort_tokens` | assistant `usage` lines ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
 | `history.replay_finds_transcript` | the transcript path ([Project storage and managed pricing](#project-storage-and-managed-pricing)) | `context_fill` |
 | `history.replay_readable_messages` | `user` and `assistant` lines ([Transcript JSONL](#transcript-jsonl)) | `tool_progress` |
@@ -1122,24 +1122,24 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `history.historical_cache_reads` | `usage.cache_read_input_tokens` ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
 | `history.historical_cache_writes` | `usage.cache_creation_input_tokens` ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
 | `history.model_spend_dollars` | `message.model` and `usage` ([Transcript JSONL](#transcript-jsonl)), with managed rates ([Project storage and managed pricing](#project-storage-and-managed-pricing)) | `context_fill` |
-| `history.fast_mode_pricing` | `usage.speed` ([Fast mode](#fast-mode), [Transcript JSONL](#transcript-jsonl)) | `fast_mode_toggle` |
+| `history.fast_mode_pricing` | `usage.speed` ([Fast mode](#fast-mode), [Transcript JSONL](#transcript-jsonl)) | untested: no trigger |
 | `history.spend_dedup` | rows a fork repeats under the same `message.id` ([Observed event sequences](#observed-event-sequences), [Transcript JSONL](#transcript-jsonl)) | `same_pane_fork` |
 | `history.subagent_historical_spend` | subagent transcripts ([Subagents and background work](#subagents-and-background-work), [Transcript JSONL](#transcript-jsonl)) | `native_subagent` |
 | `history.stats_tool_counts` | `tool_use` blocks of assistant lines ([Transcript JSONL](#transcript-jsonl)) | `tool_progress` |
 | `history.model_tokens_per_sec` | assistant `usage` and `timestamp` ([Transcript JSONL](#transcript-jsonl)) | `context_fill` |
-| `account.provider_login_id` | `email` and `orgId` ([Auth surface](#auth-surface)), and the profile ([OAuth profile endpoint](#oauth-profile-endpoint)) | `account_status` |
-| `account.subscription_plan` | `subscriptionType` ([Auth surface](#auth-surface), [Credentials](#credentials)), the profile ([OAuth profile endpoint](#oauth-profile-endpoint)), and the lineup ([Plans](#plans)) | `account_status` |
-| `account.billing_mode` | `authMethod` and `apiKeySource` ([Auth surface](#auth-surface)) | `billing_mode` |
+| `account.provider_login_id` | `email` and `orgId` ([Auth surface](#auth-surface)), and the profile ([OAuth profile endpoint](#oauth-profile-endpoint)) | untested: login ruling |
+| `account.subscription_plan` | `subscriptionType` ([Auth surface](#auth-surface), [Credentials](#credentials)), the profile ([OAuth profile endpoint](#oauth-profile-endpoint)), and the lineup ([Plans](#plans)) | untested: login ruling |
+| `account.billing_mode` | `authMethod` and `apiKeySource` ([Auth surface](#auth-surface)) | untested: login ruling |
 | `account.signed_out_status` | `loggedIn` and the exit code of `claude auth status` ([Auth surface](#auth-surface)) | `signed_out` |
-| `account.five_hour_window` | `rate_limits.five_hour` ([Field reference](#field-reference)) and `five_hour` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `account_status` |
-| `account.weekly_window` | `rate_limits.seven_day` ([Field reference](#field-reference)) and `seven_day` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `account_status` |
+| `account.five_hour_window` | `rate_limits.five_hour` ([Field reference](#field-reference)) and `five_hour` ([OAuth usage endpoint](#oauth-usage-endpoint)) | untested: login ruling |
+| `account.weekly_window` | `rate_limits.seven_day` ([Field reference](#field-reference)) and `seven_day` ([OAuth usage endpoint](#oauth-usage-endpoint)) | untested: login ruling |
 | `account.other_duration_windows` | no upstream surface: the statusline's subscriber windows are `five_hour` and `seven_day` ([available data](https://code.claude.com/docs/en/statusline#available-data), [Field reference](#field-reference)), and the 2.1.345 build groups the usage endpoint's `limits[]` rows under `session` and `weekly` ([OAuth usage endpoint](#oauth-usage-endpoint)) |  |
-| `account.model_sub_limit` | `weekly_scoped` entries of `limits[]` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `model_sub_limit` |
-| `account.extra_credits` | `extra_usage` ([OAuth usage endpoint](#oauth-usage-endpoint)) | `extra_credits` |
-| `account.gateway_spend_limit` | `rate_limits.spend_limit` ([Field reference](#field-reference)) | `gateway_spend_limit` |
-| `account.weekly_allowance_size` | `rateLimitTier` ([Credentials](#credentials)), the profile tier ([OAuth profile endpoint](#oauth-profile-endpoint)), and plan sizes ([Plans](#plans)) | `account_status` |
-| `account.lapsed_subscription` | the usage endpoint's HTTP 403 `oauth_not_allowed_for_organization`, captured against a lapsed account ([OAuth usage endpoint](#oauth-usage-endpoint)), and the `StopFailure.error` values `oauth_org_not_allowed` and `billing_error` ([Hooks RimZ wires](#hooks-rimz-wires), [Transcript death certificate](#transcript-death-certificate)) | `lapsed_subscription` |
-| `account.credential_change_isolation` | the stored login ([Credentials](#credentials)) and its identity ([Auth surface](#auth-surface)) | `credential_switch` |
+| `account.model_sub_limit` | `weekly_scoped` entries of `limits[]` ([OAuth usage endpoint](#oauth-usage-endpoint)) | untested: login ruling |
+| `account.extra_credits` | `extra_usage` ([OAuth usage endpoint](#oauth-usage-endpoint)) | untested: login ruling |
+| `account.gateway_spend_limit` | `rate_limits.spend_limit` ([Field reference](#field-reference)) | untested: login ruling |
+| `account.weekly_allowance_size` | `rateLimitTier` ([Credentials](#credentials)), the profile tier ([OAuth profile endpoint](#oauth-profile-endpoint)), and plan sizes ([Plans](#plans)) | untested: login ruling |
+| `account.lapsed_subscription` | the usage endpoint's HTTP 403 `oauth_not_allowed_for_organization`, captured against a lapsed account ([OAuth usage endpoint](#oauth-usage-endpoint)), and the `StopFailure.error` values `oauth_org_not_allowed` and `billing_error` ([Hooks RimZ wires](#hooks-rimz-wires), [Transcript death certificate](#transcript-death-certificate)) | untested: login ruling |
+| `account.credential_change_isolation` | the stored login ([Credentials](#credentials)) and its identity ([Auth surface](#auth-surface)) | untested: login ruling |
 | `asks.waiting_clears` | `PostToolUse` after the answer ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `ask_answered` |
 | `asks.permission_waiting` | `PermissionRequest` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `permission_waiting` |
 | `asks.shell_permission_listed` | `PermissionRequest` for `Bash` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `permission_waiting` |
@@ -1147,7 +1147,7 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `asks.network_permission_listed` | `PermissionRequest` for `WebSearch` or `WebFetch` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences), [Subagents and background work](#subagents-and-background-work)) | `network_permission` |
 | `asks.plan_approval_waiting` | `PermissionRequest` for `ExitPlanMode` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `plan_approval` |
 | `asks.question_waiting` | `PreToolUse` and `PermissionRequest` for `AskUserQuestion` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `question_waiting` |
-| `asks.question_context_shown` | `tool_input.questions[]` ([Observed event sequences](#observed-event-sequences)) and the assistant line before the call ([Transcript JSONL](#transcript-jsonl)) | `question_waiting` |
+| `asks.question_context_shown` | `tool_input.questions[]` ([Observed event sequences](#observed-event-sequences)) and the assistant line before the call ([Transcript JSONL](#transcript-jsonl)) | untested: not captured |
 | `asks.question_options_shown` | `tool_input.questions[].options[]` ([Observed event sequences](#observed-event-sequences)) | `question_waiting` |
 | `asks.multi_select_marked` | `tool_input.questions[].multiSelect` ([Observed event sequences](#observed-event-sequences)) | `multi_question` |
 | `asks.extra_questions_count` | `tool_input.questions[]` ([Observed event sequences](#observed-event-sequences)) | `multi_question` |
@@ -1155,13 +1155,13 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `asks.plain_reply_not_ask` | `Stop` ([Hooks RimZ wires](#hooks-rimz-wires)) | `turn_ends` |
 | `asks.unrelated_tool_keeps_ask` | `PostToolUse` `tool_use_id` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `unrelated_tool_wait` |
 | `asks.pane_answers_recorded` | `tool_response.answers` ([Observed event sequences](#observed-event-sequences)) and the `toolUseResult` of the result line ([Transcript JSONL](#transcript-jsonl)) | `ask_answered` |
-| `asks.error_retires_ask` | `StopFailure` ([Hooks RimZ wires](#hooks-rimz-wires)) | `error_retires_ask` |
+| `asks.error_retires_ask` | `StopFailure` ([Hooks RimZ wires](#hooks-rimz-wires)) | untested: no trigger |
 | `asks.parked_keeps_ask` | `Stop.background_tasks[]` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `parked_keeps_ask` |
 | `asks.resume_clears_stale_ask` | `SessionStart` with `source` `resume` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `resume_clears_ask` |
 | `asks.child_permission_attributed` | a child's `PermissionRequest` with its `agent_id` ([Subagents and background work](#subagents-and-background-work)) | `child_permission` |
 | `asks.child_question_ask_id` | a fork child's `PreToolUse` and `PermissionRequest` for `AskUserQuestion` with its `agent_id` ([Subagents and background work](#subagents-and-background-work)) | `child_question` |
 | `asks.untrusted_folder_guidance` | the trust dialog and `hasTrustDialogAccepted` ([Folder trust](#folder-trust)) | `untrusted_folder` |
-| `asks.detail_free_question_waits` | `Notification` with `notification_type` `elicitation_dialog` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `detail_free_question` |
+| `asks.detail_free_question_waits` | `Notification` with `notification_type` `elicitation_dialog` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | untested: not captured |
 | `subagents.child_appears_at_start` | `SubagentStart` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
 | `subagents.child_settles_on_stop` | `SubagentStop` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
 | `subagents.interrupted_child_stops` | a stopped child's notification prompt and sidecar ([Subagents and background work](#subagents-and-background-work)) | `interrupted_subagent` |
@@ -1170,8 +1170,8 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `subagents.child_model` | `model` on a child's hooks ([Common input](#common-input)) and tasks ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
 | `subagents.child_effort` | `effort` on a child's hooks ([Common input](#common-input)) and `lastRequest.effort` ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
 | `subagents.child_own_tokens` | `tokenCount` on tasks and the child transcript ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
-| `subagents.child_lifecycle_states` | child tool, permission, and compaction events, `SubagentStop`, and task `status` ([Subagents and background work](#subagents-and-background-work)) | `child_lifecycle_states` |
-| `subagents.child_stop_outcome` | task `status`, the notification `<status>`, and the sidecar flags ([Subagents and background work](#subagents-and-background-work)) | `child_stop_outcome` |
+| `subagents.child_lifecycle_states` | child tool, permission, and compaction events, `SubagentStop`, and task `status` ([Subagents and background work](#subagents-and-background-work)) | untested: no trigger |
+| `subagents.child_stop_outcome` | task `status`, the notification `<status>`, and the sidecar flags ([Subagents and background work](#subagents-and-background-work)) | untested: no trigger |
 | `subagents.child_tool_credit` | a child's `PreToolUse` and `PostToolUse` with its `agent_id` ([Common input](#common-input), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
 | `subagents.child_compacting_isolated` | a child's `PreCompact` ([Subagents and background work](#subagents-and-background-work)) | `child_compaction` |
 | `subagents.replayed_turn_deduped` | rows a fork child repeats under the same `message.id` ([Subagents and background work](#subagents-and-background-work), [Transcript JSONL](#transcript-jsonl)) | `subagent_turn_dedup` |

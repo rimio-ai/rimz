@@ -981,24 +981,24 @@ These disagreements compare the living `antigravity.google/docs` pages (read 202
 
 ## Element sources
 
-Mapping from each catalog observation element applicable to Antigravity to the upstream surface section in this page (or `no upstream surface` with a cited source where Antigravity 1.5.29 has no surface and no sample) and its check scenario.
+Mapping from each catalog observation element applicable to Antigravity to the upstream surface section in this page (or `no upstream surface` with a cited source where Antigravity 1.5.29 has no surface and no sample) and its check scenario when observed in the support report, `untested: <category>` when anchored and checked but unobserved, or empty for `no upstream surface` rows and elements without a catalog check ([Element sources](../../contributing/agent-adapters.md#element-sources)).
 
 | Element | Upstream surface | Scenario |
 | --- | --- | --- |
 | `state.card_before_first_prompt` | no upstream surface ([Events](#events), [Payload](#payload), [Conversations](#conversations)) | |
 | `state.hand_started_session` | [Install and launch](#install-and-launch), [Conversations](#conversations), [Transcripts](#transcripts) | |
-| `state.resumed_session_attaches` | [Resume](#resume), [Events](#events), [Payload](#payload), [Transcripts](#transcripts), [Other files](#other-files) | `resume_session` |
+| `state.resumed_session_attaches` | [Resume](#resume), [Events](#events), [Payload](#payload), [Transcripts](#transcripts), [Other files](#other-files) | untested: not captured |
 | `state.daemon_session_tracked` | no upstream surface ([Remote control, MCP, plugins, and custom agents](#remote-control-mcp-plugins-and-custom-agents)) | |
 | `state.turn_starts` | [Common input](#common-input), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `turn_starts` |
 | `state.prompt_shown` | [Common input](#common-input), [Events](#events), [Transcripts](#transcripts) | `turn_starts` |
 | `state.mid_turn_description_updates` | [Interrupt and queued messages](#interrupt-and-queued-messages), [Events](#events), [Transcripts](#transcripts) | `mid_turn_steer` |
 | `state.turn_ends` | [Common input](#common-input), [Events](#events), [Payload](#payload), [Agent state in 1.5.15](#agent-state-in-1515), [Transcripts](#transcripts) | `turn_ends` |
 | `state.turn_error_label` | [Common input](#common-input), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `turn_error` |
-| `state.turn_limit_outcome` | [Events](#events) | `turn_limit` |
+| `state.turn_limit_outcome` | [Events](#events) | untested: no trigger (no non-quota trigger) |
 | `state.denial_vs_interrupt` | [Interrupt and queued messages](#interrupt-and-queued-messages), [Events](#events), [Payload](#payload), [Agent state in 1.5.15](#agent-state-in-1515), [Transcripts](#transcripts) | `denial_vs_interrupt` |
-| `state.pre_tool_activity` | [Common input](#common-input), [Events](#events), [Decisions](#decisions), [Payload](#payload), [Transcripts](#transcripts) | `pre_tool_progress` |
+| `state.pre_tool_activity` | [Common input](#common-input), [Events](#events), [Decisions](#decisions), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
 | `state.tool_call_counted` | [Common input](#common-input), [Events](#events), [Tool vocabulary](#tool-vocabulary) | `tool_progress` |
-| `state.tool_loop_warning` | [Events](#events), [Tool vocabulary](#tool-vocabulary) | `tool_loop` |
+| `state.tool_loop_warning` | [Events](#events), [Tool vocabulary](#tool-vocabulary) | untested: reader gap |
 | `state.tool_effect_phase` | [Events](#events), [Tool vocabulary](#tool-vocabulary) | `tool_progress` |
 | `state.manual_compact_starts` | [Compaction (`/compact`)](#compaction-compact), [Events](#events), [Transcripts](#transcripts) | `manual_compact` |
 | `state.compaction_finishes` | [Compaction (`/compact`)](#compaction-compact), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `manual_compact` |
@@ -1013,24 +1013,24 @@ Mapping from each catalog observation element applicable to Antigravity to the u
 | `state.reasoning_effort` | [Models](#models), [Payload](#payload), [Common input](#common-input), [Transcripts](#transcripts) | `turn_ends` |
 | `state.thinking_label` | no upstream surface ([Models](#models), [Payload](#payload), [Settings and permissions](#settings-and-permissions)) | |
 | `state.fast_mode_live` | no upstream surface ([Flags](#flags), [Models](#models), [Payload](#payload)) | |
-| `state.session_title_description` | [Conversations](#conversations), [Payload](#payload) | `session_title` |
-| `state.usage_limit_pauses` | [Events](#events), [Quota and credits](#quota-and-credits) | `usage_limit_pause` |
-| `state.overload_pauses` | [Events](#events), [Payload](#payload) | `overload_pause` |
+| `state.session_title_description` | [Conversations](#conversations), [Payload](#payload) | untested: not captured |
+| `state.usage_limit_pauses` | [Events](#events), [Quota and credits](#quota-and-credits) | untested: login ruling |
+| `state.overload_pauses` | [Events](#events), [Payload](#payload) | untested: no trigger (no non-quota trigger) |
 | `state.late_tool_ignored` | no upstream surface ([Command hooks](#command-hooks), [Events](#events)) | |
 | `state.editing_phase` | [Events](#events), [Tool vocabulary](#tool-vocabulary) | `tool_progress` |
 | `state.non_edit_progress` | [Events](#events), [Tool vocabulary](#tool-vocabulary) | `tool_progress` |
 | `state.hookless_review_settles` | no upstream surface ([Events](#events), [Transcripts](#transcripts)) | |
-| `state.manual_compact_releases` | [Compaction (`/compact`)](#compaction-compact), [Events](#events), [Payload](#payload) | `manual_compact` |
+| `state.manual_compact_releases` | [Compaction (`/compact`)](#compaction-compact), [Events](#events), [Payload](#payload) | untested: not captured |
 | `state.safety_outage_pauses` | no upstream surface ([Events](#events), [Payload](#payload), [Transcripts](#transcripts)) | |
-| `state.side_question_isolated` | [Command hooks](#command-hooks), [Common input](#common-input), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `side_question` |
+| `state.side_question_isolated` | [Command hooks](#command-hooks), [Common input](#common-input), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
 | `live_figures.context_fill` | [Payload](#payload), [Transcripts](#transcripts) | `context_fill` |
 | `live_figures.context_window_size` | [Payload](#payload) | `context_fill` |
-| `live_figures.compaction_point_scale` | [Compaction (`/compact`)](#compaction-compact), [Payload](#payload) | `context_fill` |
-| `live_figures.post_compaction_estimate` | [Compaction (`/compact`)](#compaction-compact), [Payload](#payload), [Transcripts](#transcripts) | `manual_compact` |
-| `live_figures.latest_fresh_input` | [Payload](#payload), [Transcripts](#transcripts) | `context_fill` |
-| `live_figures.latest_output_tokens` | [Payload](#payload), [Transcripts](#transcripts) | `context_fill` |
-| `live_figures.latest_cache_read` | [Payload](#payload), [Transcripts](#transcripts) | `context_fill` |
-| `live_figures.latest_cache_write` | [Payload](#payload), [Transcripts](#transcripts) | `context_fill` |
+| `live_figures.compaction_point_scale` | [Compaction (`/compact`)](#compaction-compact), [Payload](#payload) | untested: not captured |
+| `live_figures.post_compaction_estimate` | [Compaction (`/compact`)](#compaction-compact), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
+| `live_figures.latest_fresh_input` | [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
+| `live_figures.latest_output_tokens` | [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
+| `live_figures.latest_cache_read` | [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
+| `live_figures.latest_cache_write` | [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
 | `live_figures.session_token_totals` | [Payload](#payload), [Transcripts](#transcripts) | `context_fill` |
 | `live_figures.session_cache_hit` | [Payload](#payload), [Transcripts](#transcripts) | `context_fill` |
 | `live_figures.prompt_cache_countdown` | no upstream surface ([Prompt cache](#prompt-cache)) | |
@@ -1042,71 +1042,71 @@ Mapping from each catalog observation element applicable to Antigravity to the u
 | `history.replay_finds_transcript` | [Transcripts](#transcripts), [Common input](#common-input) | `context_fill` |
 | `history.replay_readable_messages` | [Transcripts](#transcripts) | `tool_progress` |
 | `history.stats_outside_rimz` | [Transcripts](#transcripts), [Cost](#cost) | `outside_rimz_spend` |
-| `history.spend_project_origin` | [Conversation databases](#conversation-databases), [Other files](#other-files) | `spend_project_origin` |
+| `history.spend_project_origin` | [Conversation databases](#conversation-databases), [Other files](#other-files) | untested: not captured |
 | `history.historical_input_output` | [Transcripts](#transcripts), [Cost](#cost) | `context_fill` |
 | `history.historical_cache_reads` | [Transcripts](#transcripts), [Cost](#cost) | `context_fill` |
 | `history.historical_cache_writes` | no upstream surface ([Transcripts](#transcripts)) | |
 | `history.model_spend_dollars` | [Transcripts](#transcripts), [Cost](#cost) | `context_fill` |
 | `history.fast_mode_pricing` | no upstream surface ([Models](#models), [Transcripts](#transcripts)) | |
-| `history.spend_dedup` | [Fork, rewind, and clear](#fork-rewind-and-clear), [Transcripts](#transcripts) | `same_pane_fork` |
-| `history.subagent_historical_spend` | [Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts), [Cost](#cost) | `native_subagent` |
-| `history.stats_tool_counts` | [Transcripts](#transcripts), [Tool vocabulary](#tool-vocabulary) | `tool_progress` |
+| `history.spend_dedup` | [Fork, rewind, and clear](#fork-rewind-and-clear), [Transcripts](#transcripts) | untested: not captured |
+| `history.subagent_historical_spend` | [Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts), [Cost](#cost) | untested: not captured |
+| `history.stats_tool_counts` | [Transcripts](#transcripts), [Tool vocabulary](#tool-vocabulary) | untested: not captured |
 | `history.model_tokens_per_sec` | [Transcripts](#transcripts) | `context_fill` |
-| `account.provider_login_id` | [Authentication](#authentication), [Payload](#payload) | `account_status` |
-| `account.subscription_plan` | [Payload](#payload), [Quota and credits](#quota-and-credits) | `account_status` |
-| `account.billing_mode` | [Authentication](#authentication), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Quota and credits](#quota-and-credits) | `billing_mode` |
-| `account.signed_out_status` | [Authentication](#authentication), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands) | `signed_out` |
-| `account.five_hour_window` | [Quota and credits](#quota-and-credits), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Payload](#payload) | `account_status` |
-| `account.weekly_window` | [Quota and credits](#quota-and-credits), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Payload](#payload) | `account_status` |
-| `account.other_duration_windows` | [Quota and credits](#quota-and-credits), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Payload](#payload) | `other_rate_window` |
-| `account.model_sub_limit` | [Quota and credits](#quota-and-credits), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Payload](#payload) | `model_sub_limit` |
-| `account.extra_credits` | [Quota and credits](#quota-and-credits) | `extra_credits` |
+| `account.provider_login_id` | [Authentication](#authentication), [Payload](#payload) | untested: login ruling |
+| `account.subscription_plan` | [Payload](#payload), [Quota and credits](#quota-and-credits) | untested: login ruling |
+| `account.billing_mode` | [Authentication](#authentication), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Quota and credits](#quota-and-credits) | untested: login ruling |
+| `account.signed_out_status` | [Authentication](#authentication), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands) | untested: login ruling |
+| `account.five_hour_window` | [Quota and credits](#quota-and-credits), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Payload](#payload) | untested: login ruling |
+| `account.weekly_window` | [Quota and credits](#quota-and-credits), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Payload](#payload) | untested: login ruling |
+| `account.other_duration_windows` | [Quota and credits](#quota-and-credits), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Payload](#payload) | untested: login ruling |
+| `account.model_sub_limit` | [Quota and credits](#quota-and-credits), [Exit, timeout, and read-only commands](#exit-timeout-and-read-only-commands), [Payload](#payload) | untested: login ruling |
+| `account.extra_credits` | [Quota and credits](#quota-and-credits) | untested: login ruling |
 | `account.gateway_spend_limit` | no upstream surface ([Quota and credits](#quota-and-credits), [Payload](#payload)) | |
-| `account.weekly_allowance_size` | [Quota and credits](#quota-and-credits), [Payload](#payload) | `account_status` |
-| `account.lapsed_subscription` | [Authentication](#authentication), [Quota and credits](#quota-and-credits) | `lapsed_subscription` |
-| `account.credential_change_isolation` | [Authentication](#authentication), [Quota and credits](#quota-and-credits) | `credential_switch` |
+| `account.weekly_allowance_size` | [Quota and credits](#quota-and-credits), [Payload](#payload) | untested: login ruling |
+| `account.lapsed_subscription` | [Authentication](#authentication), [Quota and credits](#quota-and-credits) | untested: login ruling |
+| `account.credential_change_isolation` | [Authentication](#authentication), [Quota and credits](#quota-and-credits) | untested: login ruling |
 | `asks.waiting_clears` | [Human waits](#human-waits), [Events](#events), [Payload](#payload) | `ask_answered` |
 | `asks.permission_waiting` | [Human waits](#human-waits), [Decisions](#decisions), [Payload](#payload), [Agent state in 1.5.15](#agent-state-in-1515) | `permission_waiting` |
 | `asks.shell_permission_listed` | [Human waits](#human-waits), [Decisions](#decisions), [Payload](#payload) | `permission_waiting` |
 | `asks.edit_permission_listed` | [Human waits](#human-waits), [Execution modes](#execution-modes), [Settings and permissions](#settings-and-permissions), [Payload](#payload) | `edit_permission` |
 | `asks.network_permission_listed` | no upstream surface ([Tool vocabulary](#tool-vocabulary), [Human waits](#human-waits), [Permission resources](#permission-resources)) | |
-| `asks.plan_approval_waiting` | [Human waits](#human-waits), [Execution modes](#execution-modes), [Payload](#payload), [Agent state in 1.5.15](#agent-state-in-1515) | `plan_approval` |
+| `asks.plan_approval_waiting` | [Human waits](#human-waits), [Execution modes](#execution-modes), [Payload](#payload), [Agent state in 1.5.15](#agent-state-in-1515) | untested: not captured |
 | `asks.question_waiting` | [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Payload](#payload), [Transcripts](#transcripts) | `question_waiting` |
-| `asks.question_context_shown` | [Human waits](#human-waits), [Transcripts](#transcripts) | `question_waiting` |
-| `asks.question_options_shown` | [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Transcripts](#transcripts) | `question_waiting` |
-| `asks.multi_select_marked` | [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Transcripts](#transcripts) | `multi_question` |
-| `asks.extra_questions_count` | [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Transcripts](#transcripts) | `multi_question` |
+| `asks.question_context_shown` | [Human waits](#human-waits), [Transcripts](#transcripts) | untested: not captured |
+| `asks.question_options_shown` | [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Transcripts](#transcripts) | untested: not captured |
+| `asks.multi_select_marked` | [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Transcripts](#transcripts) | untested: not captured |
+| `asks.extra_questions_count` | [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Transcripts](#transcripts) | untested: not captured |
 | `asks.queued_questions_listed` | no upstream surface ([Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary)) | |
 | `asks.plain_reply_not_ask` | [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `turn_ends` |
 | `asks.unrelated_tool_keeps_ask` | no upstream surface ([Payload](#payload), [Human waits](#human-waits)) | |
-| `asks.pane_answers_recorded` | [Human waits](#human-waits), [Events](#events) | `ask_answered` |
+| `asks.pane_answers_recorded` | [Human waits](#human-waits), [Events](#events) | untested: not captured |
 | `asks.error_retires_ask` | no upstream surface ([Human waits](#human-waits), [Events](#events), [Agent state in 1.5.15](#agent-state-in-1515)) | |
 | `asks.parked_keeps_ask` | no upstream surface ([Human waits](#human-waits), [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events)) | |
-| `asks.resume_clears_stale_ask` | [Resume](#resume), [Human waits](#human-waits), [Agent state in 1.5.15](#agent-state-in-1515), [Transcripts](#transcripts) | `resume_clears_ask` |
-| `asks.child_permission_attributed` | [Subagents and background tasks](#subagents-and-background-tasks), [Human waits](#human-waits), [Payload](#payload) | `child_permission` |
-| `asks.child_question_ask_id` | [Subagents and background tasks](#subagents-and-background-tasks), [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Payload](#payload) | `child_question` |
+| `asks.resume_clears_stale_ask` | [Resume](#resume), [Human waits](#human-waits), [Agent state in 1.5.15](#agent-state-in-1515), [Transcripts](#transcripts) | untested: not captured |
+| `asks.child_permission_attributed` | [Subagents and background tasks](#subagents-and-background-tasks), [Human waits](#human-waits), [Payload](#payload) | untested: not captured |
+| `asks.child_question_ask_id` | [Subagents and background tasks](#subagents-and-background-tasks), [Human waits](#human-waits), [Tool vocabulary](#tool-vocabulary), [Payload](#payload) | untested: not captured |
 | `asks.untrusted_folder_guidance` | [Workspace trust](#workspace-trust), [Other files](#other-files) | `untrusted_folder` |
 | `asks.detail_free_question_waits` | no upstream surface ([Human waits](#human-waits), [Events](#events), [Tool vocabulary](#tool-vocabulary)) | |
 | `subagents.child_appears_at_start` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `native_subagent` |
 | `subagents.child_settles_on_stop` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload) | `native_subagent` |
-| `subagents.interrupted_child_stops` | [Subagents and background tasks](#subagents-and-background-tasks), [Interrupt and queued messages](#interrupt-and-queued-messages), [Payload](#payload), [Transcripts](#transcripts) | `interrupted_subagent` |
+| `subagents.interrupted_child_stops` | [Subagents and background tasks](#subagents-and-background-tasks), [Interrupt and queued messages](#interrupt-and-queued-messages), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
 | `subagents.child_name_or_type` | [Subagents and background tasks](#subagents-and-background-tasks), [Payload](#payload), [Transcripts](#transcripts) | `native_subagent` |
-| `subagents.child_task_description` | [Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts) | `native_subagent` |
+| `subagents.child_task_description` | [Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts) | untested: not captured |
 | `subagents.child_model` | [Subagents and background tasks](#subagents-and-background-tasks), [Common input](#common-input), [Payload](#payload) | `native_subagent` |
 | `subagents.child_effort` | [Subagents and background tasks](#subagents-and-background-tasks), [Common input](#common-input), [Payload](#payload) | `native_subagent` |
-| `subagents.child_own_tokens` | [Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts) | `native_subagent` |
-| `subagents.child_lifecycle_states` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload) | `child_lifecycle_states` |
+| `subagents.child_own_tokens` | [Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts) | untested: not captured |
+| `subagents.child_lifecycle_states` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload) | untested: not captured |
 | `subagents.child_stop_outcome` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events) | `child_stop_outcome` |
 | `subagents.child_tool_credit` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Transcripts](#transcripts) | `native_subagent` |
 | `subagents.child_compacting_isolated` | no upstream surface: automatic child compaction emits no observed signal; manual `/compact` addressed to a child was not tested ([Subagents and background tasks](#subagents-and-background-tasks), [Compaction (`/compact`)](#compaction-compact)) | |
 | `subagents.replayed_turn_deduped` | no upstream surface ([Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts)) | |
-| `subagents.child_dollar_cost` | [Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts), [Cost](#cost) | `native_subagent` |
+| `subagents.child_dollar_cost` | [Subagents and background tasks](#subagents-and-background-tasks), [Transcripts](#transcripts), [Cost](#cost) | untested: not captured |
 | `subagents.parent_parked_on_child` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload) | `parent_parked_child` |
 | `subagents.parked_parent_settles` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload) | `parent_parked_child` |
 | `subagents.background_shells_listed` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `background_shells` |
 | `subagents.background_shell_removed` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Payload](#payload), [Transcripts](#transcripts) | `background_shells` |
 | `subagents.background_script_shown` | no upstream surface ([Tool vocabulary](#tool-vocabulary), [Subagents and background tasks](#subagents-and-background-tasks)) | |
-| `subagents.heading_count_and_cost` | [Subagents and background tasks](#subagents-and-background-tasks), [Payload](#payload), [Transcripts](#transcripts) | `native_subagent` |
+| `subagents.heading_count_and_cost` | [Subagents and background tasks](#subagents-and-background-tasks), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
 | `subagents.child_compaction_count` | no upstream surface: automatic child compaction emits no observed signal; manual `/compact` addressed to a child was not tested ([Subagents and background tasks](#subagents-and-background-tasks), [Compaction (`/compact`)](#compaction-compact)) | |
 | `subagents.child_clears_parent_wait` | no upstream surface ([Payload](#payload), [Subagents and background tasks](#subagents-and-background-tasks), [Human waits](#human-waits)) | |
 | `control.interrupt_confirmed` | [Interrupt and queued messages](#interrupt-and-queued-messages), [Payload](#payload), [Agent state in 1.5.15](#agent-state-in-1515), [Transcripts](#transcripts) | `denial_vs_interrupt` |
