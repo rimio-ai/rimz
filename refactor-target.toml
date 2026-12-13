@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1506
+surface-budget = 1535
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -948,7 +948,20 @@ allowed-dependencies = [
     "(crate)",
     "harness::block",
 ]
-surface-budget = 18
+surface-budget = 32
+
+[[module]]
+path = "crates/rimz/src/harness/middleware"
+# The launch middleware evaluator loads and runs per-seat JS chains over a caller-supplied
+# resolver callback and starts nothing: it reads only `harness::seat` and `harness::workflow_script`,
+# so `launcher`, `store`, `mux`, and `sidebar` stay off this list.
+allowed-dependencies = [
+    # Decodes and diffs `SeatRequest` across `next` calls.
+    "harness::seat",
+    # Reuses QuickJS capped heap, JSON bridge, relative import resolution, and stack frame lookup.
+    "harness::workflow_script",
+]
+surface-budget = 30
 
 [[module]]
 path = "crates/rimz/src/harness/workflow_run"

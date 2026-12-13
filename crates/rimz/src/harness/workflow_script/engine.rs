@@ -176,7 +176,7 @@ struct ScriptLoader {
     heap: Rc<Heap>,
 }
 
-enum ResolveErr {
+pub(in crate::harness) enum ResolveErr {
     Leaves,
     NotFile,
 }
@@ -1409,7 +1409,10 @@ fn module_key(body_id: u64, rel: &str) -> String {
     format!("#{body_id}/{rel}")
 }
 
-fn resolve_relative(importing_rel: &str, specifier: &str) -> Result<String, ResolveErr> {
+pub(in crate::harness) fn resolve_relative(
+    importing_rel: &str,
+    specifier: &str,
+) -> Result<String, ResolveErr> {
     let mut parts: Vec<&str> = match importing_rel.rsplit_once('/') {
         Some((dir, _)) => dir.split('/').collect(),
         None => Vec::new(),
@@ -1631,7 +1634,10 @@ fn phase<'js>(
 }
 
 /// `args` as a script value, `undefined` for none.
-fn json_value<'js>(ctx: &Ctx<'js>, value: Option<&Value>) -> rquickjs::Result<JsValue<'js>> {
+pub(in crate::harness) fn json_value<'js>(
+    ctx: &Ctx<'js>,
+    value: Option<&Value>,
+) -> rquickjs::Result<JsValue<'js>> {
     match value {
         Some(value) => ctx.json_parse(value.to_string()),
         None => Ok(JsValue::new_undefined(ctx.clone())),
@@ -2090,7 +2096,10 @@ fn failure_error<'js>(
 }
 
 /// A script value as JSON, or why it is not JSON.
-fn json_of<'js>(ctx: &Ctx<'js>, value: JsValue<'js>) -> Result<Value, String> {
+pub(in crate::harness) fn json_of<'js>(
+    ctx: &Ctx<'js>,
+    value: JsValue<'js>,
+) -> Result<Value, String> {
     let text = ctx
         .json_stringify(value)
         .and_then(|text| text.map(|text| text.to_string()).transpose())
@@ -2121,7 +2130,7 @@ fn json_bytes(value: &Value) -> usize {
 }
 
 /// The display name and line of the first stack frame matching one of the module keys in `names`.
-fn first_frame<'n>(
+pub(in crate::harness) fn first_frame<'n>(
     stack: &str,
     names: impl Iterator<Item = (&'n str, &'n str)>,
 ) -> Option<(&'n str, usize)> {

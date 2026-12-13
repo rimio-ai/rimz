@@ -27,6 +27,7 @@ mod launch_context;
 pub mod launch_plan;
 pub mod launch_reminders;
 pub mod loop_task;
+pub mod middleware;
 pub mod name;
 pub mod notes;
 pub mod orphan_sweep;
