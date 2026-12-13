@@ -587,7 +587,8 @@ fn decode_project_task(
         Err(err) => return refuse(err.message().to_owned()),
     };
     entry.root = project_root.to_path_buf();
-    if entry.refused.is_some() {
+    if let Some(refused) = entry.refused.as_mut() {
+        refused.raw = raw;
         return entry;
     }
     if !schedule::repeats(&entry) {
