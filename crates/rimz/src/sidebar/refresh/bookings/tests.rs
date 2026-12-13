@@ -629,7 +629,15 @@ fn the_lane_writes_only_its_cache() {
     snapshot.project_root = Some(root.clone());
     let mut lane = BookingsState::default();
     let config = MachineConfig::default();
-    refresh_bookings_for(&snapshot, None, &state, &runtime, &config, None, &mut lane);
+    refresh_bookings_for(
+        &snapshot,
+        None,
+        &state,
+        &runtime,
+        &config,
+        |root| SeatPolicy::load(&config, Some(root)),
+        &mut lane,
+    );
     let after = files(dir.path());
     let added: Vec<_> = after
         .iter()
@@ -648,7 +656,15 @@ fn the_lane_writes_only_its_cache() {
         .unwrap()
         .set_modified(old)
         .unwrap();
-    refresh_bookings_for(&snapshot, None, &state, &runtime, &config, None, &mut lane);
+    refresh_bookings_for(
+        &snapshot,
+        None,
+        &state,
+        &runtime,
+        &config,
+        |root| SeatPolicy::load(&config, Some(root)),
+        &mut lane,
+    );
     assert_eq!(
         std::fs::metadata(runtime.bookings_path())
             .unwrap()
@@ -1947,13 +1963,17 @@ impl StoredRoom {
                 .unwrap_or_default()
                 .into();
         }
+        let config = MachineConfig::default();
         refresh_bookings_for(
             &snapshot,
             store.as_ref(),
             &self.state,
             &self.runtime,
-            &MachineConfig::default(),
-            teams,
+            &config,
+            |root| match teams {
+                Some(teams) => SeatPolicy::default().with_teams(teams.clone()),
+                None => SeatPolicy::load(&config, Some(root)),
+            },
             &mut BookingsState::default(),
         );
         (*read_bookings_cache(&self.runtime.bookings_path())).clone()

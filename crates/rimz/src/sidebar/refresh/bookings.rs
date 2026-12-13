@@ -140,7 +140,7 @@ pub(super) fn refresh_bookings_for(
     state_paths: &StatePaths,
     runtime: &RuntimePaths,
     config: &MachineConfig,
-    loaded_teams: Option<&TeamsConfig>,
+    load_policy: impl FnOnce(&Path) -> SeatPolicy,
     state: &mut BookingsState,
 ) {
     let path = runtime.bookings_path();
@@ -157,7 +157,7 @@ pub(super) fn refresh_bookings_for(
                 store,
                 worktrees: &config.agents.worktree,
             };
-            let read = lane.read(state, loaded_teams, || SeatPolicy::load(config, Some(root)));
+            let read = lane.read(state, || load_policy(root));
             let Some(bookings) = read else {
                 return;
             };
@@ -205,8 +205,7 @@ impl Lane<'_> {
     fn read(
         self,
         lane: &mut BookingsState,
-        loaded_teams: Option<&TeamsConfig>,
-        fallback_policy: impl FnOnce() -> SeatPolicy,
+        load_policy: impl FnOnce() -> SeatPolicy,
     ) -> Option<Vec<BookingFacts>> {
         let Self {
             root,
@@ -258,14 +257,8 @@ impl Lane<'_> {
         } else {
             Vec::new()
         };
-        let fallback;
-        let teams = match loaded_teams {
-            Some(teams) => teams,
-            None => {
-                fallback = fallback_policy();
-                fallback.teams()
-            }
-        };
+        let policy = load_policy();
+        let teams = policy.teams();
         let runs = crate::store::run::listing(&state.runs_dir).unwrap_or_default();
         let records = RoomRecords {
             source: CiSource::read(runtime),

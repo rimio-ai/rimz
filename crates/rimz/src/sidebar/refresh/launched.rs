@@ -29,7 +29,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{AgentState, AgentStatus, LaunchedBy, TurnPhase};
-use crate::config::{MachineConfig, TeamsConfig};
+use crate::config::TeamsConfig;
 use crate::harness::cache_keepalive::SeatPolicy;
 use crate::harness::when::CiSource;
 use crate::ids::{AgentKind, AgentSessionId};
@@ -133,8 +133,7 @@ pub(super) fn refresh_launched_for(
     snapshot: &SidebarSnapshot,
     store: Option<&Store>,
     runtime: &RuntimePaths,
-    config: &MachineConfig,
-    loaded_teams: Option<&TeamsConfig>,
+    load_policy: impl FnOnce(&Path) -> SeatPolicy,
 ) {
     let path = runtime.launched_path();
     let prior = read_launched_cache(&path);
@@ -153,12 +152,7 @@ pub(super) fn refresh_launched_for(
                 .iter()
                 .any(|facts| matches!(facts.starts, BookingStarts::Team(_)))
             {
-                match loaded_teams {
-                    Some(teams) => name_leaders(&mut launched, teams),
-                    None => {
-                        name_leaders(&mut launched, SeatPolicy::load(config, Some(root)).teams())
-                    }
-                }
+                name_leaders(&mut launched, load_policy(root).teams());
             }
             launched
         }

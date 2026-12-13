@@ -597,7 +597,7 @@ fn enrich_with_refresh(
     refresh: impl FnOnce(
         &SidebarSnapshot,
         &[crate::agents::AgentState],
-        &crate::config::MachineConfig,
+        &Arc<crate::config::MachineConfig>,
     ) -> crate::sidebar::refresh::RefreshedLanes,
 ) -> SidebarSnapshot {
     let roots = producer_roots(&snapshot, runtime, opts.min_pane_cache_ms);
