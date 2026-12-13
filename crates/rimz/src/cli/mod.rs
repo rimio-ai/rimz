@@ -8,6 +8,7 @@ mod answer;
 mod ask_commands;
 mod asks;
 mod budget;
+mod catalog;
 mod codex;
 mod complete;
 mod config;

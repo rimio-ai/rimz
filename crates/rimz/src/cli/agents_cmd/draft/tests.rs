@@ -4207,6 +4207,7 @@ mod slots_and_edit {
             Slot::Place => assert_eq!(actual.place, expected.place),
             Slot::Placement => assert_eq!(actual.placement, expected.placement),
             Slot::Background => assert_eq!(actual.bg, expected.bg),
+            Slot::Existing => {}
             Slot::Name => assert_eq!(actual.name, expected.name),
             Slot::Prompt => assert_eq!(actual.prompt, expected.prompt),
         }
@@ -4500,6 +4501,7 @@ mod slots_and_edit {
             Slot::Place => slots.place = None,
             Slot::Placement => slots.placement = None,
             Slot::Background => slots.bg = false,
+            Slot::Existing => {}
             Slot::Name => slots.name = None,
             Slot::Prompt => slots.prompt = None,
         }

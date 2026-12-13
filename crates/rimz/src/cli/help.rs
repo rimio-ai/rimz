@@ -2,16 +2,44 @@ use std::collections::BTreeMap;
 
 use clap::Command;
 
-pub(crate) const GROUPS: [(&str, &[&str]); 4] = [
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[allow(dead_code)]
+pub(crate) enum Heading {
+    OpenAndConnect,
+    WorkWithAgents,
+    HooksAndTrust,
+    ConfigureAndMaintain,
+}
+
+#[allow(dead_code)]
+impl Heading {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::OpenAndConnect,
+        Self::WorkWithAgents,
+        Self::HooksAndTrust,
+        Self::ConfigureAndMaintain,
+    ];
+
+    pub(crate) const fn title(self) -> &'static str {
+        match self {
+            Self::OpenAndConnect => "Open and connect rooms",
+            Self::WorkWithAgents => "Work with agents",
+            Self::HooksAndTrust => "Hooks and trust",
+            Self::ConfigureAndMaintain => "Configure and maintain",
+        }
+    }
+}
+
+const GROUP_COMMANDS: [(Heading, &[&str]); 4] = [
     (
-        "Open and connect rooms",
+        Heading::OpenAndConnect,
         &[
             "start", "attach", "sessions", "remote", "web", "list", "stats", "accounts", "setup",
             "doctor",
         ],
     ),
     (
-        "Work with agents",
+        Heading::WorkWithAgents,
         &[
             "agents",
             "subagents",
@@ -37,9 +65,9 @@ pub(crate) const GROUPS: [(&str, &[&str]); 4] = [
             "budget",
         ],
     ),
-    ("Hooks and trust", &["hooks", "trust"]),
+    (Heading::HooksAndTrust, &["hooks", "trust"]),
     (
-        "Configure and maintain",
+        Heading::ConfigureAndMaintain,
         &[
             "config",
             "keys",
@@ -58,6 +86,30 @@ pub(crate) const GROUPS: [(&str, &[&str]); 4] = [
         ],
     ),
 ];
+
+pub(crate) const GROUPS: [(&str, &[&str]); 4] = [
+    (GROUP_COMMANDS[0].0.title(), GROUP_COMMANDS[0].1),
+    (GROUP_COMMANDS[1].0.title(), GROUP_COMMANDS[1].1),
+    (GROUP_COMMANDS[2].0.title(), GROUP_COMMANDS[2].1),
+    (GROUP_COMMANDS[3].0.title(), GROUP_COMMANDS[3].1),
+];
+
+#[allow(dead_code)]
+pub(crate) fn heading_of(top: &str) -> Option<Heading> {
+    GROUP_COMMANDS
+        .iter()
+        .find_map(|(heading, names)| names.contains(&top).then_some(*heading))
+}
+
+#[allow(dead_code)]
+pub(crate) fn top_level_order(top: &str) -> Option<(Heading, usize)> {
+    GROUP_COMMANDS.iter().find_map(|(heading, names)| {
+        names
+            .iter()
+            .position(|&name| name == top)
+            .map(|index| (*heading, index))
+    })
+}
 
 /// `rimz agents` verbs by what they are for, as the orientation shows them.
 pub(crate) const AGENTS_GROUPS: [(&str, &[&str]); 4] = [

@@ -26,6 +26,7 @@ pub mod agents;
 pub mod blocker;
 pub mod build_id;
 pub mod child_process;
+pub mod command_history;
 pub mod config;
 pub mod daemon_content;
 pub mod daemon_view;

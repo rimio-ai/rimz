@@ -1,5 +1,8 @@
 //! Read-only dynamic shell-completion candidates.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use clap::builder::StyledStr;
 use clap_complete::CompletionCandidate;
 
@@ -8,10 +11,125 @@ use rimz::config::MachineConfig;
 use rimz::workspace::{ResolvedWorkspace, WorkspaceResolver};
 use rimz::{RuntimePaths, StatePaths, Store};
 
-struct RoomContext {
-    workspace: ResolvedWorkspace,
-    store: Store,
-    snapshot: rimz::store::snapshot::SidebarSnapshot,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[allow(dead_code)]
+pub(crate) enum CompleterId {
+    Handles,
+    MessageTargets,
+    QueuedMessageIds,
+    AllMessageIds,
+    LoopTasks,
+    AgentSpecs,
+    SubagentProfiles,
+    TeamNames,
+    AgentRefs,
+    PaneTargets,
+    Worktrees,
+    Channels,
+    ScopeNames,
+    TranscriptTargets,
+    RemoteAliases,
+    Sessions,
+    FilterTerms,
+    ConfigKeys,
+    MuxNames,
+    Marks,
+}
+
+#[allow(dead_code)]
+impl CompleterId {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Handles | Self::MessageTargets | Self::AgentRefs => "agents",
+            Self::QueuedMessageIds | Self::AllMessageIds => "messages",
+            Self::LoopTasks => "tasks",
+            Self::AgentSpecs => "specs",
+            Self::SubagentProfiles => "profiles",
+            Self::TeamNames => "teams",
+            Self::PaneTargets => "panes",
+            Self::Worktrees => "worktrees",
+            Self::Channels => "channels",
+            Self::ScopeNames => "scopes",
+            Self::TranscriptTargets => "targets",
+            Self::RemoteAliases => "remotes",
+            Self::Sessions => "sessions",
+            Self::FilterTerms => "filters",
+            Self::ConfigKeys => "config keys",
+            Self::MuxNames => "backends",
+            Self::Marks => "marks",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) struct Candidate {
+    pub(crate) value: String,
+    pub(crate) help: Option<String>,
+    pub(crate) hidden: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[allow(dead_code)]
+pub(crate) enum CompletionErr {
+    #[error("no active room context")]
+    NoRoom,
+    #[error("{0}")]
+    Failed(#[from] anyhow::Error),
+}
+
+pub(crate) struct RoomContext {
+    pub(crate) workspace: ResolvedWorkspace,
+    pub(crate) store: Store,
+    pub(crate) snapshot: rimz::store::snapshot::SidebarSnapshot,
+}
+
+#[derive(Default)]
+#[allow(dead_code)]
+pub(crate) struct CompletionCtx {
+    pub(crate) room: Option<RoomContext>,
+    pub(crate) project_root: Option<PathBuf>,
+    pub(crate) machine: Option<Arc<MachineConfig>>,
+    pub(crate) current: String,
+}
+
+#[allow(dead_code)]
+impl CompletionCtx {
+    pub(crate) fn for_room(
+        _workspace: ResolvedWorkspace,
+        _paths: StatePaths,
+        _runtime: RuntimePaths,
+    ) -> Result<Self, CompletionErr> {
+        todo!("cli::complete::CompletionCtx::for_room implemented in Step 3")
+    }
+
+    pub(crate) fn with_machine(mut self, machine: Arc<MachineConfig>) -> Self {
+        self.machine = Some(machine);
+        self
+    }
+
+    pub(crate) fn with_project_root(mut self, project_root: PathBuf) -> Self {
+        self.project_root = Some(project_root);
+        self
+    }
+
+    pub(crate) fn with_current(mut self, current: impl Into<String>) -> Self {
+        self.current = current.into();
+        self
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn completer_for_arg(_command_path: &[&str], _arg_id: &str) -> Option<CompleterId> {
+    todo!("cli::complete::completer_for_arg implemented in Step 3")
+}
+
+#[allow(dead_code)]
+pub(crate) fn candidates(
+    _id: CompleterId,
+    _ctx: &CompletionCtx,
+) -> Result<Vec<Candidate>, CompletionErr> {
+    todo!("cli::complete::candidates implemented in Step 3")
 }
 
 fn candidate(value: impl Into<std::ffi::OsString>, help: impl Into<String>) -> CompletionCandidate {
