@@ -172,10 +172,11 @@ pub enum McpListErr {
         names = listed_names()
     )]
     InvalidName(String),
-    #[error("invalid mcps entry `{0}`: {BOARD_REFUSAL}")]
-    BoardName(McpName),
-    #[error("invalid mcps entry `{0}`: {SUBMIT_REFUSAL}")]
-    SubmitName(McpName),
+    #[error("invalid mcps entry `{entry}`: {refusal}")]
+    UnlistedCapability {
+        entry: McpName,
+        refusal: &'static str,
+    },
     #[error(
         "invalid mcps entry `{0}`: `+` entries add to an inherited list in Markdown definitions only; list the bare name"
     )]
@@ -191,19 +192,17 @@ fn listed_names() -> String {
     Capability::LISTED.map(Capability::name).join(", ")
 }
 
-/// Why a profile list may not name `rimz-blackboard`.
-pub(crate) const BOARD_REFUSAL: &str = "RimZ serves the board tools to every role seat of a \
-                                        staged team and to no other launch, so drop the entry";
-
-/// Why a profile list may not name `rimz-submit`.
-pub(crate) const SUBMIT_REFUSAL: &str = "RimZ serves `submit` to every launch given an answer \
-                                         schema and to no other launch, so drop the entry";
-
 /// Why a profile list may not name `capability`, for capabilities outside `Capability::LISTED`.
 pub(crate) fn unlisted_refusal(capability: Capability) -> Option<&'static str> {
     match capability {
-        Capability::Blackboard => Some(BOARD_REFUSAL),
-        Capability::Submit => Some(SUBMIT_REFUSAL),
+        Capability::Blackboard => Some(
+            "RimZ serves the board tools to every role seat of a staged team and to no other \
+             launch, so drop the entry",
+        ),
+        Capability::Submit => Some(
+            "RimZ serves `submit` to every launch given an answer schema and to no other launch, \
+             so drop the entry",
+        ),
         _ => None,
     }
 }
@@ -215,10 +214,8 @@ pub(crate) fn push_mcp_entry(
     entries: &mut Vec<McpName>,
     entry: McpName,
 ) -> Result<bool, McpListErr> {
-    match Capability::from_name(&entry.name) {
-        Some(Capability::Blackboard) => return Err(McpListErr::BoardName(entry)),
-        Some(Capability::Submit) => return Err(McpListErr::SubmitName(entry)),
-        _ => {}
+    if let Some(refusal) = Capability::from_name(&entry.name).and_then(unlisted_refusal) {
+        return Err(McpListErr::UnlistedCapability { entry, refusal });
     }
     match entries.iter().find(|earlier| earlier.name == entry.name) {
         Some(earlier) if *earlier == entry => Ok(false),
@@ -233,7 +230,7 @@ pub(crate) fn push_mcp_entry(
     }
 }
 
-pub(crate) fn parse_mcp_list(names: &[String]) -> Result<Vec<McpName>, McpListErr> {
+fn parse_mcp_list(names: &[String]) -> Result<Vec<McpName>, McpListErr> {
     let mut parsed: Vec<McpName> = Vec::new();
     for name in names {
         let entry: McpName = name.parse()?;
