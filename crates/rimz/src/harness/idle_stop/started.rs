@@ -212,8 +212,8 @@ fn workflow_key(id: &str) -> String {
 }
 
 /// The room's script runs; none when their directory cannot be read.
-fn script_runs(store: &Store) -> Vec<crate::store::workflow_run::Record> {
-    crate::store::workflow_run::list(store.paths()).unwrap_or_default()
+fn script_runs(store: &Store) -> std::sync::Arc<[crate::store::workflow_run::Record]> {
+    crate::store::workflow_run::listing(store.paths()).unwrap_or_default()
 }
 
 /// Whether `agent` started the script run `record`, by launch id, and if so whether it asked
@@ -578,10 +578,10 @@ impl<'a> List<'a> {
                 }
                 PendingWaitTrigger::Workflow { .. } => {
                     if let Some(record) = script_runs(store)
-                        .into_iter()
+                        .iter()
                         .find(|record| record.id.as_str() == wait.name)
                     {
-                        self.push_script_run(Group::Holding, &record);
+                        self.push_script_run(Group::Holding, record);
                         continue;
                     }
                 }
@@ -688,12 +688,12 @@ impl<'a> List<'a> {
                 board_status(&run.worktree_path).unwrap_or_else(|| run.status.as_str().to_owned());
             self.push_team(Group::Holding, &team.instance, status);
         }
-        for record in script_runs(store) {
+        for record in script_runs(store).iter() {
             if record.parent_run.is_none()
-                && script_starter(&record, self.agent) == Some(false)
+                && script_starter(record, self.agent) == Some(false)
                 && (record.ended.is_none() || record.report)
             {
-                self.push_script_run(Group::Holding, &record);
+                self.push_script_run(Group::Holding, record);
             }
         }
     }
@@ -734,9 +734,9 @@ impl<'a> List<'a> {
     /// Live workflow runs the agent started that are not listed above: those started with
     /// `--detach`, and for an ended agent, which nothing can hold, every live run it started.
     fn detached_runs(&mut self, store: &Store) {
-        for record in script_runs(store) {
-            if record.ended.is_none() && script_starter(&record, self.agent).is_some() {
-                self.push_script_run(Group::Outliving, &record);
+        for record in script_runs(store).iter() {
+            if record.ended.is_none() && script_starter(record, self.agent).is_some() {
+                self.push_script_run(Group::Outliving, record);
             }
         }
     }
@@ -839,8 +839,9 @@ impl<'a> List<'a> {
         let catalog = TaskCatalog::load_room_lenient(self.seat.root, store.paths());
         let stamps = fire::last_stamps(store.runtime_paths());
         let records = task_record::load().unwrap_or_default();
-        let mut runs: Vec<_> = script_runs(store)
-            .into_iter()
+        let script_listing = script_runs(store);
+        let mut runs: Vec<_> = script_listing
+            .iter()
             .filter(|run| {
                 run.ended.is_none() && !self.seen.contains(&workflow_key(&run.id.to_string()))
             })

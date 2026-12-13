@@ -404,15 +404,14 @@ pub(super) fn refresh_diff_stats_for(
     runtime: &crate::RuntimePaths,
     pass: RefreshPass,
     state: &mut GitRefreshState,
+    probe_demand: &BTreeMap<String, BTreeSet<String>>,
 ) {
     let cache_path = runtime.diff_stats_path();
     let now_ms = unix_now_ms();
     // Focus tiers edit-sensitive facts first; activity gates recently worked
     // background worktrees. Hibernated roots take the slowest tier unless a
     // live condition demands their facts.
-    let condition_scopes =
-        crate::harness::schedule::probe::probe_demand(runtime, snapshot.project_root.as_deref());
-    let condition_scopes = condition_scopes.into_keys().collect();
+    let condition_scopes = probe_demand.keys().cloned().collect();
     let hibernated = hibernated_worktree_paths(snapshot, &condition_scopes);
     let needed = needed_worktree_paths(snapshot, condition_scopes);
     let focused = focused_worktree_paths(snapshot);

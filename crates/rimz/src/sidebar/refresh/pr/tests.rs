@@ -6,6 +6,21 @@ use crate::sidebar::refresh::git_stats::{DiffStatsCache, DiffStatsCacheEntry};
 
 mod signal_transitions;
 
+fn produce_pr_states_with(
+    snapshot: &SidebarSnapshot,
+    runtime: &RuntimePaths,
+    pass: super::super::RefreshPass,
+    state: &mut super::super::ProducerRefreshState,
+    probe_group: impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe
+    + Send
+    + Sync
+    + 'static,
+) -> PrStateCache {
+    let probe_demand =
+        crate::harness::schedule::probe::probe_demand(runtime, snapshot.project_root.as_deref());
+    super::produce_pr_states_with(snapshot, runtime, pass, state, probe_demand, probe_group)
+}
+
 #[test]
 fn stack_attachment_is_shared_and_carries_on_failure() {
     for cli in [ForgeCli::Gh, ForgeCli::Gt] {
@@ -7273,4 +7288,81 @@ fn failed_checkout_drops_carried_branch_ci_on_proven_head_change_and_keeps_link(
         super::transitions::transitions(&gh_prior, &gh_moved, &gh_groups, &gh_failed_set)
             .is_empty()
     );
+}
+
+#[test]
+fn produce_pr_states_uses_supplied_probe_demand_and_busy_host_skips_demand_work() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fixture = HostPrFixture::new();
+    let mut state = super::super::ProducerRefreshState::default();
+    let demand = BTreeMap::from([(
+        fixture.checkout_key.clone(),
+        BTreeSet::from(["demanded-branch".to_owned()]),
+    )]);
+    let seen_branches = Arc::new(std::sync::Mutex::new(BTreeSet::<String>::new()));
+    let seen_branches_probe = Arc::clone(&seen_branches);
+    let before = crate::harness::schedule::task_record::testkit::read_counts();
+    let seeded = super::produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::OneShot,
+        &mut state,
+        demand.clone(),
+        move |repo, group, _| {
+            seen_branches_probe
+                .lock()
+                .unwrap()
+                .extend(group.targets.iter().map(|target| target.branch.clone()));
+            ok_group_probe(repo, group, WorktreeCi::Pending, Some(10))
+        },
+    );
+    let after_one_shot = crate::harness::schedule::task_record::testkit::read_counts();
+    assert_eq!(after_one_shot.0 - before.0, 0);
+    assert!(
+        seen_branches.lock().unwrap().contains("demanded-branch"),
+        "passed probe_demand branches must reach the PR probe"
+    );
+    assert_eq!(seeded.states[&fixture.checkout_key].number, Some(10));
+
+    fixture.expire_repo(&seeded);
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(release_rx);
+    let probes = Arc::new(AtomicUsize::new(0));
+    let probes_bg = Arc::clone(&probes);
+    let _ = super::produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        demand.clone(),
+        move |repo, group, _| {
+            probes_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = started_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+            ok_group_probe(repo, group, WorktreeCi::Passing, Some(11))
+        },
+    );
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("PR worker must start slow probe");
+    assert!(state.pr_worker.is_busy());
+
+    let before_busy = crate::harness::schedule::task_record::testkit::read_counts();
+    let during_busy = super::produce_pr_states_with(
+        &fixture.snapshot,
+        &fixture.runtime,
+        super::super::RefreshPass::Host,
+        &mut state,
+        demand,
+        |_, _, _| panic!("busy host pass must not submit a second probe"),
+    );
+    let after_busy = crate::harness::schedule::task_record::testkit::read_counts();
+    assert_eq!(after_busy.0 - before_busy.0, 0);
+    assert_eq!(during_busy.states[&fixture.checkout_key].number, Some(10));
+
+    let _ = release_tx.send(());
+    wait_until_pr_worker_idle(&state);
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
 }

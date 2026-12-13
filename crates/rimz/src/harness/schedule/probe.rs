@@ -132,7 +132,7 @@ pub(crate) fn probe_demand(
             return demand;
         }
     };
-    let records = match crate::store::workflow_run::list(&state) {
+    let records = match crate::store::workflow_run::listing(&state) {
         Ok(records) => records,
         Err(error) => {
             tracing::warn!(%error, "workflow probes could not read runs");

@@ -517,8 +517,8 @@ fn woken_runs(
     if !source_wakes_workflows(source) {
         return Ok(Vec::new());
     }
-    Ok(crate::store::workflow_run::list(paths)?
-        .into_iter()
+    Ok(crate::store::workflow_run::listing(paths)?
+        .iter()
         .filter(|run| {
             run.ended.is_none()
                 && run
@@ -526,7 +526,7 @@ fn woken_runs(
                     .values()
                     .any(|step| matches!(step.work, Work::Watch))
         })
-        .map(|run| run.id)
+        .map(|run| run.id.clone())
         .collect())
 }
 

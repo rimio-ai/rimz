@@ -595,7 +595,7 @@ fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, h
     let records = match StatePaths::for_project_root(project_root)
         .map_err(|error| error.to_string())
         .and_then(|state| {
-            crate::store::workflow_run::list(&state).map_err(|error| error.to_string())
+            crate::store::workflow_run::listing(&state).map_err(|error| error.to_string())
         }) {
         Ok(records) => records,
         Err(error) => {
@@ -608,13 +608,13 @@ fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, h
         crate::disk::atomic::read_json_cache(&path);
     let mut stamps = BTreeMap::new();
     let mut due = Vec::new();
-    for record in records {
+    for record in records.iter() {
         let last = previous.get(&record.id).copied();
-        if script_run_due(&record, last, now) {
+        if script_run_due(record, last, now) {
             stamps.insert(record.id.clone(), now);
-            due.push(record.id);
+            due.push(record.id.clone());
         } else if let Some(last) = last.filter(|_| record.needs_tick()) {
-            stamps.insert(record.id, last);
+            stamps.insert(record.id.clone(), last);
         }
     }
     if stamps == previous {

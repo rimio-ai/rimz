@@ -665,10 +665,10 @@ fn throttle_notices(workflows: &[crate::store::workflow_run::Record]) -> Vec<Thr
 fn project_workflow_and_throttle_state(
     snapshot: &mut SidebarSnapshot,
     state: &StatePaths,
-) -> Vec<crate::store::workflow_run::Record> {
-    let records = crate::store::workflow_run::list(state).unwrap_or_else(|err| {
+) -> Arc<[crate::store::workflow_run::Record]> {
+    let records = crate::store::workflow_run::listing(state).unwrap_or_else(|err| {
         tracing::warn!(error = %err, "workflow runs unreadable for the sidebar");
-        Vec::new()
+        Arc::default()
     });
     snapshot.throttle_notices = throttle_notices(&records);
     records
@@ -830,9 +830,9 @@ fn enrich_core(
     crate::harness::schedule::pending::project_workflow_waits(&mut snapshot, &workflow_records);
     // Only a run's open steps name supervised runs, so a room with none skips the listing.
     let supervised = if workflow_records.is_empty() {
-        Vec::new()
+        crate::store::run::RunListing::default()
     } else {
-        crate::store::run::list(&state.runs_dir).unwrap_or_default()
+        crate::store::run::listing(&state.runs_dir).unwrap_or_default()
     };
     let workflow_seeds = workflows::seeds(
         &workflow_records,
