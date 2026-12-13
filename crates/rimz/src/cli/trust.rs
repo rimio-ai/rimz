@@ -123,6 +123,13 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
     };
     let workspace = WorkspaceResolver::resolve(".", globals.root.clone())
         .context("resolving current workspace")?;
+    if let TrustSubcmd::Grant {
+        agents: Some(kinds),
+        ..
+    } = &command
+    {
+        validate_harness_kinds_before_grant(&workspace, kinds, parsed_selector.as_ref())?;
+    }
     let mut legacy_notice = false;
     let report = match (&command, parsed_selector.as_ref()) {
         (TrustSubcmd::Status, _) => {
@@ -134,14 +141,17 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
             report
         }
         (TrustSubcmd::Grant { .. }, Some(item_id)) => {
+            let report = trust::grant_item(&workspace.project_root, item_id)
+                .context("granting item trust")?;
             trust::clear_folder_trust_dismissal(&workspace.project_root)
                 .context("clearing folder-trust decline")?;
-            trust::grant_item(&workspace.project_root, item_id).context("granting item trust")?
+            report
         }
         (TrustSubcmd::Grant { .. }, None) => {
+            let report = trust::grant(&workspace.project_root).context("granting trust")?;
             trust::clear_folder_trust_dismissal(&workspace.project_root)
                 .context("clearing folder-trust decline")?;
-            trust::grant(&workspace.project_root).context("granting trust")?
+            report
         }
         (TrustSubcmd::Revoke { .. }, Some(item_id)) => {
             trust::revoke_item(&workspace.project_root, item_id).context("revoking item trust")?
@@ -150,21 +160,17 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
             trust::revoke(&workspace.project_root).context("revoking trust")?
         }
     };
-    let warnings = if matches!(command, TrustSubcmd::Status | TrustSubcmd::Grant { .. }) {
-        collect_project_warnings(&report, legacy_notice)
-    } else {
-        Vec::new()
-    };
+    let mut warnings = collect_project_warnings(&report, legacy_notice);
     let mut stopped_lsp = Vec::new();
     if matches!(command, TrustSubcmd::Revoke { .. }) {
         match reconcile_revoked_lsp(&workspace) {
             Ok(reconciled) => {
                 for warning in reconciled.warnings {
-                    writeln!(
-                        render::err(),
-                        "trust: lsp: {}",
-                        rimz::packs::one_line(&warning)
-                    )?;
+                    let line = format!("trust: lsp: {}", rimz::packs::one_line(&warning));
+                    if !args.json {
+                        writeln!(render::err(), "{line}")?;
+                    }
+                    push_unique_warning(&mut warnings, line);
                 }
                 stopped_lsp = reconciled.stopped;
                 stopped_lsp.sort_by(|left, right| {
@@ -174,11 +180,11 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
                 });
             }
             Err(warning) => {
-                writeln!(
-                    render::err(),
-                    "trust: lsp: {}",
-                    rimz::packs::one_line(&warning)
-                )?;
+                let line = format!("trust: lsp: {}", rimz::packs::one_line(&warning));
+                if !args.json {
+                    writeln!(render::err(), "{line}")?;
+                }
+                push_unique_warning(&mut warnings, line);
             }
         }
     }
@@ -278,6 +284,60 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
     Ok(())
 }
 
+fn validate_harness_kinds_before_grant(
+    workspace: &rimz::ResolvedWorkspace,
+    kinds: &[String],
+    selector: Option<&ItemId>,
+) -> Result<()> {
+    let pre_rows = folder_trust::collect(workspace).context("resolving agent folder trust")?;
+    if kinds.is_empty() {
+        return Ok(());
+    }
+    let missing: Vec<&str> = kinds
+        .iter()
+        .map(String::as_str)
+        .filter(|kind| !pre_rows.iter().any(|row| row.kind == *kind))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let pending_accounts: std::collections::BTreeSet<String> =
+        trust::status(&workspace.project_root)
+            .ok()
+            .into_iter()
+            .flat_map(|report| report.items)
+            .filter(|item| {
+                item.id.kind == ItemKind::Account
+                    && matches!(item.state, ItemState::New | ItemState::Changed)
+                    && selector.is_none_or(|target| target == &item.id)
+            })
+            .map(|item| item.id.name)
+            .collect();
+    let native_rows = (!pending_accounts.is_empty()).then(|| {
+        rimz::agents::folder_trust_rows(
+            &rimz::agents::RoomLoginSet::native(),
+            &workspace.worktree_root,
+            workspace.launch_repo_root(),
+        )
+    });
+    let mut unknown = false;
+    for kind in missing {
+        let pending_detected = pending_accounts.contains(kind)
+            && native_rows
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|row| row.kind == kind));
+        if !pending_detected {
+            writeln!(
+                render::err(),
+                "trust: {kind}: unknown or undetected agent with folder trust"
+            )?;
+            unknown = true;
+        }
+    }
+    anyhow::ensure!(!unknown, "one or more agent folder-trust grants failed");
+    Ok(())
+}
+
 fn collect_empty_dir() -> Result<Vec<rimz::agents::empty_dir::AccountRow>> {
     let machine = rimz::config::MachineConfig::load()?;
     let logins = rimz::agents::RoomLoginSet::new(
@@ -291,16 +351,18 @@ fn collect_empty_dir() -> Result<Vec<rimz::agents::empty_dir::AccountRow>> {
 fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
     let rows = collect_empty_dir()?;
     let kinds = kinds.unwrap_or_default();
-    let mut succeeded = true;
+    let mut unknown = false;
     for kind in kinds {
         if !rows.iter().any(|entry| entry.row.kind == kind) {
             writeln!(
                 render::err(),
                 "trust: {kind}: unknown or undetected agent with folder trust"
             )?;
-            succeeded = false;
+            unknown = true;
         }
     }
+    anyhow::ensure!(!unknown, "one or more agent folder-trust grants failed");
+    let mut succeeded = true;
     let selected: Vec<_> = rows
         .iter()
         .filter(|entry| {
@@ -1013,14 +1075,52 @@ pub(crate) fn offer_inline_grant(offer: &TrustOffer, question: &str) -> Result<b
         return Ok(false);
     }
 
-    trust::grant_offer(offer).context("granting trust")?;
+    let outcome = trust::grant_offer(offer).context("granting trust")?;
+    let mut err = render::err();
+    Ok(render_offer_grant_outcome(&mut err, &outcome)?)
+}
+
+pub(crate) fn format_item_list(items: &[ItemId]) -> String {
+    items
+        .iter()
+        .map(ItemId::display_escaped)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn render_offer_grant_outcome(
+    out: &mut impl Write,
+    outcome: &trust::OfferGrant,
+) -> io::Result<bool> {
+    if outcome.stale.is_empty() {
+        writeln!(
+            out,
+            "{} {}",
+            render::paint(render::palette::muted(), "trust:"),
+            render::paint(render::status::trust_item(ItemState::Granted), "granted"),
+        )?;
+        return Ok(true);
+    }
+    if !outcome.granted.is_empty() {
+        writeln!(
+            out,
+            "{} {} {}",
+            render::paint(render::palette::muted(), "trust:"),
+            render::paint(render::status::trust_item(ItemState::Granted), "granted"),
+            format_item_list(&outcome.granted),
+        )?;
+    }
     writeln!(
-        render::err(),
-        "{} {}",
+        out,
+        "{} {} ({}); run `rimz trust` to review",
         render::paint(render::palette::muted(), "trust:"),
-        render::paint(render::status::trust_item(ItemState::Granted), "granted"),
+        render::paint(
+            render::palette::warn(),
+            "changed since the review, left held"
+        ),
+        format_item_list(&outcome.stale),
     )?;
-    Ok(true)
+    Ok(false)
 }
 
 fn render_surface_diff_entries(
@@ -1589,5 +1689,37 @@ mod tests {
             rendered.contains(r"cannot compute") && rendered.contains(r"bad\u{1b}[2Jparent\nline"),
             "{rendered}"
         );
+    }
+
+    #[test]
+    fn inline_offer_grant_reports_items_changed_since_review() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = tempfile::tempdir().expect("home");
+        let report = trust::status_with_roots(dir.path(), home.path()).expect("empty status");
+        let partial = trust::OfferGrant {
+            report: report.clone(),
+            granted: vec![ItemId::new(ItemKind::Task, "gamma")],
+            stale: vec![ItemId::new(ItemKind::Task, "al\x1b[31mpha")],
+        };
+        let mut out = anstream::StripStream::new(Vec::new());
+        let all_granted = render_offer_grant_outcome(&mut out, &partial).expect("render partial");
+        assert!(!all_granted);
+        let rendered = String::from_utf8(out.into_inner()).expect("utf-8");
+        assert!(!rendered.contains('\x1b'), "{rendered:?}");
+        assert!(rendered.contains("trust: granted task:gamma"), "{rendered}");
+        assert!(
+            rendered.contains(r"changed since the review, left held (task:al\u{1b}[31mpha)"),
+            "{rendered}"
+        );
+
+        let complete = trust::OfferGrant {
+            report,
+            granted: vec![ItemId::new(ItemKind::Task, "gamma")],
+            stale: Vec::new(),
+        };
+        let mut out = anstream::StripStream::new(Vec::new());
+        assert!(render_offer_grant_outcome(&mut out, &complete).expect("render complete"));
+        let rendered = String::from_utf8(out.into_inner()).expect("utf-8");
+        assert_eq!(rendered, "trust: granted\n");
     }
 }

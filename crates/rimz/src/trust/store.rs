@@ -470,18 +470,6 @@ pub(super) fn write_birth_prompt_dismissal(
     Ok(())
 }
 
-pub(super) fn remove_birth_prompt_dismissal(path: &Path) {
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => tracing::warn!(
-            path = %path.display(),
-            error = %err,
-            "failed to remove birth prompt dismissal after trust grant"
-        ),
-    }
-}
-
 pub(super) fn read_folder_trust_dismissal(project_root: &Path, config_root: &Path) -> Vec<String> {
     let path = project_record_path(
         config_root,

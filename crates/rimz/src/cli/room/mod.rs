@@ -1163,8 +1163,10 @@ fn prompt_project_trust(project_root: &Path) {
     let copy = project_trust_copy(&offer);
     match confirm_with_default(copy.question, false) {
         Ok(true) => match rimz::trust::grant_offer(&offer) {
-            Ok(_) => {
-                if let Err(err) = write_project_trust_notice(&[copy.granted_notice]) {
+            Ok(outcome) => {
+                let notices = project_trust_grant_notices(&copy, &outcome);
+                let refs: Vec<&str> = notices.iter().map(String::as_str).collect();
+                if let Err(err) = write_project_trust_notice(&refs) {
                     tracing::warn!(error = %err, "trust grant notice failed");
                 }
             }
@@ -1208,6 +1210,27 @@ fn write_project_trust_offer_to(
     writeln!(out, "{}", project_trust_copy(offer).header)?;
     writeln!(out, "until you trust them on this machine:")?;
     crate::cli::trust::render_items(out, &offer.items, render::terminal_columns(100))
+}
+
+fn project_trust_grant_notices(
+    copy: &ProjectTrustCopy,
+    outcome: &rimz::trust::OfferGrant,
+) -> Vec<String> {
+    if outcome.stale.is_empty() {
+        return vec![copy.granted_notice.to_owned()];
+    }
+    let mut lines = Vec::new();
+    if !outcome.granted.is_empty() {
+        lines.push(format!(
+            "rimz: trusted {}.",
+            crate::cli::trust::format_item_list(&outcome.granted)
+        ));
+    }
+    lines.push(format!(
+        "rimz: changed since the review, left held: {}; run `rimz trust` to review.",
+        crate::cli::trust::format_item_list(&outcome.stale)
+    ));
+    lines
 }
 
 fn write_project_trust_notice(lines: &[&str]) -> std::io::Result<()> {

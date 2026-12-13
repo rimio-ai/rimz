@@ -520,3 +520,44 @@ fn trust_birth_prompt_offer_renders_item_privilege_summary() {
         "{rendered}"
     );
 }
+
+#[test]
+fn trust_birth_prompt_grant_notices_report_items_changed_since_review() {
+    let dir = tempfile::tempdir().expect("dir");
+    let home = tempfile::tempdir().expect("home");
+    let report = rimz::trust::status_with_roots(dir.path(), home.path()).expect("empty status");
+    let offer = sample_offer(vec![
+        sample_item(ItemKind::Task, "alpha", ItemState::New),
+        sample_item(ItemKind::Task, "beta", ItemState::New),
+    ]);
+    let copy = super::project_trust_copy(&offer);
+
+    let partial = rimz::trust::OfferGrant {
+        report: report.clone(),
+        granted: vec![ItemId::new(ItemKind::Task, "beta")],
+        stale: vec![ItemId::new(ItemKind::Task, "al\x1b[31mpha")],
+    };
+    let notices = super::project_trust_grant_notices(&copy, &partial);
+    assert_eq!(
+        notices,
+        vec![
+            "rimz: trusted task:beta.".to_owned(),
+            r"rimz: changed since the review, left held: task:al\u{1b}[31mpha; run `rimz trust` to review."
+                .to_owned(),
+        ]
+    );
+
+    let all_stale = rimz::trust::OfferGrant {
+        report,
+        granted: Vec::new(),
+        stale: vec![ItemId::new(ItemKind::Task, "alpha")],
+    };
+    let notices = super::project_trust_grant_notices(&copy, &all_stale);
+    assert_eq!(
+        notices,
+        vec![
+            "rimz: changed since the review, left held: task:alpha; run `rimz trust` to review."
+                .to_owned(),
+        ]
+    );
+}
