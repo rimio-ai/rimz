@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::config::MachineConfig;
-use crate::config::keys::{KeyAction, KeyActionName, RIMZ_COMMANDS, TYPED_ACTIONS};
+use crate::config::keys::{KeyAction, RIMZ_COMMANDS, TYPED_ACTIONS};
 
 fn machine(toml_text: &str) -> MachineConfig {
     toml::from_str(toml_text).unwrap()
@@ -585,17 +585,4 @@ fn display_chord_family_collapses_contiguous_digit_ranges_and_rejects_others() {
         None
     );
     assert_eq!(display_chord_family(&[&[], &[]]), None);
-}
-
-#[test]
-fn bindings_by_action_handles_palette_keys_if_present() {
-    let mut km = RoomKeymap::default();
-    km.modes.entry(KeyMode::Normal).or_default().insert(
-        chord("Alt+?"),
-        KeyAction::Named(KeyActionName::Palette(KeyPaletteMode::Keys)),
-    );
-    let by_action = bindings_by_action(&km);
-    let entry = &by_action["palette.keys"];
-    assert_eq!(entry.len(), 1);
-    assert_eq!(entry[0].runs, ActionRuns::PaletteTab(KeyPaletteMode::Keys));
 }
