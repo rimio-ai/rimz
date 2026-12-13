@@ -105,6 +105,7 @@ impl Fixture {
                 throttle_turn: None,
                 fallback_assist: None,
                 history: None,
+                accepted_seat: None,
             },
         }
     }
@@ -837,7 +838,9 @@ fn a_definition_timeout_reaches_the_subagent_run_record() {
     );
     request.subagent = true;
     let ladder = super::super::supervised::resolve_deadline_ladder(
-        &request,
+        request.seat.timeout,
+        request.warn.as_deref(),
+        request.grace,
         Some(std::time::Duration::from_secs(10 * 60)),
         &crate::config::SubagentsConfig::default(),
         jiff::Timestamp::now(),

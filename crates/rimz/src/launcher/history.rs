@@ -83,22 +83,14 @@ pub(super) fn compute_candidate(inputs: CandidateInputs<'_>) -> Option<HistoryCa
     }
 
     let mut cells = inputs.layout.columns.iter().flat_map(|column| &column.rows);
-    let (Some(Cell::Agent(cell)), None) = (cells.next(), cells.next()) else {
+    let (Some(Cell::Agent(_)), None) = (cells.next(), cells.next()) else {
         return None;
     };
-    if cell.launch.team.is_some() {
-        return None;
-    }
 
-    let profile = cell.launch.profile.as_deref()?;
-    if !is_listed_agent_profile(profile, &inputs.effective.profiles, &inputs.effective.teams) {
-        return None;
-    }
-
-    let (spec_fast, spec_mode) = split_spec_posture(
+    let (profile, spec_fast, spec_mode) = parse_spec_profile_and_posture(
         inputs.raw_spec?,
-        profile,
         &inputs.effective.profiles,
+        &inputs.effective.teams,
         &inputs.machine_config.agents.commands,
     )?;
 
@@ -130,11 +122,12 @@ pub(super) fn compute_candidate(inputs: CandidateInputs<'_>) -> Option<HistoryCa
     let model = match typed_model {
         Some(typed) if inputs.typed_harness.is_none() => {
             let static_no_flags = Selection::new(&inputs.machine_config.tiers);
-            no_flags_baseline = resolve_baseline_cell(
+            no_flags_baseline = resolve_cell(
                 profile,
                 inputs.effective,
                 inputs.machine_config,
                 &static_no_flags,
+                &LaunchPreset::default(),
             );
             let matches_default = no_flags_baseline.as_ref().is_some_and(|base| {
                 base.launch.tier.is_none() && base.launch.model.as_deref() == Some(typed.as_str())
@@ -147,41 +140,73 @@ pub(super) fn compute_candidate(inputs: CandidateInputs<'_>) -> Option<HistoryCa
     // Effort and fast canonicalize against what this launch would have used without `--effort`
     // and without `--fast`/`--no-fast`, keeping the launch's model, tier, and harness selection.
     let (effort, fast) = if typed_effort.is_some() || effective_fast.is_some() {
+        let mut tuning_selection = Selection::new(&inputs.machine_config.tiers)
+            .harness(inputs.typed_harness)
+            .model(typed_model_raw.as_deref())
+            .tier(inputs.typed_tier);
+        let typed_preset = LaunchPreset {
+            model: typed_model_raw.clone(),
+            effort: typed_effort.clone(),
+            fast: effective_fast,
+            ..Default::default()
+        };
+        let typed_cell = resolve_cell(
+            profile,
+            inputs.effective,
+            inputs.machine_config,
+            &tuning_selection,
+            &typed_preset,
+        );
         let reused = no_flags_baseline.as_ref().filter(|base| {
             model.is_none()
                 && inputs.typed_harness.is_none()
                 && inputs.typed_tier.is_none()
-                && base.kind == cell.kind
-                && base.launch.model == cell.launch.model
+                && typed_cell.as_ref().is_none_or(|typed| {
+                    base.kind == typed.kind && base.launch.model == typed.launch.model
+                })
         });
         let resolved_tuning;
         let baseline = if let Some(base) = reused {
             Some(base)
         } else {
-            let mut tuning_selection = Selection::new(&inputs.machine_config.tiers)
-                .harness(inputs.typed_harness)
-                .model(typed_model_raw.as_deref())
-                .tier(inputs.typed_tier);
-            if let Some(stamp) = cell.launch.tier.as_ref().filter(|stamp| stamp.moved()) {
-                let winning_kind = cell.kind.as_str().to_owned();
-                let winning_model = stamp.model.clone();
+            if let Some((winning_kind, winning_model)) = typed_cell.as_ref().and_then(|typed| {
+                typed
+                    .launch
+                    .tier
+                    .as_ref()
+                    .filter(|stamp| stamp.moved())
+                    .map(|stamp| (typed.kind.as_str().to_owned(), stamp.model.clone()))
+            }) {
                 tuning_selection = tuning_selection.availability(move |kind, model| {
                     (kind != winning_kind || model != winning_model)
                         .then_some(TierSkipReason::LoggedOut)
                 });
             }
-            resolved_tuning = resolve_baseline_cell(
+            let baseline_preset = LaunchPreset {
+                model: typed_model_raw.clone(),
+                ..Default::default()
+            };
+            resolved_tuning = resolve_cell(
                 profile,
                 inputs.effective,
                 inputs.machine_config,
                 &tuning_selection,
+                &baseline_preset,
             );
             resolved_tuning.as_ref()
         };
-        let effort = typed_effort
-            .filter(|_| baseline.is_none_or(|base| cell.launch.effort != base.launch.effort));
-        let fast = effective_fast
-            .filter(|_| baseline.is_none_or(|base| cell.launch.fast != base.launch.fast));
+        let effort = typed_effort.filter(|typed| {
+            baseline.is_none_or(|base| match typed_cell.as_ref() {
+                Some(typed) => typed.launch.effort != base.launch.effort,
+                None => base.launch.effort.as_deref() != Some(typed.as_str()),
+            })
+        });
+        let fast = effective_fast.filter(|&typed| {
+            baseline.is_none_or(|base| match typed_cell.as_ref() {
+                Some(typed) => typed.launch.fast != base.launch.fast,
+                None => base.launch.fast != Some(typed),
+            })
+        });
         (effort, fast)
     } else {
         (None, None)
@@ -200,6 +225,15 @@ pub(super) fn compute_candidate(inputs: CandidateInputs<'_>) -> Option<HistoryCa
     .map(|key| HistoryCandidate::Combination(key, origin))
 }
 
+fn is_repo_shadowed(name: &str, profiles: &ProfilesConfig) -> bool {
+    matches!(
+        crate::config::split_profile_key(name),
+        crate::config::ProfileKey::Machine(_)
+    ) && profiles
+        .0
+        .contains_key(&crate::config::repo_profile_key(name))
+}
+
 /// Whether `name` is a machine-tier standalone agent profile (excluding repository `~<name>` and
 /// workflow-embedded keys, team roles, and commands).
 fn is_listed_agent_profile(name: &str, profiles: &ProfilesConfig, teams: &TeamsConfig) -> bool {
@@ -207,6 +241,7 @@ fn is_listed_agent_profile(name: &str, profiles: &ProfilesConfig, teams: &TeamsC
         crate::config::split_profile_key(name),
         crate::config::ProfileKey::Machine(_)
     ) || teams.role_spec(name).is_some()
+        || is_repo_shadowed(name, profiles)
     {
         return false;
     }
@@ -217,38 +252,52 @@ fn is_listed_agent_profile(name: &str, profiles: &ProfilesConfig, teams: &TeamsC
         .is_some_and(|runtime| runtime.variant.is_some() && profiles.0.contains_key(runtime.kind()))
 }
 
-/// Split `-fast` suffix or `<kind>-<mode>` virtual posture out of `raw_spec` for a cell whose
-/// listed profile is `profile`.
-fn split_spec_posture(
-    raw_spec: &str,
-    profile: &str,
+fn parse_spec_profile_and_posture<'a>(
+    raw_spec: &'a str,
     profiles: &ProfilesConfig,
+    teams: &TeamsConfig,
     commands: &CommandsConfig,
-) -> Option<(bool, Option<PermissionMode>)> {
+) -> Option<(&'a str, bool, Option<PermissionMode>)> {
     let raw_spec = raw_spec.trim();
     if raw_spec.is_empty() {
         return None;
     }
     let (cell_word, _) = crate::harness::spec::split_inline_role(raw_spec, profiles, commands);
-    if profiles.key(cell_word) == profile {
-        return Some((false, None));
+    let direct = profiles.key(cell_word);
+    if is_repo_shadowed(direct, profiles) {
+        return None;
+    }
+    if is_listed_agent_profile(direct, profiles, teams) {
+        return Some((direct, false, None));
     }
     let (base_word, spec_fast) = match crate::harness::spec::fast_suffix_base(cell_word) {
         Some(base) => (base, true),
         None => (cell_word, false),
     };
-    if spec_fast && profiles.key(base_word) == profile {
-        return Some((true, None));
+    if spec_fast {
+        let fast_profile = profiles.key(base_word);
+        if is_repo_shadowed(fast_profile, profiles) {
+            return None;
+        }
+        if is_listed_agent_profile(fast_profile, profiles, teams) {
+            return Some((fast_profile, true, None));
+        }
     }
     let (kind, mode) = crate::harness::spec::virtual_agent_parts(base_word)?;
-    (profiles.key(kind) == profile).then_some((spec_fast, Some(mode)))
+    let kind_profile = profiles.key(kind);
+    is_listed_agent_profile(kind_profile, profiles, teams).then_some((
+        kind_profile,
+        spec_fast,
+        Some(mode),
+    ))
 }
 
-fn resolve_baseline_cell(
+fn resolve_cell(
     profile: &str,
     effective: &LaunchAgents,
     machine_config: &MachineConfig,
     selection: &Selection,
+    preset: &LaunchPreset,
 ) -> Option<AgentCell> {
     let mut resolved = resolve_launch(
         effective,
@@ -259,10 +308,6 @@ fn resolve_baseline_cell(
         EmbeddedAdmission::None,
     )
     .ok()?;
-    let preset = LaunchPreset {
-        model: selection.model_flag().map(str::to_owned),
-        ..Default::default()
-    };
     finalize_launch_layout(
         &mut resolved.layout,
         LaunchFinalizeOptions {
@@ -275,7 +320,7 @@ fn resolve_baseline_cell(
             harness: selection.harness_flag(),
             permission_mode: None,
             isolation: None,
-            preset: &preset,
+            preset,
             passthrough: &[],
             budget: None,
             max_turns: None,

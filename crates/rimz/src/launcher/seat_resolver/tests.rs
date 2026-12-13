@@ -748,6 +748,7 @@ fn resolve_layout_pass_stops_at_first_seat_refusal_including_unsupported_max_tur
             one_seat: false,
             call: None,
             leader_default_mode: None,
+            disallow_team: false,
         },
         None,
         &machine,
@@ -799,6 +800,7 @@ fn resolve_layout_pass_stops_at_first_seat_refusal_including_unsupported_max_tur
             one_seat: false,
             call: None,
             leader_default_mode: None,
+            disallow_team: false,
         },
         None,
         &machine,
@@ -1071,6 +1073,7 @@ fn resolve_seat_writes_nothing_and_starts_nothing() {
             one_seat: false,
             call: None,
             leader_default_mode: None,
+            disallow_team: false,
         };
         let team_first = resolve_layout_pass(&team_pass, None, &machine, &effective, facts)
             .expect("team pass 1");
@@ -3178,6 +3181,7 @@ fn all_unavailable_tier_seat_carries_non_durable_walk_trace_without_recording_a_
             one_seat: true,
             call: None,
             leader_default_mode: None,
+            disallow_team: false,
         },
         None,
         &machine,
@@ -3335,6 +3339,7 @@ fn seat_own_spec_routing_matches_base_pass_for_team_and_inline_layout() {
                 passthrough: &[],
                 budget: None,
                 default_mode: None,
+                disallow_team: false,
                 snapshot: None,
                 lane: None,
                 embedded: EmbeddedAdmission::None,

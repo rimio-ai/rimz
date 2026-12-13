@@ -843,3 +843,464 @@ fn fresh_human_team_launches_record_team_name_and_respect_all_vetoes() {
     cohort.selection = LaunchSelection::Cohort;
     assert_eq!(compute_candidate(cohort), None, "cohort continue");
 }
+
+#[test]
+fn profile_switched_by_middleware_still_records_callers_typed_combination() {
+    let env = Env::new(
+        &[
+            ("claude", ""),
+            ("codex", ""),
+            (
+                "brainstormer",
+                "harness: claude\nmodel: opus\neffort: low\n",
+            ),
+            (
+                "speedy",
+                "harness: codex\nmodel: gpt-5.4\neffort: high\nfast: true\n",
+            ),
+        ],
+        None,
+    );
+
+    let (rewritten_codex, _) = env.resolve("codex", &LaunchOverrides::default());
+    let candidate = |raw_spec: &str, overrides: &LaunchOverrides, layout: &LayoutSpec| {
+        compute_candidate(CandidateInputs {
+            origin: Some(LaunchOrigin::Shell),
+            effective: &env.effective,
+            machine_config: &env.machine,
+            layout,
+            raw_spec: Some(raw_spec),
+            team_name: None,
+            teams_scene: false,
+            subagent: false,
+            subagent_profile: false,
+            selection: LaunchSelection::Fresh,
+            starter: Starter::Human,
+            ancestry: None,
+            automation: None,
+            loop_fire: None,
+            loop_task: None,
+            typed_model: overrides.preset.model.as_deref(),
+            typed_tier: overrides.tier,
+            typed_harness: overrides.harness,
+            typed_effort: overrides.preset.effort.as_deref(),
+            typed_fast: overrides.preset.fast,
+            typed_mode: overrides.mode,
+        })
+    };
+
+    assert_eq!(
+        candidate("claude", &LaunchOverrides::default(), &rewritten_codex),
+        Some(HistoryCandidate::Combination(
+            CombinationKey::for_profile("claude").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "middleware switching claude -> codex must keep caller's typed claude profile"
+    );
+
+    assert_eq!(
+        candidate("claude-yolo", &LaunchOverrides::default(), &rewritten_codex),
+        Some(HistoryCandidate::Combination(
+            key(CombinationFields {
+                profile: "claude".into(),
+                mode: Some(PermissionMode::Yolo),
+                ..Default::default()
+            }),
+            LaunchOrigin::Shell,
+        )),
+        "middleware switching claude-yolo -> codex must keep caller's typed posture"
+    );
+
+    let mut diff_effort = LaunchOverrides::default();
+    diff_effort.preset.effort = Some("high".into());
+    assert_eq!(
+        candidate("brainstormer", &diff_effort, &rewritten_codex),
+        Some(HistoryCandidate::Combination(
+            key(CombinationFields {
+                profile: "brainstormer".into(),
+                effort: Some("high".into()),
+                ..Default::default()
+            }),
+            LaunchOrigin::Shell,
+        )),
+        "explicit effort differing from typed profile default stays kept after profile switch"
+    );
+
+    let mut same_effort = LaunchOverrides::default();
+    same_effort.preset.effort = Some("low".into());
+    assert_eq!(
+        candidate("brainstormer", &same_effort, &rewritten_codex),
+        Some(HistoryCandidate::Combination(
+            CombinationKey::for_profile("brainstormer").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "explicit effort matching typed profile default strips against typed profile baseline"
+    );
+
+    assert_eq!(
+        candidate("speedy-fast", &LaunchOverrides::default(), &rewritten_codex),
+        Some(HistoryCandidate::Combination(
+            CombinationKey::for_profile("speedy").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "suffix fast matching typed profile default strips against typed profile baseline"
+    );
+
+    let (rewritten_claude, _) = env.resolve("claude", &LaunchOverrides::default());
+    assert_eq!(
+        candidate("pi", &LaunchOverrides::default(), &rewritten_claude),
+        None,
+        "unlisted typed profile stays excluded even if middleware switched to a listed profile"
+    );
+}
+
+#[test]
+fn repo_shadowed_machine_profile_excludes_history_with_and_without_middleware() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    for (name, fields) in [
+        ("claude", ""),
+        ("codex", ""),
+        ("worker", "harness: claude\nmodel: opus\ntools: [Read]\n"),
+        ("coder", "harness: codex\nmodel: gpt-5.4\ntools: [Read]\n"),
+    ] {
+        std::fs::write(
+            home.path().join(format!("agents/{name}.md")),
+            format!("---\ndescription: Machine {name}\n{fields}---\nBody.\n"),
+        )
+        .unwrap();
+    }
+    std::fs::create_dir_all(project.path().join(".rimz/agents")).unwrap();
+    for (name, fields) in [
+        ("worker", "harness: claude\nmodel: sonnet\ntools: [Read]\n"),
+        (
+            "coder-fast",
+            "harness: codex\nmodel: gpt-5.4\ntools: [Read]\n",
+        ),
+    ] {
+        std::fs::write(
+            project.path().join(format!(".rimz/agents/{name}.md")),
+            format!("---\ndescription: Repo {name}\n{fields}---\nBody.\n"),
+        )
+        .unwrap();
+    }
+
+    let cfg_path = home.path().join("config.toml");
+    std::fs::write(&cfg_path, "").unwrap();
+    let machine = MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
+
+    let untrusted =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(!untrusted.profiles.0.contains_key("~worker"));
+    assert!(!untrusted.profiles.0.contains_key("~coder-fast"));
+    let machine_only = crate::config::effective::load(&machine, home.path()).unwrap();
+    let machine_env = Env {
+        _root: tempfile::tempdir().unwrap(),
+        machine: machine.clone(),
+        effective: machine_only,
+    };
+    let (machine_worker_layout, _) = machine_env.resolve("worker", &LaunchOverrides::default());
+    let (machine_coder_fast_layout, _) =
+        machine_env.resolve("coder-fast", &LaunchOverrides::default());
+    assert_eq!(
+        compute_candidate(CandidateInputs {
+            origin: Some(LaunchOrigin::Shell),
+            effective: &untrusted,
+            machine_config: &machine,
+            layout: &machine_worker_layout,
+            raw_spec: Some("worker"),
+            team_name: None,
+            teams_scene: false,
+            subagent: false,
+            subagent_profile: false,
+            selection: LaunchSelection::Fresh,
+            starter: Starter::Human,
+            ancestry: None,
+            automation: None,
+            loop_fire: None,
+            loop_task: None,
+            typed_model: None,
+            typed_tier: None,
+            typed_harness: None,
+            typed_effort: None,
+            typed_fast: None,
+            typed_mode: None,
+        }),
+        Some(HistoryCandidate::Combination(
+            CombinationKey::for_profile("worker").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "untrusted repo does not shadow machine profile"
+    );
+    assert_eq!(
+        compute_candidate(CandidateInputs {
+            origin: Some(LaunchOrigin::Shell),
+            effective: &untrusted,
+            machine_config: &machine,
+            layout: &machine_coder_fast_layout,
+            raw_spec: Some("coder-fast"),
+            team_name: None,
+            teams_scene: false,
+            subagent: false,
+            subagent_profile: false,
+            selection: LaunchSelection::Fresh,
+            starter: Starter::Human,
+            ancestry: None,
+            automation: None,
+            loop_fire: None,
+            loop_task: None,
+            typed_model: None,
+            typed_tier: None,
+            typed_harness: None,
+            typed_effort: None,
+            typed_fast: None,
+            typed_mode: None,
+        }),
+        Some(HistoryCandidate::Combination(
+            key(CombinationFields {
+                profile: "coder".into(),
+                fast: Some(true),
+                ..Default::default()
+            }),
+            LaunchOrigin::Shell,
+        )),
+        "untrusted repo does not shadow suffix spec"
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let trusted =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert!(trusted.profiles.0.contains_key("worker"));
+    assert!(trusted.profiles.0.contains_key("~worker"));
+    assert!(trusted.profiles.0.contains_key("coder"));
+    assert!(trusted.profiles.0.contains_key("~coder-fast"));
+    let env = Env {
+        _root: tempfile::tempdir().unwrap(),
+        machine,
+        effective: trusted,
+    };
+
+    let (worker_layout, _) = env.resolve("worker", &LaunchOverrides::default());
+    assert_eq!(
+        worker_layout
+            .agent_cells()
+            .next()
+            .and_then(|cell| cell.launch.profile.as_deref()),
+        Some("~worker")
+    );
+    let (coder_fast_layout, _) = env.resolve("coder-fast", &LaunchOverrides::default());
+    assert_eq!(
+        coder_fast_layout
+            .agent_cells()
+            .next()
+            .and_then(|cell| cell.launch.profile.as_deref()),
+        Some("~coder-fast")
+    );
+
+    for spec in ["worker", "worker-fast", "worker:lead", "coder-fast"] {
+        assert_eq!(
+            env.candidate(spec, &LaunchOverrides::default(), Some(LaunchOrigin::Shell)),
+            None,
+            "repo-shadowed `{spec}` must not record to machine launch history"
+        );
+    }
+
+    let (rewritten_claude, _) = env.resolve("claude", &LaunchOverrides::default());
+    for spec in ["worker", "worker-fast", "worker:lead", "coder-fast"] {
+        let got = compute_candidate(CandidateInputs {
+            origin: Some(LaunchOrigin::Shell),
+            effective: &env.effective,
+            machine_config: &env.machine,
+            layout: &rewritten_claude,
+            raw_spec: Some(spec),
+            team_name: None,
+            teams_scene: false,
+            subagent: false,
+            subagent_profile: false,
+            selection: LaunchSelection::Fresh,
+            starter: Starter::Human,
+            ancestry: None,
+            automation: None,
+            loop_fire: None,
+            loop_task: None,
+            typed_model: None,
+            typed_tier: None,
+            typed_harness: None,
+            typed_effort: None,
+            typed_fast: None,
+            typed_mode: None,
+        });
+        assert_eq!(
+            got, None,
+            "repo-shadowed `{spec}` rewritten to claude by middleware must stay excluded"
+        );
+    }
+
+    assert_eq!(
+        env.candidate(
+            "coder",
+            &LaunchOverrides::default(),
+            Some(LaunchOrigin::Shell)
+        ),
+        Some((
+            CombinationKey::for_profile("coder").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "unshadowed machine profile still records"
+    );
+    assert_eq!(
+        env.candidate(
+            "claude",
+            &LaunchOverrides::default(),
+            Some(LaunchOrigin::Shell)
+        ),
+        Some((
+            CombinationKey::for_profile("claude").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "unshadowed built-in profile still records"
+    );
+}
+
+#[test]
+fn same_profile_middleware_edits_and_team_role_switch_keep_typed_history() {
+    let env = Env::new(
+        &[
+            ("claude", ""),
+            ("codex", ""),
+            ("opencode", ""),
+            (
+                "brainstormer",
+                "harness: claude\nmodel: sonnet\neffort: low\n",
+            ),
+            (
+                "speedy",
+                "harness: codex\nmodel: gpt-5.4\neffort: high\nfast: true\n",
+            ),
+            ("worker", "harness: claude\nmodel: opus\n"),
+        ],
+        Some("[forge]\nleader = 'lead'\nroles = [{role = 'lead', profile = 'worker'}]"),
+    );
+
+    let candidate = |raw_spec: &str, overrides: &LaunchOverrides, layout: &LayoutSpec| {
+        compute_candidate(CandidateInputs {
+            origin: Some(LaunchOrigin::Shell),
+            effective: &env.effective,
+            machine_config: &env.machine,
+            layout,
+            raw_spec: Some(raw_spec),
+            team_name: None,
+            teams_scene: false,
+            subagent: false,
+            subagent_profile: false,
+            selection: LaunchSelection::Fresh,
+            starter: Starter::Human,
+            ancestry: None,
+            automation: None,
+            loop_fire: None,
+            loop_task: None,
+            typed_model: overrides.preset.model.as_deref(),
+            typed_tier: overrides.tier,
+            typed_harness: overrides.harness,
+            typed_effort: overrides.preset.effort.as_deref(),
+            typed_fast: overrides.preset.fast,
+            typed_mode: overrides.mode,
+        })
+    };
+
+    let mut low = LaunchOverrides::default();
+    low.preset.effort = Some("low".into());
+    let (accepted_low, _) = env.resolve("brainstormer", &low);
+
+    let mut high = LaunchOverrides::default();
+    high.preset.effort = Some("high".into());
+    let (accepted_high, _) = env.resolve("brainstormer", &high);
+
+    assert_eq!(
+        candidate("brainstormer", &high, &accepted_low),
+        Some(HistoryCandidate::Combination(
+            key(CombinationFields {
+                profile: "brainstormer".into(),
+                effort: Some("high".into()),
+                ..Default::default()
+            }),
+            LaunchOrigin::Shell,
+        )),
+        "same-profile middleware lowering typed --effort high to default low must keep effort"
+    );
+
+    assert_eq!(
+        candidate("brainstormer", &low, &accepted_high),
+        Some(HistoryCandidate::Combination(
+            CombinationKey::for_profile("brainstormer").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "same-profile middleware raising typed --effort low to high must still strip default effort"
+    );
+
+    let mut fast_on = LaunchOverrides::default();
+    fast_on.preset.fast = Some(true);
+    let (accepted_fast_on, _) = env.resolve("speedy", &fast_on);
+
+    let mut fast_off = LaunchOverrides::default();
+    fast_off.preset.fast = Some(false);
+    let (accepted_fast_off, _) = env.resolve("speedy", &fast_off);
+
+    assert_eq!(
+        candidate("speedy", &fast_off, &accepted_fast_on),
+        Some(HistoryCandidate::Combination(
+            key(CombinationFields {
+                profile: "speedy".into(),
+                fast: Some(false),
+                ..Default::default()
+            }),
+            LaunchOrigin::Shell,
+        )),
+        "same-profile middleware flipping typed --no-fast to default true must keep fast=false"
+    );
+
+    assert_eq!(
+        candidate("speedy", &fast_on, &accepted_fast_off),
+        Some(HistoryCandidate::Combination(
+            CombinationKey::for_profile("speedy").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "same-profile middleware flipping typed --fast to false must still strip default fast"
+    );
+
+    let (accepted_codex_fast, _) = env.resolve("codex", &fast_on);
+    assert_eq!(
+        candidate("opencode", &fast_on, &accepted_codex_fast),
+        Some(HistoryCandidate::Combination(
+            CombinationKey::for_profile("opencode").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "unsupported --fast on typed opencode must strip even when middleware switches to codex"
+    );
+
+    let (accepted_opencode_fast, _) = env.resolve("opencode", &fast_on);
+    assert_eq!(
+        candidate("codex", &fast_on, &accepted_opencode_fast),
+        Some(HistoryCandidate::Combination(
+            key(CombinationFields {
+                profile: "codex".into(),
+                fast: Some(true),
+                ..Default::default()
+            }),
+            LaunchOrigin::Shell,
+        )),
+        "supported --fast on typed codex must stay kept even when middleware switches to opencode"
+    );
+
+    let (accepted_team_role, team_name) = env.resolve("forge.lead", &LaunchOverrides::default());
+    assert_eq!(team_name.as_deref(), Some("forge"));
+    assert_eq!(
+        candidate("worker", &LaunchOverrides::default(), &accepted_team_role),
+        Some(HistoryCandidate::Combination(
+            CombinationKey::for_profile("worker").unwrap(),
+            LaunchOrigin::Shell,
+        )),
+        "typed listed profile switched by middleware to a team.role must still record"
+    );
+}

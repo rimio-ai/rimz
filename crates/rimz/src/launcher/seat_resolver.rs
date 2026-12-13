@@ -257,6 +257,7 @@ pub(super) struct LayoutSeatContext<'a> {
     pub(super) passthrough: &'a [String],
     pub(super) budget: Option<BudgetSpec>,
     pub(super) default_mode: Option<PermissionMode>,
+    pub(super) disallow_team: bool,
     pub(super) snapshot: Option<&'a crate::store::snapshot::SidebarSnapshot>,
     pub(super) lane: Option<&'a LaneName>,
     pub(super) embedded: EmbeddedAdmission<'a>,
@@ -584,6 +585,9 @@ fn take_single_agent_cell(layout: LayoutSpec) -> std::result::Result<AgentCell, 
     Ok(cell)
 }
 
+pub(super) const RUN_BEARING_TEAM_REFUSAL: &str =
+    "a run-bearing layout cannot launch a team; use an agent layout instead";
+
 struct RoutedLayoutSeat {
     cell: AgentCell,
     team_name: Option<String>,
@@ -627,6 +631,11 @@ fn route_one_seat_request(
         false,
     )
     .map_err(ResolveSeatError::plain)?;
+    if ctx.disallow_team && resolved.team_name.is_some() {
+        return Err(ResolveSeatError::plain(anyhow::anyhow!(
+            "{RUN_BEARING_TEAM_REFUSAL}"
+        )));
+    }
     super::require_one_seat(raw, &resolved.layout, resolved.team_name.as_deref())
         .map_err(ResolveSeatError::plain)?;
     let cell = take_single_agent_cell(resolved.layout)?;
@@ -637,6 +646,7 @@ fn route_one_seat_request(
         qualified_spec,
     })
 }
+
 fn route_layout_seat_alone(
     request: &SeatRequest,
     seat_inputs: &crate::harness::seat::SeatInputs,
@@ -857,6 +867,7 @@ pub(super) struct LayoutPassRequest<'a> {
     pub(super) one_seat: bool,
     pub(super) call: Option<&'a CallSpec>,
     pub(super) leader_default_mode: Option<PermissionMode>,
+    pub(super) disallow_team: bool,
 }
 
 pub(super) struct ResolvedLayoutPass {
@@ -867,6 +878,7 @@ pub(super) struct ResolvedLayoutPass {
     pub(super) inferred_lane: Option<LaneName>,
     pub(super) qualified_spec: Option<String>,
     pub(super) seats: Vec<ResolvedSeat>,
+    pub(super) accepted_requests: Vec<SeatRequest>,
     pub(super) change_notices: Vec<String>,
     pub(super) warnings: Vec<LaunchFinalizeWarning>,
 }
@@ -1049,6 +1061,7 @@ fn extract_layout_seat_slots(
     (slots, false)
 }
 
+#[cfg(test)]
 pub(super) fn resolve_layout_pass(
     pass: &LayoutPassRequest<'_>,
     snapshot: Option<&crate::store::snapshot::SidebarSnapshot>,
@@ -1113,6 +1126,11 @@ pub(super) fn resolve_layout_pass_with_chain(
             "unknown team `{raw_spec}`"
         )));
     }
+    if pass.disallow_team && resolved.team_name.is_some() {
+        return Err(ResolveSeatError::plain(anyhow::anyhow!(
+            "{RUN_BEARING_TEAM_REFUSAL}"
+        )));
+    }
     if pass.one_seat {
         super::require_one_seat(raw_spec, &resolved.layout, resolved.team_name.as_deref())
             .map_err(ResolveSeatError::plain)?;
@@ -1159,7 +1177,14 @@ pub(super) fn resolve_layout_pass_with_chain(
         .map(|cell| cell.launch.role.clone())
         .collect();
     let non_empty_prompt = pass.prompt.filter(|prompt| !prompt.trim().is_empty());
-    let prompt_seat_index = crate::harness::spec::prompt_leader(&resolved.layout).ok();
+    let prompt_seat_index = if pass.leader_default_mode.is_some() {
+        Some(
+            crate::harness::spec::prompt_leader(&resolved.layout)
+                .map_err(|source| ResolveSeatError::plain(source.into()))?,
+        )
+    } else {
+        crate::harness::spec::prompt_leader(&resolved.layout).ok()
+    };
     let mut ctx_builder = if chain.is_empty() {
         None
     } else {
@@ -1216,6 +1241,7 @@ pub(super) fn resolve_layout_pass_with_chain(
                         passthrough: &inputs.overrides.passthrough,
                         budget: pass.budget,
                         default_mode,
+                        disallow_team: pass.disallow_team,
                         snapshot,
                         lane: pass.lane,
                         embedded: pass.embedded,
@@ -1272,6 +1298,7 @@ pub(super) fn resolve_layout_pass_with_chain(
         inferred_lane,
         qualified_spec,
         seats,
+        accepted_requests,
         change_notices,
         warnings,
     })))

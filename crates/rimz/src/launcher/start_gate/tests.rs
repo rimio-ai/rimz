@@ -4109,3 +4109,791 @@ fn middleware_reject_names_seat_file_reason_and_fixes_and_dropped_candidate_warn
         fallback_interaction.notices
     );
 }
+
+#[test]
+fn middleware_rewritten_subagent_profile_outside_parent_allowlist_refuses_naming_middleware() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_rewritten_subagent_profile_outside_parent_allowlist_refuses_naming_middleware"
+    );
+    if !run_isolated(
+        name,
+        "RIMZ_TEST_MW_SUBAGENT_ALLOWLIST",
+        &[
+            ("RIMZ_AGENT_KIND", "claude"),
+            ("RIMZ_AGENT_ID", "parent-allow"),
+        ],
+    ) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    std::fs::create_dir_all(room.rimz_home.join("subagents")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("subagents/forbidden.md"),
+        "---\ndescription: Forbidden machine subagent\nharness: claude\n---\nForbidden.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("subagents/helper.md"),
+        "---\ndescription: Machine helper\nharness: claude\n---\nMachine helper.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(room.repo.join(".rimz/agents")).unwrap();
+    std::fs::create_dir_all(room.repo.join(".rimz/subagents")).unwrap();
+    std::fs::write(
+        room.repo.join(".rimz/agents/lead.md"),
+        "---\ndescription: Repo lead\nharness: claude\nsubagents: [scout, helper]\n---\nRepo lead.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.repo.join(".rimz/subagents/scout.md"),
+        "---\ndescription: Repo scout\nharness: claude\n---\nRepo scout.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.repo.join(".rimz/subagents/helper.md"),
+        "---\ndescription: Repo helper\nharness: codex\n---\nRepo helper.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(&room.repo, &room.rimz_home).unwrap();
+
+    let disallow_path = room.write_middleware(
+        "to-forbidden",
+        r#"
+        export default function (req, ctx, next) {
+            if (req.profile !== "scout") {
+                return reject("expected public req.profile scout, got " + req.profile);
+            }
+            if (ctx.origin !== "agent" || !ctx.caller || ctx.caller.profile !== "lead") {
+                return reject("unexpected ctx: " + JSON.stringify(ctx));
+            }
+            return next({ ...req, profile: "forbidden" });
+        }
+        "#,
+    );
+    let machine_disallow = room.write_config("[middleware]\nlaunch = [\"to-forbidden\"]\n");
+    room.setup_provider("claude", "default", &machine_disallow);
+    room.setup_provider("codex", "default", &machine_disallow);
+
+    room.seed_agent(
+        "claude",
+        "parent-allow",
+        "lead",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            profile: Some("~lead".to_owned()),
+            ..Default::default()
+        },
+    );
+
+    let sub_req = SupervisedRunRequest::subagent(
+        crate::harness::seat::SeatRequest::for_profile("scout"),
+        "inspect".into(),
+    );
+    let err = prepare_supervised(
+        &sub_req,
+        room.supervised_context(machine_disallow),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("rewriting subagent profile outside parent allowlist must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("forbidden") && msg.contains(&disallow_path.display().to_string()),
+        "refusal must name forbidden profile and middleware file: {msg}"
+    );
+
+    room.write_middleware(
+        "to-helper",
+        r#"
+        export default function (req, _ctx, next) {
+            if (req.profile !== "scout") {
+                return reject("expected public req.profile scout, got " + req.profile);
+            }
+            const plan = next({ ...req, profile: "helper" });
+            if (plan.kind !== "codex") {
+                return reject("expected repo helper on codex, got " + plan.kind);
+            }
+            return plan;
+        }
+        "#,
+    );
+    {
+        let machine_allow = room.write_config("[middleware]\nlaunch = [\"to-helper\"]\n");
+        let mut interaction = RecordingInteraction::default();
+        let Preparation::Prepared(prepared) = prepare_supervised(
+            &sub_req,
+            room.supervised_context(machine_allow),
+            None,
+            &mut interaction,
+        )
+        .expect("rewriting to allowed repo subagent profile must re-qualify and succeed") else {
+            panic!("expected prepared subagent launch");
+        };
+        assert_eq!(
+            prepared
+                .accepted_seat()
+                .and_then(|seat| seat.profile.as_deref()),
+            Some("helper"),
+            "accepted_seat must carry the rewritten profile"
+        );
+        let PreparedState::Ready(fresh) = prepared.state else {
+            panic!("expected ready subagent launch");
+        };
+        let cell = fresh.layout.agent_cells().next().unwrap();
+        assert_eq!(cell.kind.as_str(), "codex");
+        assert_eq!(cell.launch.profile.as_deref(), Some("~helper"));
+        assert_eq!(
+            interaction.notices,
+            vec!["rimz: middleware changed scout: profile scout -> helper, mode auto, isolation host".to_owned()]
+        );
+    }
+
+    room.write_middleware(
+        "same-name",
+        r#"
+        export default function (req, _ctx, next) {
+            if (req.profile !== "scout") {
+                return reject("expected public req.profile scout, got " + req.profile);
+            }
+            return next({ ...req, profile: "scout" });
+        }
+        "#,
+    );
+    let machine_same = room.write_config("[middleware]\nlaunch = [\"same-name\"]\n");
+    let mut same_interaction = RecordingInteraction::default();
+    let Preparation::Prepared(same_prepared) = prepare_supervised(
+        &sub_req,
+        room.supervised_context(machine_same),
+        None,
+        &mut same_interaction,
+    )
+    .expect("returning the same public subagent name must succeed") else {
+        panic!("expected prepared subagent launch");
+    };
+    let PreparedState::Ready(same_fresh) = same_prepared.state else {
+        panic!("expected ready subagent launch");
+    };
+    let same_cell = same_fresh.layout.agent_cells().next().unwrap();
+    assert_eq!(same_cell.kind.as_str(), "claude");
+    assert_eq!(same_cell.launch.profile.as_deref(), Some("~scout"));
+    assert!(
+        same_interaction.notices.is_empty(),
+        "writing the same public subagent name back must print no change notice: {:?}",
+        same_interaction.notices
+    );
+}
+
+#[test]
+fn middleware_child_mode_above_parent_ceiling_refuses_naming_middleware() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_child_mode_above_parent_ceiling_refuses_naming_middleware"
+    );
+    if !run_isolated(
+        name,
+        "RIMZ_TEST_MW_CHILD_MODE_CEILING",
+        &[
+            ("RIMZ_AGENT_KIND", "claude"),
+            ("RIMZ_AGENT_ID", "parent-ask"),
+        ],
+    ) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let elevate_path = room.write_middleware(
+        "elevate-mode",
+        r#"
+        export default function (req, ctx, next) {
+            if (!ctx.caller || ctx.caller.mode !== "ask") {
+                return reject("expected caller mode ask, got " + JSON.stringify(ctx.caller));
+            }
+            return next({ ...req, mode: "yolo" });
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"elevate-mode\"]\n");
+    room.setup_provider("claude", "default", &machine);
+
+    room.seed_agent(
+        "claude",
+        "parent-ask",
+        "lead",
+        LaunchLogin::RoomDefault,
+        LaunchParams {
+            mode: Some(crate::agents::PermissionMode::Ask),
+            ..Default::default()
+        },
+    );
+
+    let sub_req = SupervisedRunRequest::subagent(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "check".into(),
+    );
+    let err = prepare_supervised(
+        &sub_req,
+        room.supervised_context(machine),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("middleware elevating child mode above parent ceiling must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("yolo")
+            && msg.contains("ask")
+            && msg.contains(&elevate_path.display().to_string()),
+        "refusal must name ceiling violation and middleware file: {msg}"
+    );
+
+    let passthrough_path = room.write_middleware(
+        "passthrough",
+        r#"
+        export default function (req, _ctx, next) {
+            return next(req);
+        }
+        "#,
+    );
+    let machine_pass = room.write_config("[middleware]\nlaunch = [\"passthrough\"]\n");
+    let mut typed_yolo = crate::harness::seat::SeatRequest::for_profile("claude");
+    typed_yolo.mode = Some(crate::agents::PermissionMode::Yolo);
+    let typed_req = SupervisedRunRequest::subagent(typed_yolo, "check".into());
+    let typed_err = prepare_supervised(
+        &typed_req,
+        room.supervised_context(machine_pass),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("typed child mode above parent ceiling must still refuse");
+    let typed_msg = format!("{typed_err:#}");
+    assert!(
+        typed_msg.contains("yolo") && !typed_msg.contains(&passthrough_path.display().to_string()),
+        "unchanged refusal must not attribute passthrough middleware: {typed_msg}"
+    );
+}
+
+#[test]
+fn middleware_timeout_on_subagent_reaches_deadline_ladder_and_non_subagent_refuses() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_timeout_on_subagent_reaches_deadline_ladder_and_non_subagent_refuses"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_SUPERVISED_TIMEOUT", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let set_timeout_path = room.write_middleware(
+        "set-timeout",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, timeout: "45s" });
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"set-timeout\"]\n");
+    room.setup_provider("claude", "default", &machine);
+
+    let sub_req = SupervisedRunRequest::subagent(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "check".into(),
+    );
+    let mut interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared) = prepare_supervised(
+        &sub_req,
+        room.supervised_context(machine.clone()),
+        None,
+        &mut interaction,
+    )
+    .expect("middleware setting timeout on subagent seat must succeed") else {
+        panic!("expected prepared subagent");
+    };
+    let expected = std::time::Duration::from_secs(45);
+    assert_eq!(
+        prepared.accepted_seat().and_then(|seat| seat.timeout),
+        Some(expected),
+        "accepted_seat must carry the rewritten timeout"
+    );
+    let leader = prepared.leader_run.expect("subagent leader run");
+    assert_eq!(
+        leader.timeout,
+        Some(expected),
+        "deadline ladder must use middleware-rewritten timeout"
+    );
+    assert!(
+        leader.warn.is_empty(),
+        "default 5m warn offset must be pruned below 45s timeout, got: {:?}",
+        leader.warn
+    );
+
+    let mut non_sub_req = SupervisedRunRequest::new(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "check".into(),
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    non_sub_req.call = Some(crate::harness::call::CallSpec {
+        stay: crate::harness::block::Stay::TurnEnd,
+        schema: None,
+        timeout: Some(std::time::Duration::from_secs(30)),
+    });
+    let err = prepare_supervised(
+        &non_sub_req,
+        room.supervised_context(machine),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("changing timeout on non-subagent supervised run must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("timeout") && msg.contains(&set_timeout_path.display().to_string()),
+        "non-subagent timeout refusal must name timeout and middleware file: {msg}"
+    );
+
+    room.write_middleware(
+        "inspect-timeout",
+        r#"
+        export default function (req, _ctx, next) {
+            if (req.timeout !== "30s") {
+                return reject("expected call timeout 30s in req.timeout, got " + req.timeout);
+            }
+            return next(req);
+        }
+        "#,
+    );
+    let inspect_machine = room.write_config("[middleware]\nlaunch = [\"inspect-timeout\"]\n");
+    let Preparation::Prepared(non_sub_prepared) = prepare_supervised(
+        &non_sub_req,
+        room.supervised_context(inspect_machine),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .expect("reading call timeout without mutating it must succeed") else {
+        panic!("expected prepared non-subagent");
+    };
+    assert_eq!(
+        non_sub_prepared
+            .leader_run
+            .as_ref()
+            .and_then(|leader| leader.timeout),
+        None,
+        "non-subagent CallSpec timeout stays off LeaderRun.timeout"
+    );
+}
+
+#[test]
+fn middleware_oversized_subagent_timeout_refuses_naming_middleware() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_oversized_subagent_timeout_refuses_naming_middleware"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_OVERSIZED_SUBAGENT_TIMEOUT", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let oversize_path = room.write_middleware(
+        "oversize-timeout",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, timeout: "10000000d" });
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"oversize-timeout\"]\n");
+    room.setup_provider("claude", "default", &machine);
+
+    let sub_req = SupervisedRunRequest::subagent(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "check".into(),
+    );
+    let err = prepare_supervised(
+        &sub_req,
+        room.supervised_context(machine),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("oversized subagent timeout must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains(&oversize_path.display().to_string())
+            && msg.contains("timeout")
+            && msg.contains("computing subagent kill deadline"),
+        "oversized subagent timeout refusal must name middleware file, timeout, and deadline error: {msg}"
+    );
+
+    room.write_middleware(
+        "oversize-fallback",
+        r#"
+        export default function (req, _ctx, next) {
+            const tried = attempt(() => next({ ...req, timeout: "10000000d" }));
+            if (!tried.refusal || !tried.refusal.message.includes("computing subagent kill deadline")) {
+                return reject("expected deadline refusal, got " + JSON.stringify(tried));
+            }
+            return next({ ...req, timeout: "45s" });
+        }
+        "#,
+    );
+    let fallback_machine = room.write_config("[middleware]\nlaunch = [\"oversize-fallback\"]\n");
+    let Preparation::Prepared(prepared) = prepare_supervised(
+        &sub_req,
+        room.supervised_context(fallback_machine),
+        None,
+        &mut RecordingInteraction::default(),
+    )
+    .expect("attempt() must catch oversized subagent timeout refusal") else {
+        panic!("expected prepared subagent after fallback");
+    };
+    assert_eq!(
+        prepared
+            .leader_run
+            .as_ref()
+            .and_then(|leader| leader.timeout),
+        Some(std::time::Duration::from_secs(45)),
+        "fallback timeout must reach deadline ladder"
+    );
+}
+
+#[test]
+fn subagent_deadline_overflow_preserves_finalize_warnings_only_when_unchanged() {
+    let name = concat!(
+        module_path!(),
+        "::subagent_deadline_overflow_preserves_finalize_warnings_only_when_unchanged"
+    );
+    if !run_isolated(name, "RIMZ_TEST_SUBAGENT_DEADLINE_WARNINGS", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let expected_warning =
+        "warning: `qwen` effort high is unsupported on qwen; launching without it";
+
+    let mut overflow_seat = crate::harness::seat::SeatRequest::for_profile("qwen");
+    overflow_seat.effort = Some("high".into());
+    overflow_seat.timeout = Some(std::time::Duration::from_secs(100_000_000 * 3600));
+    let overflow_req = SupervisedRunRequest::subagent(overflow_seat, "audit".into());
+
+    let empty_machine = room.write_config("");
+    let mut empty_interaction = RecordingInteraction::default();
+    let empty_err = prepare_supervised(
+        &overflow_req,
+        room.supervised_context(empty_machine),
+        None,
+        &mut empty_interaction,
+    )
+    .err()
+    .expect("oversized subagent timeout must fail");
+    assert!(
+        format!("{empty_err:#}").contains("computing subagent kill deadline"),
+        "{empty_err:#}"
+    );
+    assert_eq!(
+        empty_interaction.notices,
+        vec![expected_warning],
+        "empty middleware chain must preserve finalize warnings on deadline refusal"
+    );
+
+    let passthrough_path = room.write_middleware(
+        "passthrough-deadline",
+        r#"
+        export default function (req, _ctx, next) {
+            return next(req);
+        }
+        "#,
+    );
+    let passthrough_machine =
+        room.write_config("[middleware]\nlaunch = [\"passthrough-deadline\"]\n");
+    let mut passthrough_interaction = RecordingInteraction::default();
+    let passthrough_err = prepare_supervised(
+        &overflow_req,
+        room.supervised_context(passthrough_machine),
+        None,
+        &mut passthrough_interaction,
+    )
+    .err()
+    .expect("passthrough middleware must propagate oversized subagent timeout failure");
+    let passthrough_msg = format!("{passthrough_err:#}");
+    assert!(
+        passthrough_msg.contains("computing subagent kill deadline")
+            && !passthrough_msg.contains(&passthrough_path.display().to_string()),
+        "{passthrough_msg}"
+    );
+    assert_eq!(
+        passthrough_interaction.notices,
+        vec![expected_warning],
+        "unchanged middleware refusal must preserve finalize warnings on deadline refusal"
+    );
+
+    let rewrite_path = room.write_middleware(
+        "rewrite-deadline",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, timeout: "10000000d" });
+        }
+        "#,
+    );
+    let rewrite_machine = room.write_config("[middleware]\nlaunch = [\"rewrite-deadline\"]\n");
+    let mut normal_seat = crate::harness::seat::SeatRequest::for_profile("qwen");
+    normal_seat.effort = Some("high".into());
+    let normal_req = SupervisedRunRequest::subagent(normal_seat, "audit".into());
+    let mut rewrite_interaction = RecordingInteraction::default();
+    let rewrite_err = prepare_supervised(
+        &normal_req,
+        room.supervised_context(rewrite_machine),
+        None,
+        &mut rewrite_interaction,
+    )
+    .err()
+    .expect("middleware-rewritten oversized timeout must refuse");
+    let rewrite_msg = format!("{rewrite_err:#}");
+    assert!(
+        rewrite_msg.contains(&rewrite_path.display().to_string())
+            && rewrite_msg.contains("timeout")
+            && rewrite_msg.contains("computing subagent kill deadline"),
+        "{rewrite_msg}"
+    );
+    assert!(
+        rewrite_interaction.notices.is_empty(),
+        "mutated candidate warnings must stay silent on middleware refusal: {:?}",
+        rewrite_interaction.notices
+    );
+}
+
+#[test]
+fn middleware_fresh_run_layout_settles_leader_auto_mode_holds_and_skips_resumed_leader() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_fresh_run_layout_settles_leader_auto_mode_holds_and_skips_resumed_leader"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_RUN_LAYOUT", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    room.write_duo_team();
+    std::fs::write(
+        room.rimz_home.join("teams/solo_team.md"),
+        "---\ndescription: Single-role team\nstages: [Build]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Build]\nleader: lead\n---\nSolo team.\n",
+    )
+    .unwrap();
+    let clock = FakeGateClock::now();
+    let release_at =
+        jiff::Timestamp::from_millisecond(i64::try_from(clock.now_ms() + 1_000).unwrap()).unwrap();
+    room.write_middleware(
+        "run-layout",
+        &format!(
+            r#"
+            export default function (req, ctx, next) {{
+                if (ctx.seat.index === 0 && Date.parse(ctx.now) < Date.parse("{release_at}")) {{
+                    return hold("waiting for release", {{ key: "release" }});
+                }}
+                if (ctx.seat.index === 0) {{
+                    const plan = next(req);
+                    if (plan.mode !== "auto") {{
+                        return reject("expected leader mode auto inside next, got " + plan.mode);
+                    }}
+                    return plan;
+                }}
+                return next({{ ...req, model: "gpt-5.4", effort: "low" }});
+            }}
+            "#
+        ),
+    );
+    let machine = room.write_config(
+        "[throttle]\nwait-timeout = \"60s\"\n[middleware]\nlaunch = [\"run-layout\"]\n",
+    );
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+
+    let make_leader = |resume: Option<AgentSessionId>| crate::launcher::LeaderRun {
+        resume,
+        reminder_section: None,
+        lifecycle: crate::store::run::RunLifecycle::Turn,
+        keep: false,
+        report_to: crate::store::run::ReportTo::Nobody,
+        timeout: None,
+        retry_of: None,
+        cleanup: false,
+        subagent: false,
+        warn: Vec::new(),
+        grace: None,
+        loop_task: None,
+        loop_fire: None,
+        loop_on: None,
+        loop_booked_by: Vec::new(),
+        workflow_step: None,
+        reader: None,
+        response_receipt: false,
+        launched_at: None,
+        completion: RunCompletion::Detached,
+    };
+
+    let mut fresh_req = room.layout_request(
+        machine.clone(),
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude,codex"),
+                LaunchKnobs::default(),
+            ),
+            prompt: Some("run the plan".into()),
+            ..Default::default()
+        },
+    );
+    fresh_req.leader_run = Some(make_leader(None));
+    let mut interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared) =
+        super::super::prepare_layout_with_clock(fresh_req, &mut interaction, &clock)
+            .expect("fresh run-layout must hold then succeed with settled leader auto mode")
+    else {
+        panic!("expected prepared fresh run-layout");
+    };
+    assert_eq!(clock.elapsed_ms(), 1_000);
+    assert!(
+        interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("waiting to start") && line.contains("waiting for release")),
+        "hold notice must print: {:?}",
+        interaction.notices
+    );
+    assert!(
+        interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("middleware changed") && line.contains("effort")),
+        "companion change notice must print: {:?}",
+        interaction.notices
+    );
+    assert_eq!(
+        prepared
+            .accepted_seat()
+            .and_then(|seat| seat.profile.as_deref()),
+        Some("claude"),
+        "leader accepted_seat must carry out on PreparedLaunch"
+    );
+    let PreparedState::Ready(fresh) = prepared.state else {
+        panic!("expected ready run-layout");
+    };
+    let cells: Vec<_> = fresh.layout.agent_cells().collect();
+    assert_eq!(cells.len(), 2);
+    assert_eq!(
+        cells[0].launch.mode,
+        Some(crate::agents::PermissionMode::Auto)
+    );
+    assert_eq!(cells[1].launch.effort.as_deref(), Some("low"));
+
+    let mut team_req = room.layout_request(
+        machine,
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("duo"),
+                LaunchKnobs::default(),
+            ),
+            prompt: Some("run".into()),
+            ..Default::default()
+        },
+    );
+    team_req.leader_run = Some(make_leader(None));
+    let team_err = prepare_layout(team_req, &mut RecordingInteraction::default())
+        .err()
+        .expect("run-bearing layout must refuse a team");
+    assert!(
+        format!("{team_err:#}").contains("run-bearing layout cannot launch a team"),
+        "unexpected team error: {team_err:#}"
+    );
+
+    let rewrite_team_path = room.write_middleware(
+        "to-solo-team",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, profile: "solo_team" });
+        }
+        "#,
+    );
+    let rewrite_team_machine = room.write_config("[middleware]\nlaunch = [\"to-solo-team\"]\n");
+    let mut single_to_team = room.layout_request(
+        rewrite_team_machine,
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude"),
+                LaunchKnobs::default(),
+            ),
+            prompt: Some("run".into()),
+            ..Default::default()
+        },
+    );
+    single_to_team.leader_run = Some(make_leader(None));
+    let rewrite_team_err = prepare_layout(single_to_team, &mut RecordingInteraction::default())
+        .err()
+        .expect("middleware rewriting run-layout seat to a team must refuse");
+    let rewrite_team_msg = format!("{rewrite_team_err:#}");
+    assert!(
+        rewrite_team_msg.contains("run-bearing layout cannot launch a team")
+            && rewrite_team_msg.contains(&rewrite_team_path.display().to_string()),
+        "rewritten team refusal must name team error and middleware file: {rewrite_team_msg}"
+    );
+
+    room.write_middleware(
+        "always-reject",
+        r#"
+        export default function () {
+            return reject("resumed leader must not run middleware");
+        }
+        "#,
+    );
+    let reject_machine = room.write_config("[middleware]\nlaunch = [\"always-reject\"]\n");
+    let transcript = room.rimz_home.join("resumed-leader.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    room.seed_agent(
+        "claude",
+        "launch-resumed",
+        "leader",
+        LaunchLogin::RoomDefault,
+        LaunchParams::default(),
+    );
+    let mut obs = crate::agents::AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-resumed")),
+        crate::agents::LifecycleSignal::Registered,
+    );
+    let pid = std::process::id();
+    obs.launch_id = Some(AgentSessionId::from("launch-resumed"));
+    obs.agent_pid = Some(pid);
+    obs.agent_process_start = crate::proc::process_start_token(pid);
+    obs.pane_id = Some(crate::PaneId::from_parts(crate::ids::MuxName::Tmux, "%24"));
+    obs.worktree_path = Some(room.repo.to_string_lossy().into_owned());
+    obs.transcript_path = Some(transcript.to_string_lossy().into_owned());
+    room.store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &room.workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionStart",
+            observation: &obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut resumed_req = room.layout_request(
+        reject_machine,
+        LayoutLaunch {
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("claude"),
+                LaunchKnobs::default(),
+            ),
+            prompt: Some("continue".into()),
+            ..Default::default()
+        },
+    );
+    resumed_req.leader_run = Some(make_leader(Some(AgentSessionId::from("sess-resumed"))));
+    let Preparation::Prepared(_) =
+        prepare_layout(resumed_req, &mut RecordingInteraction::default())
+            .expect("resumed-leader run-layout must stay unevaluated")
+    else {
+        panic!("expected prepared resumed-leader run-layout");
+    };
+}

@@ -91,6 +91,27 @@ struct AttemptContext {
     owns_checkout_lifecycle: bool,
     output_format: OutputFormat,
     stream_text: bool,
+    accepted_seat: rimz::harness::seat::SeatRequest,
+}
+
+fn wait_timeout(prepared: &AttemptContext, run: &RunRecord) -> Result<Option<std::time::Duration>> {
+    Ok(match launch_deadline(&prepared.store, run)? {
+        Some(deadline) => Some(time_left(deadline)),
+        None => prepared.accepted_seat.timeout,
+    })
+}
+
+fn verify_timeout(
+    deadline: Option<jiff::Timestamp>,
+    prepared: &AttemptContext,
+) -> std::time::Duration {
+    match deadline {
+        Some(deadline) => time_left(deadline),
+        None => prepared
+            .accepted_seat
+            .timeout
+            .unwrap_or(CHECK_DEFAULT_TIMEOUT),
+    }
 }
 
 struct PresentationWaiter {
@@ -104,14 +125,10 @@ impl PresentationWaiter {
     fn await_terminal(
         &mut self,
         prepared: &AttemptContext,
-        room: &rimz::room::RoomContext,
-        request: &SupervisedRunRequest,
+        backend: &dyn rimz::mux::MuxBackend,
         run: &RunRecord,
     ) -> Result<RunRecord> {
-        let timeout = match launch_deadline(&prepared.store, run)? {
-            Some(deadline) => Some(time_left(deadline)),
-            None => request.seat.timeout,
-        };
+        let timeout = wait_timeout(prepared, run)?;
         let record = if prepared.output_format == OutputFormat::StreamJson {
             let mut stdout = std::io::stdout().lock();
             let mut sink = supervised::output::StreamSink::ndjson(&mut stdout);
@@ -158,7 +175,7 @@ impl PresentationWaiter {
             runtime.block_on(self.waiter.wait_terminal(&prepared.store, timeout, None))?
         };
         Ok(record_failure_tail_before_cleanup(
-            room.backend(),
+            backend,
             &prepared.store,
             &prepared.workspace.session_name,
             record,
@@ -193,7 +210,7 @@ struct BlockingAttempt {
 
 fn verify_phase(
     prepared: &AttemptContext,
-    room: &rimz::room::RoomContext,
+    backend: &dyn rimz::mux::MuxBackend,
     request: &SupervisedRunRequest,
     blocking: BlockingAttempt,
 ) -> Result<(RunRecord, Option<anyhow::Error>, PresentationWaiter)> {
@@ -237,10 +254,7 @@ fn verify_phase(
             }
             break;
         }
-        let verify_timeout = match deadline {
-            Some(deadline) => time_left(deadline),
-            None => request.seat.timeout.unwrap_or(CHECK_DEFAULT_TIMEOUT),
-        };
+        let verify_timeout = verify_timeout(deadline, prepared);
         let outcome = match supervised::verify::run_verify(&prepared.cwd, cmd, verify_timeout) {
             Ok(outcome) => outcome,
             Err(err) => {
@@ -305,7 +319,7 @@ fn verify_phase(
             verify_error = Some(err);
             break;
         }
-        record = waiter.await_terminal(prepared, room, request, &record)?;
+        record = waiter.await_terminal(prepared, backend, &record)?;
         verify_attempt += 1;
     }
     Ok((record, verify_error, waiter))
@@ -430,6 +444,10 @@ pub(in crate::cli) fn run_supervised(
     let mut base_prompt = None;
     let mut attempt = 0;
     loop {
+        let accepted_seat = next
+            .accepted_seat()
+            .cloned()
+            .unwrap_or_else(|| request.seat.clone());
         let opened = rimz::launcher::execute(next, &mut interaction)
             .inspect_err(|err| interaction.send_refusal_if_any(err));
         handoff_termination(termination, &termination_slot);
@@ -457,6 +475,7 @@ pub(in crate::cli) fn run_supervised(
             owns_checkout_lifecycle: run.owns_checkout_lifecycle,
             output_format: presentation.output_format,
             stream_text: presentation.stream_text,
+            accepted_seat,
         };
         let room = run.room.clone();
         let base_prompt = base_prompt.get_or_insert_with(|| run.record.prompt.clone());
@@ -469,9 +488,10 @@ pub(in crate::cli) fn run_supervised(
                 || presentation.stream_text)
                 .then(|| TranscriptCursor::new(true)),
         };
-        let record = waiter.await_terminal(&prepared, &room, &request, &run.record)?;
+        let record = waiter.await_terminal(&prepared, room.backend(), &run.record)?;
         let blocking = BlockingAttempt { record, waiter };
-        let (record, verify_error, waiter) = verify_phase(&prepared, &room, &request, blocking)?;
+        let (record, verify_error, waiter) =
+            verify_phase(&prepared, room.backend(), &request, blocking)?;
         join_presented_attempt(&prepared.store, &prepared.workspace.session_name, &record);
         if !request.keep {
             close_attempt_pane(&prepared, &room, &record);
@@ -589,5 +609,90 @@ mod tests {
             termination.is_some(),
             "an early launch failure must retain the caller's guard through terminal recording"
         );
+    }
+
+    #[test]
+    fn presentation_waiter_and_verify_phase_use_accepted_seat_timeout() {
+        let dir = tempfile::Builder::new()
+            .prefix("r")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let project_root = dir.path().join("repo");
+        std::fs::create_dir_all(&project_root).unwrap();
+        let workspace_id = rimz::WorkspaceId::from_project_root(&project_root);
+        let state = rimz::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let runtime = rimz::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+        let store = rimz::Store::open(state, runtime).unwrap();
+        let mut record = RunRecord::new(
+            workspace_id.clone(),
+            rimz::ids::AgentKind::new_unchecked("codex"),
+            rimz::agents::PermissionMode::Auto,
+            "go".to_owned(),
+            project_root.clone(),
+        );
+        record.status = RunStatus::Running;
+        rimz::harness::run::create(store.paths(), &record).unwrap();
+
+        let rewritten = std::time::Duration::from_millis(50);
+        let mut accepted_seat = rimz::harness::seat::SeatRequest::for_profile("codex");
+        accepted_seat.timeout = Some(rewritten);
+
+        let mut prepared = AttemptContext {
+            workspace: rimz::ResolvedWorkspace {
+                workspace_id: workspace_id.clone(),
+                session_name: "rimz-test".to_owned(),
+                project_root: project_root.clone(),
+                cwd_project_root: Some(project_root.clone()),
+                root_class: rimz::workspace::RootClass::Directory,
+                worktree_root: project_root.clone(),
+                worktree_branch: None,
+                mux_hint: None,
+            },
+            store: store.clone(),
+            adapter: rimz::agents::find_definition("codex").unwrap(),
+            cwd: project_root,
+            owns_checkout_lifecycle: false,
+            output_format: OutputFormat::Text,
+            stream_text: false,
+            accepted_seat,
+        };
+
+        assert_eq!(
+            wait_timeout(&prepared, &record).unwrap(),
+            Some(rewritten),
+            "wait_timeout must use accepted_seat.timeout rather than request.seat.timeout"
+        );
+        assert_eq!(
+            verify_timeout(None, &prepared),
+            rewritten,
+            "verify_timeout must use accepted_seat.timeout rather than request.seat.timeout"
+        );
+
+        let backend = rimz::mux::tmux::TmuxBackend::with_socket(dir.path().join("tmux.sock"));
+        let mut waiter = PresentationWaiter {
+            waiter: run_wake::RunWaiter::bind(
+                store.runtime_paths(),
+                run_wake::ExpectedRunFrame {
+                    workspace_id,
+                    run_id: record.run_id.clone(),
+                },
+                RunCancellation::new(),
+            )
+            .unwrap(),
+            stream_cursor: None,
+        };
+        let timed_out = waiter.await_terminal(&prepared, &backend, &record).unwrap();
+        assert_eq!(timed_out.status, RunStatus::TimedOut);
+
+        let future_deadline = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60);
+        let from_deadline = verify_timeout(Some(future_deadline), &prepared);
+        assert!(
+            from_deadline > std::time::Duration::from_secs(30),
+            "verify_timeout must still honor an explicit launch deadline over accepted_seat.timeout: {from_deadline:?}"
+        );
+
+        prepared.accepted_seat.timeout = None;
+        assert_eq!(wait_timeout(&prepared, &record).unwrap(), None);
+        assert_eq!(verify_timeout(None, &prepared), CHECK_DEFAULT_TIMEOUT);
     }
 }

@@ -200,7 +200,9 @@ fn ladder(
     defaults: &crate::config::SubagentsConfig,
 ) -> Result<DeadlineLadder> {
     resolve_deadline_ladder(
-        request,
+        request.seat.timeout,
+        request.warn.as_deref(),
+        request.grace,
         definition.map(|m| Duration::from_secs(m * 60)),
         defaults,
         jiff::Timestamp::UNIX_EPOCH,
@@ -275,7 +277,9 @@ fn deadline_ladder_refuses_a_malformed_config_or_an_overflow() {
         );
     }
     let error = resolve_deadline_ladder(
-        &unset,
+        unset.seat.timeout,
+        unset.warn.as_deref(),
+        unset.grace,
         Some(Duration::from_secs(90 * 60)),
         &crate::config::SubagentsConfig::default(),
         jiff::Timestamp::MAX,

@@ -60,6 +60,15 @@ pub struct PreparedLaunch {
     pub(super) leader_run: Option<LeaderRun>,
 }
 
+impl PreparedLaunch {
+    pub fn accepted_seat(&self) -> Option<&crate::harness::seat::SeatRequest> {
+        match &self.state {
+            PreparedState::Ready(fresh) => fresh.accepted_seat.as_ref(),
+            PreparedState::Layout(_) => None,
+        }
+    }
+}
+
 pub(super) enum PreparedState {
     Layout(Box<PreparedLayout>),
     Ready(Box<FreshLaunch>),
@@ -110,6 +119,7 @@ pub(super) struct FreshLaunch {
     pub(super) fallback_assist: Option<crate::harness::assist_log::Assist>,
     pub(super) call: Option<crate::harness::call::CallSpec>,
     pub(super) history: Option<super::history::HistoryCandidate>,
+    pub(super) accepted_seat: Option<crate::harness::seat::SeatRequest>,
 }
 
 pub struct OpenedRun {

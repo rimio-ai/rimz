@@ -232,32 +232,7 @@ pub(super) fn prepare(
         checkout::anchor_caller_workspace(workspace, caller.as_ref(), context.root.as_deref())?;
     let caller_lane =
         super::context::caller_lane(&workspace.project_root, caller.as_ref(), harness_owned);
-    let raw_spec = request.seat.profile.as_deref().unwrap_or_default();
-    let subagent_resolved = request
-        .subagent
-        .then(|| {
-            resolve_subagent_request(
-                raw_spec,
-                caller.as_ref(),
-                &effective,
-                &machine_config.agents.commands,
-            )
-            .map_err(anyhow::Error::msg)
-        })
-        .transpose()?;
-    let qualified_request = subagent_resolved.as_ref().and_then(|resolved| {
-        (resolved.spec.as_ref() != raw_spec).then(|| {
-            let mut next = request.clone();
-            next.seat.profile = Some(resolved.spec.as_ref().to_owned());
-            next
-        })
-    });
-    let request = qualified_request.as_ref().unwrap_or(request);
-    let embedded = subagent_resolved
-        .as_ref()
-        .map_or(crate::harness::plan::EmbeddedAdmission::None, |resolved| {
-            resolved.embedded
-        });
+    let typed_seat = request.seat.clone();
     let lane = request
         .channel
         .as_deref()
@@ -318,15 +293,18 @@ pub(super) fn prepare(
         automation_stamped: automation.is_some(),
         skip_capacity,
     };
+    let worktree_name = parse_worktree_name(request.worktree.as_deref())?;
     let (
         mut layout,
         team_name,
+        typed_team_name,
         inferred_lane,
         leader_index,
         login,
         isolation,
         companion_seats,
-        worktree_name,
+        accepted_seat,
+        deadline_ladder,
         projection,
         throttle_turn,
     ) = if let Some((args, leader)) = &run_layout
@@ -337,7 +315,6 @@ pub(super) fn prepare(
             .then(|| store.snapshot_cached())
             .transpose()
             .context("reading agent snapshot")?;
-        let worktree_name = parse_worktree_name(request.worktree.as_deref())?;
         crate::harness::lanes::admit_launch_worktree_name(
             &workspace,
             &machine_config.agents.worktree,
@@ -369,7 +346,7 @@ pub(super) fn prepare(
             interaction.notice(Notice::LaunchWarning(warning))?;
         }
         if finalized.resolved.team_name.is_some() {
-            bail!("a run-bearing layout cannot launch a team; use an agent layout instead");
+            bail!("{}", seat_resolver::RUN_BEARING_TEAM_REFUSAL);
         }
         let mut layout = finalized.resolved.layout;
         let leader_index = crate::harness::spec::prompt_leader(&layout)?;
@@ -430,16 +407,18 @@ pub(super) fn prepare(
         (
             layout,
             None,
+            None,
             finalized.inferred_lane,
             leader_index,
             login,
             isolation,
             companions,
-            worktree_name,
+            request.seat.clone(),
+            None,
             projection,
             None,
         )
-    } else if let Some((args, _)) = &run_layout {
+    } else if let Some((args, leader)) = &run_layout {
         let LayoutAsk::Fresh { seat, knobs } = &args.launch.ask else {
             bail!("a run-bearing layout requires a fresh launch");
         };
@@ -459,74 +438,109 @@ pub(super) fn prepare(
             teams_scene: args.launch.teams_scene,
             one_seat: args.launch.one_seat,
             call: args.launch.call.as_ref(),
-            leader_default_mode: None,
+            leader_default_mode: Some(PermissionMode::Auto),
+            disallow_team: true,
         };
         let mut initial_projection = Some(projection);
-        let ((pass, leader_index, worktree_name, projection), throttle_turn) =
-            start_gate::run_attempts(
-                start_class,
-                &gate_ctx,
-                interaction,
-                clock,
-                |attempt_now, interaction| {
-                    let projection = match initial_projection.take() {
-                        Some(projection) => projection,
-                        None => store.runtime_projection(crate::RuntimeScope::Audit)?,
-                    };
-                    let snapshot = lane
-                        .is_some()
-                        .then(|| store.snapshot_cached())
-                        .transpose()
-                        .context("reading agent snapshot")?;
-                    let facts = seat_resolver::ResolveFacts::read(
-                        store.runtime_paths(),
-                        store.paths(),
-                        &workspace.project_root,
-                        &machine_config,
-                        attempt_now,
-                    );
-                    let (pass, leader_index) = resolve_run_layout_pass(
-                        &pass_request,
-                        snapshot.as_ref(),
-                        &machine_config,
-                        &effective,
-                        &facts,
-                    )
-                    .map_err(|err| emit_resolve_error(err, interaction))?;
-                    let worktree_name = parse_worktree_name(request.worktree.as_deref())?;
-                    crate::harness::lanes::admit_launch_worktree_name(
-                        &workspace,
-                        &machine_config.agents.worktree,
-                        &projection.agents,
-                        request.worktree.as_deref(),
-                    )?;
-                    let admission = if start_gate::should_gate(start_class) {
-                        let groups = start_gate::group_seat_kinds(
-                            pass.seats.iter().map(|seat| &seat.cell.kind),
-                        );
-                        if groups.is_empty() {
-                            None
-                        } else {
-                            let checkout = start_gate::existing_checkout(
-                                cwd.as_deref().or(args.workflow_base.as_deref()),
-                                &workspace,
-                                &machine_config.agents.worktree,
-                                worktree_name.as_deref(),
-                            )?;
-                            Some(start_gate::MachineAdmission { checkout, groups })
-                        }
-                    } else {
+        let ((pass, leader_index, projection), throttle_turn) = start_gate::run_attempts(
+            start_class,
+            &gate_ctx,
+            interaction,
+            clock,
+            |attempt_now, interaction| {
+                let projection = match initial_projection.take() {
+                    Some(projection) => projection,
+                    None => store.runtime_projection(crate::RuntimeScope::Audit)?,
+                };
+                let snapshot = lane
+                    .is_some()
+                    .then(|| store.snapshot_cached())
+                    .transpose()
+                    .context("reading agent snapshot")?;
+                let chain = middleware::load_launch_chain(&machine_config.middleware)?;
+                let facts = seat_resolver::ResolveFacts::read(
+                    store.runtime_paths(),
+                    store.paths(),
+                    &workspace.project_root,
+                    &machine_config,
+                    attempt_now,
+                );
+                let ctx_input = middleware::build_launch_ctx_input(
+                    &chain,
+                    middleware::LaunchCtxParams {
+                        starter,
+                        workflow_pin: leader.workflow_step.as_ref(),
+                        loop_task: request
+                            .loop_task
+                            .as_deref()
+                            .or(args.launch.loop_task.as_deref()),
+                        fire_env: fire_env.as_ref(),
+                        has_loop_fire,
+                        caller: caller.as_ref(),
+                        cwd: cwd.as_deref().or(args.workflow_base.as_deref()),
+                        workspace: &workspace,
+                        worktree_config: &machine_config.agents.worktree,
+                        worktree_name: worktree_name.as_deref(),
+                        now: attempt_now,
+                    },
+                )?;
+                let pass = match seat_resolver::resolve_layout_pass_with_chain(
+                    &pass_request,
+                    snapshot.as_ref(),
+                    &machine_config,
+                    &effective,
+                    &facts,
+                    &chain,
+                    ctx_input.as_ref(),
+                )
+                .map_err(|err| emit_resolve_error(err, interaction))?
+                {
+                    seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
+                    seat_resolver::LayoutPassOutcome::Hold { reason } => {
+                        return Ok(start_gate::AttemptStep::Hold { reason });
+                    }
+                };
+                let leader_index = crate::harness::spec::prompt_leader(&pass.layout)?;
+                crate::harness::lanes::admit_launch_worktree_name(
+                    &workspace,
+                    &machine_config.agents.worktree,
+                    &projection.agents,
+                    request.worktree.as_deref(),
+                )?;
+                let admission = if start_gate::should_gate(start_class) {
+                    let groups =
+                        start_gate::group_seat_kinds(pass.seats.iter().map(|seat| &seat.cell.kind));
+                    if groups.is_empty() {
                         None
-                    };
-                    Ok(start_gate::AttemptStep::Ready {
-                        value: (pass, leader_index, worktree_name, projection),
-                        admission,
-                    })
-                },
-            )?;
+                    } else {
+                        let checkout = start_gate::existing_checkout(
+                            cwd.as_deref().or(args.workflow_base.as_deref()),
+                            &workspace,
+                            &machine_config.agents.worktree,
+                            worktree_name.as_deref(),
+                        )?;
+                        Some(start_gate::MachineAdmission { checkout, groups })
+                    }
+                } else {
+                    None
+                };
+                Ok(start_gate::AttemptStep::Ready {
+                    value: (pass, leader_index, projection),
+                    admission,
+                })
+            },
+        )?;
+        for notice in &pass.change_notices {
+            interaction.notice(Notice::Warning(notice))?;
+        }
         for warning in &pass.warnings {
             interaction.notice(Notice::LaunchWarning(warning))?;
         }
+        let accepted_seat = pass
+            .accepted_requests
+            .get(leader_index)
+            .cloned()
+            .unwrap_or_else(|| request.seat.clone());
         let mut leader_seat = None;
         let mut companions = Vec::with_capacity(pass.seats.len().saturating_sub(1));
         for (index, seat) in pass.seats.into_iter().enumerate() {
@@ -540,12 +554,14 @@ pub(super) fn prepare(
         (
             pass.layout,
             None,
+            None,
             pass.inferred_lane,
             leader_index,
             login,
             isolation,
             companions,
-            worktree_name,
+            accepted_seat,
+            None,
             projection,
             throttle_turn,
         )
@@ -556,8 +572,26 @@ pub(super) fn prepare(
             append_system_prompt_files: request.append_system_prompt_files.clone(),
             passthrough: request.passthrough.clone(),
         };
+        let mut base_request = request.seat.clone();
+        if !request.subagent {
+            base_request.timeout = request
+                .call
+                .as_ref()
+                .and_then(|call| call.timeout)
+                .or(request.seat.timeout);
+        }
+        let non_empty_prompt =
+            (!request.prompt.trim().is_empty()).then_some(request.prompt.as_str());
+        let scope = if request.subagent || request.subagent_profile {
+            crate::config::effective::ProfileScope::Subagents
+        } else {
+            crate::config::effective::ProfileScope::Agents
+        };
         let mut initial_projection = Some(projection);
-        let ((resolved, worktree_name, projection), throttle_turn) = start_gate::run_attempts(
+        let (
+            (resolved, deadline_ladder, accepted_seat, change_notice, projection, typed_team_name),
+            throttle_turn,
+        ) = start_gate::run_attempts(
             start_class,
             &gate_ctx,
             interaction,
@@ -577,6 +611,7 @@ pub(super) fn prepare(
                     .filter(|_| request.subagent)
                     .map(|caller| hydrate_subagent_parent(&store, caller))
                     .transpose()?;
+                let chain = middleware::load_launch_chain(&machine_config.middleware)?;
                 let facts = seat_resolver::ResolveFacts::read(
                     store.runtime_paths(),
                     store.paths(),
@@ -586,27 +621,143 @@ pub(super) fn prepare(
                 );
                 let team_lane = super::resolve::lane_team_context(snapshot.as_ref(), lane.as_ref());
                 let plan_caller = hydrated_caller.as_ref().or(caller.as_ref());
-                let resolved = seat_resolver::resolve_seat(
-                    &request.seat,
-                    seat_resolver::SeatContext::Supervised(seat_resolver::SupervisedSeatContext {
-                        prompt: &request.prompt,
-                        subagent: request.subagent,
-                        subagent_profile: request.subagent_profile,
-                        background: request.background,
-                        team_seat_alone: request.team_seat_alone,
-                        call: request.call.as_ref(),
-                        knobs: &knobs,
+                let (seat_team, seat_role) = if chain.is_empty() || request.subagent {
+                    (None, None)
+                } else {
+                    standalone_seat_team_role(
+                        base_request.profile.as_deref().unwrap_or_default(),
+                        team_lane,
+                        &effective,
+                        scope,
+                        &machine_config.agents.commands,
+                        request.subagent_profile,
+                    )
+                };
+                let ctx_input = middleware::build_launch_ctx_input(
+                    &chain,
+                    middleware::LaunchCtxParams {
+                        starter,
+                        workflow_pin: request.workflow_step.as_ref(),
+                        loop_task: request.loop_task.as_deref(),
+                        fire_env: fire_env.as_ref(),
+                        has_loop_fire,
                         caller: plan_caller,
-                        lane: team_lane,
-                        parent_isolation,
-                        machine: &machine_config,
-                        effective: &effective,
-                        embedded,
-                    }),
-                    &facts,
-                )
-                .map_err(|err| emit_resolve_error(err, interaction))?;
-                let worktree_name = parse_worktree_name(request.worktree.as_deref())?;
+                        cwd: cwd.as_deref(),
+                        workspace: &workspace,
+                        worktree_config: &machine_config.agents.worktree,
+                        worktree_name: worktree_name.as_deref(),
+                        now: attempt_now,
+                    },
+                )?;
+                let seat_ctx = match ctx_input.as_ref() {
+                    Some(input) => {
+                        let builder = middleware::SeatCtxBuilder::new(
+                            input,
+                            seat_team.as_deref(),
+                            std::slice::from_ref(&base_request),
+                        )?;
+                        builder.seat_ctx(0, seat_role.as_deref(), non_empty_prompt)
+                    }
+                    None => serde_json::Value::Null,
+                };
+                let label = middleware::seat_label(
+                    0,
+                    1,
+                    seat_role.as_deref(),
+                    base_request.profile.as_deref(),
+                );
+                let outcome = middleware::evaluate_seat(
+                        &chain,
+                        &label,
+                        &base_request,
+                        &seat_ctx,
+                        |seat_req| {
+                            if !request.subagent && seat_req.timeout != base_request.timeout {
+                                return Err(seat_resolver::ResolveSeatError::plain(
+                                    anyhow::anyhow!(
+                                        "`timeout` is launch context on a non-subagent supervised run and cannot be changed"
+                                    ),
+                                ));
+                            }
+                            let (effective_req, next_embedded) = if request.subagent {
+                                let raw = seat_req.profile.as_deref().unwrap_or_default();
+                                let sub = resolve_subagent_request(
+                                    raw,
+                                    plan_caller,
+                                    &effective,
+                                    &machine_config.agents.commands,
+                                )
+                                .map_err(|msg| {
+                                    seat_resolver::ResolveSeatError::plain(anyhow::Error::msg(msg))
+                                })?;
+                                let mut next_req = seat_req.clone();
+                                if sub.spec.as_ref() != raw {
+                                    next_req.profile = Some(sub.spec.into_owned());
+                                }
+                                (std::borrow::Cow::Owned(next_req), sub.embedded)
+                            } else {
+                                (
+                                    std::borrow::Cow::Borrowed(seat_req),
+                                    crate::harness::plan::EmbeddedAdmission::None,
+                                )
+                            };
+                            let seat = seat_resolver::resolve_seat(
+                                &effective_req,
+                                seat_resolver::SeatContext::Supervised(
+                                    seat_resolver::SupervisedSeatContext {
+                                        prompt: &request.prompt,
+                                        subagent: request.subagent,
+                                        subagent_profile: request.subagent_profile,
+                                        background: request.background,
+                                        team_seat_alone: request.team_seat_alone,
+                                        call: request.call.as_ref(),
+                                        knobs: &knobs,
+                                        caller: plan_caller,
+                                        lane: team_lane,
+                                        parent_isolation,
+                                        machine: &machine_config,
+                                        effective: &effective,
+                                        embedded: next_embedded,
+                                    },
+                                ),
+                                &facts,
+                            )?;
+                            let deadline_ladder = if request.subagent {
+                                match resolve_deadline_ladder(
+                                    seat_req.timeout,
+                                    request.warn.as_deref(),
+                                    request.grace,
+                                    seat.cell.timeout,
+                                    &machine_config.agents.subagents,
+                                    attempt_now,
+                                ) {
+                                    Ok(ladder) => Some(ladder),
+                                    Err(source) => {
+                                        return Err(seat_resolver::ResolveSeatError {
+                                            source,
+                                            warnings: seat.warnings,
+                                        });
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            let fields = middleware::build_plan_fields(&seat);
+                            Ok(((seat, deadline_ladder), fields))
+                        },
+                    )
+                    .map_err(|err| emit_resolve_error(err, interaction))?;
+                let ((resolved, deadline_ladder), accepted_seat, change_notice) = match outcome {
+                    middleware::SeatEvalOutcome::Hold { reason } => {
+                        return Ok(start_gate::AttemptStep::Hold { reason });
+                    }
+                    middleware::SeatEvalOutcome::Accepted {
+                        handle,
+                        request,
+                        change_notice,
+                        ..
+                    } => (handle, request, change_notice),
+                };
                 crate::harness::lanes::admit_launch_worktree_name(
                     &workspace,
                     &machine_config.agents.worktree,
@@ -625,12 +776,27 @@ pub(super) fn prepare(
                 } else {
                     None
                 };
+                let typed_team_name = if chain.is_empty() {
+                    resolved.team_name.clone()
+                } else {
+                    seat_team
+                };
                 Ok(start_gate::AttemptStep::Ready {
-                    value: (resolved, worktree_name, projection),
+                    value: (
+                        resolved,
+                        deadline_ladder,
+                        accepted_seat,
+                        change_notice,
+                        projection,
+                        typed_team_name,
+                    ),
                     admission,
                 })
             },
         )?;
+        if let Some(notice) = &change_notice {
+            interaction.notice(Notice::Warning(notice))?;
+        }
         for warning in &resolved.warnings {
             interaction.notice(Notice::LaunchWarning(warning))?;
         }
@@ -652,17 +818,19 @@ pub(super) fn prepare(
         (
             LayoutSpec::single(Cell::Agent(resolved.cell)),
             resolved.team_name,
+            typed_team_name,
             resolved.inferred_lane,
             0,
             resolved.login,
             resolved.isolation,
             Vec::new(),
-            worktree_name,
+            accepted_seat,
+            deadline_ladder,
             projection,
             throttle_turn,
         )
     };
-    let seat_inputs = request.seat.to_seat_inputs();
+    let typed_seat_inputs = typed_seat.to_seat_inputs();
     let history = (run_layout.is_none() && history_origin.is_some())
         .then(|| {
             history::compute_candidate(history::CandidateInputs {
@@ -670,8 +838,8 @@ pub(super) fn prepare(
                 effective: &effective,
                 machine_config: &machine_config,
                 layout: &layout,
-                raw_spec: Some(request.seat.profile.as_deref().unwrap_or_default()),
-                team_name: team_name.as_deref(),
+                raw_spec: Some(typed_seat.profile.as_deref().unwrap_or_default()),
+                team_name: typed_team_name.as_deref(),
                 teams_scene: false,
                 subagent: request.subagent,
                 subagent_profile: request.subagent_profile,
@@ -685,12 +853,12 @@ pub(super) fn prepare(
                 automation: automation.as_ref(),
                 loop_fire: request.loop_fire.as_ref(),
                 loop_task: request.loop_task.as_deref(),
-                typed_model: seat_inputs.overrides.preset.model.as_deref(),
-                typed_tier: seat_inputs.overrides.tier,
-                typed_harness: seat_inputs.overrides.harness,
-                typed_effort: seat_inputs.overrides.preset.effort.as_deref(),
-                typed_fast: seat_inputs.overrides.preset.fast,
-                typed_mode: seat_inputs.overrides.mode,
+                typed_model: typed_seat_inputs.overrides.preset.model.as_deref(),
+                typed_tier: typed_seat_inputs.overrides.tier,
+                typed_harness: typed_seat_inputs.overrides.harness,
+                typed_effort: typed_seat_inputs.overrides.preset.effort.as_deref(),
+                typed_fast: typed_seat_inputs.overrides.preset.fast,
+                typed_mode: typed_seat_inputs.overrides.mode,
             })
         })
         .flatten();
@@ -708,13 +876,7 @@ pub(super) fn prepare(
         .agent_cells()
         .nth(leader_index)
         .context("run-bearing layout needs an agent leader")?;
-    let (timeout, warn, grace) = if run_layout.is_none() && request.subagent {
-        let ladder = resolve_deadline_ladder(
-            request,
-            agent_cell.timeout,
-            &machine_config.agents.subagents,
-            jiff::Timestamp::now(),
-        )?;
+    let (timeout, warn, grace) = if let Some(ladder) = deadline_ladder {
         (Some(ladder.timeout), ladder.warn, Some(ladder.grace))
     } else {
         (
@@ -824,7 +986,7 @@ pub(super) fn prepare(
             &machine_config,
             &store,
             &name,
-            request.seat.profile.as_deref().unwrap_or_default(),
+            accepted_seat.profile.as_deref().unwrap_or_default(),
             team_name.as_deref(),
             None,
             request.existing,
@@ -1030,6 +1192,7 @@ pub(super) fn prepare(
                 .as_deref()
                 .expect("a fallback requires empty placement"),
         );
+        let seat_inputs = accepted_seat.to_seat_inputs();
         let fallback_model = seat_inputs
             .overrides
             .harness
@@ -1152,6 +1315,7 @@ pub(super) fn prepare(
             fallback_assist,
             call: request.call.clone(),
             history,
+            accepted_seat: Some(accepted_seat),
         })),
         leader_run: Some(leader),
     })))
@@ -1176,50 +1340,39 @@ fn emit_resolve_error(
     err.source
 }
 
-fn resolve_run_layout_pass(
-    pass_request: &seat_resolver::LayoutPassRequest<'_>,
-    snapshot: Option<&crate::store::snapshot::SidebarSnapshot>,
-    machine: &crate::config::MachineConfig,
+fn standalone_seat_team_role(
+    raw_spec: &str,
+    lane_ctx: Option<(&LaneName, &str, &[AgentState])>,
     effective: &crate::config::effective::LaunchAgents,
-    facts: &seat_resolver::ResolveFacts,
-) -> std::result::Result<(seat_resolver::ResolvedLayoutPass, usize), seat_resolver::ResolveSeatError>
-{
-    let mut pass =
-        seat_resolver::resolve_layout_pass(pass_request, snapshot, machine, effective, facts)?;
-    if pass.team_name.is_some() {
-        return Err(seat_resolver::ResolveSeatError {
-            source: anyhow::anyhow!(
-                "a run-bearing layout cannot launch a team; use an agent layout instead"
-            ),
-            warnings: pass.warnings,
-        });
-    }
-    let leader_index = crate::harness::spec::prompt_leader(&pass.layout).map_err(|source| {
-        seat_resolver::ResolveSeatError {
-            source: source.into(),
-            warnings: pass.warnings.clone(),
-        }
-    })?;
-    if let Some(leader_cell) = pass.layout.agent_cells_mut().nth(leader_index)
-        && leader_cell.launch.mode.is_none()
-    {
-        let adapter = crate::agents::find_definition(&leader_cell.kind)
-            .with_context(|| format!("unknown agent kind `{}`", leader_cell.kind))
-            .map_err(|source| seat_resolver::ResolveSeatError {
-                source,
-                warnings: pass.warnings.clone(),
-            })?;
-        if let Some(warning) = crate::harness::plan::LaunchFinalizeWarning::settle_permission_mode(
-            leader_cell,
-            adapter,
-            None,
-            Some(PermissionMode::Auto),
+    scope: crate::config::effective::ProfileScope,
+    commands: &crate::config::CommandsConfig,
+    subagent_profile: bool,
+) -> (Option<String>, Option<String>) {
+    let spec: std::borrow::Cow<'_, str> = if let Some(lane_ctx) =
+        lane_ctx.filter(|_| !subagent_profile)
+        && let Ok((qualified, _, _)) = crate::harness::plan::qualify_spec_in_lane(
+            raw_spec,
+            lane_ctx,
+            effective,
+            scope,
+            commands,
+            crate::harness::plan::EmbeddedAdmission::None,
         ) {
-            pass.warnings.push(warning);
-        }
-        pass.seats[leader_index].cell = leader_cell.clone();
+        qualified
+    } else {
+        std::borrow::Cow::Borrowed(raw_spec)
+    };
+    let trimmed = spec.trim();
+    if let Some((team, role)) = effective.teams.role_spec(trimmed) {
+        return (Some(team.to_owned()), Some(role.to_owned()));
     }
-    Ok((pass, leader_index))
+    let team_key = trimmed.split_once('#').map_or(trimmed, |(team, _)| team);
+    if effective.teams.0.contains_key(team_key) {
+        return (Some(team_key.to_owned()), None);
+    }
+    let (_, inline_role) =
+        crate::harness::spec::split_inline_role(trimmed, effective.profiles_for(scope), commands);
+    (None, inline_role.map(str::to_owned))
 }
 
 fn companion_cells(
@@ -1350,7 +1503,9 @@ pub(super) struct DeadlineLadder {
 /// then `[agents.subagents]`. Warn offsets are kept only strictly inside the final timeout,
 /// longest first, since the deadline check trusts the stored list.
 pub(super) fn resolve_deadline_ladder(
-    request: &SupervisedRunRequest,
+    seat_timeout: Option<Duration>,
+    request_warn: Option<&[Duration]>,
+    request_grace: Option<Duration>,
     definition_timeout: Option<Duration>,
     defaults: &crate::config::SubagentsConfig,
     now: jiff::Timestamp,
@@ -1359,12 +1514,12 @@ pub(super) fn resolve_deadline_ladder(
         crate::utils::time::parse_compact_duration(raw)
             .with_context(|| format!("parsing agents.subagents.{key}"))
     };
-    let timeout = match request.seat.timeout.or(definition_timeout) {
+    let timeout = match seat_timeout.or(definition_timeout) {
         Some(timeout) => timeout,
         None => parse(&defaults.timeout, "timeout")?,
     };
-    let mut warn = match &request.warn {
-        Some(warn) => warn.clone(),
+    let mut warn = match request_warn {
+        Some(warn) => warn.to_vec(),
         None => defaults
             .warn
             .iter()
@@ -1374,7 +1529,7 @@ pub(super) fn resolve_deadline_ladder(
     warn.retain(|offset| !offset.is_zero() && *offset < timeout);
     warn.sort_unstable_by(|a, b| b.cmp(a));
     warn.dedup();
-    let grace = match request.grace {
+    let grace = match request_grace {
         Some(grace) => grace,
         None => parse(&defaults.grace, "grace")?,
     };
