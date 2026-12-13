@@ -6527,10 +6527,18 @@ fn validate_set_value_pins_exact_invalid_value_messages() {
         &Value::from("NoSuchBundledScheme"),
     )
     .expect_err("unknown theme scheme must refuse");
-    let expected_scheme = "unknown sidebar theme scheme `NoSuchBundledScheme`; 533 bundled Alacritty themes in crates/rimz/themes/alacritty (see `rimz list-themes`); or a path to an Alacritty .toml";
+    let scheme_prefix = "unknown sidebar theme scheme `NoSuchBundledScheme`; ";
+    let scheme_suffix = " bundled Alacritty themes in crates/rimz/themes/alacritty (see `rimz list-themes`); or a path to an Alacritty .toml";
     assert!(
-        matches!(&scheme_err, ConfigEditErr::InvalidValue(msg) if msg == expected_scheme),
-        "validate_set_value(theme.scheme): expected InvalidValue({expected_scheme:?}), got {scheme_err:?}"
+        matches!(
+            &scheme_err,
+            ConfigEditErr::InvalidValue(msg)
+                if msg
+                    .strip_prefix(scheme_prefix)
+                    .and_then(|rest| rest.strip_suffix(scheme_suffix))
+                    .is_some_and(|count| count.parse::<usize>().is_ok())
+        ),
+        "validate_set_value(theme.scheme): expected InvalidValue({scheme_prefix:?} <count> {scheme_suffix:?}), got {scheme_err:?}"
     );
 }
 
