@@ -684,3 +684,103 @@ spend = ["./spend"]
         );
     }
 }
+
+#[test]
+fn named_unsupported_account_budget_names_the_named_key() {
+    let standalone: AccountsConfig =
+        toml::from_str("[antigravity.work]\nhistory = \"standalone\"\nbudget = \"50/day\"\n")
+            .expect("parse accounts");
+    let login = LoginKey::new(
+        AgentKind::new_unchecked("antigravity"),
+        "work".parse().unwrap(),
+    );
+    let err = standalone
+        .validate_budget_for_login(&login)
+        .expect_err("antigravity named budget must fail");
+    assert_eq!(
+        err,
+        AccountBudgetConfigError::UnsupportedNamed {
+            kind: "antigravity".to_owned(),
+            name: "work".parse().unwrap(),
+        }
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains("accounts.antigravity.work.budget")
+            && !msg.contains("accounts.budget.antigravity"),
+        "{msg}"
+    );
+
+    let shared: AccountsConfig =
+        toml::from_str("[antigravity.work]\nbudget = \"50/day\"\n").expect("parse accounts");
+    let err = shared
+        .validate_budget_for_login(&login)
+        .expect_err("shared antigravity named budget must fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("accounts.antigravity.work.budget")
+            && !msg.contains("accounts.budget.antigravity"),
+        "{msg}"
+    );
+
+    let both: AccountsConfig = toml::from_str(
+        "[budget]\nantigravity = \"10/day\"\n[antigravity.work]\nhistory = \"standalone\"\nbudget = \"50/day\"\n",
+    )
+    .expect("parse accounts");
+    let errors = both.budget_errors();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].0, "accounts.budget.antigravity");
+    assert!(
+        errors[0]
+            .1
+            .to_string()
+            .contains("accounts.budget.antigravity")
+    );
+    assert_eq!(errors[1].0, "accounts.antigravity.work.budget");
+    assert!(
+        errors[1]
+            .1
+            .to_string()
+            .contains("accounts.antigravity.work.budget"),
+        "{}",
+        errors[1].1
+    );
+}
+
+#[test]
+fn account_cap_rejects_u64_max_cents_overflow_and_double_window() {
+    for raw in ["184467440737095516.16/day", "99999999999999999999/day"] {
+        assert!(
+            matches!(
+                raw.parse::<AccountCap>(),
+                Err(AccountCapParseError::TooLarge(_))
+            ),
+            "{raw}: {:?}",
+            raw.parse::<AccountCap>()
+        );
+    }
+    for raw in ["50/day/month", "50/month/day"] {
+        assert!(
+            matches!(
+                raw.parse::<AccountCap>(),
+                Err(AccountCapParseError::InvalidAmount(_))
+            ),
+            "{raw}: {:?}",
+            raw.parse::<AccountCap>()
+        );
+    }
+}
+
+#[test]
+fn usage_limit_usd_rejects_overflowing_integers_and_floats() {
+    for raw in [
+        "[usage_limit_usd]\nclaude = 9223372036854775807\n",
+        "[usage_limit_usd]\nclaude = 184467440737095516.16\n",
+        "[usage_limit_usd]\nclaude = 1e20\n",
+    ] {
+        assert!(
+            toml::from_str::<AccountsConfig>(raw).is_err(),
+            "{raw} must be refused"
+        );
+    }
+}
