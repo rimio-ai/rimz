@@ -567,49 +567,38 @@ fn blank_as_empty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+fn off_or_count<'de, D: Deserializer<'de>>(deserializer: D) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Scalar {
+        Boolean(bool),
+        Text(String),
+        Integer(u64),
+    }
+    match Scalar::deserialize(deserializer).ok()? {
+        Scalar::Boolean(false) => Some("off".to_owned()),
+        Scalar::Boolean(true) => None,
+        Scalar::Text(text) => Some(text),
+        Scalar::Integer(count) => Some(count.to_string()),
+    }
+}
+
 /// `off` or a token floor; YAML reads a bare `off` as `false`, so `false`
 /// means `off` and `true` names no floor.
 fn idle_compact<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<IdleCompact>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Setting {
-        Boolean(bool),
-        Text(String),
-        Integer(u64),
-    }
     let invalid = || serde::de::Error::custom(IdleCompactParseError);
-    let raw = match Setting::deserialize(deserializer).map_err(|_| invalid())? {
-        Setting::Boolean(false) => return Ok(Some(IdleCompact::Off)),
-        Setting::Boolean(true) => return Err(invalid()),
-        Setting::Text(text) => text,
-        Setting::Integer(count) => count.to_string(),
-    };
+    let raw = off_or_count(deserializer).ok_or_else(invalid)?;
     raw.parse().map(Some).map_err(|_| invalid())
 }
 
 fn flip_compact<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Count {
-        Boolean(bool),
-        Text(String),
-        Integer(u64),
-    }
-    let invalid = || {
+    off_or_count(deserializer).map(Some).ok_or_else(|| {
         serde::de::Error::custom(
             "flip-compact takes a token count such as '120k', a percentage such as '70%', or 'off'",
         )
-    };
-    Ok(Some(
-        match Count::deserialize(deserializer).map_err(|_| invalid())? {
-            Count::Boolean(false) => "off".to_owned(),
-            Count::Boolean(true) => return Err(invalid()),
-            Count::Text(text) => text,
-            Count::Integer(count) => count.to_string(),
-        },
-    ))
+    })
 }
 
 fn smart_compact<'de, D: Deserializer<'de>>(
@@ -856,10 +845,6 @@ impl<'de> Deserialize<'de> for RawEnv {
                 Ok(RawEnv::Other)
             }
 
-            fn visit_string<E>(self, _value: String) -> Result<Self::Value, E> {
-                Ok(RawEnv::Other)
-            }
-
             fn visit_bytes<E>(self, _value: &[u8]) -> Result<Self::Value, E> {
                 Ok(RawEnv::Other)
             }
@@ -895,8 +880,12 @@ fn parse_env(
     yaml: &str,
     with_location: bool,
 ) -> Result<BTreeMap<String, String>, DefinitionErr> {
-    let doc: EnvDoc = from_yaml(yaml)
-        .map_err(|error| yaml_error(path, "malformed frontmatter", &error, with_location, false))?;
+    let doc: EnvDoc = from_yaml(yaml).map_err(|error| {
+        DefinitionErr::new(
+            path,
+            yaml_error("malformed frontmatter", &error, with_location),
+        )
+    })?;
     validate_raw_env(path, yaml, doc.env)
 }
 
@@ -1045,26 +1034,14 @@ impl serde_saphyr::Localizer for BareMessage {
 
 /// Renders a serde-saphyr error as one line without its multi-line snippet. When `with_location`
 /// is true, shifts lines by one for the opening `---` line that [`split`] removes; generated YAML
-/// passes `false` so no nonexistent file line is reported. `strip_hidden` filters tombstone keys
-/// from `expected one of` lists on the typed parse alone.
-fn yaml_error(
-    path: &Path,
-    prefix: &str,
-    error: &serde_saphyr::Error,
-    with_location: bool,
-    strip_hidden: bool,
-) -> DefinitionErr {
+/// passes `false` so no nonexistent file line is reported.
+fn yaml_error(prefix: &str, error: &serde_saphyr::Error, with_location: bool) -> String {
     let formatter = serde_saphyr::DefaultMessageFormatter.with_localizer(&BareMessage);
     let detail = error.render_with_options(serde_saphyr::render_options! {
         formatter: &formatter,
         snippets: serde_saphyr::SnippetMode::Off,
     });
-    let detail = if strip_hidden {
-        strip_hidden_expected_fields(&detail, &["agent", "meka"])
-    } else {
-        detail
-    };
-    let message = match with_location
+    match with_location
         .then(|| error.location().filter(|loc| loc.line() > 0))
         .flatten()
     {
@@ -1074,8 +1051,7 @@ fn yaml_error(
             loc.column(),
         ),
         None => format!("{prefix}: {detail}"),
-    };
-    DefinitionErr::new(path, message)
+    }
 }
 
 /// Parses frontmatter YAML from a Markdown definition split by [`split`].
@@ -1101,12 +1077,13 @@ fn parse_inner<T: Frontmatter>(
     with_location: bool,
 ) -> Result<T, DefinitionErr> {
     let keys: BTreeMap<String, IgnoredAny> = from_yaml(yaml).map_err(|error| {
-        yaml_error(
+        DefinitionErr::new(
             path,
-            "frontmatter is not a mapping or is malformed",
-            &error,
-            with_location,
-            false,
+            yaml_error(
+                "frontmatter is not a mapping or is malformed",
+                &error,
+                with_location,
+            ),
         )
     })?;
     for (key, message) in [
@@ -1131,21 +1108,29 @@ fn parse_inner<T: Frontmatter>(
             return Err(DefinitionErr::new(path, message));
         }
     }
-    let mut parsed: T = from_yaml(yaml)
-        .map_err(|error| yaml_error(path, "malformed frontmatter", &error, with_location, true))?;
+    let mut parsed: T = from_yaml(yaml).map_err(|error| {
+        DefinitionErr::new(
+            path,
+            strip_hidden_expected_fields(&yaml_error(
+                "malformed frontmatter",
+                &error,
+                with_location,
+            )),
+        )
+    })?;
     parsed.finish(path, yaml, &keys, with_location)?;
     Ok(parsed)
 }
 
 /// Removes hidden tombstone fields from an `expected one of ...` list in a serde-saphyr error.
-fn strip_hidden_expected_fields(detail: &str, hidden: &[&str]) -> String {
+fn strip_hidden_expected_fields(detail: &str) -> String {
     const MARKER: &str = "expected one of ";
     let Some((head, list)) = detail.rsplit_once(MARKER) else {
         return detail.to_owned();
     };
     let kept: Vec<&str> = list
         .split(", ")
-        .filter(|entry| !hidden.contains(&entry.trim_matches('`')))
+        .filter(|entry| !["agent", "meka"].contains(&entry.trim_matches('`')))
         .collect();
     format!("{head}{MARKER}{}", kept.join(", "))
 }
