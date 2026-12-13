@@ -847,20 +847,20 @@ impl LaunchAgents {
     }
 
     /// Refuse a name, team seat prefix, or unshadowed terminal kind when its definition failed,
-    /// reading `profiles` as the table of `scope`, and pinning a kindless `model: inherit` row
-    /// to `target_kind` when supplied.
+    /// reading the table of `scope`, and pinning a kindless `model: inherit` row to `target_kind`
+    /// when supplied.
     pub(crate) fn block_failed_profile(
         &self,
         name: &str,
         target_kind: Option<&str>,
         scope: ProfileScope,
-        profiles: &ProfilesConfig,
     ) -> Result<()> {
+        let profiles = self.profiles_for(scope);
         let name = name.trim();
         if let Some(detail) = profiles.failed(name) {
             return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
         }
-        self.block_failed_team_with_repo(name, super::split_repo_profile(name).is_some())?;
+        self.block_failed_team_with_repo(name, false)?;
         if !profiles.0.contains_key(name) {
             if let Some(detail) = self.machine_failure(scope, name).or_else(|| {
                 name.split_once('.')
@@ -908,21 +908,21 @@ impl LaunchAgents {
         if let Some(detail) = own.failed(name) {
             return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
         }
-        let (scope, table) = if own.0.contains_key(own.key(name)) {
-            (scope, own)
+        let scope = if own.0.contains_key(own.key(name)) {
+            scope
         } else if scope == ProfileScope::Subagents {
             if let Some(detail) = self.profiles.failed(name) {
                 return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
             }
             if self.profiles.0.contains_key(self.profiles.key(name)) {
-                (ProfileScope::Agents, &self.profiles)
+                ProfileScope::Agents
             } else {
-                (scope, own)
+                scope
             }
         } else {
-            (scope, own)
+            scope
         };
-        self.block_failed_profile(name, None, scope, table)
+        self.block_failed_profile(name, None, scope)
     }
 
     /// Refuse failed definitions consumed by a launch in `scope`, leaving legacy bare rows alone:
@@ -939,7 +939,7 @@ impl LaunchAgents {
         let (table_scope, profiles) =
             scope.resolve_launch(profile, &self.profiles, &self.subagent_profiles);
         if let Some(name) = profile.or_else(|| record.map(|_| kind.as_str())) {
-            self.block_failed_profile(name, Some(kind.as_str()), table_scope, profiles)?;
+            self.block_failed_profile(name, Some(kind.as_str()), table_scope)?;
         }
         let kind_name = kind.as_str();
         let profile_valid_on_kind = profile.is_some_and(|name| {
@@ -991,9 +991,8 @@ impl LaunchAgents {
         if let Some(spec) = spec {
             self.block_failed_team_with_repo(spec, include_repo)?;
         }
-        let other = scope.other();
         for name in [spec, spec_cell, spec_fast].into_iter().flatten() {
-            self.block_failed_row(name, &[scope], Some(other), include_repo)?;
+            self.block_failed_row(name, scope, include_repo)?;
         }
         if let Some(team) = spec.and_then(|spec| spec.split_once('.').map(|(team, _)| team))
             && !(include_repo && self.teams.0.get(team).is_some_and(super::Team::is_repo))
@@ -1004,71 +1003,63 @@ impl LaunchAgents {
         Ok(())
     }
 
-    /// Refuse `name` when the first table of `scopes` that holds it holds a failure, or when none
-    /// holds it and a machine definition of theirs by that name failed, or, short of both, when
-    /// the table of `other` (one the launch does not resolve from) holds a failure by that name,
-    /// its failed row over its machine definition, and neither a healthy row there nor a team
-    /// takes it: the launch names the wrong doorway, and that failure is what the user has to fix.
-    /// A healthy row there shadows its machine definition, so the caller's own wrong-doorway hint
+    /// Refuse `name` when `scope`'s table holds a failure for it, or when it lacks the name and a
+    /// machine definition for `scope` by that name failed, or, short of both, when the other
+    /// scope's table (one the launch does not resolve from) holds a failure by that name, its
+    /// failed row over its machine definition, and neither a healthy row there nor a team takes
+    /// it: the launch names the wrong doorway, and that failure is what the user has to fix. A
+    /// healthy row there shadows its machine definition, so the caller's own wrong-doorway hint
     /// answers instead.
-    fn block_failed_row(
-        &self,
-        name: &str,
-        scopes: &[ProfileScope],
-        other: Option<ProfileScope>,
-        include_repo: bool,
-    ) -> Result<()> {
+    fn block_failed_row(&self, name: &str, scope: ProfileScope, include_repo: bool) -> Result<()> {
         let bare = matches!(
             super::split_profile_key(name),
             super::ProfileKey::Machine(_)
         );
         let repo_key = (include_repo && bare).then(|| super::repo_profile_key(name));
-        for table in scopes.iter().map(|scope| self.profiles_for(*scope)) {
-            if let Some(key) = repo_key.as_deref() {
-                if let Some(detail) = table.failed(key) {
-                    return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
-                }
-                if table.0.contains_key(key) {
-                    return Ok(());
-                }
-            }
-            if let Some(detail) = table.failed(name) {
+        let table = self.profiles_for(scope);
+        if let Some(key) = repo_key.as_deref() {
+            if let Some(detail) = table.failed(key) {
                 return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
             }
-            if table.0.contains_key(table.key(name)) {
+            if table.0.contains_key(key) {
                 return Ok(());
             }
+        }
+        if let Some(detail) = table.failed(name) {
+            return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
+        }
+        if table.0.contains_key(table.key(name)) {
+            return Ok(());
+        }
+        if let Some(detail) = self.machine_failure(scope, name) {
+            return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
         }
         let teams = if include_repo {
             &self.teams
         } else {
             &self.machine_teams
         };
-        let wrong_doorway = other
-            .filter(|_| !teams.0.contains_key(name) && teams.role_spec(name).is_none())
-            .and_then(|other| {
-                let table = self.profiles_for(other);
-                if let Some(key) = repo_key.as_deref() {
-                    if table.0.contains_key(key) {
-                        return None;
-                    }
-                    if let Some(detail) = table.failed(key) {
-                        return Some(detail);
-                    }
-                }
-                if table.0.contains_key(table.key(name)) {
-                    return None;
-                }
-                table
-                    .failed_rows()
-                    .get(name)
-                    .map(String::as_str)
-                    .or_else(|| self.machine_failure(other, name).map(String::as_str))
-            });
-        match scopes
-            .iter()
-            .find_map(|scope| self.machine_failure(*scope, name).map(String::as_str))
-            .or(wrong_doorway)
+        if teams.0.contains_key(name) || teams.role_spec(name).is_some() {
+            return Ok(());
+        }
+        let other = scope.other();
+        let other_table = self.profiles_for(other);
+        if let Some(key) = repo_key.as_deref() {
+            if other_table.0.contains_key(key) {
+                return Ok(());
+            }
+            if let Some(detail) = other_table.failed(key) {
+                return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
+            }
+        }
+        if other_table.0.contains_key(other_table.key(name)) {
+            return Ok(());
+        }
+        match other_table
+            .failed_rows()
+            .get(name)
+            .map(String::as_str)
+            .or_else(|| self.machine_failure(other, name).map(String::as_str))
         {
             Some(detail) => Err(EffectiveConfigErr::FailedDefinition(detail.to_owned())),
             None => Ok(()),

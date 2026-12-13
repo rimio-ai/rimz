@@ -3032,7 +3032,7 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
             launch.project_definition_errors()
         );
         launch
-            .block_failed_profile(kind, None, ProfileScope::Agents, &launch.profiles)
+            .block_failed_profile(kind, None, ProfileScope::Agents)
             .expect("kind-named repo file must not block machine or bare kind launch");
     }
 
