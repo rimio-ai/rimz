@@ -3,8 +3,6 @@ use std::path::PathBuf;
 
 use super::*;
 
-/// What a probe is told: the kinds whose build fails and why, and the models that cannot take a
-/// launch.
 #[derive(Default)]
 struct World {
     broken: BTreeMap<&'static str, DefinitionCause>,
@@ -28,10 +26,6 @@ impl World {
         self
     }
 
-    /// Runs one entry and spells its outcome: `kind/variant/model/tier`, where the model is
-    /// `base` for one the harness base fills and `unset` for none, and the tier carries the row it
-    /// climbed to, the models it skipped and the entries that did not build; or the error's
-    /// variant and message.
     fn run(
         &self,
         entry: impl FnOnce(&TierConfig, &mut Probe<'_, ()>) -> Result<(Engine, ()), EngineErr>,
@@ -140,7 +134,6 @@ fn prefer(family: Option<&str>) -> TierPreference {
     }
 }
 
-/// A definition file on `kind` that writes `model` or `tier`.
 fn def<'a>(
     name: &'a str,
     kind: &'a str,
@@ -200,16 +193,12 @@ fn stamp(tier: ModelTier, model: &str) -> TierStamp {
     }
 }
 
-/// Every row is a form and its inputs against the engine it must get. The default table:
-/// intern luna (codex) and haiku, junior sol (codex) and sonnet, senior opus and astra (codex),
-/// principal fable; claude owns the rest, and opencode runs every provider's models.
 #[test]
 fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
     use ModelTier::{Intern, Junior, Principal, Senior};
     let world = World::default;
     let senior_stamp = stamp(Senior, "astra");
     let rows: Vec<(&str, String, &str)> = vec![
-        // A definition file's own engine.
         (
             "file: a model of its own kind stays",
             world().run(|t, p| file(&lines("claude", Some("sonnet")), None, &prefer(None), t, p)),
@@ -361,7 +350,6 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 .run(|t, p| file(&lines("claude", Some("sonnet")), None, &prefer(None), t, p)),
             "Unbuildable: claude does not build",
         ),
-        // A fresh launch: L, X and the flags.
         (
             "launch: no flags runs L's own model",
             world().run(|t, p| {
@@ -824,7 +812,6 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 }),
             "Unbuildable: codex does not build",
         ),
-        // A resume, held to the session's kind.
         (
             "resume: the record's model keeps the stamp it matches",
             world().run(|t, p| {
@@ -1117,7 +1104,6 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             .to_owned(),
     };
 
-    // Rule 1: kindless inherit takes parent's kind and current model.
     assert_eq!(
         World::default().run(|t, p| {
             let req = Launch {
@@ -1126,9 +1112,9 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             };
             launch(&req, t, p)
         }),
-        "claude/-/claude-opus-4-8/-"
+        "claude/-/claude-opus-4-8/-",
+        "kindless model: inherit must take parent kind and current model"
     );
-    // Plan bullet 4: Pi parent on a Claude model stays on Pi, never moves to Claude.
     assert_eq!(
         World::default().run(|t, p| {
             let req = Launch {
@@ -1137,9 +1123,9 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             };
             launch(&req, t, p)
         }),
-        "pi/-/anthropic/claude-opus-4-6/-"
+        "pi/-/anthropic/claude-opus-4-6/-",
+        "Pi parent on a Claude model must stay on Pi rather than moving to Claude"
     );
-    // Rule 2: pinned same-kind inherit takes parent's current model.
     assert_eq!(
         World::default().run(|t, p| {
             let req = Launch {
@@ -1148,9 +1134,9 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             };
             launch(&req, t, p)
         }),
-        "claude/-/claude-opus-4-8/-"
+        "claude/-/claude-opus-4-8/-",
+        "pinned same-kind model: inherit must take parent current model"
     );
-    // Rule 3: parent with no model runs on parent's kind with Model::FromBase.
     assert_eq!(
         World::default().run(|t, p| {
             let req = Launch {
@@ -1159,9 +1145,9 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             };
             launch(&req, t, p)
         }),
-        "claude/-/base/-"
+        "claude/-/base/-",
+        "parent with no model must run on parent kind with Model::FromBase"
     );
-    // Rule 4: pinned mismatched kind refuses.
     let mismatch = World::default().run(|t, p| {
         let req = Launch {
             parent: Some(&claude_parent),
@@ -1173,11 +1159,8 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
         mismatch.starts_with("Conflict:")
             && mismatch.contains("codex")
             && mismatch.contains("claude"),
-        "{mismatch}"
+        "pinned mismatched kind must refuse: {mismatch}"
     );
-    // Rule 4: launch-time harness alone refuses on `model: inherit` even when a model client could
-    // run the parent's model; pairing harness with an explicit model succeeds or refuses on
-    // compatibility.
     for harness in ["codex", "pi"] {
         let harness_alone = World::default().run(|t, p| {
             let req = Launch {
@@ -1188,7 +1171,7 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
         });
         assert!(
             harness_alone.starts_with("Harness:") && harness_alone.contains("inherits your model"),
-            "{harness}: {harness_alone}"
+            "{harness}: launch-time harness alone on model: inherit must refuse: {harness_alone}"
         );
     }
     let harness_incompatible = World::default().run(|t, p| {
@@ -1203,7 +1186,7 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
         harness_incompatible.starts_with("Harness:")
             && harness_incompatible.contains("`claude-opus-4-8` is a Claude model")
             && harness_incompatible.contains("harness `codex`"),
-        "{harness_incompatible}"
+        "incompatible explicit model with harness must refuse: {harness_incompatible}"
     );
     assert_eq!(
         World::default().run(|t, p| {
@@ -1214,9 +1197,9 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             };
             launch(&req, t, p)
         }),
-        "pi/-/claude-opus-4-8/-"
+        "pi/-/claude-opus-4-8/-",
+        "compatible explicit model with model-client harness must succeed"
     );
-    // Rule 5: explicit launch-time --model wins over inherit.
     assert_eq!(
         World::default().run(|t, p| {
             let req = Launch {
@@ -1226,18 +1209,17 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             };
             launch(&req, t, p)
         }),
-        "codex/-/gpt-5.5/-"
+        "codex/-/gpt-5.5/-",
+        "explicit launch-time --model must win over model: inherit"
     );
-    // Rule 6: no parent with pinned agent runs on that kind with Model::FromBase.
     assert_eq!(
         World::default().run(|t, p| {
             let req = launch_of(inherit_side("pinned", "claude"), None);
             launch(&req, t, p)
         }),
-        "claude/-/base/-"
+        "claude/-/base/-",
+        "no parent with pinned agent kind must run on that kind with Model::FromBase"
     );
-    // Rule 6: no parent with kindless profile refuses advising `--model` (without `--tier`, since
-    // molt surfaces have no tier); --harness alone refuses for missing model.
     let no_parent = World::default().run(|t, p| {
         let req = launch_of(inherit_side("general", ""), None);
         launch(&req, t, p)
@@ -1247,7 +1229,7 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             && no_parent.contains("pass `--model`")
             && !no_parent.contains("--tier")
             && !no_parent.contains("pass `--harness`"),
-        "{no_parent}"
+        "kindless model: inherit with no parent must refuse advising --model without --tier: {no_parent}"
     );
     let no_parent_harness_alone = World::default().run(|t, p| {
         let req = launch_of(inherit_side("general", ""), Some(rt("claude")));
@@ -1256,7 +1238,7 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
     assert!(
         no_parent_harness_alone.starts_with("Harness:")
             && no_parent_harness_alone.contains("inherits your model"),
-        "{no_parent_harness_alone}"
+        "kindless model: inherit with no parent and --harness alone must refuse for missing model: {no_parent_harness_alone}"
     );
     assert_eq!(
         World::default().run(|t, p| {
@@ -1278,7 +1260,6 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
         }),
         "claude/-/sonnet/-"
     );
-    // Rule 10: unsupported parent kind refuses.
     let unsupported = World::default().run(|t, p| {
         let req = Launch {
             parent: Some(&unsupported_parent),
@@ -1290,9 +1271,8 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
         unsupported.starts_with("Conflict:")
             && unsupported.contains("antigravity")
             && unsupported.contains("model"),
-        "{unsupported}"
+        "unsupported parent kind must refuse: {unsupported}"
     );
-    // Rule 11: launch-time --model inherit refuses.
     let flag_inherit = check_flags(None, Some("inherit"), None)
         .expect_err("--model inherit must refuse")
         .to_string();
@@ -1314,9 +1294,6 @@ fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
         ..def("worker", kind, model, None)
     };
 
-    // Exact-model preference on starting tier beats list order on both a model-client harness
-    // (`pi` runs both `sol` and `sonnet`) and a single-provider harness (`claude` runs both
-    // `opus` and `sonnet`).
     assert_eq!(
         World::default().run(|t, p| {
             let req = Launch {
@@ -1325,7 +1302,8 @@ fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
             };
             launch(&req, t, p)
         }),
-        "pi/-/sonnet/junior"
+        "pi/-/sonnet/junior",
+        "exact-model preference on starting tier must beat list order on a model-client harness"
     );
     assert_eq!(
         World::default()
@@ -1337,11 +1315,10 @@ fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
                 };
                 launch(&req, t, p)
             }),
-        "claude/-/sonnet/senior"
+        "claude/-/sonnet/senior",
+        "exact-model preference on starting tier must beat list order on a single-provider harness"
     );
 
-    // Family preference on a non-client harness that keeps foreign-prefix models (`antigravity`
-    // runs both `claude-sonnet-4-6` and `neon`) prefers its own family over list order.
     assert_eq!(
         World::default()
             .tiers("senior = ['claude-sonnet-4-6', 'neon']")
@@ -1352,10 +1329,10 @@ fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
                 };
                 launch(&req, t, p)
             }),
-        "antigravity/-/neon/senior"
+        "antigravity/-/neon/senior",
+        "family preference on a harness that keeps foreign-prefix models must prefer its own family over list order"
     );
 
-    // A pinned walk builds H once with H's variant, even when it skips an unavailable entry.
     let tiers: TierConfig = toml::from_str("junior = ['sol', 'sonnet']").unwrap();
     let mut builds = 0usize;
     let mut seen_variants = Vec::new();
@@ -1380,14 +1357,16 @@ fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
     )
     .expect("pinned walk must skip unavailable sol and pick sonnet");
     assert_eq!(builds, 1, "pinned walk must build H once");
-    assert_eq!(seen_variants, vec![Some("opencode-mini")]);
+    assert_eq!(
+        seen_variants,
+        vec![Some("opencode-mini")],
+        "pinned walk must build with the pinned harness variant"
+    );
     assert_eq!(
         spell(&engine),
         "opencode/opencode-mini/sonnet/junior skip:sol"
     );
 
-    // D1: every eligible entry unavailable falls back to the first buildable eligible entry
-    // in shared order with an empty skip list.
     assert_eq!(
         World::default()
             .unavailable("pi", "sol")
@@ -1402,10 +1381,10 @@ fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
                 };
                 launch(&req, t, p)
             }),
-        "pi/-/sonnet/junior"
+        "pi/-/sonnet/junior",
+        "every eligible entry unavailable must fall back to the first buildable eligible entry with an empty skip list"
     );
 
-    // None eligible refuses naming H, --model, and --tier.
     let err = World::default()
         .tiers("senior = ['opus']\nprincipal = []")
         .run(|t, p| {
@@ -1420,7 +1399,7 @@ fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
             && err.contains("--harness codex")
             && err.contains("--model")
             && err.contains("--tier"),
-        "{err}"
+        "no eligible pinned entry must refuse naming harness, --model, and --tier: {err}"
     );
 }
 
@@ -1546,8 +1525,6 @@ fn pinned_tier_walk_skips_unowned_entries_across_build_and_pick() {
          or `--tier`, or omit `--harness`"
     );
 
-    // When the pinned harness is unbuildable, Probe::build sees the first eligible model
-    // (`gpt-5.4-mini`) and never the skipped unowned entry (`deepseek-v4.1-flash`).
     let tiers: TierConfig = toml::from_str(
         "junior = ['deepseek-v4.1-flash', 'gpt-5.4-mini']\n\
          senior = []\n\
@@ -1579,7 +1556,11 @@ fn pinned_tier_walk_skips_unowned_entries_across_build_and_pick() {
     )
     .unwrap_err()
     .to_string();
-    assert_eq!(unbuildable_models, vec![Some("gpt-5.4-mini".to_owned())]);
+    assert_eq!(
+        unbuildable_models,
+        vec![Some("gpt-5.4-mini".to_owned())],
+        "unbuildable pinned harness probe must see the first eligible model and skip unowned entries"
+    );
     assert_eq!(
         unbuildable_err,
         "--harness codex has no eligible model at tier junior or above; codex: unsupported tool; \
@@ -1852,14 +1833,15 @@ fn fresh_harness_without_model_refuses_with_structured_facts_and_tool_wording() 
         .collect();
     assert_eq!(actual, expected);
 
-    // By-name launch and same-kind resume of a no-model harness still succeed.
     assert_eq!(
         run(launch_of(Side::bare("droid", "droid", None), None)),
-        "droid/-/base/-"
+        "droid/-/base/-",
+        "by-name bare launch of a no-model harness must succeed"
     );
     assert_eq!(
         run(launch_of(def("runner", "droid", None, None), None)),
-        "droid/-/base/-"
+        "droid/-/base/-",
+        "by-name profile launch of a no-model harness must succeed"
     );
     assert_eq!(
         World::default().run(|t, p| resume(
@@ -1875,20 +1857,20 @@ fn fresh_harness_without_model_refuses_with_structured_facts_and_tool_wording() 
             t,
             p,
         )),
-        "droid/-/unset/-"
+        "droid/-/unset/-",
+        "same-kind resume of a no-model harness must succeed"
     );
 
-    // Plain fallback when definition lookup fails.
     let plain = HarnessRefusal::NeedsModelPlain {
         harness: rt("claude"),
     };
     assert_eq!(
         plain.to_string(),
         "Harness `claude` alone does not change the model; pass the `model` you want with it, \
-         or drop `harness`."
+         or drop `harness`.",
+        "plain fallback must render tool wording when definition lookup fails"
     );
 
-    // One renderer serves tool terms, CLI terms with `--tier`, and CLI terms without `--tier`.
     let cli_with_tier = HarnessRefusalSurface {
         harness: "`--harness`",
         model: "`--model`",
@@ -1902,15 +1884,16 @@ fn fresh_harness_without_model_refuses_with_structured_facts_and_tool_wording() 
     assert_eq!(
         plain.render(cli_with_tier),
         "Harness `claude` alone does not change the model; pass the `--model` or `--tier` you \
-         want with it, or drop `--harness`."
+         want with it, or drop `--harness`.",
+        "CLI surface with --tier must render tier option"
     );
     assert_eq!(
         plain.render(cli_no_tier),
         "Harness `claude` alone does not change the model; pass the `--model` you want with it, \
-         or drop `--harness`."
+         or drop `--harness`.",
+        "CLI surface without --tier must omit tier option"
     );
 
-    // Scope-neutral `Profile` refines cleanly to `AgentProfile` or `SubagentProfile`.
     let mut profile_refusal = HarnessRefusal::NeedsModel {
         harness: rt("codex"),
         target_kind: HarnessTargetKind::Profile,
@@ -1925,13 +1908,15 @@ fn fresh_harness_without_model_refuses_with_structured_facts_and_tool_wording() 
     assert!(
         profile_refusal
             .to_string()
-            .starts_with("Profile `advisor` runs `neon`")
+            .starts_with("Profile `advisor` runs `neon`"),
+        "unscoped profile refusal must render generic Profile subject"
     );
     profile_refusal.apply_scope(crate::config::effective::ProfileScope::Subagents);
     assert!(
         profile_refusal
             .to_string()
-            .starts_with("Subagent profile `advisor` runs `neon`")
+            .starts_with("Subagent profile `advisor` runs `neon`"),
+        "apply_scope(Subagents) must refine Profile refusal to Subagent profile"
     );
 }
 
@@ -1975,20 +1960,28 @@ fn harness_refusal_render_escapes_control_and_bidi_chars_while_keeping_facts_raw
         model_kind: "claude",
     };
 
-    // Structured facts remain raw.
     if let HarnessRefusal::NeedsModel {
         target_name,
         model: HarnessTargetModel::Named { model, .. },
         ..
     } = &needs_default
     {
-        assert_eq!(target_name, raw_name);
-        assert_eq!(model, raw_model);
+        assert_eq!(
+            target_name, raw_name,
+            "structured target_name must stay raw"
+        );
+        assert_eq!(
+            model, raw_model,
+            "structured NeedsModel model must stay raw"
+        );
     } else {
         panic!("expected NeedsModel");
     }
     if let HarnessRefusal::IncompatibleModel { model, .. } = &incompat {
-        assert_eq!(model, raw_incompat);
+        assert_eq!(
+            model, raw_incompat,
+            "structured IncompatibleModel model must stay raw"
+        );
     } else {
         panic!("expected IncompatibleModel");
     }

@@ -1,12 +1,3 @@
-//! The one chooser of an engine: the provider kind, model, tier stamp and variant a definition
-//! file, a launch, or a resume runs on.
-//!
-//! Three entries share the predicates here: [`file`] for a definition's own engine, [`launch`]
-//! for a fresh launch under its flags and `--harness`, and [`resume`] for a resume held to the
-//! session's kind. None of them reads a table or the disk: whether a kind builds and whether a
-//! model can take a launch come in through a [`Probe`]. The variant
-//! follows one rule, [`variant`], on every path.
-
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -20,23 +11,15 @@ use super::tiers::{ModelTier, Routing, TierConfig, TierPreference};
 #[cfg(test)]
 mod tests;
 
-/// The profile `model` value that inherits the launching parent's provider kind and current model.
 pub const INHERIT_MODEL: &str = "inherit";
 
-/// Whether a written `model` string is the `inherit` keyword.
 pub(super) fn is_inherit_model(model: &str) -> bool {
     model.trim() == INHERIT_MODEL
 }
 
-/// The parent's engine carried into a supervised subagent launch so a profile with
-/// `model: inherit` resolves against the parent's kind and model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ParentEngine {
-    /// The parent's kind opted into `model: inherit`; `model` is the parent's launch-ready
-    /// spelling when RimZ holds one (`None` -> `Model::FromBase`).
     Resolved { kind: String, model: Option<String> },
-    /// The parent's kind does not support `model: inherit` or lacks the facts to reproduce the
-    /// engine; launching an inheriting profile refuses with `reason`.
     Unsupported { kind: String, reason: String },
 }
 
@@ -48,14 +31,9 @@ impl ParentEngine {
     }
 }
 
-/// Why a model on a kind (and optional login) cannot take a launch now, or `None` when it can.
 type Availability =
     dyn Fn(&str, Option<&crate::ids::LoginName>, &str) -> Option<TierSkipReason> + Send + Sync;
 
-/// What a launch asks of every agent cell it starts: `--harness`, `--model`, `--tier`, the tier
-/// table they walk, which models can take a launch now, and, for a resume, the engine the
-/// session's launch recorded. The default is a fresh launch with no flags that reads every model
-/// as available.
 #[derive(Clone, Default)]
 pub struct Selection {
     harness: Option<agents::Runtime>,
@@ -68,11 +46,9 @@ pub struct Selection {
     parent: Option<ParentEngine>,
 }
 
-/// The engine a resumed session's launch recorded, which a resume holds every cell to.
 #[derive(Clone, Debug)]
 struct Recorded {
     kind: String,
-    /// The record's model when a record exists; `Some(None)` when it ran with none.
     model: Option<Option<String>>,
     stamp: Option<TierStamp>,
 }
@@ -90,7 +66,6 @@ impl std::fmt::Debug for Selection {
 }
 
 impl Selection {
-    /// A launch with no flags over `tiers`.
     pub fn new(tiers: &TierConfig) -> Self {
         Self {
             tiers: tiers.clone(),
@@ -98,14 +73,12 @@ impl Selection {
         }
     }
 
-    /// Sets the explicit or replayed runtime pin (`--harness` or converted launch record).
     #[must_use]
     pub fn harness(mut self, harness: Option<agents::Runtime>) -> Self {
         self.harness = harness;
         self
     }
 
-    /// Sets `--model`; a blank value is none.
     #[must_use]
     pub fn model(mut self, model: Option<&str>) -> Self {
         self.model = nonblank(model);
@@ -118,7 +91,6 @@ impl Selection {
         self
     }
 
-    /// Sets the parent's engine for a supervised subagent launch.
     #[must_use]
     pub(crate) fn parent(mut self, parent: Option<ParentEngine>) -> Self {
         self.parent = parent;
@@ -129,7 +101,6 @@ impl Selection {
         self.parent.as_ref()
     }
 
-    /// Sets which models can take a launch now.
     #[must_use]
     pub(crate) fn availability(
         mut self,
@@ -141,8 +112,6 @@ impl Selection {
         self
     }
 
-    /// Sets which models can take a launch now, keyed by provider kind and
-    /// optional login (`None` means the room's selected login for that kind).
     #[must_use]
     pub(crate) fn availability_by_login(
         mut self,
@@ -155,8 +124,6 @@ impl Selection {
         self
     }
 
-    /// Pins availability lookups for `kind` to `login`, or clears the pin so
-    /// lookups use the room default when `login` is `None`.
     #[must_use]
     pub(crate) fn for_login(&self, kind: &str, login: Option<&crate::ids::LoginName>) -> Self {
         Self {
@@ -165,8 +132,6 @@ impl Selection {
         }
     }
 
-    /// Holds every cell to the resumed session's `kind`, replaying the model its launch
-    /// recorded when a record exists (`Some(None)`: it ran with none) and its tier stamp.
     #[must_use]
     pub(crate) fn resume(
         mut self,
@@ -182,7 +147,6 @@ impl Selection {
         self
     }
 
-    /// The resume this selection asks of a cell with L, when it resumes a session.
     pub(crate) fn resume_of<'a>(&'a self, l: Side<'a>) -> Option<Resume<'a>> {
         let session = self.session.as_ref()?;
         Some(Resume {
@@ -208,10 +172,6 @@ impl Selection {
         self.tier
     }
 
-    /// The fact-free refusal for a fresh launch's pinned harness:
-    /// [`HarnessRefusal::NoModelSupport`] whenever the harness takes no per-launch model, else
-    /// [`HarnessRefusal::NeedsModelPlain`] when neither `--model` nor `--tier` is set. Always
-    /// `None` on a resume.
     pub(crate) fn fresh_harness_fallback(&self) -> Option<HarnessRefusal> {
         if self.session.is_some() {
             return None;
@@ -224,8 +184,6 @@ impl Selection {
         &self.tiers
     }
 
-    /// The same launch with `--harness`, `--model` and `--tier` dropped, for the cells a launch
-    /// builds but does not start.
     #[must_use]
     pub(crate) fn without_flags(&self) -> Self {
         Self {
@@ -257,24 +215,18 @@ fn nonblank(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The engine a definition, a launch or a resume runs on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Engine {
     pub kind: String,
     pub variant: Option<&'static Variant>,
     pub model: Model,
-    /// Set when a tier chose the model.
     pub tier: Option<TierStamp>,
 }
 
-/// Where an engine's model comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Model {
-    /// A written line, a flag, a tier entry or a launch record names it.
     Named(String),
-    /// Nothing names one: the final kind's base model fills it, then the provider's default.
     FromBase,
-    /// The recorded launch ran with none, so no layer fills one on replay.
     Unset,
 }
 
@@ -291,32 +243,19 @@ impl Model {
     }
 }
 
-/// The kind of launch target a [`HarnessRefusal::NeedsModel`] describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HarnessTargetKind {
-    /// A configured profile before the launch layer attaches its
-    /// [`super::effective::ProfileScope`].
     Profile,
-    /// A profile under `subagents/`.
     SubagentProfile,
-    /// A profile under `agents/`.
     AgentProfile,
-    /// A team's role binding (`<team>.<role>`).
     TeamRole,
-    /// A bare provider kind or harness base (`claude`, `pi`, `opencode-mini`).
     BareHarness,
 }
 
-/// Surface-specific input names used when rendering a [`HarnessRefusal`] (tool field names vs CLI
-/// flags, with or without a tier option).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HarnessRefusalSurface {
-    /// How this surface spells the harness input (for example ``"`harness`"`` or
-    /// ``"`--harness`"``).
     pub harness: &'static str,
-    /// How this surface spells the model input (for example ``"`model`"`` or ``"`--model`"``).
     pub model: &'static str,
-    /// How this surface spells the tier input when it offers one (for example `Some("`--tier`")`).
     pub tier: Option<&'static str>,
 }
 
@@ -326,20 +265,14 @@ const TOOL_SURFACE: HarnessRefusalSurface = HarnessRefusalSurface {
     tier: None,
 };
 
-/// What model a launch target would have run without an explicit `harness`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HarnessTargetModel {
-    /// An explicit model from the role, profile chain, or harness base, with its owning provider
-    /// kind when known.
     Named {
         model: String,
         provider_kind: Option<&'static str>,
     },
-    /// `model: inherit` on a subagent profile.
     Inherit,
-    /// A configured capability tier.
     Tier(ModelTier),
-    /// No written model, tier, or harness-base model: the provider's own default model.
     ProviderDefault,
 }
 
@@ -370,15 +303,8 @@ pub struct HarnessTarget<'a> {
     pub model: HarnessTargetModel,
 }
 
-/// Why a launch's harness and model combination cannot run, carried as structured facts so each
-/// surface renders in its own terms through [`HarnessRefusal::render`].
-///
-/// [`std::fmt::Display`] renders in tool-field terms (`harness` and `model`, without CLI flags or
-/// `tier`); CLI surfaces supply their own [`HarnessRefusalSurface`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HarnessRefusal {
-    /// A fresh launch pinned `harness` without also naming a model (or on the CLI, a tier),
-    /// naming the target and what model it would have run.
     NeedsModel {
         harness: agents::Runtime,
         target_kind: HarnessTargetKind,
@@ -387,13 +313,12 @@ pub enum HarnessRefusal {
         moves_with_model: bool,
         model: HarnessTargetModel,
     },
-    /// A fresh launch pinned `harness` without a model or tier and no definition facts could be
-    /// resolved (lookup failed or layout had no agent cell).
-    NeedsModelPlain { harness: agents::Runtime },
-    /// A fresh launch pinned a `harness` whose adapter takes no per-launch model, so the
-    /// harness-needs-model rule cannot be satisfied on it.
-    NoModelSupport { harness: agents::Runtime },
-    /// An explicit `harness` cannot run `model`, which belongs to `model_kind`.
+    NeedsModelPlain {
+        harness: agents::Runtime,
+    },
+    NoModelSupport {
+        harness: agents::Runtime,
+    },
     IncompatibleModel {
         harness: agents::Runtime,
         model: String,
@@ -413,8 +338,6 @@ fn indefinite_article(word: &str) -> &'static str {
 }
 
 impl HarnessRefusal {
-    /// Refuses when `harness` cannot take a per-launch model override (for example `droid` or
-    /// `deepseek`), so a fresh launch cannot satisfy the harness-needs-model rule on it.
     pub fn check_pin(harness: agents::Runtime) -> Result<(), Self> {
         if harness
             .definition
@@ -455,8 +378,6 @@ impl HarnessRefusal {
         }
     }
 
-    /// Refuses when an explicit harness cannot run `model`, returning structured facts for the
-    /// calling surface to render.
     pub fn check_model(harness: agents::Runtime, model: &str) -> Result<(), Self> {
         if harness.runs_model(model) {
             return Ok(());
@@ -470,15 +391,12 @@ impl HarnessRefusal {
         })
     }
 
-    /// Render this refusal using `surface`'s input names.
     pub fn render(&self, surface: HarnessRefusalSurface) -> String {
         let mut out = String::new();
         let _ = self.write_for(surface, &mut out);
         out
     }
 
-    /// Refine a scope-neutral [`HarnessTargetKind::Profile`] refusal once the caller knows its
-    /// [`super::effective::ProfileScope`].
     pub(crate) fn apply_scope(&mut self, scope: super::effective::ProfileScope) {
         if let Self::NeedsModel { target_kind, .. } = self
             && *target_kind == HarnessTargetKind::Profile
@@ -633,32 +551,24 @@ impl std::fmt::Display for HarnessRefusal {
     }
 }
 
-/// Why no engine could be chosen.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum EngineErr {
-    /// The written lines or the flags contradict each other.
     #[error("{0}")]
     Conflict(String),
-    /// A launch-time harness and model combination cannot run.
     #[error(transparent)]
     Harness(#[from] HarnessRefusal),
-    /// The build under the chosen engine failed.
     #[error("{}", .0.message)]
     Unbuildable(DefinitionErr),
-    /// No entry at the tier, or above it where the walk climbs, builds and takes a launch.
-    /// `blocked` is the first failed definition an entry depended on, the one to fix.
     #[error("{reason}")]
     NoEligible {
         reason: String,
         blocked: Option<DefinitionCause>,
     },
-    /// L now runs on another kind and does not build under the session's.
     #[error("now resolves to {now}, but this session is {was}")]
     KindChanged { was: String, now: String },
 }
 
 impl EngineErr {
-    /// The refusal of the definition at `path` that asked for this engine.
     pub(super) fn into_definition_err(self, path: &Path) -> DefinitionErr {
         match self {
             Self::Unbuildable(error) => error,
@@ -669,52 +579,34 @@ impl EngineErr {
     }
 }
 
-/// Builds a launch under a kind and variant with a model (`None`: the harness base's).
 type Build<'a, T> =
     dyn FnMut(&str, Option<&'static Variant>, Option<&str>) -> Result<T, DefinitionErr> + 'a;
 
-/// What one choice is told about the world. `T` is what a build yields, handed back with the
-/// engine it was built under.
 pub(crate) struct Probe<'a, T> {
-    /// Builds the launch under a kind and variant with a model (`None`: the harness base's), or
-    /// says why it cannot.
     pub build: &'a mut Build<'a, T>,
-    /// Why a model on a kind cannot take a launch now, or `None` when it can.
     pub unavailable: &'a mut dyn FnMut(&str, &str) -> Option<TierSkipReason>,
 }
 
-/// The lines a definition's chain writes about its kind, merged leaf first, before the harness
-/// base.
 pub(super) struct Lines<'a> {
-    /// The kind and variant the chain's `harness` lines end on, before a model moves them; empty
-    /// for a chain rooted in a tier alone.
     pub kind: &'a str,
     pub variant: Option<&'static Variant>,
     pub model: Option<&'a str>,
-    /// The family a model no provider owns runs on.
     pub family: Option<&'a str>,
 }
 
-/// The launched name L as the engine reads it.
 #[derive(Clone, Debug)]
 pub(crate) struct Side<'a> {
-    /// The name as the user gave it, for messages.
     pub name: &'a str,
-    /// The kind and variant it runs on with no flag.
     pub kind: &'a str,
     pub variant: Option<&'static Variant>,
-    /// The model or tier its written lines set, merged over its chain before the harness base.
     pub model: Option<&'a str>,
     pub tier: Option<ModelTier>,
-    /// Whether this profile wrote (or inherited along its definition chain) `model: inherit`.
     pub inherit_model: bool,
     pub preference: TierPreference,
-    /// Whether it names a definition file, a harness base included; a bare provider name does not.
     pub file_backed: bool,
 }
 
 impl<'a> Side<'a> {
-    /// A bare provider name: no file and no written lines.
     pub(crate) fn bare(name: &'a str, kind: &'a str, variant: Option<&'static Variant>) -> Self {
         Self {
             name,
@@ -729,15 +621,10 @@ impl<'a> Side<'a> {
     }
 }
 
-/// A fresh launch: L, an optional `--harness` pin, the model the launched team role writes, the
-/// `--model` and `--tier` flags, and the parent's engine on a supervised subagent launch.
 pub(crate) struct Launch<'a> {
     pub l: Side<'a>,
     pub target_kind: HarnessTargetKind,
     pub target_name: Option<&'a str>,
-    /// The model the launched target's harness base supplies when the target's own lines set none.
-    /// Read only by [`launch_harness_target`] so refusals name that model instead of the provider
-    /// default; [`launch`] keeps reading [`Side::model`] and `Model::FromBase`.
     pub base_model: Option<&'a str>,
     pub harness: Option<agents::Runtime>,
     pub role: Option<&'a str>,
@@ -746,20 +633,16 @@ pub(crate) struct Launch<'a> {
     pub parent: Option<&'a ParentEngine>,
 }
 
-/// A resume of a session: its kind, L as its lines stand now, an optional `--harness` pin, the
-/// flags, and what the session's launch recorded.
 pub(crate) struct Resume<'a> {
     pub session: &'a str,
     pub l: Side<'a>,
     pub harness: Option<agents::Runtime>,
     pub model: Option<&'a str>,
     pub tier: Option<ModelTier>,
-    /// The recorded launch's model when a record exists; `Some(None)` when it ran with none.
     pub recorded: Option<Option<&'a str>>,
     pub stamp: Option<&'a TierStamp>,
 }
 
-/// The variant a launch runs: its owner's, kept only when the final kind is the owner's kind.
 pub(crate) fn variant(
     kind: &str,
     owner_kind: &str,
@@ -768,23 +651,17 @@ pub(crate) fn variant(
     owner_variant.filter(|_| kind == owner_kind)
 }
 
-/// The kind `model` moves an engine on `kind` to: the model's provider, unless `kind` keeps
-/// the model.
 fn model_moves_to(kind: Option<&str>, model: &str) -> Option<&'static str> {
     agents::definition_model_kind(model)
         .filter(|_| !kind.is_some_and(|kind| agents::keeps_model(kind, model)))
 }
 
-/// Whether a model inherited from `from_kind` survives a switch to `to_kind`.
 pub(super) fn keeps_inherited_model(from_kind: &str, to_kind: &str, model: &str) -> bool {
     from_kind == to_kind
         || agents::definition_model_kind(model) == Some(to_kind)
         || agents::keeps_model(to_kind, model)
 }
 
-/// The kind a team seat runs on: a model its role writes moves it to the model's provider
-/// unless the agent runs every provider's models, and a model its chain wrote moves it unless
-/// the agent keeps that model.
 pub(super) fn seat_kind<'a>(
     agent_kind: &'a str,
     model: Option<&str>,
@@ -809,9 +686,6 @@ fn family(kind: &str) -> TierPreference {
     }
 }
 
-/// The kind and variant a definition's lines run on before any tier walk: a provider that runs
-/// every provider's models keeps them, a model of another provider moves them there, and a model
-/// no provider owns runs on the chain's family.
 pub(super) fn file_kind<'a>(
     lines: &Lines<'a>,
 ) -> Result<(&'a str, Option<&'static Variant>), EngineErr> {
@@ -835,8 +709,6 @@ pub(super) fn file_kind<'a>(
     Ok((kind, variant(kind, lines.kind, lines.variant)))
 }
 
-/// A definition's own engine: its lines' kind, or the walk of its tier over the kinds that
-/// build.
 pub(super) fn file<T>(
     lines: &Lines<'_>,
     tier: Option<ModelTier>,
@@ -884,8 +756,6 @@ pub(crate) fn check_tier_model_conflict(
     Ok(())
 }
 
-/// Refuses flags that contradict each other or an explicit harness, including pinning a harness
-/// whose adapter takes no per-launch model.
 pub(crate) fn check_flags(
     harness: Option<agents::Runtime>,
     model: Option<&str>,
@@ -908,13 +778,6 @@ pub(crate) fn check_flags(
     Ok(())
 }
 
-/// A fresh launch's engine, flags first: pinning a harness whose adapter takes no per-launch model
-/// refuses with [`HarnessRefusal::NoModelSupport`]; any other explicit harness H must also be
-/// given a model (or on the CLI, a tier), otherwise it refuses with [`HarnessRefusal::NeedsModel`].
-/// With H and a tier, the tier walks entries H owns or keeps
-/// ([`agents::Runtime::runs_tier_model`]); with H and an explicit model, H runs it if
-/// [`agents::Runtime::runs_model`] accepts it. Without H, a model moves the seat unless its chain
-/// keeps it. The chosen engine is built through `probe`.
 pub(crate) fn launch<T>(
     req: &Launch<'_>,
     tiers: &TierConfig,
@@ -1031,7 +894,6 @@ fn inherit_from_parent<T>(
     }
 }
 
-/// Why `harness` cannot resume a session of kind `session`, or `None` when it is of that kind.
 pub(crate) fn cross_kind_resume(session: &str, harness: agents::Runtime) -> Option<String> {
     (harness.kind() != session).then(|| {
         format!(
@@ -1043,12 +905,6 @@ pub(crate) fn cross_kind_resume(session: &str, harness: agents::Runtime) -> Opti
     })
 }
 
-/// A resume's engine, held to the session's kind: `--harness` of another kind refuses; `--tier`
-/// takes its own row on that kind and never climbs; `--model` runs as given unless it names a
-/// tier or a model the session's kind does not run; then the record's model when a record exists,
-/// none included, keeping the stamp only when it names that model; else the stamp's; else L's
-/// tier, never climbing, or L's model where the session's kind keeps it. A failed build under the
-/// session's kind reads as [`EngineErr::KindChanged`] only when L now runs on another kind.
 pub(crate) fn resume<T>(
     req: &Resume<'_>,
     tiers: &TierConfig,
@@ -1127,8 +983,6 @@ fn build<T>(
     ))
 }
 
-/// A tier entry a definition cannot run: the first entry of its kind at the tier or above, and
-/// why the build under that kind and model failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TierExclusion {
     pub tier: ModelTier,
@@ -1137,7 +991,6 @@ pub struct TierExclusion {
     pub reason: String,
 }
 
-/// The family that runs every provider's models, when `preference` names one.
 fn client(preference: &TierPreference) -> Option<&str> {
     preference
         .family
@@ -1145,11 +998,6 @@ fn client(preference: &TierPreference) -> Option<&str> {
         .filter(|kind| agents::runs_other_providers_models(kind))
 }
 
-/// Builds each kind a walk of `tier` under `preference` (or a pinned `--harness`) tries, once:
-/// the pinned harness under its first eligible entry ([`agents::Runtime::runs_tier_model`]), else
-/// the one engine when the family runs every provider's models, else each kind the tier table
-/// names from `tier` up under its first entry's model. Returns the builds and the refusals, by
-/// kind.
 fn tier_builds<T>(
     tiers: &TierConfig,
     tier: ModelTier,
@@ -1190,8 +1038,6 @@ fn tier_builds<T>(
     (built, exclusions)
 }
 
-/// The entries of `tier` and the tiers above it that a definition cannot run, one per kind a
-/// walk of `tier` under `preference` builds through `probe` and that refuses.
 pub(super) fn tier_exclusions<T>(
     tiers: &TierConfig,
     tier: ModelTier,
@@ -1217,8 +1063,6 @@ pub(super) fn tier_exclusions<T>(
         .collect()
 }
 
-/// Walks `tier` upward under `preference` and an optional `--harness` pin: builds each candidate
-/// kind once, as [`tier_builds`] does, then picks as [`pick_tier`] does.
 fn walk_tier<T>(
     tiers: &TierConfig,
     tier: ModelTier,
@@ -1243,10 +1087,6 @@ fn walk_tier<T>(
     )
 }
 
-/// Walks `tier` upward under `preference` (and an optional `--harness` pin) over kinds already
-/// built (`built`) or refused (`exclusions`): passes over the refused kinds and the models
-/// `unavailable` names, takes the first buildable eligible entry when every one is unavailable,
-/// and never descends. The variant is the pin's or owner's, by [`variant`].
 fn pick_tier<T>(
     tiers: &TierConfig,
     tier: ModelTier,
@@ -1256,7 +1096,6 @@ fn pick_tier<T>(
     (mut built, exclusions): (BTreeMap<String, T>, BTreeMap<String, DefinitionErr>),
     unavailable: &mut dyn FnMut(&str, &str) -> Option<TierSkipReason>,
 ) -> Result<(Engine, T), EngineErr> {
-    // Any one model clears the tier, so the first failed dependency met is the one to fix.
     let blocked = OnceCell::new();
     let pick = tiers
         .walk(
@@ -1306,9 +1145,6 @@ fn pick_tier<T>(
     Ok((engine, render))
 }
 
-/// The model `tier` gives a resume on `kind`: the first entry of that tier alone, on `kind` or
-/// any provider when `kind` runs every provider's models, that can take a launch, else that
-/// tier's first such entry. It never climbs.
 fn session_tier(
     tiers: &TierConfig,
     tier: ModelTier,
@@ -1335,7 +1171,6 @@ fn session_tier(
             Some(model.to_owned())
         })
         .or_else(|| {
-            // Match the fresh walk's best-effort availability, without climbing.
             skipped.clear();
             first
         })
