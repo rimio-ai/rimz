@@ -564,7 +564,15 @@ fn home_kept_children(remove_state: bool, remove_config: bool) -> Vec<&'static s
         "notes",
     ];
     if !remove_state {
-        keep.extend(["ws", "logs", "loops", "web", "builds", "launch-history"]);
+        keep.extend([
+            "ws",
+            "logs",
+            "loops",
+            "web",
+            "builds",
+            "launch-history",
+            "command-history",
+        ]);
     }
     if !remove_config {
         keep.extend([
@@ -661,6 +669,7 @@ mod tests {
             for child in [
                 "ws",
                 "launch-history",
+                "command-history",
                 "profiles",
                 "accounts",
                 "accounts/.history",
@@ -682,6 +691,10 @@ mod tests {
             assert_eq!(home.join("ws/user-file").exists(), !remove_state);
             assert_eq!(
                 home.join("launch-history/user-file").exists(),
+                !remove_state
+            );
+            assert_eq!(
+                home.join("command-history/user-file").exists(),
                 !remove_state
             );
             assert_eq!(home.join("trust/user-file").exists(), !remove_config);
