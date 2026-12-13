@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::agents::capabilities::LaunchCapability;
+use crate::agents::context::reading::{ContextReading, Occupancy, OccupancyMeasure};
 use crate::agents::lifecycle::TurnPhase;
 use crate::agents::local_session_cache::{
     IncrementalCatalog, StableValueCache, StampedPaths, ValueRefreshKind,
@@ -277,7 +278,7 @@ struct FoldedSession {
     latest_prompt: Option<String>,
     waiting: Option<Waiting>,
     pending: BTreeMap<(String, u64), Waiting>,
-    context_pct: Option<u8>,
+    context_pct: Option<f64>,
 }
 
 impl FoldedSession {
@@ -439,11 +440,21 @@ impl FoldedSession {
         let Some(context_pct) = value
             .and_then(|value| value.usage_percentage)
             .filter(|value| value.is_finite())
-            .map(|value| value.clamp(0.0, 100.0).round() as u8)
+            .map(|value| value.clamp(0.0, 100.0))
         else {
             return;
         };
         self.context_pct = Some(context_pct);
+    }
+
+    fn usage_summary(&self) -> Option<crate::agents::AgentUsageSummary> {
+        let occ = Occupancy::percent(self.context_pct?)?;
+        let reading = ContextReading::occupancy_only(
+            occ,
+            OccupancyMeasure::ProviderFigure,
+            self.last_activity,
+        );
+        Some(crate::agents::AgentUsageSummary::from_reading(reading))
     }
 
     fn apply_successful_pause(
@@ -807,6 +818,7 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
         created_at,
         Some("idle"),
     );
+    let usage = folded.usage_summary();
     let (status, phase) = folded.turn.observation();
     let (native_prompt_detail, waiting_since) = folded.waiting.map_or((None, None), |waiting| {
         (waiting.detail, Some(waiting.since))
@@ -827,12 +839,7 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
             latest_prompt: folded.latest_prompt,
             native_prompt_detail,
             waiting_since,
-            usage: folded
-                .context_pct
-                .map(|pct| crate::agents::AgentUsageSummary {
-                    context_pct: Some(pct),
-                    ..Default::default()
-                }),
+            usage,
         })),
     }
 }
@@ -841,6 +848,7 @@ fn observation(session: ValidatedSession, workspace: &Path) -> Option<LocalSessi
     let created_at = session.metadata.created_at.parse::<Timestamp>().ok()?;
     let lines = read_transcript_tail(&session.messages).unwrap_or_default();
     let folded = fold(&lines, created_at, session.metadata.status.as_deref());
+    let usage = folded.usage_summary();
     let (status, phase) = folded.turn.observation();
     let (native_prompt_detail, waiting_since) = folded.waiting.map_or((None, None), |waiting| {
         (waiting.detail, Some(waiting.since))
@@ -861,12 +869,7 @@ fn observation(session: ValidatedSession, workspace: &Path) -> Option<LocalSessi
             latest_prompt: folded.latest_prompt,
             native_prompt_detail,
             waiting_since,
-            usage: folded
-                .context_pct
-                .map(|pct| crate::agents::AgentUsageSummary {
-                    context_pct: Some(pct),
-                    ..Default::default()
-                }),
+            usage,
         })),
     })
 }
@@ -948,7 +951,7 @@ pub(super) fn fold_for_test(
     AgentStatus,
     TurnPhase,
     Option<String>,
-    Option<u8>,
+    Option<f64>,
     Option<Timestamp>,
 ) {
     let folded = fold(lines, Timestamp::UNIX_EPOCH, Some("idle"));

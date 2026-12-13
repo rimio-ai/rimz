@@ -161,7 +161,7 @@ The managed statusline runs `RIMZ_AGENT_PID=$PPID exec rimz statusline feed --so
 | Model | `model.id`. For `auto`, the target after the rightmost `→` or `->` in `model.display_name` |
 | Display label and effort | `model.display_name`, with a trailing effort qualifier such as ` (high)` split off as the effort |
 | Window size | `displayed_context_limit`, `context_window_size` |
-| Fill | `current_context_used_percentage`, `used_percentage`, else `current_context_tokens` over a positive window size |
+| Fill | `current_context_tokens` (over the window via `ContextFill`), else `current_context_used_percentage`, else `used_percentage` (with percentage kept as a companion beside token occupancy only when no positive window is present) |
 | Occupied tokens | `current_context_tokens` |
 | Latest-call composition | `current_usage`, component for component |
 | Session tokens | the cumulative `total_*` counters, below |
@@ -193,7 +193,7 @@ Separately, every Copilot spawn pins `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE
 
 With none of these present and an OTLP-only configuration, there is no source.
 
-`otel.rs::latest_chat_usage` reads the bounded tail and keeps `span` records named `chat` whose `gen_ai.conversation.id` equals the session ID exactly. It selects the span with the latest timestamp. The model is `gen_ai.response.model`, else `gen_ai.request.model`, else the lifecycle model. The span's input, cache read, cache write, and output counts become the latest-call composition. The refresh anchors the file even before it holds a usable span, so a later asynchronous append is read on the next Tick or Watch.
+`otel.rs::latest_chat_usage` reads the bounded tail for records matching `gen_ai.conversation.id` equal to the session ID, tracking both `span` records named `chat` and compaction/truncation fence records (`session.compaction_complete`, `session.truncation`, or matching `event.name` / `span.name`). It selects the `chat` span with the latest timestamp only when no newer fence invalidates it; when a fence is newer than any `chat` span, the refresh emits an explicit reading clear while preserving the model (`gen_ai.response.model`, else `gen_ai.request.model`, else the lifecycle model). Otherwise the span's input, cache read, cache write, and output counts become a `Call` reading. The refresh anchors the file even before it holds a usable span, so a later asynchronous append is read on the next Tick or Watch.
 
 The OTel source supplies a model and a latest-call composition only, with no window size. Without a window size the card draws no fill gauge or window token. A composition with nonzero input or cache tokens counts as session history, and output alone does not (`ContextFill::is_nonzero` through `AgentCard::has_session_history`). OTel carries no dollar figure: `github.copilot.cost` is a billing multiplier ([traces](../../externals/agent-adapter/copilot-reference.md#traces)).
 

@@ -78,8 +78,14 @@ fn full_payload_projects_every_field() {
     // `total_input_tokens` / `total_output_tokens` ride the wire above but
     // are not captured — `current_usage` carries the same window split.
     let tokens = ctx.tokens.unwrap();
+    let reading = tokens.reading().unwrap();
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        reading,
+        tokens.context_window_size,
+    );
     assert_eq!(tokens.context_window_size, Some(200000));
-    assert_eq!(tokens.used_percentage, Some(8));
+    assert_eq!(fill.display_percent(), Some(7));
+    assert_eq!(fill.tokens(), Some(15_500));
     let usage = tokens.current_usage.unwrap();
     assert_eq!(usage.input_tokens, Some(8500));
     assert_eq!(usage.output_tokens, Some(1200));
@@ -129,13 +135,21 @@ fn full_payload_projects_every_field() {
 
 #[test]
 fn claude_2_1_345_context_percentages_are_shares_of_the_full_window() {
-    let percentages = |version: Option<&str>, context_window: &serde_json::Value| {
+    let fill_percent = |version: Option<&str>, context_window: &serde_json::Value| {
         let mut frame = json!({ "session_id": "abc123", "context_window": context_window });
         if let Some(version) = version {
             frame["version"] = json!(version);
         }
         let tokens = parse(frame).tokens.expect("the frame carries a window");
-        tokens.used_percentage
+        tokens
+            .reading()
+            .map(|reading| {
+                crate::agents::context::reading::ContextFill::from_reading(
+                    reading,
+                    tokens.context_window_size,
+                )
+            })
+            .and_then(crate::agents::context::reading::ContextFill::display_percent)
     };
     let default_threshold = json!({
         "total_input_tokens": 31705,
@@ -184,26 +198,21 @@ fn claude_2_1_345_context_percentages_are_shares_of_the_full_window() {
         "used_percentage": null,
         "remaining_percentage": null
     });
+    let percent_only = json!({
+        "context_window_size": 1000000,
+        "current_usage": null,
+        "used_percentage": 8
+    });
 
-    assert_eq!(
-        percentages(Some("2.1.345"), &default_threshold),
-        Some(3),
-        "31,705 of 1,000,000 reported as 8 of the auto-compact window"
-    );
-    assert_eq!(
-        percentages(Some("2.1.345"), &autocompact_100000),
-        Some(4),
-        "35,348 of 1,000,000 reported as 35 of a 100,000 auto-compact window"
-    );
-    assert_eq!(percentages(Some("2.1.345"), &compacted), Some(0));
-    assert_eq!(percentages(Some("2.1.345"), &before_first_call), None);
-    assert_eq!(percentages(Some("2.1.336"), &default_threshold), Some(3));
+    assert_eq!(fill_percent(Some("2.1.345"), &default_threshold), Some(3));
+    assert_eq!(fill_percent(Some("2.1.345"), &autocompact_100000), Some(3));
+    assert_eq!(fill_percent(Some("2.1.345"), &compacted), Some(0));
+    assert_eq!(fill_percent(Some("2.1.345"), &before_first_call), None);
+    assert_eq!(fill_percent(Some("2.1.336"), &default_threshold), Some(3));
+    assert_eq!(fill_percent(Some("2.1.336"), &percent_only), None);
     for version in [Some("2.1.335"), Some("unknown"), None] {
-        assert_eq!(
-            percentages(version, &default_threshold),
-            Some(8),
-            "a frame from {version:?} keeps the percentages it reports"
-        );
+        assert_eq!(fill_percent(version, &default_threshold), Some(3));
+        assert_eq!(fill_percent(version, &percent_only), Some(8));
     }
 }
 

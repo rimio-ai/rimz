@@ -3658,7 +3658,7 @@ fn qwen_statusline_and_hook_fold_into_snapshot() {
     assert_eq!(context.context.vim_mode.as_deref(), Some("NORMAL"));
     let tokens = context.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(1_000_000));
-    assert_eq!(tokens.used_percentage, Some(4));
+    assert_eq!(tokens.used_percentage, None);
     assert_eq!(tokens.current_context_tokens, Some(38_727));
     assert_eq!(tokens.current_usage, None);
     assert_eq!(tokens.session_usage, None);
@@ -3695,14 +3695,15 @@ fn qwen_statusline_and_hook_fold_into_snapshot() {
     assert_eq!(agent["kind"], "qwen");
     assert_eq!(agent["agent_id"], "sess-qwen-rewind");
     assert_eq!(agent["model"], "qwen-active-final");
-    assert_eq!(agent["total_tokens"], 555);
+    assert_eq!(agent["reading_shape"], "call");
+    assert!(agent["total_tokens"].is_null());
     assert_eq!(agent["context_window"], 333_333);
     assert_eq!(agent["cache_read_input_tokens"], 50);
     assert_eq!(agent["fresh_input_tokens"], 400);
     assert_eq!(agent["output_tokens"], 105);
     assert_eq!(agent["context"]["model_display_name"], "deepseek-v4-pro");
     assert_eq!(agent["context"]["tokens"]["context_window_size"], 1_000_000);
-    assert_eq!(agent["context"]["tokens"]["used_percentage"], 4);
+    assert!(agent["context"]["tokens"]["used_percentage"].is_null());
     assert_eq!(agent["context"]["tokens"]["current_context_tokens"], 38_727);
     assert!(agent["context"]["tokens"]["current_usage"].is_null());
     assert!(agent["context"]["tokens"]["session_usage"].is_null());
@@ -3779,7 +3780,7 @@ fn grok_statusline_and_hook_fold_into_snapshot() {
     let tokens = context.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.current_context_tokens, Some(20_345));
-    assert_eq!(tokens.used_percentage, Some(8));
+    assert_eq!(tokens.used_percentage, None);
     assert_eq!(tokens.session_usage, None);
 
     let hook = json!({
@@ -3811,7 +3812,7 @@ fn grok_statusline_and_hook_fold_into_snapshot() {
     );
     assert_eq!(agent["context"]["tokens"]["context_window_size"], 256_000);
     assert_eq!(agent["context"]["tokens"]["current_context_tokens"], 20_345);
-    assert_eq!(agent["context"]["tokens"]["used_percentage"], 8);
+    assert!(agent["context"]["tokens"]["used_percentage"].is_null());
     assert!(agent["context"]["tokens"]["session_usage"].is_null());
     assert!(agent["context"]["cost"].is_null());
 }
@@ -4125,9 +4126,9 @@ fn mod_feed_merges_the_readings_and_the_turn_scan_into_the_session_sidecar() {
         (
             tokens.current_context_tokens,
             tokens.context_window_size,
-            tokens.used_percentage
+            tokens.used_percentage,
         ),
-        (Some(38_328), Some(1_000_000), Some(4))
+        (Some(38_328), Some(1_000_000), None)
     );
     assert_eq!(
         context.cost.as_ref().unwrap().total_cost_usd,

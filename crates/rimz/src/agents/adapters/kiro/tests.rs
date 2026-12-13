@@ -845,7 +845,7 @@ fn approval_waiting_resolution_tool_activity_and_context_clamp_follow_file_order
     let settled = session::fold_for_test(lines);
     assert_eq!(settled.0, crate::agents::AgentStatus::Success);
     assert_eq!(settled.1, crate::agents::TurnPhase::Idle);
-    assert_eq!(settled.3, Some(100));
+    assert_eq!(settled.3, Some(100.0));
 }
 
 #[test]
@@ -910,7 +910,7 @@ fn invalid_context_metadata_preserves_the_latest_valid_percentage() {
         "{\"id\":\"invalid\",\"timestamp\":\"2025-01-01T00:00:01Z\",\"payload\":{\"type\":\"session_metadata\",\"key\":\"contextUsage\",\"value\":null}}\n",
     );
 
-    assert_eq!(session::fold_for_test(lines).3, Some(42));
+    assert_eq!(session::fold_for_test(lines).3, Some(42.0));
 }
 
 #[test]
@@ -1327,4 +1327,55 @@ fn decode_hook_stop_reads_last_reply_from_passed_login_env() {
         .decode_hook("Stop", &json!({ "session_id": id }), &homes.named_env)
         .unwrap();
     assert_eq!(decoded.final_message(), Some("named reply"));
+}
+
+#[test]
+fn local_discovery_preserves_fractional_percentage_through_live_overlay() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let bucket = dir
+        .path()
+        .join("sessions")
+        .join(session::workspace_bucket(&workspace).unwrap());
+    let session_id = "sess_11111111-1111-4111-8111-111111111111";
+    let session_dir = bucket.join(session_id);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let mut metadata: serde_json::Value =
+        serde_json::from_str(include_str!("tests/fixtures/stock_ping/session.json")).unwrap();
+    metadata["workspacePaths"] = serde_json::json!([workspace]);
+    std::fs::write(session_dir.join("session.json"), metadata.to_string()).unwrap();
+    std::fs::write(
+        session_dir.join("messages.jsonl"),
+        include_str!("tests/fixtures/stock_ping/messages.jsonl"),
+    )
+    .unwrap();
+
+    let observations = session::discover_under(dir.path(), &workspace);
+    let mut pane = crate::pane::PaneRef::from_id(crate::ids::PaneId::from_parts(
+        crate::ids::MuxName::Tmux,
+        "%1",
+    ));
+    pane.title = Some("kiro-cli".to_owned());
+    pane.command = Some("kiro-cli".to_owned());
+    pane.spawn_command = Some("kiro-cli".to_owned());
+    pane.pane_process_start = Some("2025-01-01T00:00:00Z".parse().unwrap());
+    pane.cwd = Some(workspace.to_string_lossy().into_owned());
+
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(&workspace),
+        Vec::new(),
+        "2025-01-01T00:00:05Z".parse().unwrap(),
+    )
+    .with_local_sessions(std::slice::from_ref(&pane), observations);
+
+    assert_eq!(snapshot.agents.len(), 1);
+    let agent = &snapshot.agents[0];
+    let reading = agent.usage.reading().expect("kiro reading");
+    assert_eq!(reading.occupancy_percent(), Some(12.6));
+    assert_eq!(agent.usage.context_pct, Some(13));
+    assert_eq!(
+        agent.context_fill().and_then(|fill| fill.exact_percent()),
+        Some(12.6)
+    );
 }

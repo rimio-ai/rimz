@@ -1060,15 +1060,11 @@ fn refresh_resolved_context(
     let session_usage = usage
         .as_ref()
         .and_then(|usage| spend::session_usage(session_dir, usage, ctx.agent_id));
-    let tokens =
-        (context_window_size.is_some() || session_usage.is_some()).then_some(AgentTokenUsage {
-            context_window_size,
-            used_percentage: None,
-            current_context_tokens: None,
-            current_usage: None,
-            session_usage,
-            ..AgentTokenUsage::default()
-        });
+    let tokens = (context_window_size.is_some() || session_usage.is_some()).then(|| {
+        AgentTokenUsage::default()
+            .with_context_window(context_window_size)
+            .with_session_usage(session_usage)
+    });
     let prices = super::pricing::cached_book(ctx.shared_pricing_cache_path);
     let cost = session_dir
         .zip(usage.as_ref())

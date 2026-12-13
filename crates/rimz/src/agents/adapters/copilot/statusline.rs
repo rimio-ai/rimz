@@ -5,9 +5,11 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::spend::ai_credit_usd;
+use crate::agents::context::reading::{
+    CallSplit, ContextReading, Occupancy, OccupancyMeasure, positive_window,
+};
 use crate::agents::context::{
-    AgentContext, AgentCost, AgentCurrentUsage, AgentSessionUsage, AgentTokenUsage, CostCoverage,
-    clamp_pct,
+    AgentContext, AgentCost, AgentSessionUsage, AgentTokenUsage, CostCoverage,
 };
 use crate::agents::pricing::PriceBook;
 use crate::agents::transcript_fs::{
@@ -114,7 +116,9 @@ impl StatuslinePayload {
     pub(super) fn into_context(self, source: &str, observed_at: Timestamp) -> Option<AgentContext> {
         let model = self.model.unwrap_or_default();
         let model = resolve_model(&model);
-        let tokens = self.context_window.and_then(ContextWindow::into_usage);
+        let tokens = self
+            .context_window
+            .and_then(|window| window.into_usage(observed_at));
         let cost = self.cost.and_then(Cost::into_cost);
         let context = AgentContext {
             session_name: self.session_name,
@@ -196,54 +200,59 @@ impl ContextWindow {
         .then_some(usage)
     }
 
-    fn into_usage(self) -> Option<AgentTokenUsage> {
+    fn into_usage(self, observed_at: Timestamp) -> Option<AgentTokenUsage> {
         let context_window_size = self.displayed_context_limit.or(self.context_window_size);
-        let used_percentage = clamp_pct(
-            self.current_context_used_percentage
-                .or(self.used_percentage)
-                .or_else(|| {
-                    let denominator = context_window_size.filter(|limit| *limit > 0)?;
-                    let used = self.current_context_tokens?;
-                    Some(used as f64 * 100.0 / denominator as f64)
-                }),
-        );
-        let current_context_tokens = self.current_context_tokens;
+        let raw_pct = self
+            .current_context_used_percentage
+            .or(self.used_percentage)
+            .filter(|pct| pct.is_finite())
+            .map(|pct| pct.clamp(0.0, 100.0));
+        let occupancy = self
+            .current_context_tokens
+            .map(Occupancy::tokens)
+            .or_else(|| raw_pct.and_then(Occupancy::percent));
         let session_usage = self.session_usage();
-        let current_usage = self.current_usage.and_then(CurrentUsage::into_usage);
-        let usage = AgentTokenUsage {
-            context_window_size,
-            used_percentage,
-            current_context_tokens,
-            current_usage,
-            session_usage,
-            ..AgentTokenUsage::default()
-        };
-        (usage.context_window_size.is_some()
-            || usage.used_percentage.is_some()
-            || usage.current_context_tokens.is_some()
-            || usage.current_usage.is_some()
-            || usage.session_usage.is_some())
-        .then_some(usage)
+        let call = self.current_usage.and_then(CurrentUsage::into_call_split);
+        let companion = raw_pct.filter(|_| {
+            positive_window(context_window_size).is_none() && self.current_context_tokens.is_some()
+        });
+        let reading = match (occupancy, call) {
+            (Some(occ), Some(call)) => {
+                Some(ContextReading::provider_and_call(occ, call, observed_at))
+            }
+            (Some(occ), None) => Some(ContextReading::occupancy_only(
+                occ,
+                OccupancyMeasure::ProviderFigure,
+                observed_at,
+            )),
+            (None, Some(call)) => Some(ContextReading::from_call(call, observed_at)),
+            (None, None) => None,
+        }
+        .map(|reading| reading.with_optional_companion_percent(companion));
+        match reading {
+            Some(reading) => Some(
+                AgentTokenUsage::from_reading(reading)
+                    .with_context_window(context_window_size)
+                    .with_session_usage(session_usage),
+            ),
+            None if context_window_size.is_some() || session_usage.is_some() => Some(
+                AgentTokenUsage::default()
+                    .with_context_window(context_window_size)
+                    .with_session_usage(session_usage),
+            ),
+            None => None,
+        }
     }
 }
 
 impl CurrentUsage {
-    fn into_usage(self) -> Option<AgentCurrentUsage> {
-        let usage = AgentCurrentUsage {
-            input_tokens: self.input_tokens,
-            output_tokens: self.output_tokens,
-            cache_creation_input_tokens: self.cache_creation_input_tokens,
-            cache_read_input_tokens: self.cache_read_input_tokens,
-        };
-        [
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.cache_creation_input_tokens,
-            usage.cache_read_input_tokens,
-        ]
-        .into_iter()
-        .any(|count| count.is_some())
-        .then_some(usage)
+    fn into_call_split(self) -> Option<CallSplit> {
+        CallSplit::new(
+            self.input_tokens,
+            self.cache_creation_input_tokens,
+            self.cache_read_input_tokens,
+            self.output_tokens,
+        )
     }
 }
 
@@ -411,12 +420,14 @@ mod tests {
         assert_eq!(context.effort.as_deref(), Some("medium"));
         assert_eq!(context.agent_version.as_deref(), Some("1.0.71"));
         let tokens = context.tokens.unwrap();
-        assert_eq!(tokens.context_window_size, Some(128_000));
-        assert_eq!(tokens.used_percentage, Some(38));
-        assert_eq!(
-            tokens.reading().and_then(|r| r.occupancy_tokens()),
-            Some(48_600)
+        let reading = tokens.reading().unwrap();
+        let fill = crate::agents::context::reading::ContextFill::from_reading(
+            reading,
+            tokens.context_window_size,
         );
+        assert_eq!(tokens.context_window_size, Some(128_000));
+        assert_eq!(fill.display_percent(), Some(37));
+        assert_eq!(reading.occupancy_tokens(), Some(48_600));
         assert_eq!(tokens.current_usage.unwrap().output_tokens, Some(900));
         assert_eq!(
             tokens.session_usage,
@@ -481,8 +492,12 @@ mod tests {
         .unwrap()
         .tokens
         .unwrap();
+        let fill = crate::agents::context::reading::ContextFill::from_reading(
+            derived.reading().unwrap(),
+            derived.context_window_size,
+        );
         assert_eq!(derived.context_window_size, Some(200_000));
-        assert_eq!(derived.used_percentage, Some(26));
+        assert_eq!(fill.display_percent(), Some(25));
         assert_eq!(derived.current_context_tokens, Some(51_000));
         assert_eq!(derived.current_usage, None);
 
@@ -531,12 +546,11 @@ mod tests {
         );
         assert_eq!(context.effort, None);
         let tokens = context.tokens.unwrap();
+        let reading = tokens.reading().unwrap();
         assert_eq!(tokens.context_window_size, Some(64_000));
         assert_eq!(tokens.used_percentage, Some(12));
-        assert_eq!(
-            tokens.reading().and_then(|r| r.occupancy_tokens()),
-            Some(500)
-        );
+        assert_eq!(reading.occupancy_percent(), Some(12.4));
+        assert_eq!(reading.call().map(CallSplit::input_tokens), Some(500));
         assert_eq!(tokens.session_usage, None);
         let cost = context.cost.unwrap();
         assert_eq!(cost.total_duration_ms, Some(800));

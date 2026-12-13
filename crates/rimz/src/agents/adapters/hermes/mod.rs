@@ -6,7 +6,10 @@ mod tests;
 
 use super::*;
 use crate::agents::capabilities::*;
-use crate::agents::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
+use crate::agents::context::reading::{
+    CallSplit, ChannelReadingShape, ContextReading, ContextReadingShape, Occupancy,
+    OccupancyMeasure,
+};
 use crate::agents::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookCoverage, HookInstallSupport, LifecycleAnnotations, LocalSessionDiscovery,
@@ -53,9 +56,7 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
         },
         observes_compaction: false,
         reads_live_context: true,
-        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::OccupancyOnly(
-            OccupancyMeasure::CallInput,
-        )),
+        context_reading: ContextReadingShape::Uniform(ChannelReadingShape::Call),
         hook_install: HookInstallSupport::Managed,
         authoritative_account_spend: false,
         realtime_cost_reconciliation: RealtimeCostReconciliation::None,
@@ -122,7 +123,7 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
             gap: "no idle notification hook",
         },
         context_usage: ConcernCoverage::Wired {
-            via: "post_api_request usage.prompt_tokens and context_length",
+            via: "post_api_request usage split / prompt_tokens and context_length",
         },
         realtime_cost: ConcernCoverage::Unsupported {
             reason: "tokens do not establish billed dollars",
@@ -322,20 +323,40 @@ impl HookCapability for HermesAdapter {
             },
             "post_api_request" => {
                 if let Some(agent_id) = agent_id {
-                    let tokens = crate::agents::context::AgentTokenUsage {
-                        current_context_tokens: extra
-                            .pointer("/usage/prompt_tokens")
-                            .and_then(Value::as_u64),
-                        context_window_size: extra["context_length"].as_u64(),
-                        ..Default::default()
+                    let observed_at = jiff::Timestamp::now();
+                    let usage = extra.get("usage");
+                    let field = |key: &str| usage.and_then(|u| u.get(key)).and_then(Value::as_u64);
+                    let reading = match CallSplit::new(
+                        field("input_tokens"),
+                        field("cache_write_tokens"),
+                        field("cache_read_tokens"),
+                        field("output_tokens"),
+                    ) {
+                        Some(call) => Some(ContextReading::from_call(call, observed_at)),
+                        None => field("prompt_tokens").map(|tokens| {
+                            ContextReading::occupancy_only(
+                                Occupancy::tokens(tokens),
+                                OccupancyMeasure::CallInput,
+                                observed_at,
+                            )
+                        }),
+                    };
+                    let window = extra["context_length"].as_u64();
+                    let tokens = match reading {
+                        Some(reading) => Some(
+                            crate::agents::context::AgentTokenUsage::from_reading(reading)
+                                .with_context_window(window),
+                        ),
+                        None if window.is_some() => Some(
+                            crate::agents::context::AgentTokenUsage::default()
+                                .with_context_window(window),
+                        ),
+                        None => None,
                     };
                     let context = crate::agents::context::AgentContext {
                         model_id: optional_payload_string(extra, &["model"]),
-                        tokens: Some(tokens),
-                        ..crate::agents::context::AgentContext::new(
-                            "hermes",
-                            jiff::Timestamp::now(),
-                        )
+                        tokens,
+                        ..crate::agents::context::AgentContext::new("hermes", observed_at)
                     };
                     output.set_observed_context(crate::agents::context::ContextObservation::new(
                         agent_id, context,

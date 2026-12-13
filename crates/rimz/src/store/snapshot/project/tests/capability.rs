@@ -24,8 +24,9 @@ fn lifecycle_keeps_prior_tokens_when_transcript_tail_outruns_usage() {
         first.lifecycle().unwrap(),
     );
     let prior = reduce_agent_states(std::slice::from_ref(&first));
-    assert_eq!(prior[0].usage.total_tokens, Some(100_500));
-    assert!(prior[0].usage.context_pct.is_some());
+    let prior_fill = prior[0].context_fill().unwrap();
+    assert_eq!(prior_fill.tokens(), Some(100_000));
+    assert_eq!(prior_fill.display_percent(), Some(50));
 
     let tool = json!({ "type": "user", "message": { "content": "x".repeat(1024) } });
     std::fs::write(
@@ -44,8 +45,9 @@ fn lifecycle_keeps_prior_tokens_when_transcript_tail_outruns_usage() {
         next.lifecycle().unwrap(),
     );
     let agents = reduce_agent_states(&[first, next]);
-    assert_eq!(agents[0].usage.total_tokens, Some(100_500));
-    assert_eq!(agents[0].usage.context_pct, prior[0].usage.context_pct);
+    let next_fill = agents[0].context_fill().unwrap();
+    assert_eq!(next_fill.tokens(), Some(100_000));
+    assert_eq!(next_fill.display_percent(), prior_fill.display_percent());
 }
 
 #[test]

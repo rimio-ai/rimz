@@ -98,13 +98,10 @@ fn interrupted_child_recovers_identity_and_usage() {
             role: None,
             prompt: Some("inspect lifecycle".to_owned()),
             model: Some("claude-sonnet-4-5".to_owned()),
-            usage: crate::agents::AgentUsageSummary {
-                fresh_input_tokens: Some(5),
-                cache_read_input_tokens: Some(6),
-                cache_write_input_tokens: Some(7),
-                output_tokens: Some(8),
-                ..Default::default()
-            },
+            usage: crate::agents::AgentUsageSummary::from_reading(ContextReading::from_call(
+                CallSplit::new(Some(5), Some(7), Some(6), Some(8)).unwrap(),
+                jiff::Timestamp::UNIX_EPOCH,
+            ),),
             finished: true,
             interrupted: true,
         }]

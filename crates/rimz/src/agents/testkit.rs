@@ -286,6 +286,9 @@ pub(crate) fn assert_queued_post_tool_use_reads_alike(
         }
         if let Some(mut observed) = output.take_observed_context() {
             observed.context.observed_at = jiff::Timestamp::UNIX_EPOCH;
+            observed
+                .context
+                .set_reading_observed_at(jiff::Timestamp::UNIX_EPOCH);
             output.set_observed_context(Some(observed));
         }
         output

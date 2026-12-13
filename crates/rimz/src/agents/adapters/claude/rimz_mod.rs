@@ -20,9 +20,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::statusline;
+use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
 use crate::agents::context::{
-    AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentTokenUsage, ModReport,
-    RateLimitWindow, SubagentContext, SubagentObservation, clamp_pct,
+    AgentContext, AgentCost, AgentRateLimits, AgentTokenUsage, ModReport, RateLimitWindow,
+    SubagentContext, SubagentObservation,
 };
 use crate::agents::managed_env_list::ManagedEnvPath;
 use crate::agents::{AgentErr, HookInstallFilePreview, HookInstallFileReport, Result};
@@ -197,11 +198,33 @@ pub(super) fn observe(payload: &Value, observed_at: Timestamp) -> Option<ModRepo
 fn observe_usage(usage: &Value, observed_at: Timestamp) -> AgentContext {
     let context = usage.get("context");
     let number = |field: &str| context?.get(field)?.as_u64();
-    let tokens = AgentTokenUsage {
-        context_window_size: number("window").filter(|window| *window > 0),
-        used_percentage: clamp_pct(context.and_then(|c| c.get("percent")?.as_f64())),
-        current_context_tokens: number("tokens"),
-        ..AgentTokenUsage::default()
+    let window = number("window").filter(|window| *window > 0);
+    let raw_tokens = number("tokens");
+    let raw_pct = context
+        .and_then(|c| c.get("percent")?.as_f64())
+        .filter(|pct| pct.is_finite())
+        .map(|pct| pct.clamp(0.0, 100.0));
+    let reading = if let Some(tokens) = raw_tokens {
+        let companion = raw_pct.filter(|_| window.is_none());
+        Some(
+            ContextReading::occupancy_only(
+                Occupancy::tokens(tokens),
+                OccupancyMeasure::CallInput,
+                observed_at,
+            )
+            .with_optional_companion_percent(companion),
+        )
+    } else {
+        raw_pct.and_then(Occupancy::percent).map(|occ| {
+            ContextReading::occupancy_only(occ, OccupancyMeasure::CallInput, observed_at)
+        })
+    };
+    let tokens = match reading {
+        Some(reading) => Some(AgentTokenUsage::from_reading(reading).with_context_window(window)),
+        None if window.is_some() => {
+            Some(AgentTokenUsage::cleared(observed_at).with_context_window(window))
+        }
+        None => None,
     };
     let windows: Vec<RateLimitWindow> = usage
         .get("rateLimits")
@@ -229,7 +252,7 @@ fn observe_usage(usage: &Value, observed_at: Timestamp) -> AgentContext {
             ..AgentCost::default()
         });
     AgentContext {
-        tokens: (tokens != AgentTokenUsage::default()).then_some(tokens),
+        tokens,
         rate_limits: (!windows.is_empty())
             .then(|| AgentRateLimits { windows }.stamped_at(observed_at)),
         cost,
@@ -237,10 +260,6 @@ fn observe_usage(usage: &Value, observed_at: Timestamp) -> AgentContext {
     }
 }
 
-/// A main-loop step's `result.usage` onto `context`: the model that answered,
-/// and the split with the current-window count as its input side, so the count
-/// and the split always describe one response. A split needs all four counts
-/// and one above zero; a field of another shape drops its reading alone.
 fn observe_step(step: &Value, context: &mut AgentContext) {
     context.model_id = step
         .get("model")
@@ -256,22 +275,29 @@ fn observe_step(step: &Value, context: &mut AgentContext) {
     ) else {
         return;
     };
-    let split = AgentCurrentUsage {
-        input_tokens: Some(input),
-        output_tokens: Some(output),
-        cache_creation_input_tokens: Some(cache_creation),
-        cache_read_input_tokens: Some(cache_read),
+    let Some(call) = CallSplit::new(
+        Some(input),
+        Some(cache_creation),
+        Some(cache_read),
+        Some(output),
+    ) else {
+        return;
     };
-    if split.is_zero() {
+    if call.is_zero_input() && call.output() == 0 {
         return;
     }
     let tokens = context.tokens.get_or_insert_with(AgentTokenUsage::default);
-    tokens.current_context_tokens = Some(
-        input
-            .saturating_add(cache_creation)
-            .saturating_add(cache_read),
-    );
-    tokens.current_usage = Some(split);
+    let reading = match tokens.reading() {
+        Some(prior) => {
+            if prior.is_nonzero() && call.is_zero_input() {
+                return;
+            }
+            ContextReading::provider_and_call(prior.occupancy(), call, context.observed_at)
+                .with_optional_companion_percent(prior.companion_percent())
+        }
+        None => ContextReading::from_call(call, context.observed_at),
+    };
+    tokens.write_reading(reading);
 }
 
 /// How many more times an `aborted` turn end reads the transcript for the
@@ -344,23 +370,27 @@ fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsa
     let Some(tokens) = context.tokens.as_mut() else {
         return;
     };
-    let input_side = usage
-        .fresh_input_tokens
-        .zip(usage.cache_read_input_tokens)
-        .zip(usage.cache_write_input_tokens)
-        .map(|((fresh, read), write)| fresh.saturating_add(read).saturating_add(write));
-    if tokens.current_usage.is_some()
-        || input_side.is_none()
-        || input_side != tokens.current_context_tokens
-    {
+    let Some(existing) = tokens.reading() else {
+        return;
+    };
+    if existing.call().is_some() {
         return;
     }
-    tokens.current_usage = Some(AgentCurrentUsage {
-        input_tokens: usage.fresh_input_tokens,
-        output_tokens: usage.output_tokens,
-        cache_creation_input_tokens: usage.cache_write_input_tokens,
-        cache_read_input_tokens: usage.cache_read_input_tokens,
-    });
+    let Some(call) = CallSplit::new(
+        usage.fresh_input_tokens,
+        usage.cache_write_input_tokens,
+        usage.cache_read_input_tokens,
+        usage.output_tokens,
+    ) else {
+        return;
+    };
+    if existing.occupancy_tokens() != Some(call.input_tokens()) {
+        return;
+    }
+    tokens.write_reading(
+        ContextReading::provider_and_call(existing.occupancy(), call, existing.observed_at())
+            .with_optional_companion_percent(existing.companion_percent()),
+    );
 }
 
 fn observe_agent(entry: &Value, observed_at: Timestamp) -> Option<SubagentObservation> {

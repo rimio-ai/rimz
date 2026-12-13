@@ -27,7 +27,12 @@ fn transcript_tail_reaches_usage_beyond_64_kib_for_both_compaction_hooks() {
             .usage
         })
         .collect();
-    assert_eq!(readings[0].total_tokens, Some(100_500));
+    assert_eq!(
+        readings[0]
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(100_000)
+    );
     assert_eq!(readings[0].fresh_input_tokens, Some(100_000));
     assert_eq!(readings[0].cache_read_input_tokens, Some(0));
     assert_eq!(readings[0].cache_write_input_tokens, Some(0));
@@ -95,11 +100,14 @@ fn transcript_tail_drives_context_window_and_tokens() {
         "Stop",
         &json!({ "session_id": "sess-1", "transcript_path": bare.to_str().unwrap() }),
     );
-    assert_eq!(obs.usage.total_tokens, Some(100_500));
+    assert_eq!(
+        obs.usage
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(100_000)
+    );
     assert_eq!(obs.usage.context_window, None);
     assert_eq!(obs.launch.model.as_deref(), Some("claude-opus-4-7"));
-    // The total is a sum; the components survive it so the card can show where
-    // the window went rather than one opaque figure.
     assert_eq!(obs.usage.fresh_input_tokens, Some(100_000));
     assert_eq!(obs.usage.cache_read_input_tokens, Some(0));
     assert_eq!(obs.usage.cache_write_input_tokens, Some(0));
@@ -125,7 +133,12 @@ fn transcript_tail_drives_context_window_and_tokens() {
         }),
     );
     assert_eq!(obs.usage.context_window, Some(1_000_000));
-    assert_eq!(obs.usage.total_tokens, Some(100_500));
+    assert_eq!(
+        obs.usage
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(100_000)
+    );
     assert_eq!(obs.launch.model.as_deref(), Some("claude-opus-4-8[1m]"));
 }
 
@@ -614,7 +627,12 @@ fn compact_boundary_supplies_the_post_compaction_total() {
     assert_eq!(compacted.output_tokens, None);
 
     let next_call = usage_of(&[BOUNDARY, USAGE]);
-    assert_eq!(next_call.total_tokens, Some(85_900));
+    assert_eq!(
+        next_call
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(85_000)
+    );
     assert_eq!(next_call.fresh_input_tokens, Some(5_000));
 
     let unsized_boundary = usage_of(&[USAGE, BARE_BOUNDARY]);
@@ -712,8 +730,12 @@ fn transcript_tail_splits_a_cache_heavy_turn() {
     assert_eq!(obs.usage.cache_read_input_tokens, Some(226_584));
     assert_eq!(obs.usage.cache_write_input_tokens, Some(7_853));
     assert_eq!(obs.usage.output_tokens, Some(491));
-    // The components still reconcile against the total the gauge scales.
-    assert_eq!(obs.usage.total_tokens, Some(2 + 226_584 + 7_853 + 491));
+    assert_eq!(
+        obs.usage
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(2 + 226_584 + 7_853)
+    );
 }
 
 #[test]

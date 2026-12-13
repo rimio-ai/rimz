@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::AgentCurrentUsage;
 use serde_json::json;
 
 fn at() -> Timestamp {
@@ -228,13 +229,18 @@ fn observe_maps_the_usage_onto_the_statusline_fields() {
         "only a transcript read is a turn report"
     );
     let tokens = report.context.tokens.unwrap();
+    let reading = tokens.reading().unwrap();
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        reading,
+        tokens.context_window_size,
+    );
     assert_eq!(
         (
             tokens.current_context_tokens,
             tokens.context_window_size,
-            tokens.used_percentage
+            fill.display_percent(),
         ),
-        (Some(38_328), Some(1_000_000), Some(4))
+        (Some(38_328), Some(1_000_000), Some(3))
     );
     assert_eq!(
         report.context.cost.unwrap().total_cost_usd,
@@ -486,10 +492,13 @@ fn a_step_report_carries_the_split_model_version_and_count() {
     let context = report.context;
     let tokens = context.tokens.as_ref().unwrap();
     assert_eq!(tokens.current_usage, Some(step_split()));
+    assert_eq!(tokens.current_context_tokens, Some(38_328));
     assert_eq!(
-        tokens.current_context_tokens,
-        Some(20_103),
-        "the count is the step's own input side, not the session's"
+        tokens
+            .reading()
+            .and_then(ContextReading::call)
+            .map(CallSplit::input_tokens),
+        Some(20_103)
     );
     assert_eq!(tokens.context_window_size, Some(1_000_000));
     assert_eq!(context.model_id.as_deref(), Some("claude-opus-5-5"));
@@ -530,11 +539,7 @@ fn a_step_reading_of_a_surprising_shape_drops_alone() {
         let context = report.context;
         let tokens = context.tokens.as_ref().unwrap();
         assert_eq!(tokens.current_usage.is_some(), split, "{step}");
-        assert_eq!(
-            tokens.current_context_tokens,
-            Some(if split { 20_103 } else { 38_328 }),
-            "{step}"
-        );
+        assert_eq!(tokens.current_context_tokens, Some(38_328), "{step}");
         assert_eq!(context.model_id.is_some(), model, "{step}");
         assert_eq!(context.agent_version.as_deref(), Some("2.1.329"));
         assert!(report.readings);
@@ -659,15 +664,9 @@ fn write_touches_only_files_that_differ() {
 }
 
 #[test]
-fn extreme_token_counts_saturate_in_step_and_tail_readings() {
-    let expected = Some(AgentCurrentUsage {
-        input_tokens: Some(u64::MAX),
-        output_tokens: Some(1),
-        cache_creation_input_tokens: Some(1),
-        cache_read_input_tokens: Some(1),
-    });
-    let usage = json!({"input_tokens": u64::MAX, "output_tokens": 1, "cache_creation_input_tokens": 1, "cache_read_input_tokens": 1});
-    let mut step = usage.clone();
+fn extreme_token_counts_drop_overflowing_splits_in_step_and_tail_readings() {
+    let overflow = json!({"input_tokens": u64::MAX, "output_tokens": 1, "cache_creation_input_tokens": 1, "cache_read_input_tokens": 1});
+    let mut step = overflow.clone();
     step["model"] = json!("claude-opus-5-5");
     let step_tokens = observe(
         &json!({"v": MOD_VERSION, "event": "turn.step", "session_id": "s", "usage": probe_usage(), "step": step}),
@@ -682,11 +681,11 @@ fn extreme_token_counts_saturate_in_step_and_tail_readings() {
             step_tokens.current_context_tokens,
             step_tokens.current_usage
         ),
-        (Some(u64::MAX), expected)
+        (Some(38_328), None)
     );
 
     let tail_line =
-        json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": usage}})
+        json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": overflow}})
             .to_string();
     let (tail_report, _, _) = scan(
         envelope(
@@ -695,5 +694,91 @@ fn extreme_token_counts_saturate_in_step_and_tail_readings() {
         ),
         &[Some(&tail_line)],
     );
-    assert_eq!(tail_report.context.tokens.unwrap().current_usage, expected);
+    assert_eq!(tail_report.context.tokens.unwrap().current_usage, None);
+
+    let max_fit = json!({"input_tokens": u64::MAX - 2, "output_tokens": 1, "cache_creation_input_tokens": 1, "cache_read_input_tokens": 1});
+    let expected = Some(AgentCurrentUsage {
+        input_tokens: Some(u64::MAX - 2),
+        output_tokens: Some(1),
+        cache_creation_input_tokens: Some(1),
+        cache_read_input_tokens: Some(1),
+    });
+    let max_tail =
+        json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": max_fit}})
+            .to_string();
+    let (max_report, _, _) = scan(
+        envelope(
+            "tool.call",
+            json!({"usage": {"context": {"tokens": u64::MAX, "window": 1_000_000}}}),
+        ),
+        &[Some(&max_tail)],
+    );
+    assert_eq!(max_report.context.tokens.unwrap().current_usage, expected);
+}
+
+#[test]
+fn turn_step_keeps_provider_occupancy_alongside_step_split_through_mod_ingress() {
+    let report = observe(
+        &json!({
+            "v": MOD_VERSION,
+            "event": "turn.step",
+            "session_id": "s",
+            "usage": probe_usage(),
+            "step": {
+                "model": "claude-opus-5-6",
+                "input_tokens": 3,
+                "cache_creation_input_tokens": 100,
+                "cache_read_input_tokens": 20_000,
+                "output_tokens": 108,
+            }
+        }),
+        at(),
+    )
+    .unwrap();
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "claude",
+        "s",
+        crate::agents::context::AgentContext::new("claude", at()),
+    );
+    assert!(record.merge_mod_reading("claude", report.context, None));
+    let tokens = record.context.tokens.as_ref().unwrap();
+    let reading = tokens.reading().expect("mod step reading");
+    assert_eq!(reading.occupancy_tokens(), Some(38_328));
+    assert_eq!(
+        reading
+            .call()
+            .map(|call| (call.input_tokens(), call.output())),
+        Some((20_103, 108))
+    );
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        reading,
+        tokens.context_window_size,
+    );
+    assert_eq!(fill.tokens(), Some(38_328));
+    assert_eq!(fill.exact_percent(), Some(38_328.0 * 100.0 / 1_000_000.0));
+
+    let later = at() + jiff::SignedDuration::from_secs(5);
+    let compacted = observe(
+        &json!({
+            "v": MOD_VERSION,
+            "event": "turn.complete",
+            "session_id": "s",
+            "usage": {"context": {"window": 1_000_000}}
+        }),
+        later,
+    )
+    .unwrap();
+    assert_eq!(
+        compacted
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.explicit_clear_at()),
+        Some(later)
+    );
+    assert!(record.merge_mod_reading("claude", compacted.context, None));
+    let cleared = record.context.tokens.as_ref().unwrap();
+    assert_eq!(cleared.reading(), None);
+    assert_eq!(cleared.explicit_clear_at(), Some(later));
+    assert_eq!(cleared.context_window_size, Some(1_000_000));
 }

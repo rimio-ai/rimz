@@ -12,7 +12,10 @@ mod spend;
 mod statusline;
 
 use crate::agents::capabilities::*;
-use crate::agents::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
+use crate::agents::context::reading::{
+    CallSplit, ChannelReadingShape, ContextReading, ContextReadingShape, Occupancy,
+    OccupancyMeasure, positive_window,
+};
 use std::collections::BTreeMap;
 
 use std::path::{Path, PathBuf};
@@ -422,25 +425,71 @@ fn qwen_lifecycle(
             .and_then(|meta| meta.description.as_deref())
             .and_then(non_empty_trimmed)
     });
-    observation.usage.context_pct = stop
-        .as_ref()
-        .and_then(|value| value.context_usage)
-        .map(|ratio| (ratio * 100.0).round().clamp(0.0, 100.0) as u8);
-    observation.usage.context_window = stop
+    let context_window = stop
         .as_ref()
         .and_then(|value| value.context_limit)
         .or_else(|| accepted_usage.and_then(|usage| usage.context_window));
-    let transcript_total = accepted_usage.and_then(|usage| usage.total_tokens);
-    let fallback_total = transcript_total
-        .filter(|total| *total > 0)
-        .or_else(|| stop.as_ref().and_then(|value| value.input_tokens))
-        .or(transcript_total);
-    observation.usage.total_tokens = payload_total_tokens(payload, fallback_total);
-    observation.usage.cache_read_input_tokens =
-        accepted_usage.and_then(|usage| usage.cache_read_input_tokens);
-    observation.usage.fresh_input_tokens =
-        accepted_usage.and_then(|usage| usage.fresh_input_tokens);
-    observation.usage.output_tokens = accepted_usage.and_then(|usage| usage.output_tokens);
+    let stop_pct = stop
+        .as_ref()
+        .and_then(|value| value.context_usage)
+        .filter(|ratio| ratio.is_finite())
+        .map(|ratio| (ratio * 100.0).clamp(0.0, 100.0));
+    let companion = stop_pct.filter(|_| positive_window(context_window).is_none());
+    let explicit_total = payload_total_tokens(payload, None);
+    let stop_input = stop.as_ref().and_then(|value| value.input_tokens);
+    let accepted_call = accepted_usage.and_then(|usage| {
+        CallSplit::new(
+            usage.fresh_input_tokens,
+            None,
+            usage.cache_read_input_tokens,
+            usage.output_tokens,
+        )
+    });
+    let fresh_zero = accepted_usage.is_some_and(|usage| usage.fresh_zero);
+    observation.usage = if let Some(explicit) = explicit_total {
+        super::AgentUsageSummary::from_reading(
+            ContextReading::occupancy_only(
+                Occupancy::tokens(explicit),
+                OccupancyMeasure::ProviderFigure,
+                Timestamp::UNIX_EPOCH,
+            )
+            .with_optional_companion_percent(companion),
+        )
+    } else if let Some(call) = accepted_call {
+        super::AgentUsageSummary::from_reading(
+            ContextReading::from_call(call, Timestamp::UNIX_EPOCH)
+                .with_optional_companion_percent(companion),
+        )
+    } else if let Some(total) = stop_input {
+        super::AgentUsageSummary::from_reading(
+            ContextReading::occupancy_only(
+                Occupancy::tokens(total),
+                OccupancyMeasure::ProviderFigure,
+                Timestamp::UNIX_EPOCH,
+            )
+            .with_optional_companion_percent(companion),
+        )
+    } else if let Some(occ) = stop_pct.and_then(Occupancy::percent) {
+        super::AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+            occ,
+            OccupancyMeasure::ProviderFigure,
+            Timestamp::UNIX_EPOCH,
+        ))
+    } else if fresh_zero {
+        super::AgentUsageSummary::from_reading(
+            ContextReading::occupancy_only(
+                Occupancy::tokens(0),
+                OccupancyMeasure::ProviderFigure,
+                Timestamp::UNIX_EPOCH,
+            )
+            .with_optional_companion_percent(companion),
+        )
+    } else if !transcript_is_current || usage.compressed {
+        super::AgentUsageSummary::cleared()
+    } else {
+        super::AgentUsageSummary::default()
+    }
+    .with_context_window(context_window);
     if event_name == "SessionStart"
         && start.as_ref().is_some_and(|value| {
             matches!(value.source, SessionSource::Startup | SessionSource::Clear)
@@ -938,7 +987,6 @@ fn parse_physical_assistant_messages(lines: &str) -> Vec<String> {
 #[derive(Default)]
 struct TranscriptUsage {
     prompt_id: Option<String>,
-    total_tokens: Option<u64>,
     prompt_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
     fresh_input_tokens: Option<u64>,
@@ -946,6 +994,8 @@ struct TranscriptUsage {
     model: Option<String>,
     context_window: Option<u64>,
     title: Option<String>,
+    compressed: bool,
+    fresh_zero: bool,
 }
 
 fn usage_from_transcript(path: &str) -> TranscriptUsage {
@@ -954,49 +1004,57 @@ fn usage_from_transcript(path: &str) -> TranscriptUsage {
     };
     let folded = payloads::fold_transcript(&text);
     let title = folded.latest_active_custom_title().map(ToOwned::to_owned);
-    if let Some(record) = folded.latest_active_assistant_with_usage() {
-        let usage = record
-            .usage_metadata
-            .as_ref()
-            .expect("latest active assistant is filtered to records with usage metadata");
-        let prompt_tokens = usage.prompt_token_count;
-        // A tool result after the summarized call means the turn's final call
-        // has not reached disk yet, so prompt identity cannot vouch for it.
-        let awaits_final_call = folded
-            .active_root()
-            .rev()
-            .take_while(|candidate| !std::ptr::eq(*candidate, record))
-            .any(|candidate| candidate.r#type.as_deref() == Some("tool_result"));
-        let prompt_id = folded
-            .active_root()
-            .rev()
-            .skip_while(|candidate| !std::ptr::eq(*candidate, record))
-            .skip(1)
-            .find(|candidate| {
-                candidate.r#type.as_deref() == Some("user")
-                    && candidate.subtype.as_deref() != Some("mid_turn_user_message")
-                    && candidate.agent_id.is_none()
-                    && candidate.is_sidechain != Some(true)
-            })
-            .and_then(|opener| opener.prompt_id.clone())
-            .filter(|_| !awaits_final_call);
-        return TranscriptUsage {
-            prompt_id,
-            total_tokens: usage.live_total().or(Some(0)),
-            prompt_tokens,
-            cache_read_input_tokens: prompt_tokens.and(usage.cached_content_token_count),
-            fresh_input_tokens: prompt_tokens
-                .map(|prompt| prompt.saturating_sub(usage.cache_read())),
-            output_tokens: prompt_tokens.map(|_| usage.output()),
-            model: record.model.clone().filter(|value| !value.is_empty()),
-            context_window: record.context_window_size,
+    match folded.latest_active_usage() {
+        payloads::LatestActiveUsage::Assistant(record) => {
+            let usage = record
+                .usage_metadata
+                .as_ref()
+                .expect("latest active assistant is filtered to records with usage metadata");
+            let prompt_tokens = usage.prompt_token_count;
+            // A tool result after the summarized call means the turn's final call
+            // has not reached disk yet, so prompt identity cannot vouch for it.
+            let awaits_final_call = folded
+                .active_root()
+                .rev()
+                .take_while(|candidate| !std::ptr::eq(*candidate, record))
+                .any(|candidate| candidate.r#type.as_deref() == Some("tool_result"));
+            let prompt_id = folded
+                .active_root()
+                .rev()
+                .skip_while(|candidate| !std::ptr::eq(*candidate, record))
+                .skip(1)
+                .find(|candidate| {
+                    candidate.r#type.as_deref() == Some("user")
+                        && candidate.subtype.as_deref() != Some("mid_turn_user_message")
+                        && candidate.agent_id.is_none()
+                        && candidate.is_sidechain != Some(true)
+                })
+                .and_then(|opener| opener.prompt_id.clone())
+                .filter(|_| !awaits_final_call);
+            TranscriptUsage {
+                prompt_id,
+                prompt_tokens,
+                cache_read_input_tokens: prompt_tokens.and(usage.cached_content_token_count),
+                fresh_input_tokens: prompt_tokens
+                    .map(|prompt| prompt.saturating_sub(usage.cache_read())),
+                output_tokens: prompt_tokens.map(|_| usage.output()),
+                model: record.model.clone().filter(|value| !value.is_empty()),
+                context_window: record.context_window_size,
+                title,
+                compressed: false,
+                fresh_zero: false,
+            }
+        }
+        payloads::LatestActiveUsage::Compressed => TranscriptUsage {
+            compressed: true,
             title,
-        };
-    }
-    TranscriptUsage {
-        total_tokens: Some(0),
-        title,
-        ..TranscriptUsage::default()
+            ..TranscriptUsage::default()
+        },
+        payloads::LatestActiveUsage::None => TranscriptUsage {
+            fresh_zero: true,
+            title,
+            ..TranscriptUsage::default()
+        },
     }
 }
 

@@ -50,7 +50,10 @@ use self::install::MANAGED_SOURCE;
 use self::payloads::{ClaudeCommon, ClaudeHook};
 use super::AskKind;
 use super::RemoteControlStatus;
-use super::context::reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure};
+use super::context::reading::{
+    CallSplit, ChannelReadingShape, ContextReading, ContextReadingShape, Occupancy,
+    OccupancyMeasure,
+};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -1975,16 +1978,70 @@ fn build_claude_observation(
     observation.transcript_path = transcript_path;
     observation.launch.model = model;
     observation.launch.effort = claude_effort(payload, hook);
-    observation.usage.context_window = context_window;
-    // A child's transcript total covers its last request only, not its run, so
-    // a child carries the request split and no total.
-    if observation.parent_agent_id.is_none() {
-        observation.usage.total_tokens = payload_total_tokens(payload, usage.total_tokens);
+    let explicit_total = (observation.parent_agent_id.is_none())
+        .then(|| payload_total_tokens(payload, None))
+        .flatten();
+    observation.usage = if let Some(explicit) = explicit_total {
+        super::AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(explicit),
+            OccupancyMeasure::ProviderFigure,
+            Timestamp::UNIX_EPOCH,
+        ))
+    } else if observation.parent_agent_id.is_some() {
+        match usage.source {
+            TranscriptUsageSource::Usage => CallSplit::new(
+                usage.fresh_input_tokens,
+                usage.cache_write_input_tokens,
+                usage.cache_read_input_tokens,
+                usage.output_tokens,
+            )
+            .map(|call| {
+                super::AgentUsageSummary::from_reading(ContextReading::from_call(
+                    call,
+                    Timestamp::UNIX_EPOCH,
+                ))
+            })
+            .unwrap_or_default(),
+            TranscriptUsageSource::Boundary
+            | TranscriptUsageSource::Fresh
+            | TranscriptUsageSource::Unknown => super::AgentUsageSummary::default(),
+        }
+    } else {
+        match usage.source {
+            TranscriptUsageSource::Usage => CallSplit::new(
+                usage.fresh_input_tokens,
+                usage.cache_write_input_tokens,
+                usage.cache_read_input_tokens,
+                usage.output_tokens,
+            )
+            .map(|call| {
+                super::AgentUsageSummary::from_reading(ContextReading::from_call(
+                    call,
+                    Timestamp::UNIX_EPOCH,
+                ))
+            })
+            .unwrap_or_default(),
+            TranscriptUsageSource::Boundary => match usage.total_tokens {
+                Some(post) => {
+                    super::AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+                        Occupancy::tokens(post),
+                        OccupancyMeasure::ProviderFigure,
+                        Timestamp::UNIX_EPOCH,
+                    ))
+                }
+                None => super::AgentUsageSummary::cleared(),
+            },
+            TranscriptUsageSource::Fresh => {
+                super::AgentUsageSummary::from_reading(ContextReading::occupancy_only(
+                    Occupancy::tokens(0),
+                    OccupancyMeasure::ProviderFigure,
+                    Timestamp::UNIX_EPOCH,
+                ))
+            }
+            TranscriptUsageSource::Unknown => super::AgentUsageSummary::default(),
+        }
     }
-    observation.usage.fresh_input_tokens = usage.fresh_input_tokens;
-    observation.usage.cache_read_input_tokens = usage.cache_read_input_tokens;
-    observation.usage.cache_write_input_tokens = usage.cache_write_input_tokens;
-    observation.usage.output_tokens = usage.output_tokens;
+    .with_context_window(context_window);
     observation
 }
 

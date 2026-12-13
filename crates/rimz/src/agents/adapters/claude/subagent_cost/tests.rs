@@ -186,13 +186,12 @@ fn cursor_retains_and_replaces_latest_split_even_without_prices() {
     let newest = advance(&parent, Some(&unchanged));
     assert_eq!(
         newest.last_call,
-        Some(crate::agents::AgentUsageSummary {
-            fresh_input_tokens: Some(5),
-            cache_read_input_tokens: Some(7),
-            cache_write_input_tokens: Some(24),
-            output_tokens: Some(17),
-            ..Default::default()
-        })
+        Some(crate::agents::AgentUsageSummary::from_reading(
+            ContextReading::from_call(
+                CallSplit::new(Some(5), Some(24), Some(7), Some(17)).unwrap(),
+                jiff::Timestamp::UNIX_EPOCH,
+            )
+        ))
     );
 }
 

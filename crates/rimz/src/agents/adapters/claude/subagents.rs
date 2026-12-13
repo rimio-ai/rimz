@@ -3,9 +3,11 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::{TranscriptUsageScope, statusline, usage_from_tail};
+use crate::agents::context::reading::{CallSplit, ContextReading};
 use crate::agents::{
     AgentUsageSummary, SpawnedSubagent, non_empty_trimmed, read_transcript_tail_with_status,
     sanitize_user_prompt,
@@ -76,13 +78,16 @@ fn interrupted_subagent(transcript: PathBuf) -> Option<SpawnedSubagent> {
         role: None,
         prompt: sanitize_user_prompt(metadata.description.as_deref()),
         model: usage.model,
-        usage: AgentUsageSummary {
-            fresh_input_tokens: usage.fresh_input_tokens,
-            cache_read_input_tokens: usage.cache_read_input_tokens,
-            cache_write_input_tokens: usage.cache_write_input_tokens,
-            output_tokens: usage.output_tokens,
-            ..Default::default()
-        },
+        usage: CallSplit::new(
+            usage.fresh_input_tokens,
+            usage.cache_write_input_tokens,
+            usage.cache_read_input_tokens,
+            usage.output_tokens,
+        )
+        .map(|call| {
+            AgentUsageSummary::from_reading(ContextReading::from_call(call, Timestamp::UNIX_EPOCH))
+        })
+        .unwrap_or_default(),
         finished: true,
         interrupted: true,
     })

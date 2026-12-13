@@ -3,7 +3,10 @@
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
-use crate::agents::context::{AgentContext, AgentTokenUsage, clamp_pct};
+use crate::agents::context::reading::{
+    ContextReading, Occupancy, OccupancyMeasure, positive_window,
+};
+use crate::agents::context::{AgentContext, AgentTokenUsage};
 use crate::agents::payload::non_empty_trimmed;
 
 /// Fault-tolerant borrowed view of Grok's statusline JSON object. Borrowing the
@@ -58,22 +61,33 @@ impl<'a> StatuslinePayload<'a> {
         let cw = self.0.get("context_window").and_then(Value::as_object);
         let context_window_size = cw.and_then(|c| u64_field(c, "context_window_size"));
         let current_context_tokens = cw.and_then(|c| u64_field(c, "context_tokens"));
-        let used_percentage = clamp_pct(cw.and_then(|c| f64_field(c, "used_percentage")));
+        let raw_pct = cw
+            .and_then(|c| f64_field(c, "used_percentage"))
+            .filter(|pct| pct.is_finite())
+            .map(|pct| pct.clamp(0.0, 100.0));
+        let occupancy = current_context_tokens
+            .map(Occupancy::tokens)
+            .or_else(|| raw_pct.and_then(Occupancy::percent));
+        let companion = raw_pct.filter(|_| {
+            positive_window(context_window_size).is_none() && current_context_tokens.is_some()
+        });
+        let reading = occupancy.map(|occ| {
+            ContextReading::occupancy_only(occ, OccupancyMeasure::ProviderFigure, observed_at)
+                .with_optional_companion_percent(companion)
+        });
 
         // `session_usage` is intentionally not mapped here: `usage.json` is the
         // single home for session totals because it splits reasoning tokens and
         // excludes inherited fork turns at the same turn-boundary cadence.
-        let tokens = (context_window_size.is_some()
-            || current_context_tokens.is_some()
-            || used_percentage.is_some())
-        .then_some(AgentTokenUsage {
-            context_window_size,
-            used_percentage,
-            current_context_tokens,
-            current_usage: None,
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        });
+        let tokens = match reading {
+            Some(reading) => Some(
+                AgentTokenUsage::from_reading(reading).with_context_window(context_window_size),
+            ),
+            None if context_window_size.is_some() => {
+                Some(AgentTokenUsage::default().with_context_window(context_window_size))
+            }
+            None => None,
+        };
 
         AgentContext {
             session_preview,
