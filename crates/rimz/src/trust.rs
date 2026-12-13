@@ -5,7 +5,7 @@ mod privilege;
 mod scan;
 mod store;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -228,6 +228,7 @@ pub struct TrustReport {
     pub config_path: PathBuf,
     pub record_dir: PathBuf,
     pub items: Vec<ItemReport>,
+    pub granted_items: Vec<ItemReport>,
     pub granted_at: Option<Timestamp>,
     pub definitions: Vec<String>,
     pub workflows: Vec<String>,
@@ -484,6 +485,30 @@ pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<Trust
     grant_scanned_with_roots(project_root, config_root, scanned)
 }
 
+fn capture_pre_grant_items(
+    project_root: &Path,
+    config_root: &Path,
+    scanned: &scan::ScannedProject,
+    records: &store::LoadedRecordHeaders,
+    include: impl Fn(&ItemReport) -> bool,
+) -> Result<Vec<ItemReport>> {
+    let mut ignored_corrupt = Vec::new();
+    let mut items = scan::build_item_reports(scanned, &records.valid, &mut ignored_corrupt)?;
+    if !items.iter().any(&include) {
+        return Ok(Vec::new());
+    }
+    #[cfg(any(test, feature = "testkit"))]
+    testkit::count_privilege_extraction();
+    crate::config::trust_review::attach_item_privileges(
+        project_root,
+        config_root,
+        scanned.config_doc.as_ref(),
+        &scanned.workflow_folders,
+        &mut items,
+    );
+    Ok(items.into_iter().filter(include).collect())
+}
+
 fn grant_scanned_with_roots(
     project_root: &Path,
     config_root: &Path,
@@ -491,6 +516,13 @@ fn grant_scanned_with_roots(
 ) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
+    let pre_items =
+        capture_pre_grant_items(project_root, config_root, &scanned, &records, |item| {
+            matches!(
+                item.state,
+                ItemState::New | ItemState::Changed | ItemState::Removed
+            )
+        })?;
     let now = Timestamp::now();
 
     let ready_items: Vec<(ItemId, String, Option<PathBuf>, scan::ScanContent)> = scanned
@@ -511,6 +543,7 @@ fn grant_scanned_with_roots(
         })
         .collect();
 
+    let mut written_ids = BTreeSet::new();
     for (id, digest, source_path, content) in ready_items {
         let unchanged = records
             .valid
@@ -539,6 +572,7 @@ fn grant_scanned_with_roots(
             granted_content,
             now,
         )?;
+        written_ids.insert(id);
     }
 
     let removed_ids: Vec<ItemId> = records
@@ -549,9 +583,11 @@ fn grant_scanned_with_roots(
         })
         .cloned()
         .collect();
+    let mut cleared_removed_ids = BTreeSet::new();
     for id in removed_ids {
         if let Some((path, _)) = records.valid.remove(&id) {
             store::remove_item_record(&path)?;
+            cleared_removed_ids.insert(id);
         }
     }
     for corrupt in std::mem::take(&mut records.corrupt) {
@@ -560,7 +596,16 @@ fn grant_scanned_with_roots(
 
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
 
-    assemble_report(project_root, config_root, workspace_id, scanned, &records)
+    let mut report = assemble_report(project_root, config_root, workspace_id, scanned, &records)?;
+    report.granted_items = pre_items
+        .into_iter()
+        .filter(|item| match item.state {
+            ItemState::New | ItemState::Changed => written_ids.contains(&item.id),
+            ItemState::Removed => cleared_removed_ids.contains(&item.id),
+            _ => false,
+        })
+        .collect();
+    Ok(report)
 }
 
 pub fn grant_item_with_roots(
@@ -579,32 +624,14 @@ fn grant_items_with_roots(
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut scanned = scan::scan_project(project_root, config_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
-    let now = Timestamp::now();
 
+    let mut ready_targets = Vec::with_capacity(ids.len());
     for id in ids {
         match scanned.items.get(id).cloned() {
             Some(scan::ScannedItem::Ready {
                 digest, content, ..
             }) => {
-                let (fresh_digest, granted_content) = scan::materialize_item_content(
-                    &scanned, id, &digest, &content,
-                )
-                .map_err(|reason| TrustErr::UnreadableItem {
-                    item: id.clone(),
-                    reason,
-                })?;
-                write_granted_record(
-                    project_root,
-                    config_root,
-                    &workspace_id,
-                    &mut scanned,
-                    &mut records,
-                    id,
-                    &digest,
-                    fresh_digest,
-                    granted_content,
-                    now,
-                )?;
+                ready_targets.push((id.clone(), digest, content));
             }
             Some(scan::ScannedItem::Unreadable { reason, .. }) => {
                 return Err(TrustErr::UnreadableItem {
@@ -627,8 +654,42 @@ fn grant_items_with_roots(
         }
     }
 
+    let pre_items =
+        capture_pre_grant_items(project_root, config_root, &scanned, &records, |item| {
+            ids.contains(&item.id) && matches!(item.state, ItemState::New | ItemState::Changed)
+        })?;
+    let now = Timestamp::now();
+    let mut written_ids = BTreeSet::new();
+    for (id, digest, content) in ready_targets {
+        let (fresh_digest, granted_content) =
+            scan::materialize_item_content(&scanned, &id, &digest, &content).map_err(|reason| {
+                TrustErr::UnreadableItem {
+                    item: id.clone(),
+                    reason,
+                }
+            })?;
+        write_granted_record(
+            project_root,
+            config_root,
+            &workspace_id,
+            &mut scanned,
+            &mut records,
+            &id,
+            &digest,
+            fresh_digest,
+            granted_content,
+            now,
+        )?;
+        written_ids.insert(id);
+    }
+
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
-    assemble_report(project_root, config_root, workspace_id, scanned, &records)
+    let mut report = assemble_report(project_root, config_root, workspace_id, scanned, &records)?;
+    report.granted_items = pre_items
+        .into_iter()
+        .filter(|item| written_ids.contains(&item.id))
+        .collect();
+    Ok(report)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -776,6 +837,7 @@ fn assemble_report(
         config_path: project_root.join(CONFIG_REL),
         record_dir,
         items,
+        granted_items: Vec::new(),
         granted_at,
         definitions: scanned.definitions,
         workflows: scanned.workflow_folders.into_keys().collect(),
@@ -795,6 +857,7 @@ pub(crate) enum RepoItemStatus {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RepoTrustSnapshot {
     pub items: BTreeMap<ItemId, RepoItemStatus>,
+    pub unreadable_granted_texts: BTreeMap<ItemId, String>,
     pub config_doc: Option<toml::Value>,
     pub workflow_folders: BTreeMap<String, PathBuf>,
     pub refused_workflows: BTreeMap<String, String>,
@@ -902,8 +965,26 @@ pub(crate) fn project_snapshot_with_roots(
             items.entry(id).or_insert(RepoItemStatus::Held(refusal));
         }
     }
+    let mut unreadable_granted_texts = BTreeMap::new();
+    for (id, status) in &items {
+        if matches!(
+            id.kind,
+            ItemKind::Agent | ItemKind::Subagent | ItemKind::Team
+        ) && matches!(status, RepoItemStatus::Held(refusal) if refusal.state() == ItemState::Unreadable)
+        {
+            let record_path = store::item_record_path(config_root, &workspace_id, id);
+            if let Ok(store::RecordRead::Valid(record)) = store::read_item_record(&record_path)
+                && let store::GrantedContent::File {
+                    text: Some(text), ..
+                } = record.content
+            {
+                unreadable_granted_texts.insert(id.clone(), text);
+            }
+        }
+    }
     Ok(RepoTrustSnapshot {
         items,
+        unreadable_granted_texts,
         config_doc: scanned.config_doc,
         workflow_folders: scanned.workflow_folders,
         refused_workflows: scanned.refused_workflows,

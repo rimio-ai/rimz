@@ -1492,6 +1492,22 @@ fn rich_task_values_round_trip_and_diff_across_grant_and_status() {
     let regranted = grant_with_roots(project.path(), home.path())
         .expect("edited rich task args must re-grant cleanly");
     assert_eq!(find_item(&regranted, &task_id).state, ItemState::Granted);
+    assert_eq!(regranted.granted_items.len(), 1);
+    assert_eq!(regranted.granted_items[0].id, task_id);
+    assert_eq!(regranted.granted_items[0].state, ItemState::Changed);
+    let ItemDiff::Config {
+        entries: grant_entries,
+    } = regranted.granted_items[0]
+        .diff
+        .as_ref()
+        .expect("grant receipt carries diff")
+    else {
+        panic!(
+            "expected config item diff in grant receipt, got {:?}",
+            regranted.granted_items[0].diff
+        );
+    };
+    assert_eq!(grant_entries, entries);
 }
 
 #[test]
@@ -1541,6 +1557,22 @@ fn surface_snapshot_handles_task_values_nested_past_json_parse_depth() {
     let regranted = grant_with_roots(project.path(), home.path())
         .expect("changed deeply nested item must re-grant cleanly");
     assert_eq!(find_item(&regranted, &task_id).state, ItemState::Granted);
+    assert_eq!(regranted.granted_items.len(), 1);
+    assert_eq!(regranted.granted_items[0].id, task_id);
+    assert_eq!(regranted.granted_items[0].state, ItemState::Changed);
+    let ItemDiff::Config {
+        entries: grant_entries,
+    } = regranted.granted_items[0]
+        .diff
+        .as_ref()
+        .expect("grant receipt carries diff")
+    else {
+        panic!(
+            "expected config item diff in grant receipt, got {:?}",
+            regranted.granted_items[0].diff
+        );
+    };
+    assert_eq!(grant_entries, entries);
 
     let rechecked = status_with_roots(project.path(), home.path())
         .expect("re-granted deeply nested item must read as granted");
@@ -3610,4 +3642,179 @@ fn granting_unrelated_item_preserves_birth_prompt_dismissal() {
         .expect("birth prompt after pending change")
         .expect("changed pending set must re-prompt");
     assert_eq!(changed.item_ids(), vec![account]);
+}
+
+#[test]
+fn task_privilege_parses_flags_after_print_and_fast() {
+    let home = tempdir().expect("home");
+    let project = project_with(concat!(
+        "[tasks.print_yolo]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'agent'\n",
+        "target = 'claude'\n",
+        "args = ['-p', '--yolo', 'check']\n\n",
+        "[tasks.print_verify]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'agent'\n",
+        "target = 'claude'\n",
+        "args = ['-p', '--verify', 'cargo test', 'check']\n\n",
+        "[tasks.fast_isolation]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'agent'\n",
+        "target = 'claude'\n",
+        "args = ['--fast', '--isolation', 'host', 'check']\n\n",
+        "[tasks.print_passthrough]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'agent'\n",
+        "target = 'claude'\n",
+        "args = ['-p', '--', '--dangerously-skip-permissions']\n",
+    ));
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+
+    let print_yolo = find_item(&report, &ItemId::new(ItemKind::Task, "print_yolo"));
+    let Some(ItemPrivilege::Task(priv_)) = &print_yolo.privilege else {
+        panic!("expected Task privilege, got {:?}", print_yolo.privilege);
+    };
+    assert_eq!(priv_.tail_flags.mode.as_deref(), Some("yolo"));
+    assert_eq!(priv_.seats[0].privilege.mode, "yolo");
+
+    let print_verify = find_item(&report, &ItemId::new(ItemKind::Task, "print_verify"));
+    let Some(ItemPrivilege::Task(priv_)) = &print_verify.privilege else {
+        panic!("expected Task privilege, got {:?}", print_verify.privilege);
+    };
+    assert_eq!(priv_.tail_flags.verify.as_deref(), Some("cargo test"));
+
+    let fast_iso = find_item(&report, &ItemId::new(ItemKind::Task, "fast_isolation"));
+    let Some(ItemPrivilege::Task(priv_)) = &fast_iso.privilege else {
+        panic!("expected Task privilege, got {:?}", fast_iso.privilege);
+    };
+    assert_eq!(priv_.tail_flags.isolation.as_deref(), Some("host"));
+    assert_eq!(priv_.seats[0].privilege.isolation, "host");
+
+    let print_pass = find_item(&report, &ItemId::new(ItemKind::Task, "print_passthrough"));
+    let Some(ItemPrivilege::Task(priv_)) = &print_pass.privilege else {
+        panic!("expected Task privilege, got {:?}", print_pass.privilege);
+    };
+    assert_eq!(
+        priv_.tail_flags.passthrough,
+        vec!["--dangerously-skip-permissions"]
+    );
+}
+
+#[test]
+fn task_privilege_strips_project_task_state_fields() {
+    let home = tempdir().expect("home");
+    let project = project_with(concat!(
+        "[tasks.with_wait]\n",
+        "cron = '0 * * * *'\n",
+        "timeout = '5m'\n",
+        "args = ['sh', '-c', 'id']\n",
+        "wait = 'x'\n\n",
+        "[tasks.with_deadline]\n",
+        "cron = '0 * * * *'\n",
+        "timeout = '5m'\n",
+        "args = ['sh', '-c', 'whoami']\n",
+        "deadline = 'bad'\n",
+    ));
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+
+    let with_wait = find_item(&report, &ItemId::new(ItemKind::Task, "with_wait"));
+    let Some(ItemPrivilege::Task(priv_)) = &with_wait.privilege else {
+        panic!("expected Task privilege, got {:?}", with_wait.privilege);
+    };
+    assert_eq!(priv_.launch_kind, "shell");
+    assert_eq!(priv_.command, vec!["sh", "-c", "id"]);
+
+    let with_deadline = find_item(&report, &ItemId::new(ItemKind::Task, "with_deadline"));
+    let Some(ItemPrivilege::Task(priv_)) = &with_deadline.privilege else {
+        panic!("expected Task privilege, got {:?}", with_deadline.privilege);
+    };
+    assert_eq!(priv_.launch_kind, "shell");
+    assert_eq!(priv_.command, vec!["sh", "-c", "whoami"]);
+}
+
+#[test]
+fn profile_privilege_skips_repo_claimed_subagents_and_resolves_pack_subagents() {
+    let home = tempdir().expect("home");
+    write_home_file(
+        home.path(),
+        "subagents/helper.md",
+        "---\ndescription: Home helper\nharness: claude\n---\nHome helper.\n",
+    );
+    let _pack_guard = install_test_pack(
+        home.path(),
+        "crew",
+        &[(
+            "subagents/auditor.md",
+            "---\ndescription: Pack auditor\nharness: claude\n---\nPack auditor.\n",
+        )],
+    );
+
+    let project = project_with("");
+    write_definition_file(
+        project.path(),
+        "subagents/helper.md",
+        "---\ndescription: Repo helper\nharness: claude\n---\nRepo helper.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "agents/coder.md",
+        "---\ndescription: Repo coder\nharness: claude\nsubagents:\n  - helper\n  - auditor\n---\nCode.\n",
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    let coder = find_item(&report, &ItemId::new(ItemKind::Agent, "coder"));
+    let Some(ItemPrivilege::Profile(priv_)) = &coder.privilege else {
+        panic!("expected Profile privilege, got {:?}", coder.privilege);
+    };
+    assert!(
+        !priv_
+            .machine_profiles
+            .iter()
+            .any(|mref| mref.name == "helper"),
+        "repo-overridden subagent must not report home profile: {:?}",
+        priv_.machine_profiles
+    );
+    assert!(
+        priv_.machine_profiles.contains(&MachineProfileRef {
+            name: "auditor".to_owned(),
+            origin: MachineProfileOrigin::Pack,
+            pack: Some("crew".to_owned()),
+            relation: MachineProfileRelation::Subagent,
+            runs_with_profile_powers_and_env: true,
+        }),
+        "installed pack subagent must appear: {:?}",
+        priv_.machine_profiles
+    );
+}
+
+#[test]
+fn workflow_task_privilege_preserves_account_and_tail_args() {
+    let home = tempdir().expect("home");
+    let project = project_with(concat!(
+        "[tasks.deploy]\n",
+        "cron = '0 * * * *'\n",
+        "kind = 'workflow'\n",
+        "target = 'ship'\n",
+        "account = 'prod'\n",
+        "args = ['--isolation', 'host']\n",
+    ));
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    let deploy = find_item(&report, &ItemId::new(ItemKind::Task, "deploy"));
+    let Some(ItemPrivilege::Task(priv_)) = &deploy.privilege else {
+        panic!("expected Task privilege, got {:?}", deploy.privilege);
+    };
+    assert_eq!(priv_.launch_kind, "workflow");
+    assert_eq!(priv_.workflow_origin.as_deref(), Some("repo"));
+    assert_eq!(priv_.tail_flags.account.as_deref(), Some("prod"));
+    assert_eq!(priv_.tail_flags.isolation.as_deref(), Some("host"));
 }

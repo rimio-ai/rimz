@@ -3235,6 +3235,212 @@ fn trust_grant_harness_with_selector_grants_only_named_item_and_rejects_unknown_
 }
 
 #[test]
+fn trust_grant_reports_pre_grant_state_diff_and_privilege_for_all_and_selector() {
+    let env = Env::new();
+    let coder = env.project_root.join(".rimz/agents/coder.md");
+    std::fs::create_dir_all(coder.parent().unwrap()).unwrap();
+    std::fs::write(
+        &coder,
+        "---\ndescription: Coder\nharness: claude\nmode: auto-approve\n---\n",
+    )
+    .unwrap();
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'old']\n\n",
+            "[tasks.old]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+        ),
+    );
+    env.rimz().args(["trust", "grant"]).assert().success();
+
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'new']\n\n",
+            "[[agents]]\nname = 'claude'\nenv = { EXTRA_KEY = 'secret_val' }\n",
+        ),
+    );
+
+    let sel_json_out = env
+        .rimz()
+        .args(["trust", "grant", "task:nightly", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        sel_json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sel_json_out.stderr)
+    );
+    let sel_json: serde_json::Value = serde_json::from_slice(&sel_json_out.stdout).unwrap();
+    let sel_granted = sel_json["granted_items"]
+        .as_array()
+        .expect("grant --json must include granted_items");
+    assert_eq!(sel_granted.len(), 1, "{sel_json}");
+    assert_eq!(sel_granted[0]["id"], "task:nightly", "{sel_json}");
+    assert_eq!(sel_granted[0]["state"], "changed", "{sel_json}");
+    assert_eq!(sel_granted[0]["diff"]["kind"], "config", "{sel_json}");
+    assert_eq!(sel_granted[0]["privilege"]["kind"], "task", "{sel_json}");
+    assert_eq!(
+        sel_json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "task:nightly")
+            .unwrap()["state"],
+        "granted",
+        "{sel_json}"
+    );
+
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'v3']\n\n",
+            "[[agents]]\nname = 'claude'\nenv = { EXTRA_KEY = 'secret_val' }\n",
+        ),
+    );
+    let sel_human = env
+        .rimz()
+        .args(["--color", "never", "trust", "grant", "task:nightly"])
+        .output()
+        .unwrap();
+    assert!(
+        sel_human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sel_human.stderr)
+    );
+    let sel_stdout = String::from_utf8_lossy(&sel_human.stdout);
+    assert!(
+        sel_stdout.contains("granted:\n    task:nightly  changed"),
+        "selector grant human output must show pre-grant changed state:\n{sel_stdout}"
+    );
+    assert!(
+        sel_stdout.contains("command: echo v3")
+            && sel_stdout.contains("- new")
+            && sel_stdout.contains("+ v3"),
+        "selector grant human output must show privilege and diff:\n{sel_stdout}"
+    );
+
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'v4']\n\n",
+            "[[agents]]\nname = 'claude'\nenv = { EXTRA_KEY = 'secret_val' }\n",
+        ),
+    );
+    let all_json_out = env
+        .rimz()
+        .args(["trust", "grant", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        all_json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&all_json_out.stderr)
+    );
+    let all_json: serde_json::Value = serde_json::from_slice(&all_json_out.stdout).unwrap();
+    let all_granted = all_json["granted_items"]
+        .as_array()
+        .expect("grant-all --json must include granted_items");
+    let granted_ids: Vec<&str> = all_granted
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(
+        granted_ids,
+        vec!["task:nightly", "task:old", "env:claude"],
+        "grant-all must list new, changed, and removed items without untouched granted items:\n{all_json}"
+    );
+    assert_eq!(all_granted[0]["state"], "changed", "{all_json}");
+    assert_eq!(all_granted[0]["diff"]["kind"], "config", "{all_json}");
+    assert_eq!(all_granted[0]["privilege"]["kind"], "task", "{all_json}");
+    assert_eq!(all_granted[1]["state"], "removed", "{all_json}");
+    assert_eq!(all_granted[2]["state"], "new", "{all_json}");
+    assert_eq!(all_granted[2]["privilege"]["kind"], "env", "{all_json}");
+
+    let noop_json_out = env
+        .rimz()
+        .args(["trust", "grant", "--json"])
+        .output()
+        .unwrap();
+    assert!(noop_json_out.status.success());
+    let noop_json: serde_json::Value = serde_json::from_slice(&noop_json_out.stdout).unwrap();
+    assert_eq!(
+        noop_json["granted_items"],
+        serde_json::json!([]),
+        "idempotent grant-all must emit empty granted_items array:\n{noop_json}"
+    );
+
+    env.write_config(
+        &env.project_root,
+        "[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'v5']\n",
+    );
+    let all_human = env
+        .rimz()
+        .args(["--color", "never", "trust", "grant"])
+        .output()
+        .unwrap();
+    assert!(
+        all_human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&all_human.stderr)
+    );
+    let all_stdout = String::from_utf8_lossy(&all_human.stdout);
+    assert!(
+        all_stdout.contains("granted:\n")
+            && all_stdout.contains("env:claude  removed")
+            && all_stdout.contains("task:nightly  changed")
+            && all_stdout.contains("- v4")
+            && all_stdout.contains("+ v5")
+            && all_stdout.contains("command: echo v5"),
+        "grant-all human output must show pre-grant removed/changed state, diff, and privilege:\n{all_stdout}"
+    );
+    assert!(
+        !all_stdout.contains("secret_val"),
+        "grant output must not leak env values:\n{all_stdout}"
+    );
+
+    let agents_dir = env.project_root.join(".rimz/agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("base.md"),
+        "---\ndescription: Base\nharness: claude\nmode: yolo\n---\nBase body.\n",
+    )
+    .unwrap();
+    env.rimz()
+        .args(["trust", "grant", "agent:base"])
+        .assert()
+        .success();
+    std::fs::write(
+        agents_dir.join("child.md"),
+        "---\ndescription: Child\nextends: base\n---\nChild body.\n",
+    )
+    .unwrap();
+    let child_json_out = env
+        .rimz()
+        .args(["trust", "grant", "agent:child", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        child_json_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child_json_out.stderr)
+    );
+    let child_json: serde_json::Value = serde_json::from_slice(&child_json_out.stdout).unwrap();
+    let child_granted = child_json["granted_items"].as_array().unwrap();
+    assert_eq!(child_granted.len(), 1, "{child_json}");
+    assert_eq!(child_granted[0]["id"], "agent:child", "{child_json}");
+    assert_eq!(child_granted[0]["state"], "new", "{child_json}");
+    assert_eq!(
+        child_granted[0]["privilege"]["kind"], "profile",
+        "{child_json}"
+    );
+    assert_eq!(
+        child_granted[0]["privilege"]["mode"], "yolo",
+        "{child_json}"
+    );
+}
+
+#[test]
 fn trust_revoke_json_includes_project_and_lsp_reconcile_warnings() {
     use serde_json::json;
 

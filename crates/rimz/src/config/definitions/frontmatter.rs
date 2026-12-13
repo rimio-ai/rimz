@@ -1075,21 +1075,23 @@ fn strip_hidden_expected_fields(mut error: &mut serde_saphyr::Error) {
     }
 }
 
+pub(super) fn probe_name_in_text(path: &Path, text: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct FrontmatterName {
+        name: Option<String>,
+    }
+    let (yaml, _) = split(path, text).ok()?;
+    from_yaml::<FrontmatterName>(yaml).ok()?.name
+}
+
 pub(super) fn probe_name(
     path: &Path,
     read_text: impl FnOnce(&Path) -> super::TextRead,
     stem: String,
 ) -> String {
-    #[derive(Deserialize)]
-    struct FrontmatterName {
-        name: Option<String>,
-    }
     read_text(path)
         .ok()
-        .and_then(|text| {
-            let (yaml, _) = split(path, &text).ok()?;
-            from_yaml::<FrontmatterName>(yaml).ok()?.name
-        })
+        .and_then(|text| probe_name_in_text(path, &text))
         .unwrap_or(stem)
 }
 

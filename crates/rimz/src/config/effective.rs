@@ -376,6 +376,7 @@ fn load_with_snapshot(
             old_toml_subagents: &old_toml_subagents,
             old_toml_teams: &old_toml_teams,
             repo_items: &snapshot.items,
+            unreadable_granted_texts: &snapshot.unreadable_granted_texts,
         },
         |name| failed_definitions.get(name).cloned(),
     );
@@ -686,10 +687,9 @@ fn decode_project_task(
     if let Err(err) = crate::harness::name::validate_name(name) {
         return refuse(ScheduleErr::from(err).to_string());
     }
-    let cleaned = strip_project_task_state_fields(row_value);
-    let mut entry = match cleaned.try_into::<super::TaskEntry>() {
+    let mut entry = match deserialize_project_task_entry(row_value) {
         Ok(entry) => entry,
-        Err(err) => return refuse(err.message().to_owned()),
+        Err(detail) => return refuse(detail),
     };
     entry.root = project_root.to_path_buf();
     if let Some(refused) = entry.refused.as_mut() {
@@ -710,6 +710,14 @@ fn decode_project_task(
         return refuse(err.to_string());
     }
     entry
+}
+
+pub(super) fn deserialize_project_task_entry(
+    row_value: &toml::Value,
+) -> std::result::Result<super::TaskEntry, String> {
+    strip_project_task_state_fields(row_value)
+        .try_into::<super::TaskEntry>()
+        .map_err(|err| err.message().to_owned())
 }
 
 fn strip_project_task_state_fields(row: &toml::Value) -> toml::Value {

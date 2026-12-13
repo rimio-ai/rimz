@@ -131,6 +131,7 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         validate_harness_kinds_before_grant(&workspace, kinds, parsed_selector.as_ref())?;
     }
     let mut legacy_notice = false;
+    let is_grant = matches!(command, TrustSubcmd::Grant { .. });
     let report = match (&command, parsed_selector.as_ref()) {
         (TrustSubcmd::Status, _) => {
             let report = trust::status(&workspace.project_root).context("reading trust state")?;
@@ -275,7 +276,14 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
         for warning in &warnings {
             writeln!(render::err(), "warning: {warning}")?;
         }
-        print_json_report(&report, &rows, &empty_dir, &stopped_lsp, &warnings)?;
+        print_json_report(
+            &report,
+            &rows,
+            &empty_dir,
+            &stopped_lsp,
+            &warnings,
+            is_grant,
+        )?;
     } else {
         print_agent_report(&rows)?;
         print_empty_dir_report(&empty_dir, &rimz::disk::paths::empty_dir_root())?;
@@ -426,6 +434,8 @@ struct ReportJson<'a> {
     definitions: &'a [String],
     workflows: &'a [String],
     items: Vec<ItemReportJson<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    granted_items: Option<Vec<ItemReportJson<'a>>>,
     warnings: &'a [String],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stopped_lsp_servers: Vec<StoppedLspJson>,
@@ -455,11 +465,10 @@ fn print_json_report(
     empty_dir: &[rimz::agents::empty_dir::AccountRow],
     stopped_lsp: &[rimz::lsp::reconcile::ReconciledBroker],
     warnings: &[String],
+    include_granted_items: bool,
 ) -> Result<()> {
-    let items = report
-        .items
-        .iter()
-        .map(|item| ItemReportJson {
+    fn to_json(item: &ItemReport) -> ItemReportJson<'_> {
+        ItemReportJson {
             id: item.id.selector(),
             kind: item.id.kind,
             name: item.id.name.as_str(),
@@ -470,8 +479,11 @@ fn print_json_report(
             diff: item.diff.as_ref(),
             reason: item.reason.as_deref(),
             privilege: item.privilege.as_ref(),
-        })
-        .collect();
+        }
+    }
+    let items = report.items.iter().map(to_json).collect();
+    let granted_items =
+        include_granted_items.then(|| report.granted_items.iter().map(to_json).collect());
     render::json_pretty(&ReportJson {
         agents: rows.iter().map(folder_trust::Row::from).collect(),
         empty_dir: empty_dir
@@ -485,6 +497,7 @@ fn print_json_report(
         definitions: &report.definitions,
         workflows: &report.workflows,
         items,
+        granted_items,
         warnings,
         stopped_lsp_servers: stopped_lsp
             .iter()
@@ -566,7 +579,8 @@ fn print_project_report(
     }
     kv.render(&mut out)?;
     let width = render::terminal_columns(100);
-    render_items(&mut out, &report.items, width)?;
+    render_items(&mut out, "granted", &report.granted_items, width)?;
+    render_items(&mut out, "items", &report.items, width)?;
     if !warnings.is_empty() {
         writeln!(out, "  warnings:")?;
         for warning in warnings {
@@ -582,6 +596,7 @@ fn print_project_report(
 
 pub(crate) fn render_items(
     out: &mut impl Write,
+    heading: &str,
     items: &[ItemReport],
     width: usize,
 ) -> io::Result<()> {
@@ -591,7 +606,7 @@ pub(crate) fn render_items(
     writeln!(
         out,
         "  {}:",
-        render::paint(render::palette::muted(), "items")
+        render::paint(render::palette::muted(), heading)
     )?;
     for item in items {
         let selector = item.id.display_escaped();
@@ -666,7 +681,12 @@ fn render_item_privilege(out: &mut impl Write, privilege: &ItemPrivilege) -> io:
                     .as_deref()
                     .map(rimz::packs::one_line)
                     .unwrap_or_else(|| "unknown".to_owned());
-                writeln!(out, "      workflow {target} ({origin})")?;
+                let tail = format_tail_flags(&task.tail_flags);
+                if tail.is_empty() {
+                    writeln!(out, "      workflow {target} ({origin})")?;
+                } else {
+                    writeln!(out, "      workflow {target} ({origin}; {tail})")?;
+                }
             } else if task.launch_kind == "deliver" {
                 let target = task
                     .target
@@ -1068,7 +1088,12 @@ pub(crate) fn offer_inline_grant(offer: &TrustOffer, question: &str) -> Result<b
             render::home_relative(&offer.config_path.display().to_string())
         )?;
     }
-    render_items(&mut out, &offer.items, render::terminal_columns(100))?;
+    render_items(
+        &mut out,
+        "items",
+        &offer.items,
+        render::terminal_columns(100),
+    )?;
     drop(out);
 
     if !crate::cli::confirm(question)? {
@@ -1563,7 +1588,7 @@ mod tests {
             source_path: None,
         };
         let mut out = anstream::StripStream::new(Vec::new());
-        render_items(&mut out, &[item], 100).expect("render items");
+        render_items(&mut out, "items", &[item], 100).expect("render items");
         let rendered = String::from_utf8(out.into_inner()).expect("utf-8");
         assert!(!rendered.contains('\x1b'), "{rendered:?}");
         assert!(!rendered.contains('\x07'), "{rendered:?}");
@@ -1664,7 +1689,7 @@ mod tests {
         ];
 
         let mut out = anstream::StripStream::new(Vec::new());
-        render_items(&mut out, &items, 100).expect("render items");
+        render_items(&mut out, "items", &items, 100).expect("render items");
         let rendered = String::from_utf8(out.into_inner()).expect("utf-8");
 
         assert!(!rendered.contains('\x1b'), "{rendered:?}");
@@ -1721,5 +1746,147 @@ mod tests {
         assert!(render_offer_grant_outcome(&mut out, &complete).expect("render complete"));
         let rendered = String::from_utf8(out.into_inner()).expect("utf-8");
         assert_eq!(rendered, "trust: granted\n");
+    }
+
+    #[test]
+    fn workflow_task_rendering_shows_account_and_tail_flags() {
+        use rimz::trust::{TaskPrivilege, TaskTailFlags};
+
+        let item = ItemReport {
+            id: ItemId::new(ItemKind::Task, "deploy"),
+            state: ItemState::New,
+            current_digest: Some("sha256:w".to_owned()),
+            granted_digest: None,
+            granted_at: None,
+            diff: None,
+            reason: None,
+            privilege: Some(ItemPrivilege::Task(TaskPrivilege {
+                launch_kind: "workflow".to_owned(),
+                target: Some("ship".to_owned()),
+                command: Vec::new(),
+                commands: Vec::new(),
+                tail_flags: TaskTailFlags {
+                    isolation: Some("host".to_owned()),
+                    account: Some("prod".to_owned()),
+                    ..Default::default()
+                },
+                seats: Vec::new(),
+                workflow_origin: Some("repo".to_owned()),
+            })),
+            source_path: None,
+        };
+
+        let mut out = anstream::StripStream::new(Vec::new());
+        render_items(&mut out, "items", &[item], 100).expect("render items");
+        let rendered = String::from_utf8(out.into_inner()).expect("utf-8");
+        assert!(
+            rendered.contains("workflow ship (repo; --isolation host, --account prod)"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn task_tail_flag_tables_match_clap_launch_commands() {
+        use clap::CommandFactory;
+        use rimz::config::LaunchKind;
+        use rimz::testkit::task_tail_value_flags;
+        use std::collections::BTreeMap;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Arity {
+            None,
+            Optional,
+            Required,
+        }
+
+        let cases: &[(&[&str], LaunchKind, bool)] = &[
+            (&["agents"], LaunchKind::Agent, false),
+            (&["agents", "resume"], LaunchKind::Agent, true),
+            (&["teams", "launch"], LaunchKind::Team, false),
+            (&["workflow", "run"], LaunchKind::Workflow, false),
+        ];
+
+        for &(path, kind, resume_subcommand) in cases {
+            let mut root = crate::cli::Cli::command();
+            root.build();
+            let mut cmd = &root;
+            for step in path {
+                cmd = cmd
+                    .find_subcommand(step)
+                    .unwrap_or_else(|| panic!("missing subcommand `{step}` in `{path:?}`"));
+            }
+
+            let mut clap_flags: BTreeMap<String, Arity> = BTreeMap::new();
+            for arg in cmd.get_arguments() {
+                if arg.is_positional() {
+                    continue;
+                }
+                let id = arg.get_id().as_str();
+                if matches!(id, "help" | "version") {
+                    continue;
+                }
+                let range = arg.get_num_args().unwrap_or_else(|| {
+                    if arg.get_action().takes_values() {
+                        1.into()
+                    } else {
+                        0.into()
+                    }
+                });
+                let arity = if !arg.get_action().takes_values()
+                    || arg.is_require_equals_set()
+                    || range.max_values() == 0
+                {
+                    Arity::None
+                } else if range.min_values() == 0 && range.max_values() == 1 {
+                    Arity::Optional
+                } else if range.min_values() == 1 && range.max_values() == 1 {
+                    Arity::Required
+                } else {
+                    panic!(
+                        "unsupported flag arity {range:?} on `{id}` in `{}`",
+                        path.join(" ")
+                    );
+                };
+                for short in arg.get_short_and_visible_aliases().unwrap_or_default() {
+                    clap_flags.insert(format!("-{short}"), arity);
+                }
+                for long in arg.get_long_and_visible_aliases().unwrap_or_default() {
+                    clap_flags.insert(format!("--{long}"), arity);
+                }
+            }
+
+            let (required, optional) = task_tail_value_flags(kind, resume_subcommand);
+            for (flag, clap_arity) in &clap_flags {
+                let table_arity = if required.contains(&flag.as_str()) {
+                    Arity::Required
+                } else if optional.contains(&flag.as_str()) {
+                    Arity::Optional
+                } else {
+                    Arity::None
+                };
+                assert_eq!(
+                    table_arity,
+                    *clap_arity,
+                    "flag `{flag}` on `rimz {}` disagrees with task_tail_value_flags",
+                    path.join(" ")
+                );
+            }
+            for flag in required {
+                assert_eq!(
+                    clap_flags.get(*flag),
+                    Some(&Arity::Required),
+                    "stale or misclassified required flag `{flag}` for `rimz {}`",
+                    path.join(" ")
+                );
+            }
+            for flag in optional {
+                assert_eq!(
+                    clap_flags.get(*flag),
+                    Some(&Arity::Optional),
+                    "stale or misclassified optional flag `{flag}` for `rimz {}`",
+                    path.join(" ")
+                );
+            }
+        }
     }
 }
