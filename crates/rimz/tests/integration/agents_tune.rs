@@ -399,3 +399,35 @@ fn tune_budget_continue_is_withdrawn_once_the_agent_is_prompted() {
         "never typed: {withdrawn:?}"
     );
 }
+
+#[test]
+fn tune_budget_continue_trims_auto_continue_text() {
+    use rimz::harness::budget::{BudgetLedger, BudgetParkStamp, BudgetSpec, write_ledger};
+
+    let env = seat();
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[resume]\nauto_continue_text = \"  keep going  \"\n",
+    )
+    .unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+    let now = jiff::Timestamp::now();
+    let mut ledger = BudgetLedger::new(BudgetSpec {
+        cap_usd: 5.0,
+        window: rimz::agents::BudgetWindow::Session,
+    });
+    ledger.parked = Some(BudgetParkStamp {
+        at_cost: 5.0,
+        at: now,
+    });
+    ledger.last_interrupt_at = Some(now);
+    write_ledger(&env.runtime_paths(), &kind, &"sess-tune".into(), &ledger).unwrap();
+
+    loop_ok(&env, &["agents", "tune", "@claude", "budget", "off"]);
+    let queued = env.store().list_messages().unwrap();
+    let [continued] = queued.as_slice() else {
+        panic!("one budget continue queued: {queued:?}");
+    };
+    assert_eq!(continued.text, "keep going");
+}
