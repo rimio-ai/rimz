@@ -4,6 +4,7 @@
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -41,19 +42,25 @@ const FORCED_LEAD: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
 pub struct SeatPolicy {
-    pub teams: TeamsConfig,
-    pub profiles: ProfilesConfig,
-    pub subagent_profiles: ProfilesConfig,
-    pub(crate) effective: Option<crate::config::effective::LaunchAgents>,
+    effective: Option<Arc<crate::config::effective::LaunchAgents>>,
 }
 
 impl std::fmt::Debug for SeatPolicy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SeatPolicy")
-            .field("teams", &self.teams)
-            .field("profiles", &self.profiles)
-            .field("subagent_profiles", &self.subagent_profiles)
-            .finish_non_exhaustive()
+        match &self.effective {
+            Some(launch) => f
+                .debug_struct("SeatPolicy")
+                .field("teams", &launch.teams)
+                .field("profiles", &launch.profiles)
+                .field("subagent_profiles", &launch.subagent_profiles)
+                .finish_non_exhaustive(),
+            None => f
+                .debug_struct("SeatPolicy")
+                .field("teams", &TeamsConfig::default())
+                .field("profiles", &ProfilesConfig::default())
+                .field("subagent_profiles", &ProfilesConfig::default())
+                .finish_non_exhaustive(),
+        }
     }
 }
 
@@ -69,17 +76,34 @@ impl SeatPolicy {
 
     pub(crate) fn from_launch(launch: crate::config::effective::LaunchAgents) -> Self {
         Self {
-            teams: launch.teams.clone(),
-            profiles: launch.profiles.clone(),
-            subagent_profiles: launch.subagent_profiles.clone(),
-            effective: Some(launch),
+            effective: Some(Arc::new(launch)),
         }
     }
 
-    fn teams_for(&self, agent: &AgentState, peers: &[AgentState]) -> &TeamsConfig {
+    pub fn teams(&self) -> &TeamsConfig {
+        static EMPTY: TeamsConfig = TeamsConfig(BTreeMap::new());
+        self.effective
+            .as_deref()
+            .map_or(&EMPTY, |launch| &launch.teams)
+    }
+
+    fn with_tables<T>(
+        &self,
+        agent: &AgentState,
+        peers: &[AgentState],
+        read: impl FnOnce(&TeamsConfig, &ProfilesConfig, &ProfilesConfig) -> T,
+    ) -> T {
         match &self.effective {
-            Some(launch) => launch.teams_for_agent(agent, peers),
-            None => &self.teams,
+            Some(launch) => read(
+                launch.teams_for_agent(agent, peers),
+                &launch.profiles,
+                &launch.subagent_profiles,
+            ),
+            None => {
+                let empty_teams = TeamsConfig::default();
+                let empty_profiles = ProfilesConfig::default();
+                read(&empty_teams, &empty_profiles, &empty_profiles)
+            }
         }
     }
 
@@ -94,15 +118,16 @@ impl SeatPolicy {
         peers: &[AgentState],
         harness: &HarnessConfig,
     ) -> Option<Duration> {
-        let teams = self.teams_for(agent, peers);
         let (horizon, while_clause) = match agent.tune.keep_warm() {
             Some(horizon) => (horizon?, None),
-            None => crate::config::effective::ConfiguredSeat::from(agent).declared_horizon(
-                teams,
-                &self.profiles,
-                &self.subagent_profiles,
-                harness,
-            )?,
+            None => self.with_tables(agent, peers, |teams, profiles, subagent_profiles| {
+                crate::config::effective::ConfiguredSeat::from(agent).declared_horizon(
+                    teams,
+                    profiles,
+                    subagent_profiles,
+                    harness,
+                )
+            })?,
         };
         harness.ping_lifetime(agent)?;
         if let Some(clause) = while_clause
@@ -134,14 +159,15 @@ impl SeatPolicy {
         peers: &[AgentState],
         harness: &HarnessConfig,
     ) -> Option<u64> {
-        let teams = self.teams_for(agent, peers);
         agent.tune.idle_compact().unwrap_or_else(|| {
-            crate::config::effective::ConfiguredSeat::from(agent).idle_compact_floor(
-                teams,
-                &self.profiles,
-                &self.subagent_profiles,
-                harness,
-            )
+            self.with_tables(agent, peers, |teams, profiles, subagent_profiles| {
+                crate::config::effective::ConfiguredSeat::from(agent).idle_compact_floor(
+                    teams,
+                    profiles,
+                    subagent_profiles,
+                    harness,
+                )
+            })
         })
     }
 
@@ -152,14 +178,15 @@ impl SeatPolicy {
         peers: &[AgentState],
         harness: &HarnessConfig,
     ) -> Option<crate::store::message::AutoCompact> {
-        let teams = self.teams_for(agent, peers);
         agent.tune.smart_compact().unwrap_or_else(|| {
-            crate::config::effective::ConfiguredSeat::from(agent).smart_compact(
-                teams,
-                &self.profiles,
-                &self.subagent_profiles,
-                harness,
-            )
+            self.with_tables(agent, peers, |teams, profiles, subagent_profiles| {
+                crate::config::effective::ConfiguredSeat::from(agent).smart_compact(
+                    teams,
+                    profiles,
+                    subagent_profiles,
+                    harness,
+                )
+            })
         })
     }
 
@@ -170,28 +197,14 @@ impl SeatPolicy {
         peers: &[AgentState],
         harness: &HarnessConfig,
     ) -> ConfiguredValues {
-        let teams = self.teams_for(agent, peers);
-        let seat = crate::config::effective::ConfiguredSeat::from(agent);
-        ConfiguredValues {
-            keep_warm: seat.declared_horizon(
-                teams,
-                &self.profiles,
-                &self.subagent_profiles,
-                harness,
-            ),
-            idle_compact: seat.idle_compact_floor(
-                teams,
-                &self.profiles,
-                &self.subagent_profiles,
-                harness,
-            ),
-            smart_compact: seat.smart_compact(
-                teams,
-                &self.profiles,
-                &self.subagent_profiles,
-                harness,
-            ),
-        }
+        self.with_tables(agent, peers, |teams, profiles, subagent_profiles| {
+            let seat = crate::config::effective::ConfiguredSeat::from(agent);
+            ConfiguredValues {
+                keep_warm: seat.declared_horizon(teams, profiles, subagent_profiles, harness),
+                idle_compact: seat.idle_compact_floor(teams, profiles, subagent_profiles, harness),
+                smart_compact: seat.smart_compact(teams, profiles, subagent_profiles, harness),
+            }
+        })
     }
 
     /// The declared horizon when `holds` says keep-warm is holding the agent at `now`.
@@ -203,6 +216,49 @@ impl SeatPolicy {
         now: Timestamp,
     ) -> Option<Duration> {
         holds(agent, self.horizon(agent, peers, harness), harness, now)
+    }
+}
+
+#[cfg(test)]
+impl SeatPolicy {
+    pub(crate) fn with_teams(mut self, teams: TeamsConfig) -> Self {
+        let launch = self.effective_mut();
+        launch.machine_teams = teams.clone();
+        launch.teams = teams;
+        self
+    }
+
+    pub(crate) fn with_profiles(mut self, profiles: ProfilesConfig) -> Self {
+        self.effective_mut().profiles = profiles;
+        self
+    }
+
+    pub(crate) fn with_subagent_profiles(mut self, subagent_profiles: ProfilesConfig) -> Self {
+        self.effective_mut().subagent_profiles = subagent_profiles;
+        self
+    }
+
+    fn effective_mut(&mut self) -> &mut crate::config::effective::LaunchAgents {
+        let launch = self.effective.get_or_insert_with(|| {
+            let mut launch =
+                crate::config::effective::LaunchAgents::from_test_teams(TeamsConfig::default());
+            launch.profiles = ProfilesConfig::default();
+            launch.subagent_profiles = ProfilesConfig::default();
+            Arc::new(launch)
+        });
+        Arc::make_mut(launch)
+    }
+
+    pub(crate) fn teams_mut(&mut self) -> &mut TeamsConfig {
+        &mut self.effective_mut().teams
+    }
+
+    pub(crate) fn profiles_mut(&mut self) -> &mut ProfilesConfig {
+        &mut self.effective_mut().profiles
+    }
+
+    pub(crate) fn subagent_profiles_mut(&mut self) -> &mut ProfilesConfig {
+        &mut self.effective_mut().subagent_profiles
     }
 }
 

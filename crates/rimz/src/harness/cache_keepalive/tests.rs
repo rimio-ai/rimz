@@ -22,19 +22,21 @@ fn tuned(mut agent: AgentState, value: &str) -> AgentState {
 fn tune_overrides_roles_profiles_defaults_and_launched_children() {
     let harness =
         toml::from_str("keep_warm = '1h'\nidle_compact = '50k'\nsmart_compact = '40%'").unwrap();
-    let policy = SeatPolicy {
-        profiles: toml::from_str(
-            "[warm]\nagent = 'claude'\nkeep-warm = '4h'\n\
-             idle-compact = '60k'\nsmart-compact = '50%'",
+    let policy = SeatPolicy::default()
+        .with_profiles(
+            toml::from_str(
+                "[warm]\nagent = 'claude'\nkeep-warm = '4h'\n\
+                 idle-compact = '60k'\nsmart-compact = '50%'",
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        teams: toml::from_str(
-            "[forge]\nroles = [{role = 'coder', profile = 'warm', keep-warm = '6h', \
-             idle-compact = '80k', smart-compact = '60%'}]",
-        )
-        .unwrap(),
-        ..Default::default()
-    };
+        .with_teams(
+            toml::from_str(
+                "[forge]\nroles = [{role = 'coder', profile = 'warm', keep-warm = '6h', \
+                 idle-compact = '80k', smart-compact = '60%'}]",
+            )
+            .unwrap(),
+        );
     for identity in 0..4 {
         let mut agent = idle();
         if identity >= 1 {
@@ -775,33 +777,30 @@ fn team(keep_warm: Option<KeepWarm>) -> Team {
 /// A solo profile `warm` and a team `forge` whose `coder` role holds for `role`.
 fn policy(solo: Option<KeepWarm>, role: Option<KeepWarm>) -> SeatPolicy {
     let mut policy = SeatPolicy::default();
-    policy.profiles.0.insert("warm".into(), profile(solo));
-    policy.teams.0.insert("forge".into(), team(role));
+    policy.profiles_mut().0.insert("warm".into(), profile(solo));
+    policy.teams_mut().0.insert("forge".into(), team(role));
     policy
 }
 
 #[test]
 fn keep_warm_global_default_yields_to_the_profile_chain_and_excludes_children() {
-    let held = SeatPolicy {
-        profiles: loaded_project_profiles(&[
-            ("base", "description: Base\nharness: claude\n"),
-            ("warm", "description: Warm\nextends: base\nkeep-warm: 1h\n"),
-            ("inherited", "description: Inherited\nextends: warm\n"),
-            (
-                "cold",
-                "description: Cold\nextends: warm\nkeep-warm: 'off'\n",
-            ),
-            (
-                "inherited-cold",
-                "description: Inherited cold\nextends: cold\n",
-            ),
-            (
-                "nearest",
-                "description: Nearest\nextends: cold\nkeep-warm: 1h\n",
-            ),
-        ]),
-        ..SeatPolicy::default()
-    };
+    let held = SeatPolicy::default().with_profiles(loaded_project_profiles(&[
+        ("base", "description: Base\nharness: claude\n"),
+        ("warm", "description: Warm\nextends: base\nkeep-warm: 1h\n"),
+        ("inherited", "description: Inherited\nextends: warm\n"),
+        (
+            "cold",
+            "description: Cold\nextends: warm\nkeep-warm: 'off'\n",
+        ),
+        (
+            "inherited-cold",
+            "description: Inherited cold\nextends: cold\n",
+        ),
+        (
+            "nearest",
+            "description: Nearest\nextends: cold\nkeep-warm: 1h\n",
+        ),
+    ]));
     let harness = toml::from_str("keep_warm = '2h'").unwrap();
     let mut agent = idle();
     let actual: Vec<_> = [
@@ -863,7 +862,7 @@ fn keep_warm_global_team_default_preserves_overrides_and_while_only_fallback() {
     ]
     .into_iter()
     .map(|(team_max, role_max)| {
-        let team = held.teams.0.get_mut("forge").unwrap();
+        let team = held.teams_mut().0.get_mut("forge").unwrap();
         team.keep_warm = team_max.map(|raw| {
             toml::from_str::<Team>(&format!("keep-warm = {raw}"))
                 .unwrap()
@@ -898,10 +897,11 @@ fn keep_warm_global_team_default_preserves_overrides_and_while_only_fallback() {
 fn keep_warm_team_default_holds_seats_without_role_bindings() {
     let team: Team =
         toml::from_str("keep-warm = '2h'\nlayout = 'claude,codex'\nroles = []").unwrap();
-    let policy = SeatPolicy {
-        teams: TeamsConfig(std::collections::BTreeMap::from([("peer".into(), team)])),
-        ..SeatPolicy::default()
-    };
+    let policy =
+        SeatPolicy::default().with_teams(TeamsConfig(std::collections::BTreeMap::from([(
+            "peer".into(),
+            team,
+        )])));
     let mut seat = idle();
     seat.team = Some("peer".into());
     for role in [Some("claude"), None] {
@@ -938,13 +938,10 @@ roles = [
         roster.is_ok(),
         "team keep-warm blocks must load: {roster:?}"
     );
-    let held = SeatPolicy {
-        teams: TeamsConfig(std::collections::BTreeMap::from([(
-            "forge".into(),
-            roster.unwrap(),
-        )])),
-        ..SeatPolicy::default()
-    };
+    let held = SeatPolicy::default().with_teams(TeamsConfig(std::collections::BTreeMap::from([(
+        "forge".into(),
+        roster.unwrap(),
+    )])));
     let root = tempfile::tempdir().unwrap();
     let mut seat = idle();
     seat.team = Some("forge".into());
@@ -993,13 +990,10 @@ fn keep_warm_while_unknown_reads_pass_and_while_only_uses_the_ping_cap() {
 roles = [{role = "coder", profile = "claude"}]"#,
     );
     assert!(roster.is_ok(), "while-only team must load: {roster:?}");
-    let held = SeatPolicy {
-        teams: TeamsConfig(std::collections::BTreeMap::from([(
-            "forge".into(),
-            roster.unwrap(),
-        )])),
-        ..SeatPolicy::default()
-    };
+    let held = SeatPolicy::default().with_teams(TeamsConfig(std::collections::BTreeMap::from([(
+        "forge".into(),
+        roster.unwrap(),
+    )])));
     let root = tempfile::tempdir().unwrap();
     let mut seat = idle();
     seat.team = Some("forge".into());
@@ -1057,10 +1051,9 @@ fn keep_warm_while_stops_on_false_alone_even_beside_an_unread_term() {
             "keep-warm = {{while = \"{clause}\"}}\nroles = [{{role = \"coder\", profile = \"claude\"}}]"
         ))
         .unwrap();
-        let held = SeatPolicy {
-            teams: TeamsConfig(std::collections::BTreeMap::from([("forge".into(), roster)])),
-            ..SeatPolicy::default()
-        };
+        let held = SeatPolicy::default().with_teams(TeamsConfig(std::collections::BTreeMap::from(
+            [("forge".into(), roster)],
+        )));
         let mut seat = idle();
         seat.team = Some("forge".into());
         seat.role = Some("coder".into());
@@ -1144,21 +1137,18 @@ fn keep_warm_horizon_follows_role_or_profile_and_ttl_admission() {
 #[test]
 fn keep_warm_follows_a_project_profile_chain_and_skips_launched_children() {
     let config = HarnessConfig::default();
-    let held = SeatPolicy {
-        profiles: loaded_project_profiles(&[
-            (
-                "warm",
-                "description: Warm\nharness: claude\nkeep-warm: 2h\n",
-            ),
-            ("child", "description: Child\nextends: warm\n"),
-            ("grandchild", "description: Grandchild\nextends: child\n"),
-            (
-                "cold",
-                "description: Cold\nextends: warm\nkeep-warm: 'off'\n",
-            ),
-        ]),
-        ..SeatPolicy::default()
-    };
+    let held = SeatPolicy::default().with_profiles(loaded_project_profiles(&[
+        (
+            "warm",
+            "description: Warm\nharness: claude\nkeep-warm: 2h\n",
+        ),
+        ("child", "description: Child\nextends: warm\n"),
+        ("grandchild", "description: Grandchild\nextends: child\n"),
+        (
+            "cold",
+            "description: Cold\nextends: warm\nkeep-warm: 'off'\n",
+        ),
+    ]));
     let mut agent = idle();
     for (profile, expected) in [
         ("~child", Some(TWO_HOURS)),
@@ -1187,7 +1177,7 @@ fn keep_warm_follows_a_project_profile_chain_and_skips_launched_children() {
 fn idle_compact_floor_follows_role_then_profile_chain_then_harness() {
     let harness: HarnessConfig = toml::from_str("idle_compact = \"100k\"").unwrap();
     let mut policy = policy(None, None);
-    policy.profiles = loaded_project_profiles(&[
+    *policy.profiles_mut() = loaded_project_profiles(&[
         (
             "warm",
             "description: Warm\nharness: claude\nidle-compact: 30k\n",
@@ -1198,7 +1188,7 @@ fn idle_compact_floor_follows_role_then_profile_chain_then_harness() {
             "description: Cold\nextends: warm\nidle-compact: 'off'\n",
         ),
     ]);
-    policy.teams.0.get_mut("forge").unwrap().roles[0].idle_compact =
+    policy.teams_mut().0.get_mut("forge").unwrap().roles[0].idle_compact =
         Some(IdleCompact::Tokens(200_000));
     let mut agent = idle();
     for (profile, expected) in [
@@ -2005,12 +1995,10 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
         "[forge]\nkeep-warm = '5h'\nroles = [{role = 'lead', profile = 'reviewer'}]",
     )
     .unwrap();
-    let policy = SeatPolicy {
-        teams,
-        profiles: definitions.agent_profiles,
-        subagent_profiles: definitions.subagent_profiles,
-        ..Default::default()
-    };
+    let policy = SeatPolicy::default()
+        .with_teams(teams)
+        .with_profiles(definitions.agent_profiles)
+        .with_subagent_profiles(definitions.subagent_profiles);
     let harness: HarnessConfig =
         toml::from_str("keep_warm = '30m'\nidle_compact = '40k'\nsmart_compact = '30k'").unwrap();
     let make = |kind: &str,
@@ -2352,4 +2340,28 @@ fn seat_policy_keeps_home_team_seat_on_machine_team_when_repo_shadows_name() {
         policy.horizon(&non_role, std::slice::from_ref(&repo_seat), &harness),
         Some(Duration::from_secs(5 * 3600))
     );
+}
+
+#[test]
+fn machine_only_seat_policy_keeps_repo_seat_isolated_from_home_team() {
+    let mut machine = MachineConfig::default();
+    machine.agents.teams.0.insert(
+        "crew".into(),
+        toml::from_str("keep-warm = '2h'\nroles = [{role = 'lead', profile = 'claude'}]").unwrap(),
+    );
+    let policy = SeatPolicy::load(&machine, None);
+    let harness = HarnessConfig::default();
+
+    let mut home_seat = idle();
+    home_seat.team = Some("crew".into());
+    home_seat.role = Some("lead".into());
+    home_seat.profile = Some("crew.lead".into());
+    assert_eq!(
+        policy.horizon(&home_seat, &[], &harness),
+        Some(Duration::from_secs(2 * 3600))
+    );
+
+    let mut repo_seat = home_seat;
+    repo_seat.profile = Some("~crew.lead".into());
+    assert_eq!(policy.horizon(&repo_seat, &[], &harness), None);
 }
