@@ -1040,7 +1040,10 @@ fn change(home: &Path, selection: Selection, include: bool, out: &mut impl Write
     let before = load_inventory(home);
     let pack = before.pack(&name)?;
     let target = match item {
-        Some(item) => pack.match_item(item, selection.kind, include).map_err(item_match_error)?,
+        Some(item) => ExclusionTarget::Item(
+            pack.match_item(item, selection.kind, include)
+                .map_err(item_match_error)?,
+        ),
         None => ExclusionTarget::Type(selection.kind.ok_or_else(|| UsageError::new(format!(
             "name an item as {name}:<name> or a whole --type; to remove the pack, run `rimz packs remove {name}`"
         )))?),
@@ -1151,14 +1154,7 @@ fn load_inventory(home: &Path) -> PackInventory {
     let machine = super::machine_config();
     let env = rimz::agents::ambient_env();
     let check = skill_check(&env, machine.agents.isolation);
-    PackInventory::load(
-        home,
-        check,
-        &machine.agents.commands,
-        &rimz::config::MachineConfig::config_path(),
-        &machine.tiers,
-        machine.harness.auto_compact_default(),
-    )
+    PackInventory::load(home, check, &machine)
 }
 
 fn skill_check(

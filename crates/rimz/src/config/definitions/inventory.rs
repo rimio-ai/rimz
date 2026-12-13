@@ -4,12 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::agents::skills::{SkillChain, SkillErr};
+use crate::config::MachineConfig;
 use crate::packs::{
-    self, ExclusionTarget, Exclusions, ItemFate, ItemKey, ItemType, PackErr, PackItem, PackName,
-    Problem,
+    self, Exclusions, ItemFate, ItemKey, ItemType, PackErr, PackItem, PackName, Problem,
 };
 
-use super::{CommandsConfig, SkillCheck};
+use super::SkillCheck;
 
 pub struct PackInventory {
     pub packs: Vec<PackView>,
@@ -57,22 +57,15 @@ pub enum ItemMatchErr {
 }
 
 impl PackInventory {
-    pub fn load(
-        home: &Path,
-        check: SkillCheck<'_>,
-        commands: &CommandsConfig,
-        config_path: &Path,
-        tiers: &crate::config::tiers::TierConfig,
-        auto_compact_default: Option<crate::config::AutoCompactDefault>,
-    ) -> Self {
+    pub fn load(home: &Path, check: SkillCheck<'_>, machine: &MachineConfig) -> Self {
         let resolved = packs::resolve(home);
         let loaded = super::load_resolved(
             home,
             check,
-            commands,
-            config_path,
-            tiers,
-            auto_compact_default,
+            &machine.agents.commands,
+            &MachineConfig::config_path(),
+            &machine.tiers,
+            machine.harness.auto_compact_default(),
             &resolved,
         );
         Self::from_loaded(home, &resolved, loaded)
@@ -311,10 +304,7 @@ fn script_loads(dir: &Path) -> Result<(), String> {
 
 impl PackView {
     pub fn item(&self, name: &str, kind: Option<ItemType>) -> Result<&PackItem, ItemMatchErr> {
-        // match_item returns only an item target, including when a single type was requested.
-        let ExclusionTarget::Item(key) = self.match_item(name, kind, false)? else {
-            unreachable!("match_item always resolves an item, never a type")
-        };
+        let key = self.match_item(name, kind, false)?;
         // match_item counted this shipped item while resolving its type.
         Ok(self
             .items
@@ -328,7 +318,7 @@ impl PackView {
         name: &str,
         kind: Option<ItemType>,
         include: bool,
-    ) -> Result<ExclusionTarget, ItemMatchErr> {
+    ) -> Result<ItemKey, ItemMatchErr> {
         let mut kinds: BTreeSet<_> = self
             .items
             .iter()
@@ -351,11 +341,11 @@ impl PackView {
                 name: name.to_owned(),
                 kind,
             }),
-            1 => Ok(ExclusionTarget::Item(ItemKey {
+            1 => Ok(ItemKey {
                 // The one-element set was counted above.
                 kind: *kinds.first().expect("one matching type"),
                 name: name.to_owned(),
-            })),
+            }),
             _ => Err(ItemMatchErr::Ambiguous {
                 pack: self.name.clone(),
                 name: name.to_owned(),
