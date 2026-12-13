@@ -1042,7 +1042,21 @@ impl CardActionsState {
         }
     }
 
+    fn reselect_kind(&mut self, previous: Option<TargetActionKind>) {
+        let actions = self.actions();
+        if actions.is_empty() {
+            self.selected = 0;
+        } else if let Some(kind) = previous
+            && let Some(pos) = actions.iter().position(|action| action.kind == kind)
+        {
+            self.selected = pos;
+        } else {
+            self.selected = self.selected.min(actions.len() - 1);
+        }
+    }
+
     pub(super) fn update_target(&mut self, updated: ActionTarget) {
+        let previous = self.selected_action().map(|action| action.kind);
         let old_team = self.target.cohort().map(|cohort| cohort.team);
         let new_team = updated.cohort().map(|cohort| cohort.team);
         match new_team {
@@ -1058,12 +1072,7 @@ impl CardActionsState {
             }
         }
         self.target = updated;
-        let count = self.row_count();
-        if count == 0 {
-            self.selected = 0;
-        } else {
-            self.selected = self.selected.min(count - 1);
-        }
+        self.reselect_kind(previous);
     }
 
     pub(super) fn apply_load(&mut self, team: &str, outcome: TeamSeatLoadOutcome) -> bool {
@@ -1079,7 +1088,9 @@ impl CardActionsState {
         if self.team_load == next {
             return false;
         }
+        let previous = self.selected_action().map(|action| action.kind);
         self.team_load = next;
+        self.reselect_kind(previous);
         true
     }
 

@@ -2729,7 +2729,21 @@ impl PaletteState {
             {
                 return false;
             }
+            let selected_id = self
+                .entries()
+                .get(self.selected)
+                .map(|entry| entry.id.clone());
             self.commands_team_load = Some((team.to_owned(), next));
+            let entries = self.entries();
+            if let Some(id) = selected_id
+                && let Some(pos) = entries.iter().position(|entry| entry.id == id)
+            {
+                self.selected = pos;
+            } else if entries.is_empty() {
+                self.selected = 0;
+            } else {
+                self.selected = self.selected.min(entries.len() - 1);
+            }
             return true;
         }
         false
