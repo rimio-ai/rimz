@@ -710,7 +710,9 @@ impl LaunchDraft {
         ctx: &PreviewContext<'_>,
     ) -> std::result::Result<ResolutionPreview, PreviewError> {
         let spec = self.spec();
-        let scope = if self.args.subagent_profile {
+        let scope =
+            rimz::config::effective::ProfileScope::for_subagent_profile(self.args.subagent_profile);
+        if scope == rimz::config::effective::ProfileScope::Subagents {
             rimz::harness::plan::check_subagent_profile_spec(
                 ctx.effective,
                 &ctx.machine.agents.commands,
@@ -718,10 +720,7 @@ impl LaunchDraft {
                 rimz::harness::plan::EmbeddedAdmission::None,
             )
             .map_err(classify_resolver_error)?;
-            rimz::config::effective::ProfileScope::Subagents
-        } else {
-            rimz::config::effective::ProfileScope::Agents
-        };
+        }
         let channel_lane = self
             .args
             .cohort

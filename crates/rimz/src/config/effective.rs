@@ -614,7 +614,8 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
                     )
                     && !(kind == super::LaunchKind::Agent && target == "resume")
                 {
-                    launch_targets.push((name.clone(), kind, target.to_owned()));
+                    let scope = ProfileScope::for_agent_task_args(&entry.args);
+                    launch_targets.push((name.clone(), kind, target.to_owned(), scope));
                 }
             }
             Some(RepoItemStatus::Held(refusal)) => {
@@ -642,7 +643,7 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
     if !launch_targets.is_empty() {
         let machine = MachineConfig::load_lenient_from_root(config_root);
         let launch = load_with_roots(&machine, project_root, config_root)?;
-        for (name, kind, target) in launch_targets {
+        for (name, kind, target, scope) in launch_targets {
             let task_id = ItemId::new(ItemKind::Task, &name);
             let check = match kind {
                 super::LaunchKind::Workflow => {
@@ -653,7 +654,7 @@ pub fn project_tasks(project_root: &Path, config_root: &Path) -> Result<Option<P
                     launch.check_team_runnable(team, &machine.agents.commands, Some(&task_id))
                 }
                 super::LaunchKind::Agent => launch.check_target_runnable(
-                    ProfileScope::Agents,
+                    scope,
                     &target,
                     &machine.agents.commands,
                     Some(&task_id),
@@ -1763,8 +1764,20 @@ impl ProfileScope {
         }
     }
 
+    pub const fn for_subagent_profile(subagent_profile: bool) -> Self {
+        if subagent_profile {
+            Self::Subagents
+        } else {
+            Self::Agents
+        }
+    }
+
+    fn for_agent_task_args(args: &[String]) -> Self {
+        Self::for_subagent_profile(super::trust_review::agent_tail_uses_subagent_profile(args))
+    }
+
     pub fn for_launch(recorded: Option<Self>, child: bool) -> Self {
-        recorded.unwrap_or(if child { Self::Subagents } else { Self::Agents })
+        recorded.unwrap_or_else(|| Self::for_subagent_profile(child))
     }
 
     pub fn resolve_launch<'a>(
