@@ -278,15 +278,6 @@ pub(super) fn load(
                     .insert(path.clone());
             }
         };
-        let push_error = |loaded: &mut LoadedDefinitions, error: DefinitionErr| {
-            loaded.errors.push(
-                if item.pack.is_some() && error.cause != DefinitionCause::PackProblem {
-                    item.error(error.message)
-                } else {
-                    error
-                },
-            );
-        };
         match outcome {
             TeamFileOutcome::Loaded {
                 name,
@@ -302,7 +293,9 @@ pub(super) fn load(
                         commands,
                     )
                 {
-                    push_error(loaded, item.error(error));
+                    loaded
+                        .errors
+                        .push(item.own_error(DefinitionErr::new(path, error.to_string())));
                     mark_failed(loaded, &name, &role_names);
                     continue;
                 }
@@ -347,7 +340,7 @@ pub(super) fn load(
                         .extend([row.source.clone(), path.clone()]);
                     false
                 });
-                push_error(loaded, error);
+                loaded.errors.push(item.own_error(error));
                 mark_failed(loaded, &name, &role_names);
             }
             TeamFileOutcome::SeatErrors {
@@ -355,7 +348,13 @@ pub(super) fn load(
                 role_names,
                 errors,
             } => {
-                loaded.errors.extend(errors);
+                loaded.errors.extend(errors.into_iter().map(|error| {
+                    if matches!(error.cause, DefinitionCause::DependsOnFailed { .. }) {
+                        error
+                    } else {
+                        item.own_error(error)
+                    }
+                }));
                 mark_failed(loaded, &name, &role_names);
             }
             TeamFileOutcome::Failed {
@@ -363,7 +362,7 @@ pub(super) fn load(
                 role_names,
                 error,
             } => {
-                push_error(loaded, error);
+                loaded.errors.push(item.own_error(error));
                 mark_failed(loaded, &name, &role_names);
             }
         }
@@ -416,7 +415,7 @@ pub(super) fn load(
                     .iter()
                     .find(|item| item.pack.is_some() && item.path == path)
                 {
-                    Some(item) => item.error(error.message),
+                    Some(item) => item.own_error(error),
                     None => error,
                 },
             );
