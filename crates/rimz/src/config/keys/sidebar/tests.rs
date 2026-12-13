@@ -23,7 +23,7 @@ fn action(map: &SidebarKeymap, raw: &str) -> SequenceMatch {
 fn every_action_has_one_name_and_a_label() {
     for (name, action, label) in ACTIONS {
         assert_eq!(SidebarAction::parse(name), Some(*action));
-        assert_eq!(action.entry().0, *name);
+        assert_eq!(action.entry().unwrap().0, *name);
         assert!(!label.is_empty(), "{name}");
     }
     let mut names = ACTIONS.iter().map(|(name, ..)| *name).collect::<Vec<_>>();
@@ -210,6 +210,25 @@ fn invalid_entries_warn_with_dotted_paths_and_keep_the_rest() {
 #[test]
 fn empty_sequence_lookup_is_unbound() {
     assert_eq!(SidebarKeymap::default().lookup(&[]), SequenceMatch::Unbound);
+}
+
+#[test]
+fn card_slot_out_of_range_fails_deserialization_and_label_does_not_panic() {
+    for slot in 1..=9 {
+        let raw = format!(r#"{{"CardSlot":{slot}}}"#);
+        let parsed: SidebarAction = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed, SidebarAction::CardSlot(slot));
+        assert_eq!(parsed.label(), format!("card {slot}"));
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+    }
+    for bad in [0u8, 10, 255] {
+        let raw = format!(r#"{{"CardSlot":{bad}}}"#);
+        assert!(
+            serde_json::from_str::<SidebarAction>(&raw).is_err(),
+            "{raw}"
+        );
+        assert!(!SidebarAction::CardSlot(bad).label().is_empty(), "{bad}");
+    }
 }
 
 #[test]

@@ -129,7 +129,7 @@ pub enum SidebarAction {
     MovePageDown,
     MovePageUp,
     CardFocus,
-    CardSlot(u8),
+    CardSlot(#[serde(deserialize_with = "deserialize_card_slot")] u8),
     CardLast,
     CardClose,
     ReadToggle,
@@ -302,6 +302,19 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("Right", "dashboard.next"),
 ];
 
+fn deserialize_card_slot<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u8, D::Error> {
+    let slot = u8::deserialize(deserializer)?;
+    if (1..=9).contains(&slot) {
+        Ok(slot)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "card slot {slot} is out of range (expected 1..=9)"
+        )))
+    }
+}
+
 impl SidebarAction {
     fn parse(name: &str) -> Option<Self> {
         ACTIONS
@@ -310,15 +323,12 @@ impl SidebarAction {
             .map(|&(_, action, _)| action)
     }
 
-    fn entry(self) -> &'static (&'static str, SidebarAction, &'static str) {
-        ACTIONS
-            .iter()
-            .find(|(_, action, _)| *action == self)
-            .expect("ACTIONS names every SidebarAction, pinned by tests")
+    fn entry(self) -> Option<&'static (&'static str, SidebarAction, &'static str)> {
+        ACTIONS.iter().find(|(_, action, _)| *action == self)
     }
 
     pub fn label(self) -> &'static str {
-        self.entry().2
+        self.entry().map_or("card", |(_, _, label)| label)
     }
 }
 
