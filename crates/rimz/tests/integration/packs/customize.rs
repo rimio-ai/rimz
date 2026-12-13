@@ -1123,3 +1123,35 @@ fn customize_set_preserves_yaml_1_1_booleans_and_leading_zero_strings() {
         assert_eq!(row["model"], value, "{row}");
     }
 }
+
+#[test]
+fn diff_does_not_report_copy_only_overrides_as_inheriting() {
+    for (kind, relative, key) in [
+        ("traits", "traits/craft.md", "crew:craft"),
+        ("teams", "teams/pair.md", "crew:pair"),
+        ("agents", "agents/pi.md", "crew:pi"),
+    ] {
+        let env = Env::new();
+        installed(&env);
+        write(
+            env.agents_home().join(relative),
+            &format!("---\nextends: {key}\n---\nBody.\n"),
+        );
+        let assert = env
+            .rimz()
+            .args(["packs", "diff", key, "--type", kind])
+            .assert()
+            .success();
+        let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+        assert!(
+            !stdout.contains("Override inherits") && !stdout.contains("inherits "),
+            "{kind}: {stdout}"
+        );
+        assert!(
+            stdout.contains("--- ")
+                && stdout.contains("+++ ")
+                && stdout.contains(&format!("+extends: {key}")),
+            "{kind}: {stdout}"
+        );
+    }
+}
