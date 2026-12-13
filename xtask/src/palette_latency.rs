@@ -615,6 +615,7 @@ fn copy_seeded_home(source: &Path, rimz_home: &Path) -> Result<()> {
         "workflows",
         "skills",
         "launch-history",
+        "command-history",
     ] {
         let src = source.join(dir);
         if src.is_dir() {
@@ -1521,6 +1522,17 @@ mod tests {
                 .join("launch-history/combinations.json")
                 .is_file()
         );
+    }
+
+    #[test]
+    fn copy_seeded_home_copies_command_history() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let hist = src.path().join("command-history");
+        std::fs::create_dir_all(&hist).unwrap();
+        std::fs::write(hist.join("commands.json"), "{}").unwrap();
+        copy_seeded_home(src.path(), dst.path()).unwrap();
+        assert!(dst.path().join("command-history/commands.json").is_file());
     }
 
     #[test]
