@@ -1,6 +1,5 @@
 use super::*;
 
-/// Each notice's key and its room-entry line for a project file holding `text`.
 fn notices(text: &str) -> Vec<(String, String)> {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join(".rimz")).unwrap();
@@ -73,7 +72,6 @@ extensons = ["rs"]
 
 #[test]
 fn keys_each_project_reader_reads_draw_no_notice() {
-    // `sentinel` proves the check ran over each file.
     let table = notices(
         r#"
 sentinel = 1
@@ -222,6 +220,10 @@ fn key_text_is_escaped_and_unambiguous() {
             unknown("agents.fooz"),
             unknown(r#""agents.fooz""#),
         ]
+    );
+    assert!(
+        ('\u{10000}'..=char::MAX).all(|ch| !crate::packs::breaks_line(ch)),
+        "every line-breaking character sits below U+10000, so four hex digits hold its \\uXXXX escape"
     );
 }
 

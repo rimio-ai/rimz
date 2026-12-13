@@ -1,6 +1,3 @@
-//! The project `.rimz/config.toml` as one declared shape, and the notices for keys no project
-//! reader reads.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -11,12 +8,6 @@ use super::{CoreConfig, LspServerConfig};
 use crate::ids::RoomLogins;
 use crate::trust::AgentConfig;
 
-/// Every top-level key a project reader reads, each declared as deep as its reader names keys
-/// and in its reader's own type, so a key this shape leaves unread is one RimZ drops. A subtree
-/// another check reports on (profile rows, task rows) is opaque.
-/// The trust hash keeps its own narrower read, `crate::trust::ProjectConfig`. The trusted
-/// launch load parses this whole shape, so no field is stricter than the reader that owns its
-/// key: a stricter one fails every launch over a key no launch reads (`table_or_absent`).
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ProjectFile {
@@ -32,9 +23,6 @@ pub(super) struct ProjectFile {
     packs: Option<ProjectPacks>,
 }
 
-/// `agents` is either the `[agents]` table or the `[[agents]]` entries the trust hash reads.
-/// The shape is chosen from the value's kind: a derived untagged enum buffers the subtree before
-/// it tries a shape, which hides the subtree's unread keys from the check.
 #[derive(Default)]
 struct ProjectAgents;
 
@@ -128,10 +116,6 @@ struct ProjectPacks {
     expect: Option<toml::Value>,
 }
 
-/// A table field whose value of any other kind reads as absent, as the reader that looks the
-/// table up drops it (`crate::packs::expectation_warnings` warns on a `packs` that is not a
-/// table itself). The kind is read before the table is parsed, so every key inside it still
-/// reaches the unread-key check, which a value buffered first would hide.
 fn table_or_absent<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
@@ -177,8 +161,6 @@ fn table_or_absent<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer.deserialize_any(TableOrAbsent(std::marker::PhantomData))
 }
 
-/// A project config key that no project reader reads, as a room-entry warning and a doctor
-/// finding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProjectKeyNotice {
     key: String,
@@ -189,7 +171,6 @@ pub struct ProjectKeyNotice {
 }
 
 impl ProjectKeyNotice {
-    /// The key as a TOML dotted key naming it, its text escaped for one terminal line.
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -213,17 +194,12 @@ impl std::fmt::Display for ProjectKeyNotice {
     }
 }
 
-/// One step of a key's path through the file.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Segment {
     Key(String),
     Index(usize),
 }
 
-/// The keys of the project config at `project_root` that no project reader reads, in key order.
-/// Empty where there is no file and where the trust read refuses the file, since that refusal is
-/// its report. A known key whose value fails its typed parse silences only the keys inside that
-/// value, which the trusted load reports. It never fails, so the room still opens.
 pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
     let Ok(Some(text)) = crate::trust::project_config_text(project_root) else {
         return Vec::new();
@@ -327,9 +303,6 @@ pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
     entries.into_iter().map(|(_, item)| item).collect()
 }
 
-/// Collects the unread keys of `value`, the value at `keys`, from a pass over a table holding it
-/// alone. A table that fails that pass is split into its keys; any other value that fails it (an
-/// array is taken whole) is dropped.
 fn unread(keys: &mut Vec<String>, value: &toml::Value, paths: &mut Vec<Vec<Segment>>) {
     let mut found = Vec::new();
     let parsed = serde_ignored::deserialize::<_, _, ProjectFile>(holding(keys, value), |path| {
@@ -349,7 +322,6 @@ fn unread(keys: &mut Vec<String>, value: &toml::Value, paths: &mut Vec<Vec<Segme
     }
 }
 
-/// A table holding `value` alone at `keys`.
 fn holding(keys: &[String], value: &toml::Value) -> toml::Value {
     keys.iter().rev().fold(value.clone(), |inner, key| {
         toml::Value::Table(toml::Table::from_iter([(key.clone(), inner)]))
@@ -441,10 +413,6 @@ fn removed_key_fix(path: &[Segment]) -> Option<&'static str> {
     }
 }
 
-/// `path` as a TOML dotted key naming the same key. A bare-key segment stays bare, and any other
-/// is a basic string whose `"`, `\` and line-breaking characters (`crate::packs::breaks_line`)
-/// are TOML escapes, so repository text cannot write to the terminal and each segment boundary
-/// shows. An array index shows as its number.
 fn rendered_key(path: &[Segment]) -> String {
     let segments: Vec<String> = path
         .iter()
@@ -471,7 +439,6 @@ fn quoted_key(key: &str) -> String {
             quoted.push('\\');
             quoted.push(character);
         } else if crate::packs::breaks_line(character) {
-            // Every line-breaking character sits below U+10000, so four digits hold it.
             quoted.push_str(&format!("\\u{:04X}", u32::from(character)));
         } else {
             quoted.push(character);
@@ -481,10 +448,6 @@ fn quoted_key(key: &str) -> String {
     quoted
 }
 
-/// Whether the per-machine config reads the key at `path`, judged by its own schema over a table
-/// that holds that key alone. The schema skips a key it does not read before parsing its value,
-/// so a parse error on the value still means the key is read. A key under an array never
-/// qualifies: no machine table holds one there.
 fn machine_reads(doc: &toml::Value, path: &[Segment]) -> bool {
     let Some(keys) = path
         .iter()
