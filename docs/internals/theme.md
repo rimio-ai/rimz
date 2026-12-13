@@ -152,7 +152,7 @@ These helpers round-trip a color through RGB (`color_to_rgb`) and quantize it ag
 
 ## Glyphs
 
-`GLYPH_CATALOG` in `theme/glyphs.rs` is the home of every shipped glyph. It holds one row per `GlyphRole`, in the enum's discriminant order: a Unicode glyph and an optional Nerd Font icon. A `None` icon keeps the Unicode shape in both presets. The drawn gauges, box-drawing chrome, spines, spinner and clock heads, and the compacting wave all take that path, because the terminal grid draws them more precisely than an icon.
+`GLYPH_CATALOG` in `theme/glyphs.rs` is the home of every shipped glyph. It holds one row per `GlyphRole`, in the enum's discriminant order: a Unicode glyph and an optional Nerd Font icon. The namespaces of `crates/rimz/src/config/glyphs.rs::GlyphRole` follow the sidebar's top-to-bottom reading order from `status` through `chrome` ([theme guide](../guide/theme.md#glyphs)). A `None` icon keeps the Unicode shape in both presets. The drawn gauges, box-drawing chrome, spines, spinner and clock heads, and the compacting wave all take that path, because the terminal grid draws them more precisely than an icon.
 
 `GlyphSet::resolve(&ThemeConfig)` runs one pass:
 
