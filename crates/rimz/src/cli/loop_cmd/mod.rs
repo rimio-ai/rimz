@@ -658,11 +658,45 @@ fn task_next_fire_text(
 fn finish_project_mutation(
     out: &mut impl Write,
     trust: &ProjectTrustMutation,
-    task_added: bool,
+    added_task: Option<(&Path, &str)>,
+) -> Result<()> {
+    finish_project_mutation_with_config_root(
+        out,
+        trust,
+        added_task,
+        &rimz::disk::paths::rimz_home(),
+    )
+}
+
+fn write_granted_add_receipt(
+    out: &mut impl Write,
+    project_root: &Path,
+    task_name: &str,
+    config_root: &Path,
+) -> Result<()> {
+    if let Some(refusal) = rimz::config::effective::project_tasks(project_root, config_root)?
+        .and_then(|mut project| project.held.remove(task_name))
+    {
+        writeln!(out, "trust: granted — task enabled, but {refusal}")?;
+    } else {
+        writeln!(out, "trust: granted — task enabled and ready to fire")?;
+    }
+    Ok(())
+}
+
+fn finish_project_mutation_with_config_root(
+    out: &mut impl Write,
+    trust: &ProjectTrustMutation,
+    added_task: Option<(&Path, &str)>,
+    config_root: &Path,
 ) -> Result<()> {
     match trust {
         ProjectTrustMutation::Granted => {
-            writeln!(out, "trust: granted — task enabled and ready to fire")?;
+            if let Some((project_root, task_name)) = added_task {
+                write_granted_add_receipt(out, project_root, task_name, config_root)?;
+            } else {
+                writeln!(out, "trust: granted")?;
+            }
         }
         ProjectTrustMutation::Kept => {
             writeln!(out, "trust: kept")?;
@@ -672,8 +706,8 @@ fn finish_project_mutation(
                 && let Some(offer) = trust::item_offer(project_root, std::slice::from_ref(item))?
                 && crate::cli::trust::offer_inline_grant(&offer, "grant trust now?")?
             {
-                if task_added {
-                    writeln!(out, "trust: granted — task enabled and ready to fire")?;
+                if let Some((project_root, task_name)) = added_task {
+                    write_granted_add_receipt(out, project_root, task_name, config_root)?;
                 }
                 return Ok(());
             }

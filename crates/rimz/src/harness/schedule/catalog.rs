@@ -758,10 +758,15 @@ impl TaskCatalog {
                 }
                 Some((project_root, old_item, false)) => {
                     crate::trust::remove_item_grant_record(&project_root, &old_item)?;
-                    Some(ProjectTrustMutation::Held {
-                        project_root,
-                        item: ItemId::new(ItemKind::Task, new_name),
-                    })
+                    let new_item = ItemId::new(ItemKind::Task, new_name);
+                    if crate::trust::is_item_granted(&project_root, &new_item)? {
+                        Some(ProjectTrustMutation::Granted)
+                    } else {
+                        Some(ProjectTrustMutation::Held {
+                            project_root,
+                            item: new_item,
+                        })
+                    }
                 }
                 None => None,
             }

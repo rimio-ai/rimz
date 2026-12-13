@@ -726,3 +726,94 @@ fn project_task_accepts_auto_approve_and_writes_config() {
     assert!(tasks.contains_key("aa-cell"), "{written}");
     assert!(tasks.contains_key("aa-shell"), "{written}");
 }
+
+#[test]
+fn finish_project_mutation_reports_reach_hold_instead_of_ready_to_fire() {
+    let config = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let agents_dir = project.path().join(".rimz/agents");
+    let wf_dir = project.path().join(".rimz/workflows/ship");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(
+        agents_dir.join("coder.md"),
+        "---\ndescription: Coder\nharness: claude\n---\nBody.\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("broken.md", agents_dir.join("broken.md")).unwrap();
+    std::fs::write(wf_dir.join("workflow.js"), "export default () => 1;\n").unwrap();
+    std::fs::write(
+        project.path().join(".rimz/config.toml"),
+        "[tasks.run-agent]\nkind = \"agent\"\ntarget = \"coder\"\ncron = \"0 * * * *\"\n\n\
+         [tasks.run-wf]\nkind = \"workflow\"\ntarget = \"ship\"\ncron = \"0 * * * *\"\n\n\
+         [tasks.run-broken]\nkind = \"agent\"\ntarget = \"broken\"\ncron = \"0 * * * *\"\n\n\
+         [tasks.clean]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n",
+    )
+    .unwrap();
+    for task in ["run-agent", "run-wf", "run-broken", "clean"] {
+        let id = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, task);
+        rimz::trust::grant_item_with_roots(project.path(), config.path(), &id).unwrap();
+    }
+
+    let render = |added: Option<(&Path, &str)>| {
+        let mut out = Vec::new();
+        finish_project_mutation_with_config_root(
+            &mut out,
+            &ProjectTrustMutation::Granted,
+            added,
+            config.path(),
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+
+    let agent_line = render(Some((project.path(), "run-agent")));
+    assert!(
+        !agent_line.contains("ready to fire")
+            && agent_line.contains("trust: granted — task enabled, but ")
+            && agent_line.contains("task:run-agent reaches held repository item agent:coder (new)")
+            && agent_line.contains("rimz trust grant agent:coder"),
+        "{agent_line}"
+    );
+
+    let wf_line = render(Some((project.path(), "run-wf")));
+    assert!(
+        !wf_line.contains("ready to fire")
+            && wf_line.contains("trust: granted — task enabled, but ")
+            && wf_line.contains("task:run-wf reaches held repository item workflow:ship (new)")
+            && wf_line.contains("rimz trust grant workflow:ship"),
+        "{wf_line}"
+    );
+
+    #[cfg(unix)]
+    {
+        let broken_line = render(Some((project.path(), "run-broken")));
+        assert!(
+            !broken_line.contains("ready to fire")
+                && broken_line.contains("trust: granted — task enabled, but ")
+                && broken_line
+                    .contains("task:run-broken reaches unreadable repository item agent:broken")
+                && broken_line
+                    .contains("fix readability, then run `rimz trust grant agent:broken`"),
+            "{broken_line}"
+        );
+    }
+
+    assert_eq!(
+        render(Some((project.path(), "clean"))),
+        "trust: granted — task enabled and ready to fire\n"
+    );
+    assert_eq!(render(None), "trust: granted\n");
+
+    rimz::trust::grant_item_with_roots(
+        project.path(),
+        config.path(),
+        &rimz::trust::ItemId::new(rimz::trust::ItemKind::Agent, "coder"),
+    )
+    .unwrap();
+    assert_eq!(
+        render(Some((project.path(), "run-agent"))),
+        "trust: granted — task enabled and ready to fire\n"
+    );
+}

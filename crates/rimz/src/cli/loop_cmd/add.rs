@@ -70,7 +70,7 @@ pub(super) fn add(args: AddArgs) -> Result<()> {
         writeln!(out, "arming: reset")?;
     }
     if let Some(trust) = &mutation.project_trust {
-        finish_project_mutation(&mut out, trust, true)?;
+        finish_project_mutation(&mut out, trust, Some((&project_root, name.as_str())))?;
     }
     let read_back = [
         launch_line(kind, &launch),
@@ -339,7 +339,7 @@ pub(super) fn remove(name: &str, globals: &GlobalFlags) -> Result<()> {
     if mutation.changed {
         writeln!(out, "removed loop task `{name}`")?;
         if let Some(trust) = &mutation.project_trust {
-            finish_project_mutation(&mut out, trust, false)?;
+            finish_project_mutation(&mut out, trust, None)?;
         }
     } else {
         writeln!(out, "no loop task named `{name}`")?;
@@ -358,7 +358,7 @@ pub(super) fn rename(name: &str, new_name: &str, globals: &GlobalFlags) -> Resul
     if mutation.changed {
         writeln!(out, "renamed loop task `{name}` to `{new_name}`")?;
         if let Some(trust) = &mutation.project_trust {
-            finish_project_mutation(&mut out, trust, false)?;
+            finish_project_mutation(&mut out, trust, None)?;
         }
     } else {
         writeln!(out, "no loop task named `{name}`")?;

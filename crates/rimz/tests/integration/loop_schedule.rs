@@ -4846,6 +4846,47 @@ fn project_task_edit_does_not_grant_foreign_change() {
 }
 
 #[test]
+fn rename_held_project_task_onto_matching_stale_grant_reports_granted() {
+    let env = Env::new();
+    let deploy_id = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "deploy");
+    let other_id = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "other");
+    write_project_config(
+        &env,
+        "[tasks.deploy]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n\n\
+         [tasks.other]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n",
+    );
+    grant_project_trust(&env);
+
+    write_project_config(
+        &env,
+        "[tasks.staged]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n\n\
+         [tasks.diverged]\nargs = [\"false\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n",
+    );
+
+    let matched = loop_ok(&env, &["loop", "rename", "staged", "deploy"]);
+    assert!(matched.contains("trust: granted"), "{matched}");
+    assert!(!matched.contains("trust: held"), "{matched}");
+    assert!(!matched.contains("enabled and ready to fire"), "{matched}");
+    assert!(
+        rimz::trust::is_item_granted_with_roots(&env.project_root, &env.rimz_home(), &deploy_id)
+            .expect("deploy granted by matching stale record")
+    );
+    let list = loop_ok(&env, &["loop", "list"]);
+    assert!(list.contains("deploy"), "{list}");
+    assert!(!list.contains("task:deploy"), "{list}");
+
+    let mismatched = loop_ok(&env, &["loop", "rename", "diverged", "other"]);
+    assert!(
+        mismatched.contains("trust: held — task:other stays inert"),
+        "{mismatched}"
+    );
+    assert!(
+        !rimz::trust::is_item_granted_with_roots(&env.project_root, &env.rimz_home(), &other_id)
+            .expect("other stays held when body differs from stale record")
+    );
+}
+
+#[test]
 fn loop_task_storage_policy_and_manual_fire_preserve_one_shots() {
     let env = Env::new();
     env.record(&env.project_root);
