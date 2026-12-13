@@ -275,87 +275,87 @@ Upstream OpenCode 2.5.1 surfaces for every applicable catalog observation elemen
 
 | Element | Upstream surface | Scenario |
 | --- | --- | --- |
-| `state.card_before_first_prompt` | [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `session_startup` |
+| `state.card_before_first_prompt` | [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured (opencode mini emits no plugin frame) |
 | `state.hand_started_session` | [OpenCode 2 plugins and runtime](#opencode-2-plugins-and-runtime), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | |
-| `state.resumed_session_attaches` | [Client (TUI) plugins](#client-tui-plugins), [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment) | `resume_session` |
+| `state.resumed_session_attaches` | [Client (TUI) plugins](#client-tui-plugins), [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment) | untested: not captured (standalone mode exits tui.ts early) |
 | `state.daemon_session_tracked` | [OpenCode 2 plugins and runtime](#opencode-2-plugins-and-runtime), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | |
 | `state.turn_starts` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `turn_starts` |
 | `state.prompt_shown` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `turn_starts` |
 | `state.mid_turn_description_updates` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `mid_turn_steer` |
 | `state.turn_ends` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `turn_ends` |
-| `state.turn_error_label` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `turn_error` |
-| `state.turn_limit_outcome` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `turn_limit` |
-| `state.denial_vs_interrupt` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `denial_vs_interrupt` |
-| `state.pre_tool_activity` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `pre_tool_progress` |
+| `state.turn_error_label` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `state.turn_limit_outcome` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `state.denial_vs_interrupt` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `state.pre_tool_activity` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `state.tool_call_counted` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `tool_progress` |
-| `state.tool_loop_warning` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `tool_loop` |
+| `state.tool_loop_warning` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: reader gap |
 | `state.tool_effect_phase` | [Server plugin API](#server-plugin-api), [OpenCode 2 native requests](#opencode-2-native-requests) | `tool_progress` |
 | `state.manual_compact_starts` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `manual_compact` |
 | `state.compaction_finishes` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `manual_compact` |
 | `state.clean_session_exit` | [OpenCode 2 plugins and runtime](#opencode-2-plugins-and-runtime), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment) | `clean_exit` |
 | `state.closed_daemon_reaped` | no upstream surface (`session.list` returns persisted SQLite rows and `session.active` lists only currently running executions, with no server loaded-sessions list that drops closed idle clients: [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [`server/src/handlers/session.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/server/src/handlers/session.ts)) | |
 | `state.hookless_turn_error` | no upstream surface (every execution settles through `SessionExecution` `publishTerminal`, emitting `session.execution.failed` on error with no hookless error path: [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [`core/src/session/execution.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/execution.ts)) | |
-| `state.no_request_alert` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `no_request_alert` |
+| `state.no_request_alert` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: reader gap |
 | `state.follows_fresh_clear` | [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `fresh_clear` |
 | `state.follows_same_pane_fork` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `same_pane_fork` |
 | `state.follows_compact_rotation` | no upstream surface (compaction runs in place on the same `sessionID` by appending a `type: "compaction"` `session_message` row rather than rotating to a successor session: [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [`core/src/session/compaction.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/compaction.ts)) | |
 | `state.rewind_updates_card` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `conversation_rewind` |
 | `state.model_live_switches` | [Model-selection server (v2.2.0)](#model-selection-server-v220), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `model_switch` |
 | `state.reasoning_effort` | [Model-selection server (v2.2.0)](#model-selection-server-v220), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `turn_ends` |
-| `state.thinking_label` | [Model-selection server (v2.2.0)](#model-selection-server-v220), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `thinking_mode` |
+| `state.thinking_label` | [Model-selection server (v2.2.0)](#model-selection-server-v220), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: no trigger (no model on login had thinking toggle) |
 | `state.fast_mode_live` | no upstream surface (service tiers are separate catalog model IDs such as `*-fast` rather than a live fast-mode toggle on one model, and `session_message` records no speed toggle field: [Model-selection server (v2.2.0)](#model-selection-server-v220), [`core/src/models-dev.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/models-dev.ts), [`core/src/model.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/model.ts)) | |
 | `state.session_title_description` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment) | `session_title` |
-| `state.usage_limit_pauses` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `usage_limit_pause` |
-| `state.overload_pauses` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `overload_pause` |
-| `state.late_tool_ignored` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `late_tool_after_stop` |
+| `state.usage_limit_pauses` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: no trigger |
+| `state.overload_pauses` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: no trigger |
+| `state.late_tool_ignored` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: no trigger |
 | `state.editing_phase` | [Server plugin API](#server-plugin-api), [OpenCode 2 native requests](#opencode-2-native-requests) | `tool_progress` |
 | `state.non_edit_progress` | [Server plugin API](#server-plugin-api), [OpenCode 2 native requests](#opencode-2-native-requests) | `tool_progress` |
 | `state.hookless_review_settles` | no upstream surface (no separate review completion path settles without `session.execution.succeeded`: [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [`core/src/session/execution.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/execution.ts)) | |
-| `state.manual_compact_releases` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `manual_compact` |
+| `state.manual_compact_releases` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `state.safety_outage_pauses` | no upstream surface (no tool-approval safety-classifier outage error pauses a turn; `toSessionError` only maps provider `content-filter` blocks: [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [`core/src/session/to-session-error.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/to-session-error.ts)) | |
 | `state.side_question_isolated` | no upstream surface (`/btw` calls `session.generate`, creating no side session, writing zero session/message/part rows, and publishing only internal `session.usage.recorded` excluded from the public event manifest: [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [`tui/src/feature-plugins/prompt/btw.tsx`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/tui/src/feature-plugins/prompt/btw.tsx), [`core/src/session/generate.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/generate.ts)) | |
 | `live_figures.context_fill` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `context_fill` |
-| `live_figures.context_window_size` | [Server plugin API](#server-plugin-api), [Model-selection server (v2.2.0)](#model-selection-server-v220) | `context_fill` |
+| `live_figures.context_window_size` | [Server plugin API](#server-plugin-api), [Model-selection server (v2.2.0)](#model-selection-server-v220) | untested: not captured |
 | `live_figures.compaction_point_scale` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | `context_fill` |
-| `live_figures.post_compaction_estimate` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `manual_compact` |
+| `live_figures.post_compaction_estimate` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
 | `live_figures.latest_fresh_input` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `context_fill` |
 | `live_figures.latest_output_tokens` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `context_fill` |
 | `live_figures.latest_cache_read` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `context_fill` |
-| `live_figures.latest_cache_write` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `context_fill` |
-| `live_figures.session_token_totals` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
-| `live_figures.session_cache_hit` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
+| `live_figures.latest_cache_write` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: no working credential (free models only) |
+| `live_figures.session_token_totals` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
+| `live_figures.session_cache_hit` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
 | `live_figures.prompt_cache_countdown` | no upstream surface (`Provider.Cache.ttl` is an optional request setting only; events and rows emit no prompt-cache expiry ceiling: [Server plugin API](#server-plugin-api), [`schema/src/provider.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/schema/src/provider.ts), [`schema/src/session-event.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/schema/src/session-event.ts)) | |
 | `live_figures.session_elapsed_times` | no upstream surface (`session_message.data.time` records per-message timestamps and `session_v2` records `time_created`/`time_busy`/`time_idle`, with no cumulative session wall or API duration counters: [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [`schema/src/session-message.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/schema/src/session-message.ts), [`core/src/session/sql.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/sql.ts)) | |
 | `live_figures.session_lines_changed` | no upstream surface (`session_v2.summary_additions` and `summary_deletions` are v1-migration columns with no OpenCode 2 writers, and events emit no cumulative line counts: [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials), [`core/src/session/sql.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/session/sql.ts), [`core/src/database/v1-migration.bun.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/database/v1-migration.bun.ts)) | |
-| `live_figures.live_session_cost` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
+| `live_figures.live_session_cost` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: no working credential (free models only) |
 | `live_figures.default_window_fill` | no upstream surface (`Model.Info.limit.context` resolves per-model windows from the catalog with no provider-wide fallback window: [Model-selection server (v2.2.0)](#model-selection-server-v220), [`schema/src/model.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/schema/src/model.ts)) | |
 | `history.details_effort_tokens` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
 | `history.replay_finds_transcript` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
 | `history.replay_readable_messages` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `tool_progress` |
 | `history.stats_outside_rimz` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials), [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment) | `outside_rimz_spend` |
-| `history.spend_project_origin` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `spend_project_origin` |
+| `history.spend_project_origin` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
 | `history.historical_input_output` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
 | `history.historical_cache_reads` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
-| `history.historical_cache_writes` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
-| `history.model_spend_dollars` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
+| `history.historical_cache_writes` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: no working credential (free models only) |
+| `history.model_spend_dollars` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: no working credential (free models only) |
 | `history.fast_mode_pricing` | no upstream surface (service tiers are separate catalog model IDs such as `*-fast` rather than a speed field on one model's history rows: [Model-selection server (v2.2.0)](#model-selection-server-v220), [`core/src/models-dev.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/models-dev.ts), [`core/src/model.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/model.ts)) | |
-| `history.spend_dedup` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `same_pane_fork` |
-| `history.subagent_historical_spend` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `native_subagent` |
+| `history.spend_dedup` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
+| `history.subagent_historical_spend` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
 | `history.stats_tool_counts` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `tool_progress` |
-| `history.model_tokens_per_sec` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `context_fill` |
-| `account.provider_login_id` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials), [Go usage and Console budgets](#go-usage-and-console-budgets) | `account_status` |
-| `account.subscription_plan` | [Go usage and Console budgets](#go-usage-and-console-budgets) | `account_status` |
-| `account.billing_mode` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials), [Go usage and Console budgets](#go-usage-and-console-budgets) | `billing_mode` |
+| `history.model_tokens_per_sec` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
+| `account.provider_login_id` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials), [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
+| `account.subscription_plan` | [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
+| `account.billing_mode` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials), [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
 | `account.signed_out_status` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `signed_out` |
-| `account.five_hour_window` | [Go usage and Console budgets](#go-usage-and-console-budgets) | `account_status` |
-| `account.weekly_window` | [Go usage and Console budgets](#go-usage-and-console-budgets) | `account_status` |
-| `account.other_duration_windows` | [Go usage and Console budgets](#go-usage-and-console-budgets) | `other_rate_window` |
-| `account.model_sub_limit` | [Go usage and Console budgets](#go-usage-and-console-budgets) | `model_sub_limit` |
+| `account.five_hour_window` | [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
+| `account.weekly_window` | [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
+| `account.other_duration_windows` | [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
+| `account.model_sub_limit` | [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
 | `account.extra_credits` | no upstream surface (neither `GET /zen/go/v1/usage` nor `GET /api/policies/current-budgets` exposes an extra-usage or prepaid-credit balance, and `GoRefusal.ActionKind` carries only a Console web link: [Go usage and Console budgets](#go-usage-and-console-budgets), [`core/src/usage-limits.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/usage-limits.ts), [`schema/src/go-refusal.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/schema/src/go-refusal.ts)) | |
-| `account.gateway_spend_limit` | [Go usage and Console budgets](#go-usage-and-console-budgets) | `gateway_spend_limit` |
+| `account.gateway_spend_limit` | [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
 | `account.weekly_allowance_size` | no upstream surface (`GET /zen/go/v1/usage` returns percentage, rate-limit status, and reset timestamp per window with no weekly allowance unit count or capacity size: [Go usage and Console budgets](#go-usage-and-console-budgets), [`core/src/usage-limits.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/usage-limits.ts), [`schema/src/usage-limits.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/schema/src/usage-limits.ts)) | |
-| `account.lapsed_subscription` | [Go usage and Console budgets](#go-usage-and-console-budgets), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `lapsed_subscription` |
-| `account.credential_change_isolation` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials), [Go usage and Console budgets](#go-usage-and-console-budgets) | `credential_switch` |
+| `account.lapsed_subscription` | [Go usage and Console budgets](#go-usage-and-console-budgets), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `account.credential_change_isolation` | [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials), [Go usage and Console budgets](#go-usage-and-console-budgets) | untested: no working credential (Go subscription ended) |
 | `asks.waiting_clears` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `ask_answered` |
 | `asks.permission_waiting` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `permission_waiting` |
 | `asks.shell_permission_listed` | [OpenCode 2 native requests](#opencode-2-native-requests) | `permission_waiting` |
@@ -364,42 +364,42 @@ Upstream OpenCode 2.5.1 surfaces for every applicable catalog observation elemen
 | `asks.auto_review_settles` | no upstream surface (static permission rules evaluate synchronously to `allow`, `ask`, or `deny` with no background auto-review classifier: [OpenCode 2 native requests](#opencode-2-native-requests), [`core/src/permission.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/permission.ts)) | |
 | `asks.plan_approval_waiting` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment) | `plan_approval` |
 | `asks.question_waiting` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `question_waiting` |
-| `asks.question_context_shown` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `question_waiting` |
+| `asks.question_context_shown` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
 | `asks.question_options_shown` | [OpenCode 2 native requests](#opencode-2-native-requests) | `question_waiting` |
 | `asks.multi_select_marked` | [OpenCode 2 native requests](#opencode-2-native-requests) | `multi_question` |
 | `asks.extra_questions_count` | [OpenCode 2 native requests](#opencode-2-native-requests) | `multi_question` |
 | `asks.queued_questions_listed` | no upstream surface (`question` blocks synchronously on `forms.ask` via `Deferred.await` with no non-blocking async user-question tool: [OpenCode 2 native requests](#opencode-2-native-requests), [`core/src/tool/plugin/question.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/question.ts), [`core/src/form.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/form.ts)) | |
 | `asks.plain_reply_not_ask` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `turn_ends` |
-| `asks.unrelated_tool_keeps_ask` | [OpenCode 2 native requests](#opencode-2-native-requests), [Server plugin API](#server-plugin-api) | `unrelated_tool_wait` |
+| `asks.unrelated_tool_keeps_ask` | [OpenCode 2 native requests](#opencode-2-native-requests), [Server plugin API](#server-plugin-api) | untested: not captured |
 | `asks.pane_answers_recorded` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `ask_answered` |
-| `asks.error_retires_ask` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `error_retires_ask` |
-| `asks.parked_keeps_ask` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | `parked_keeps_ask` |
-| `asks.resume_clears_stale_ask` | [Client (TUI) plugins](#client-tui-plugins), [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment) | `resume_clears_ask` |
-| `asks.child_permission_attributed` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `child_permission` |
-| `asks.child_question_ask_id` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `child_question` |
+| `asks.error_retires_ask` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: no trigger |
+| `asks.parked_keeps_ask` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | untested: not captured |
+| `asks.resume_clears_stale_ask` | [Client (TUI) plugins](#client-tui-plugins), [OpenCode 2 CLI and environment](#opencode-2-cli-and-environment) | untested: not captured (standalone mode exits tui.ts early) |
+| `asks.child_permission_attributed` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `asks.child_question_ask_id` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `asks.untrusted_folder_guidance` | no upstream surface (OpenCode 2.5.1 has no workspace or folder-trust gate or trust-state file; project directories and `.opencode/plugin(s)` load unconditionally: [OpenCode 2 plugins and runtime](#opencode-2-plugins-and-runtime), [`core/src/plugin/source-directory.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/source-directory.ts), [`tui/src/plugin/discovery.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/tui/src/plugin/discovery.ts)) | |
 | `asks.hook_trust_consent` | no upstream surface (OpenCode 2.5.1 has no hook or plugin consent allowlist or trust hash; plugins under `~/.config/opencode/plugins` and `.opencode/plugin(s)` load unconditionally: [OpenCode 2 plugins and runtime](#opencode-2-plugins-and-runtime), [`core/src/plugin/source-directory.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/source-directory.ts), [`tui/src/plugin/discovery.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/tui/src/plugin/discovery.ts)) | |
 | `asks.detail_free_question_waits` | no upstream surface (`Form.Info` requires `title` and non-empty validated `fields`, and built-in `question` and `websearch` callers supply structured fields with no detail-free elicitation signal: [OpenCode 2 native requests](#opencode-2-native-requests), [`schema/src/form.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/schema/src/form.ts), [`core/src/form.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/form.ts), [`core/src/tool/plugin/question.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/question.ts)) | |
 | `subagents.child_appears_at_start` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `native_subagent` |
 | `subagents.child_settles_on_stop` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `native_subagent` |
-| `subagents.interrupted_child_stops` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `interrupted_subagent` |
+| `subagents.interrupted_child_stops` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `subagents.child_name_or_type` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `native_subagent` |
-| `subagents.child_task_description` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `native_subagent` |
+| `subagents.child_task_description` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `subagents.child_model` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `native_subagent` |
 | `subagents.child_effort` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `native_subagent` |
 | `subagents.child_own_tokens` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `native_subagent` |
-| `subagents.child_lifecycle_states` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | `child_lifecycle_states` |
+| `subagents.child_lifecycle_states` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | untested: not captured |
 | `subagents.child_stop_outcome` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `child_stop_outcome` |
-| `subagents.child_tool_credit` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `native_subagent` |
-| `subagents.child_compacting_isolated` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `child_compaction` |
+| `subagents.child_tool_credit` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `subagents.child_compacting_isolated` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `subagents.replayed_turn_deduped` | no upstream surface (`subagent` always creates a fresh child session with `parentID` and only its own prompt, never replaying or copying parent turns: [OpenCode 2 native requests](#opencode-2-native-requests), [`core/src/tool/plugin/subagent.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/subagent.ts)) | |
-| `subagents.child_dollar_cost` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `native_subagent` |
-| `subagents.parent_parked_on_child` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | `parent_parked_child` |
-| `subagents.parked_parent_settles` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | `parent_parked_child` |
-| `subagents.background_shells_listed` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `background_shells` |
-| `subagents.background_shell_removed` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `background_shells` |
-| `subagents.background_script_shown` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `background_script` |
-| `subagents.heading_count_and_cost` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | `native_subagent` |
-| `subagents.child_compaction_count` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `child_compaction` |
+| `subagents.child_dollar_cost` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
+| `subagents.parent_parked_on_child` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | untested: not captured |
+| `subagents.parked_parent_settles` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [Server plugin API](#server-plugin-api) | untested: not captured |
+| `subagents.background_shells_listed` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `subagents.background_shell_removed` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `subagents.background_script_shown` | [OpenCode 2 native requests](#opencode-2-native-requests), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `subagents.heading_count_and_cost` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
+| `subagents.child_compaction_count` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `subagents.child_clears_parent_wait` | no upstream surface (child permission and question prompts fire under the child's own `sessionID`, never as a parent-keyed ask retired by a child tool event: [OpenCode 2 native requests](#opencode-2-native-requests), [`core/src/permission.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/permission.ts), [`core/src/tool/plugin/question.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/question.ts)) | |
-| `control.interrupt_confirmed` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `denial_vs_interrupt` |
+| `control.interrupt_confirmed` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |

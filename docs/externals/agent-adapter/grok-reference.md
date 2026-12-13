@@ -1006,7 +1006,7 @@ Observed disagreements between the extracted 2.0.15 user guide and the 2.0.15 un
 
 ## Element sources
 
-Mapping from each catalog observation element applicable to Grok to the upstream surface section in this page (or `no upstream surface` with a cited source where Grok Build 2.0.15 exposes no such surface) and its check scenario.
+Mapping from each catalog observation element applicable to Grok to the upstream surface section in this page (or `no upstream surface` with a cited source where Grok Build 2.0.15 exposes no such surface) and its check scenario when observed in the support report, `untested: <category>` when anchored and checked but unobserved, or empty for `no upstream surface` rows and elements without a catalog check ([Element sources](../../contributing/agent-adapters.md#element-sources)).
 
 | Element | Upstream surface | Scenario |
 | --- | --- | --- |
@@ -1018,12 +1018,12 @@ Mapping from each catalog observation element applicable to Grok to the upstream
 | `state.prompt_shown` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog) | `turn_starts` |
 | `state.mid_turn_description_updates` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Terminal control keys](#terminal-control-keys) | `mid_turn_steer` |
 | `state.turn_ends` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | `turn_ends` |
-| `state.turn_error_label` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | `turn_error` |
-| `state.turn_limit_outcome` | [Top-level CLI flags](#top-level-cli-flags), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Headless structured output](#headless-structured-output) | `turn_limit` |
-| `state.denial_vs_interrupt` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | `denial_vs_interrupt` |
-| `state.pre_tool_activity` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | `pre_tool_progress` |
+| `state.turn_error_label` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | untested: login ruling (no free non-rate-limit trigger) |
+| `state.turn_limit_outcome` | [Top-level CLI flags](#top-level-cli-flags), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Headless structured output](#headless-structured-output) | untested: no trigger (headless-only) |
+| `state.denial_vs_interrupt` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | untested: not captured |
+| `state.pre_tool_activity` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | untested: not captured |
 | `state.tool_call_counted` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
-| `state.tool_loop_warning` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_loop` |
+| `state.tool_loop_warning` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | untested: reader gap |
 | `state.tool_effect_phase` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
 | `state.manual_compact_starts` | [Event catalog](#event-catalog), [Key slash commands](#key-slash-commands) | `manual_compact` |
 | `state.compaction_finishes` | [Event catalog](#event-catalog), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | `manual_compact` |
@@ -1037,30 +1037,30 @@ Mapping from each catalog observation element applicable to Grok to the upstream
 | `state.rewind_updates_card` | [Execution and daemon-route behavior](#execution-and-daemon-route-behavior), [Stdin JSON payload](#stdin-json-payload), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts), [Key slash commands](#key-slash-commands) | `conversation_rewind` |
 | `state.model_live_switches` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Stdin JSON payload](#stdin-json-payload), [Key slash commands](#key-slash-commands) | `model_switch` |
 | `state.reasoning_effort` | [Top-level CLI flags](#top-level-cli-flags), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Stdin JSON payload](#stdin-json-payload) | `turn_ends` |
-| `state.thinking_label` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `thinking_mode` |
-| `state.fast_mode_live` | [Key slash commands](#key-slash-commands), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `fast_mode_toggle` |
+| `state.thinking_label` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | untested: not captured |
+| `state.fast_mode_live` | [Key slash commands](#key-slash-commands), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | untested: not captured |
 | `state.session_title_description` | [`meta.json`](#metajson), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Execution and daemon-route behavior](#execution-and-daemon-route-behavior), [Stdin JSON payload](#stdin-json-payload), [Key slash commands](#key-slash-commands) | `session_title` |
 | `state.usage_limit_pauses` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `usage_limit_pause` |
-| `state.overload_pauses` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `overload_pause` |
+| `state.overload_pauses` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: no trigger |
 | `state.late_tool_ignored` | no upstream surface ([Common input envelope](#common-input-envelope), [Event catalog](#event-catalog)) | |
 | `state.editing_phase` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
 | `state.non_edit_progress` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
 | `state.hookless_review_settles` | no upstream surface ([Turn-end reports and notifications](#turn-end-reports-and-notifications), [Key slash commands](#key-slash-commands)) | |
-| `state.manual_compact_releases` | [Event catalog](#event-catalog), [Key slash commands](#key-slash-commands) | `manual_compact` |
+| `state.manual_compact_releases` | [Event catalog](#event-catalog), [Key slash commands](#key-slash-commands) | untested: not captured |
 | `state.safety_outage_pauses` | no upstream surface ([Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
-| `state.side_question_isolated` | [Event catalog](#event-catalog), [`meta.json`](#metajson), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Key slash commands](#key-slash-commands) | `side_question` |
+| `state.side_question_isolated` | [Event catalog](#event-catalog), [`meta.json`](#metajson), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [Key slash commands](#key-slash-commands) | untested: not captured |
 | `live_figures.context_fill` | [Stdin JSON payload](#stdin-json-payload), [Execution and daemon-route behavior](#execution-and-daemon-route-behavior) | `context_fill` |
 | `live_figures.context_window_size` | [Stdin JSON payload](#stdin-json-payload), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `context_fill` |
-| `live_figures.compaction_point_scale` | [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
+| `live_figures.compaction_point_scale` | [Stdin JSON payload](#stdin-json-payload) | untested: not captured |
 | `live_figures.post_compaction_estimate` | no upstream surface ([Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts), [Stdin JSON payload](#stdin-json-payload)) | |
-| `live_figures.latest_fresh_input` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
-| `live_figures.latest_output_tokens` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
-| `live_figures.latest_cache_read` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
-| `live_figures.latest_cache_write` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `live_figures.latest_fresh_input` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
+| `live_figures.latest_output_tokens` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
+| `live_figures.latest_cache_read` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
+| `live_figures.latest_cache_write` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
 | `live_figures.session_token_totals` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
 | `live_figures.session_cache_hit` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
 | `live_figures.prompt_cache_countdown` | no upstream surface ([Stdin JSON payload](#stdin-json-payload), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id)) | |
-| `live_figures.session_elapsed_times` | [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
+| `live_figures.session_elapsed_times` | [Stdin JSON payload](#stdin-json-payload) | untested: not captured |
 | `live_figures.session_lines_changed` | no upstream surface ([Stdin JSON payload](#stdin-json-payload)) | |
 | `live_figures.live_session_cost` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Stdin JSON payload](#stdin-json-payload) | `context_fill` |
 | `live_figures.default_window_fill` | no upstream surface ([Stdin JSON payload](#stdin-json-payload), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite)) | |
@@ -1071,71 +1071,71 @@ Mapping from each catalog observation element applicable to Grok to the upstream
 | `history.spend_project_origin` | [`meta.json`](#metajson), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `spend_project_origin` |
 | `history.historical_input_output` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
 | `history.historical_cache_reads` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
-| `history.historical_cache_writes` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
+| `history.historical_cache_writes` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
 | `history.model_spend_dollars` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `context_fill` |
-| `history.fast_mode_pricing` | [Key slash commands](#key-slash-commands), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `fast_mode_toggle` |
-| `history.spend_dedup` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `same_pane_fork` |
-| `history.subagent_historical_spend` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | `native_subagent` |
-| `history.stats_tool_counts` | [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
+| `history.fast_mode_pricing` | [Key slash commands](#key-slash-commands), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
+| `history.spend_dedup` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | untested: not captured |
+| `history.subagent_historical_spend` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | untested: not captured |
+| `history.stats_tool_counts` | [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts), [Matchers and tool names](#matchers-and-tool-names) | untested: not captured |
 | `history.model_tokens_per_sec` | no upstream surface ([`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts)) | |
 | `account.provider_login_id` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok whoami --format json`](#grok-whoami---format-json) | `account_status` |
 | `account.subscription_plan` | [`grok usage --json`](#grok-usage---json) | `account_status` |
-| `account.billing_mode` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | `billing_mode` |
-| `account.signed_out_status` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json), [`grok whoami --format json`](#grok-whoami---format-json) | `signed_out` |
+| `account.billing_mode` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | untested: login ruling (no API-key login) |
+| `account.signed_out_status` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json), [`grok whoami --format json`](#grok-whoami---format-json) | untested: login ruling |
 | `account.five_hour_window` | no upstream surface ([`grok usage --json`](#grok-usage---json), [Stdin JSON payload](#stdin-json-payload)) | |
-| `account.weekly_window` | [`grok usage --json`](#grok-usage---json) | `account_status` |
+| `account.weekly_window` | [`grok usage --json`](#grok-usage---json) | untested: not captured |
 | `account.other_duration_windows` | no upstream surface ([`grok usage --json`](#grok-usage---json), [Stdin JSON payload](#stdin-json-payload)) | |
 | `account.model_sub_limit` | no upstream surface ([`grok usage --json`](#grok-usage---json), [Stdin JSON payload](#stdin-json-payload)) | |
-| `account.extra_credits` | [`grok usage --json`](#grok-usage---json) | `extra_credits` |
+| `account.extra_credits` | [`grok usage --json`](#grok-usage---json) | untested: not captured |
 | `account.gateway_spend_limit` | no upstream surface ([`grok usage --json`](#grok-usage---json), [Stdin JSON payload](#stdin-json-payload)) | |
 | `account.weekly_allowance_size` | no upstream surface ([`grok usage --json`](#grok-usage---json)) | |
-| `account.lapsed_subscription` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | `lapsed_subscription` |
-| `account.credential_change_isolation` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | `credential_switch` |
-| `asks.waiting_clears` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `ask_answered` |
+| `account.lapsed_subscription` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | untested: login ruling |
+| `account.credential_change_isolation` | [Credential store (`auth.json`) and precedence](#credential-store-authjson-and-precedence), [`grok usage --json`](#grok-usage---json) | untested: login ruling |
+| `asks.waiting_clears` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
 | `asks.permission_waiting` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `permission_waiting` |
 | `asks.shell_permission_listed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | `permission_waiting` |
 | `asks.edit_permission_listed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Permission modes and rules](#permission-modes-and-rules) | `edit_permission` |
 | `asks.network_permission_listed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Permission modes and rules](#permission-modes-and-rules) | `network_permission` |
 | `asks.auto_review_settles` | no upstream surface ([Permission modes and rules](#permission-modes-and-rules), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
-| `asks.plan_approval_waiting` | [Matchers and tool names](#matchers-and-tool-names), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Permission modes and rules](#permission-modes-and-rules) | `plan_approval` |
+| `asks.plan_approval_waiting` | [Matchers and tool names](#matchers-and-tool-names), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Permission modes and rules](#permission-modes-and-rules) | untested: not captured |
 | `asks.question_waiting` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `question_waiting` |
-| `asks.question_context_shown` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `question_waiting` |
-| `asks.question_options_shown` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `question_waiting` |
-| `asks.multi_select_marked` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `multi_question` |
-| `asks.extra_questions_count` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `multi_question` |
+| `asks.question_context_shown` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
+| `asks.question_options_shown` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
+| `asks.multi_select_marked` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
+| `asks.extra_questions_count` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
 | `asks.queued_questions_listed` | no upstream surface ([Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
 | `asks.plain_reply_not_ask` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `turn_ends` |
 | `asks.unrelated_tool_keeps_ask` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `unrelated_tool_wait` |
-| `asks.pane_answers_recorded` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `ask_answered` |
-| `asks.error_retires_ask` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `error_retires_ask` |
-| `asks.parked_keeps_ask` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `parked_keeps_ask` |
+| `asks.pane_answers_recorded` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
+| `asks.error_retires_ask` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: no trigger |
+| `asks.parked_keeps_ask` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
 | `asks.resume_clears_stale_ask` | [Top-level CLI flags](#top-level-cli-flags), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `resume_clears_ask` |
-| `asks.child_permission_attributed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `child_permission` |
+| `asks.child_permission_attributed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
 | `asks.child_question_ask_id` | no upstream surface ([Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names)) | |
 | `asks.untrusted_folder_guidance` | [Discovery, compatibility, and folder trust](#discovery-compatibility-and-folder-trust), [Folder trust (`trusted_folders.toml`)](#folder-trust-trustedfolderstoml) | `untrusted_folder` |
 | `asks.hook_trust_consent` | no upstream surface ([Discovery, compatibility, and folder trust](#discovery-compatibility-and-folder-trust), [Folder trust (`trusted_folders.toml`)](#folder-trust-trustedfolderstoml)) | |
-| `asks.detail_free_question_waits` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `detail_free_question` |
+| `asks.detail_free_question_waits` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
 | `subagents.child_appears_at_start` | [Event catalog](#event-catalog), [Common input envelope](#common-input-envelope) | `native_subagent` |
 | `subagents.child_settles_on_stop` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `native_subagent` |
-| `subagents.interrupted_child_stops` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `interrupted_subagent` |
+| `subagents.interrupted_child_stops` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
 | `subagents.child_name_or_type` | [Event catalog](#event-catalog), [Common input envelope](#common-input-envelope) | `native_subagent` |
-| `subagents.child_task_description` | [Event catalog](#event-catalog) | `native_subagent` |
-| `subagents.child_model` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `native_subagent` |
-| `subagents.child_effort` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | `native_subagent` |
-| `subagents.child_own_tokens` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | `native_subagent` |
-| `subagents.child_lifecycle_states` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `child_lifecycle_states` |
+| `subagents.child_task_description` | [Event catalog](#event-catalog) | untested: not captured |
+| `subagents.child_model` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
+| `subagents.child_effort` | [Sidecar files and `session.sqlite`](#sidecar-files-and-sessionsqlite) | untested: not captured |
+| `subagents.child_own_tokens` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | untested: not captured |
+| `subagents.child_lifecycle_states` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
 | `subagents.child_stop_outcome` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `child_stop_outcome` |
 | `subagents.child_tool_credit` | [Event catalog](#event-catalog), [Common input envelope](#common-input-envelope) | `native_subagent` |
-| `subagents.child_compacting_isolated` | [Event catalog](#event-catalog) | `child_compaction` |
+| `subagents.child_compacting_isolated` | [Event catalog](#event-catalog) | untested: no trigger |
 | `subagents.replayed_turn_deduped` | no upstream surface ([`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts)) | |
-| `subagents.child_dollar_cost` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | `native_subagent` |
+| `subagents.child_dollar_cost` | [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id), [Directory layout under `$GROK_HOME/agent-host/`](#directory-layout-under-grokhomeagent-host) | untested: not captured |
 | `subagents.parent_parked_on_child` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `parent_parked_child` |
 | `subagents.parked_parent_settles` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `parent_parked_child` |
 | `subagents.background_shells_listed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `background_shells` |
 | `subagents.background_shell_removed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `background_shells` |
 | `subagents.background_script_shown` | no upstream surface ([Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
-| `subagents.heading_count_and_cost` | [Event catalog](#event-catalog), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | `native_subagent` |
-| `subagents.child_compaction_count` | [Event catalog](#event-catalog) | `child_compaction` |
+| `subagents.heading_count_and_cost` | [Event catalog](#event-catalog), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
+| `subagents.child_compaction_count` | [Event catalog](#event-catalog) | untested: no trigger |
 | `subagents.child_clears_parent_wait` | no upstream surface ([Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
 | `control.interrupt_confirmed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Terminal control keys](#terminal-control-keys) | `denial_vs_interrupt` |
 
