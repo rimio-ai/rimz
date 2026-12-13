@@ -406,7 +406,7 @@ fn broken_machine_files_reports_independent_semantic_errors() {
     let dir = tempdir().unwrap();
     let path = write(
         &dir,
-        "[accounts.budget]\ncopilot = '10/day'\n[accounts.claude.default]\n[[notifications.handler]]\nname = 'bad'\ncommand = ''\n",
+        "[accounts.budget]\ncopilot = '10/day'\n[accounts.claude.default]\n[[notifications.handler]]\nname = 'bad'\ncommand = ''\n[agents.worktree.hooks]\ncreated = ''\n",
     );
     let files = MachineConfigFiles::from_paths(&path, no_fragments(&path));
     let errors = broken_machine_files_in(&files);
@@ -426,6 +426,12 @@ fn broken_machine_files_reports_independent_semantic_errors() {
         errors
             .iter()
             .any(|error| matches!(error, ConfigErr::Notifications { .. })),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|error| matches!(error, ConfigErr::Worktree { .. })),
         "{errors:?}"
     );
 }

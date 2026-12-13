@@ -990,3 +990,50 @@ fn judgment_reports_unreadable_repo_definition_and_workflow_paths_across_trust_s
         trusted.skipped
     );
 }
+
+#[test]
+fn judgment_reports_invalid_worktree_hooks_without_claiming_default_fallback() {
+    if std::env::var_os("RIMZ_TEST_JUDGMENT_WORKTREE_HOOKS").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "room::judgment::tests::judgment_reports_invalid_worktree_hooks_without_claiming_default_fallback",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path())
+            .env("RIMZ_TEST_JUDGMENT_WORKTREE_HOOKS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let core_path = MachineConfig::config_path();
+    std::fs::create_dir_all(core_path.parent().unwrap()).unwrap();
+    std::fs::write(&core_path, "[agents.worktree.hooks]\ncreated = ''\n").unwrap();
+
+    let project = tempfile::tempdir().unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
+    let machine = MachineConfig::load_lenient();
+    let admission = crate::harness::hibernate::admit(&machine.agents.hibernate).unwrap();
+    let judgment = judge(&machine, &workspace, MuxName::Tmux, &admission, false, None).unwrap();
+    let entry = judgment
+        .skipped
+        .iter()
+        .find(|entry| entry.setting == "agents.worktree.hooks")
+        .unwrap_or_else(|| panic!("expected worktree hooks notice: {:?}", judgment.skipped));
+    assert!(
+        entry.message.contains("agents.worktree.hooks.created"),
+        "{entry:?}"
+    );
+    assert!(
+        !entry.message.contains("built-in defaults apply"),
+        "{entry:?}"
+    );
+}
