@@ -130,7 +130,7 @@ A child shows its `agent_type` as its task. `SubagentStop` also decodes `last_as
 
 ## Context and transcript
 
-No context, transcript, or local-session capability is declared. The bundle writes Claude-shaped JSONL, but it zeroes the token counts for ordinary Qoder models unless the model is custom or BYOK, or `EXPOSE_TOKEN_USAGE` is set. No transcript exists before login, and no logged-in schema has been captured ([sessions and transcripts](../../externals/agent-adapter/qoder-reference.md#sessions-and-transcripts)). A transcript integration needs captures first: the Claude parser cannot be assumed to fit.
+No context, transcript, or local-session capability is declared (see the `qoder` row in [adapter.md](./adapter.md#context-reading-decision-table)). The bundle writes Claude-shaped JSONL, but it zeroes the token counts for ordinary Qoder models unless the model is custom or BYOK, or `EXPOSE_TOKEN_USAGE` is set. No transcript exists before login, and no logged-in schema has been captured ([sessions and transcripts](../../externals/agent-adapter/qoder-reference.md#sessions-and-transcripts)). A transcript integration needs captures first: the Claude parser cannot be assumed to fit.
 
 Hooks inject nothing into the model. Qoder's hook replies accept `additionalContext`, but no logged-in probe has shown how the model consumes it or what origin the transcript records for it. A `statusLine` gauge is deferred too: upstream documents no field schema for its stdin, and a wrapper would rewrite the user's status line setting.
 

@@ -136,7 +136,7 @@ The starting state comes from `session.json`'s `status` before any record is app
 | `interaction_resolved` | Removes only the matching wait. The newest remaining wait becomes current, or the turn returns to running and reasoning. |
 | `tool_call` with a non-empty `toolCallId`, `status` `approved`, `executing`, or `completed`, and no pending wait | Running. `fs_write` enters acting, and any other tool keeps the active phase. |
 | `tool_result` with a non-empty `toolCallId`, `success: true`, and no pending wait | Running at the active phase |
-| `session_metadata` with `key: "contextUsage"` | A finite `usagePercentage`, clamped to `0..=100`, becomes a fractional `Occupancy::percent` reading without integer rounding. An invalid value keeps the last one. |
+| `session_metadata` with `key: "contextUsage"` | A finite `usagePercentage`, clamped to `0..=100`, becomes the fractional `Occupancy::percent` reading declared in the `kiro` row of [adapter.md](./adapter.md#context-reading-decision-table) without integer rounding. An invalid value keeps the last one. |
 | `session_event` with `category: "session_pause"`, `status: "success"`, and no pending wait | Success |
 | `turn_end` with a non-empty `stopReason` | `cancelled` is interrupted and shows idle. `refusal` and `error` fail. Any other reason succeeds. A non-success outcome clears every pending wait, and a success keeps the wait detail. |
 | Anything else (`session_start`, `usage_summary`, tool metadata, internal context) | Clocks only |

@@ -110,7 +110,7 @@ Every permission mode's argument vector is empty. The TUI has no `--permission` 
 
 ## Context, history, cost, and account
 
-Only the hook's live model reaches the card. The hook's `transcript_path` points to a temporary projection that can be deleted or null, and the durable messages sit in private SQLite under an unverified nested schema. RimZ therefore has no transcript discovery, history parser, context refresh, token gauge, spend parser, account probe, or quota window for MiniMax.
+Only the hook's live model reaches the card. The hook's `transcript_path` points to a temporary projection that can be deleted or null, and the durable messages sit in private SQLite under an unverified nested schema. RimZ therefore has no transcript discovery, history parser, context refresh, token gauge, spend parser, account probe, or quota window for MiniMax (see the `minimax` row in [adapter.md](./adapter.md#context-reading-decision-table)).
 
 `default_model` is `None`. Upstream's default, `minimax/MiniMax-M3.1-Flash-Preview`, has no RimZ price, and a declared default must pass pricing coverage. Native cost fields are nullable and aggregates zero-filled, which establishes neither dollar semantics nor account isolation, so no dollar figure is inferred.
 

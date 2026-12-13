@@ -46,7 +46,7 @@ The spec-mode exit approval uses the same tool confirmation and the same `permis
 
 `PreCompact` opens the [compaction bracket](./model.md#the-compaction-bracket) for every compaction, and how it closes depends on the command:
 
-- `/compress` compacts in place. The session id stays, and Droid fires no closing hook. Because Droid sets `Capabilities::native_signals.compaction_ended` false, the next lifecycle signal lifts the compacting head in [`agents/lifecycle.rs::step`](../../../crates/rimz/src/agents/lifecycle.rs) and completes the compaction (counting and retiring usage), and `AgentState::is_compacting` expires the head after `COMPACTING_WINDOW_SECS` (90 s). Until then the card reads compacting and `message/deliver.rs` holds the agent's queued messages.
+- `/compress` compacts in place. The session id stays, and Droid fires no closing hook. Because Droid sets `Capabilities::native_signals.compaction_ended` false, the next lifecycle signal lifts the compacting head in [`crates/rimz/src/agents/lifecycle.rs::step`](../../../crates/rimz/src/agents/lifecycle.rs) and completes the compaction (counting and retiring usage), and `AgentState::is_compacting` expires the head after `COMPACTING_WINDOW_SECS` (90 s). Until then the card reads compacting and `message/deliver.rs` holds the agent's queued messages.
 - `/handoff` starts a successor session, which fires `SessionStart` with `source: compact` and a `previous_session_id`. `DroidSessionStart::compacted_session_id` returns that id, and the close routes to it. The observation carries no `transcript_path`, so the compacted row keeps its own transcript. The successor registers on its next prompt or tool signal. A `compact` payload without `previous_session_id` closes the bracket on the reported `session_id`.
 
 ### Hook replies
@@ -61,7 +61,7 @@ Each block runs `RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source droid` with 
 
 ### Runtime owner
 
-The stock TUI spawns an internal `droid exec --input-format stream-jsonrpc --output-format stream-jsonrpc` worker, and both processes run the same hooks ([processes](../../externals/agent-adapter/droid-reference.md#processes)). `DroidAdapter::hook_ingress` takes the emitter pid from `hook_drain/owner.rs::hook_agent_pid` (the `RIMZ_AGENT_PID` the hook command exports, else an ancestor walk) and classifies that process through `process::hook_process_disposition`:
+The stock TUI spawns an internal `droid exec --input-format stream-jsonrpc --output-format stream-jsonrpc` worker, and both processes run the same hooks ([processes](../../externals/agent-adapter/droid-reference.md#processes)). `DroidAdapter::hook_ingress` takes the emitter pid from `crates/rimz/src/hook_drain/owner.rs::hook_agent_pid` (the `RIMZ_AGENT_PID` the hook command exports, else an ancestor walk) and classifies that process through `process::hook_process_disposition`:
 
 | Emitter | Disposition | Result |
 | --- | --- | --- |
@@ -114,7 +114,7 @@ Droid writes two private files per session, `<session-id>.jsonl` and its sibling
 
 The settings snapshot supplies `model`, `reasoningEffort`, the root session's cumulative `tokenUsage`, and `lastCallTokenUsage`. When it lacks model or effort, the newest visible assistant record's `modelId` and `reasoningEffort` fill them. One header read gives the session cwd for custom-model resolution, and one tail projection gives both the assistant identity and the `AskUser` leaf.
 
-RimZ keeps the root counters (input, output, cache creation, cache read, thinking) as session-lifetime usage. The displayed cumulative line folds cache creation into input and thinking into output, and keeps cache reads separate. `inclusiveTokenUsage` (child sessions) and `factoryCredits` are ignored. `lastCallTokenUsage` produces a marked `Call` reading (`input + cache_creation + cache_read`, excluding output) against the resolved capacity, so the `▣` gauge and the `▤ · ◌ ◍ ↘ ↗` composition render together and feed the smart-compaction thresholds. Droid 0.218.2 writes no last-call cache-creation count, and an older snapshot's count still folds in. When the sibling transcript tail contains a `compaction_state` record newer than the latest assistant message, `local_context_refresh` drops the stale `lastCallTokenUsage` and emits an explicit reading clear until a post-compaction assistant message arrives.
+RimZ keeps the root counters (input, output, cache creation, cache read, thinking) as session-lifetime usage. The displayed cumulative line folds cache creation into input and thinking into output, and keeps cache reads separate. `inclusiveTokenUsage` (child sessions) and `factoryCredits` are ignored. `lastCallTokenUsage` produces the `Call` reading declared in the `droid` row of [adapter.md](./adapter.md#context-reading-decision-table) against the resolved capacity, following the shared [author rules](./adapter.md#context-reading-author-rules). Droid 0.218.2 writes no last-call cache-creation count, and an older snapshot's count still folds in. When the sibling transcript tail contains a `compaction_state` record newer than the latest assistant message, `local_context_refresh` drops the stale `lastCallTokenUsage` and emits an explicit reading clear until a post-compaction assistant message arrives.
 
 ### Custom models
 
@@ -164,7 +164,7 @@ Two paths write the card cost:
 | Path | When | What it reads |
 | --- | --- | --- |
 | `local_context_refresh` | every hook, tick, or watch refresh whose stat changed | the counters and model it already parsed, through `spend::live_cost` |
-| the turn-end fallback, `hook_drain/lifecycle/context.rs::supplement_realtime_cost` | `Stop`, when that refresh set no cost (an unchanged stat, or no exact price) | the settings snapshot again, through `DroidAdapter::session_transcript` and `spend::parse`, which repeat the header read and the custom-model resolution |
+| the turn-end fallback, `crates/rimz/src/hook_drain/lifecycle/context.rs::supplement_realtime_cost` | `Stop`, when that refresh set no cost (an unchanged stat, or no exact price) | the settings snapshot again, through `DroidAdapter::session_transcript` and `spend::parse`, which repeat the header read and the custom-model resolution |
 
 A refresh that runs without an exact price clears the card cost. A price-book change alone does not pass the stat gate, so the card keeps its old figure until the next file change or the next `Stop`, where the fallback reprices it with the current book.
 

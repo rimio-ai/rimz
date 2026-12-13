@@ -74,7 +74,7 @@ Amp runs a system plugin in a child runtime process (`amp run <tmp>/amp-plugin-r
 
 ## Launch and resume
 
-The descriptor declares these launch forms, pinned by `tests.rs::launch_resume_and_preset_commands_match_amp_cli`:
+The descriptor declares these launch forms, pinned by `crates/rimz/src/agents/adapters/amp/tests.rs::launch_resume_and_preset_commands_match_amp_cli`:
 
 | Form | argv |
 | --- | --- |
@@ -102,7 +102,7 @@ RimZ passes no permission-mode flag. Amp's default posture runs tools without ap
 
 ## Context and transcript
 
-RimZ reads no Amp token, context, cost, transcript, or history source, so the card's live tokens, context gauge, estimated cost, and history stay empty. The plugin's `agent.end` slice is the only transcript content RimZ takes, and the plugin is the sole lifecycle and final-answer authority. Amp's plugin messages carry no token usage, cost, timestamps, or stable local path, and current Amp builds write no private thread cache ([amp-reference.md](../../externals/agent-adapter/amp-reference.md#private-local-thread-cache)).
+RimZ reads no Amp token, context, cost, transcript, or history source (see the `amp` row in [adapter.md](./adapter.md#context-reading-decision-table)), so the card's live tokens, context gauge, estimated cost, and history stay empty. The plugin's `agent.end` slice is the only transcript content RimZ takes, and the plugin is the sole lifecycle and final-answer authority. Amp's plugin messages carry no token usage, cost, timestamps, or stable local path, and current Amp builds write no private thread cache ([amp-reference.md](../../externals/agent-adapter/amp-reference.md#private-local-thread-cache)).
 
 ## Account and balance
 

@@ -135,7 +135,7 @@ Hermes declares `registers_lazily = false` and `local_session_discovery = Unsupp
 
 ## Context
 
-`post_api_request` writes an observed context for the request's session and no lifecycle signal. When `extra.usage` carries any split bucket (`cached_tokens`/`cache_read_input_tokens`, `cache_write_tokens`/`cache_creation_input_tokens`, `completion_tokens`, or `prompt_tokens` alongside them), it emits a `Call` reading (subtracting cached reads from OpenAI-style inclusive `prompt_tokens`); otherwise `extra.usage.prompt_tokens` becomes an `OccupancyOnly(CallInput)` reading. `extra.context_length` is the window and `extra.model` the model. A missing field is left out, so the sparse merge keeps the last known value, and each request replaces the reading.
+`post_api_request` writes an observed context for the request's session and no lifecycle signal, following the `hermes` row in [adapter.md](./adapter.md#context-reading-decision-table) and the shared [author rules](./adapter.md#context-reading-author-rules). When `extra.usage` carries any nonzero input split (`input_tokens`, `cache_write_tokens`, `cache_read_tokens`, plus optional `output_tokens`), it emits a `Call` reading directly without subtracting cached reads; otherwise `extra.usage.prompt_tokens` becomes an `OccupancyOnly(CallInput)` reading. `extra.context_length` is the window and `extra.model` the model. A missing field is left out, so the sparse merge keeps the last known value, and each request replaces the reading.
 
 The same payload carries the model's output in `response` and `assistant_message`. The decoder reads neither, but the raw frame holds them in the [hook ingress log](../store.md#hook-ingress) until the drain truncates it.
 

@@ -71,12 +71,12 @@ Copilot has no post-compaction hook. `preCompact` opens the bracket, and the sha
 
 ### Subagents
 
-Copilot runs the installed prompt, tool, and `agentStop` hooks for each child, under the child's own `sessionId`. That ID is the top-level `agentId` of the parent's `subagent.started` record. When the record has no `agentId`, the parent task call's `toolCallId` is the fallback key (`subagent.rs::correlated`). The child's `agentStop.transcriptPath` names the parent's file, which the [transcript path rule](#context-and-transcript) rejects, so a child publishes no transcript path of its own.
+Copilot runs the installed prompt, tool, and `agentStop` hooks for each child, under the child's own `sessionId`. That ID is the top-level `agentId` of the parent's `subagent.started` record. When the record has no `agentId`, the parent task call's `toolCallId` is the fallback key (`crates/rimz/src/agents/adapters/copilot/subagent.rs::correlated`). The child's `agentStop.transcriptPath` names the parent's file, which the [transcript path rule](#context-and-transcript) rejects, so a child publishes no transcript path of its own.
 
-The first join happens in `hook_drain/lifecycle/observe.rs::correlate_subagent_observation`, on a child's `TurnStarted` or `TurnEnded`:
+The first join happens in `crates/rimz/src/hook_drain/lifecycle/observe.rs::correlate_subagent_observation`, on a child's `TurnStarted` or `TurnEnded`:
 
 1. Candidates. The candidates are the other Copilot rows in the same pane, at most 64 (`MAX_SUBAGENT_PARENT_CANDIDATES`). Above that bound the join is skipped.
-2. Fold. `CopilotAdapter::correlate_subagent` folds each candidate's transcript tail (`subagent.rs::fold`), reading only the `tool.execution_start` (tool `task`), `subagent.started`, and `subagent.completed` records.
+2. Fold. `CopilotAdapter::correlate_subagent` folds each candidate's transcript tail (`crates/rimz/src/agents/adapters/copilot/subagent.rs::fold`), reading only the `tool.execution_start` (tool `task`), `subagent.started`, and `subagent.completed` records.
 3. Match. Exactly one candidate must match the child ID. Two matches quarantine the join.
 4. Publish. The child is stored under the candidate's root parent, with its name and task recovered from the `task` call and the start model.
 
@@ -149,11 +149,11 @@ Prompt-seeded panes and supervised `rimz agents copilot -p` runs both launch the
 
 The conversation source is `$COPILOT_HOME/session-state/<sessionId>/events.jsonl`, an append-only file. `paths::validated_transcript_path` accepts a hook's `transcriptPath` only when its file name is `events.jsonl` and its parent directory is named after the session ID. Without an accepted path, the adapter derives that path for a session ID that is one safe path component, and publishes it once the file exists. The check is structural: it does not require the path to sit under `COPILOT_HOME`.
 
-The visible-message reader (`transcript.rs::parse_messages`) keeps only `user.message` and `assistant.message` records, reads `data.content`, and parses the RFC 3339 top-level `timestamp`. It does not filter on `agentId`, so a child's message record in the parent file reads as the parent's. User text passes through the shared control-prompt sanitizer, and assistant text is kept as written. Final-message extraction reads the shared 64 KiB record-aligned tail, and falls back to the full file only when the tail holds no assistant message.
+The visible-message reader (`crates/rimz/src/agents/adapters/copilot/transcript.rs::parse_messages`) keeps only `user.message` and `assistant.message` records, reads `data.content`, and parses the RFC 3339 top-level `timestamp`. It does not filter on `agentId`, so a child's message record in the parent file reads as the parent's. User text passes through the shared control-prompt sanitizer, and assistant text is kept as written. Final-message extraction reads the shared 64 KiB record-aligned tail, and falls back to the full file only when the tail holds no assistant message.
 
 ### Statusline
 
-The managed statusline runs `RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source copilot`. The payload's `session_id` binds the context sidecar to the lifecycle row. `statusline.rs::StatuslinePayload` maps these fields:
+The managed statusline runs `RIMZ_AGENT_PID=$PPID exec rimz statusline feed --source copilot`. The payload's `session_id` binds the context sidecar to the lifecycle row, and `crates/rimz/src/agents/adapters/copilot/statusline.rs::StatuslinePayload` projects the reading shape from the `copilot` row in [adapter.md](./adapter.md#context-reading-decision-table) and the shared [author rules](./adapter.md#context-reading-author-rules):
 
 | Context value | Source, first present wins |
 | --- | --- |
@@ -193,11 +193,11 @@ Separately, every Copilot spawn pins `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE
 
 With none of these present and an OTLP-only configuration, there is no source.
 
-`otel.rs::latest_chat_usage` reads the bounded tail for records matching `gen_ai.conversation.id` equal to the session ID, tracking both `span` records named `chat` and compaction/truncation fence records (`session.compaction_complete`, `session.truncation`, or matching `event.name` / `span.name`). It selects the `chat` span with the latest timestamp only when no newer fence invalidates it; when a fence is newer than any `chat` span, the refresh emits an explicit reading clear while preserving the model (`gen_ai.response.model`, else `gen_ai.request.model`, else the lifecycle model). Otherwise the span's input, cache read, cache write, and output counts become a `Call` reading. The refresh anchors the file even before it holds a usable span, so a later asynchronous append is read on the next Tick or Watch.
+`crates/rimz/src/agents/adapters/copilot/otel.rs::latest_chat_usage` reads the bounded tail for records matching `gen_ai.conversation.id` equal to the session ID, tracking the latest `chat` model, the latest `chat` span with a measured call split, and compaction or truncation fence records (`session.compaction_complete`, `session.truncation`, or matching `event.name` / `span.name`) independently under the `copilot` OTel row in [adapter.md](./adapter.md#context-reading-decision-table). It selects the newest measured `chat` span only when no newer fence invalidates it, so a usage-less or zero-input `chat` span neither masks a compaction fence nor hides an earlier measured call; when a fence is newer than any measured `chat` span, the refresh emits an explicit reading clear while preserving the model (`gen_ai.response.model`, else `gen_ai.request.model`, else the lifecycle model). Otherwise the span's input, cache read, cache write, and output counts become a `Call` reading. The refresh anchors the file even before it holds a usable span, so a later asynchronous append is read on the next Tick or Watch.
 
 The OTel source supplies a model and a latest-call composition only, with no window size. Without a window size the card draws no fill gauge or window token. A composition with nonzero input or cache tokens counts as session history, and output alone does not (`ContextFill::is_nonzero` through `AgentCard::has_session_history`). OTel carries no dollar figure: `github.copilot.cost` is a billing multiplier ([traces](../../externals/agent-adapter/copilot-reference.md#traces)).
 
-The card's model label prefers the context or launch model ID unless it parses with no version and the display name holds an ASCII digit, falling back to the display name when no ID is present (`agents/model_display.rs::model_label_source`).
+The card's model label prefers the context or launch model ID unless it parses with no version and the display name holds an ASCII digit, falling back to the display name when no ID is present (`crates/rimz/src/agents/model_display.rs::model_label_source`).
 
 ## Account and balance
 
@@ -211,7 +211,7 @@ The account probe reads only the non-secret login identity in `$COPILOT_HOME/con
 
 An environment token alone never claims a login. The probe and the usage request read the RimZ process's own environment and ambient Copilot home, never the login environment (`CopilotAdapter::probe_account` and `probe_account_usage` ignore it).
 
-For a metered login, the shared account-usage refresh sends `GET https://<api-host>/copilot_internal/user` (`account_usage.rs::probe_usage`). The shared `agents/credits.rs::oauth_http_get` makes up to three attempts with 5-second timeouts and 300 ms then 600 ms backoff. The credential and host resolve in this order:
+For a metered login, the shared account-usage refresh sends `GET https://<api-host>/copilot_internal/user` (`crates/rimz/src/agents/adapters/copilot/account_usage.rs::probe_usage`). The shared `crates/rimz/src/agents/credits.rs::oauth_http_get` makes up to three attempts with 5-second timeouts and 300 ms then 600 ms backoff. The credential and host resolve in this order:
 
 | Input | Order |
 | --- | --- |
@@ -239,7 +239,7 @@ Both scopes are authoritative and have no duration. Copilot therefore shows no 5
 
 Live cost comes from the statusline (`StatuslinePayload::cost`). A positive `ai_used.total_nano_aiu` wins: 1,000,000,000 nano AI units is one AI credit, billed at $0.01 ([billing](../../externals/agent-adapter/copilot-reference.md#billing-and-ai-credits)). Without credits, the session's disjoint token scopes are priced against the local price book: fresh input, output plus thinking, cache writes, and cache reads. The price is the one for the concrete model the statusline publishes, and a positive finite result becomes the estimated session cost. Model changes inside one session are not reconstructed, so every token is priced at the current model.
 
-Historical spend (`spend.rs::parse`) reads each `$COPILOT_HOME/session-state/*/events.jsonl` file and takes the origin directory from `session.start.data.context.cwd`. Each `session.shutdown` record carries cumulative per-model counters, and the cursor keeps the last value of each, so a resumed parse emits only growth:
+Historical spend (`crates/rimz/src/agents/adapters/copilot/spend.rs::parse`) reads each `$COPILOT_HOME/session-state/*/events.jsonl` file and takes the origin directory from `session.start.data.context.cwd`. Each `session.shutdown` record carries cumulative per-model counters, and the cursor keeps the last value of each, so a resumed parse emits only growth:
 
 - Detailed `tokenDetails` win. Aggregate `usage.inputTokens` minus both cache categories is the fallback for fresh input.
 - When `modelMetrics` is absent, a concrete top-level model and usage record is the fallback.
