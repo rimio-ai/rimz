@@ -10366,6 +10366,46 @@ fn pack_override_diff_trims_padded_extends_value() {
 }
 
 #[test]
+fn customize_copy_refuses_existing_destination_without_replacing_file() {
+    let root = fixture();
+    let pack = linked_pack(root.path(), "crew");
+    definition(
+        pack.path(),
+        "agents/writer.md",
+        "harness: claude\ntools: [Read]",
+        "Ship.",
+    );
+    let loaded = load_checked(root.path());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let item = loaded
+        .pack_items
+        .iter()
+        .find(|item| item.pack.as_str() == "crew" && item.name == "writer")
+        .expect("crew:writer pack item");
+    assert!(
+        !matches!(item.fate, crate::packs::ItemFate::Overridden { .. }),
+        "expected non-overridden fate, got {:?}",
+        item.fate
+    );
+    let destination = root
+        .path()
+        .join(item.kind.as_str())
+        .join(item.path.file_name().expect("pack item file name"));
+    let original = "keep me\n";
+    write(root.path(), "agents/writer.md", original);
+    let error = super::customization::customize(root.path(), &[item], true, &[])
+        .expect_err("existing destination must be refused");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "destination already exists: {}; nothing replaced",
+            destination.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), original);
+}
+
+#[test]
 fn subagent_parent_in_both_trees_keeps_own_namespace_lines_while_foreign_only_strips_them() {
     let root = fixture();
     let pack = linked_pack(root.path(), "crew");
