@@ -8,7 +8,7 @@ expression: buffer_text(&buffer)
    Go to pane                               #palette-seams
    New agent here                 palette-seams · worktree
 ▶  Continue forge#palette-seams          1 of 3 seats live
-   Show                            report in this terminal
+   Show                                         shown here
    Logs                                    last 40 entries
    Compact
    Restart                         same session, same pane

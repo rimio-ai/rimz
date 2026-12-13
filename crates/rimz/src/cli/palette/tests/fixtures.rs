@@ -47,11 +47,12 @@ use crate::cli::palette::launch::{
     Tree, classify_continue_reason, load_teams,
 };
 use crate::cli::palette::model::{
-    Candidate, ChildOutcome, ClosedRow, ClosedState, InputMode, KeyOutcome, LaunchChildOutcome,
-    PaletteState, PreviewApplyOutcome, RevalidationDecision, RowAgeClock, candidates,
-    rest_inbox_key, room_roster_with_root_at, status_head_from_str,
+    Candidate, ClosedRow, ClosedState, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
+    PreviewApplyOutcome, RevalidationDecision, RowAgeClock, candidates, rest_inbox_key,
+    room_roster_with_root_at, status_head_from_str,
 };
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
+use crate::cli::palette::output::{ActOutcome, OutputStatus, format_act_failure_notice};
 use crate::cli::palette::plan::ExplainPlan;
 use crate::cli::palette::ui::{PaletteTheme, render};
 use crate::cli::palette::{Mode, prepare_repeat};
@@ -625,6 +626,78 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_commands_forgot,
+    },
+    PaletteFixture {
+        name: "commands.act-running",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_act_running,
+    },
+    PaletteFixture {
+        name: "output.done",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_output_done,
+    },
+    PaletteFixture {
+        name: "output.nowrap",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_output_nowrap,
+    },
+    PaletteFixture {
+        name: "output.find",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_output_find,
+    },
+    PaletteFixture {
+        name: "output.truncated",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_output_truncated,
+    },
+    PaletteFixture {
+        name: "output.running",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_output_running,
+    },
+    PaletteFixture {
+        name: "output.scrolled",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_output_scrolled,
+    },
+    PaletteFixture {
+        name: "output.failed",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_output_failed,
+    },
+    PaletteFixture {
+        name: "output.canceled",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_output_canceled,
+    },
+    PaletteFixture {
+        name: "output.start-failed",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_output_start_failed,
+    },
+    PaletteFixture {
+        name: "output.empty",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_output_empty,
+    },
+    PaletteFixture {
+        name: "output.find-none",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_output_find_none,
     },
     PaletteFixture {
         name: "new.loading",
@@ -1225,6 +1298,12 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: true,
         build: build_actions_lane_not_worktree,
+    },
+    PaletteFixture {
+        name: "actions.show",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_actions_show,
     },
     PaletteFixture {
         name: "actions.restart",
@@ -4288,8 +4367,18 @@ fn build_commands_act_failed() -> PaletteState {
     state.tick_ages(now);
     state.with_command_keymap(fixture_commands_keymap());
     select_label(&mut state, "agents compact");
-    state.activate(|_| {
-        ChildOutcome::Failure("exit status: 1: agent pane did not accept compact".to_owned())
+    let args = vec![
+        "agents".to_owned(),
+        "compact".to_owned(),
+        "@kind-cloud#main".to_owned(),
+    ];
+    state.begin_act(&args, "agents compact".to_owned());
+    state.finish_act(ActOutcome::Failed {
+        notice: format_act_failure_notice(
+            "agents compact",
+            Some(1),
+            "error: agent pane did not accept compact",
+        ),
     });
     state
 }
@@ -4575,6 +4664,242 @@ fn build_commands_forgot() -> PaletteState {
     );
     select_label(&mut state, "stats --window week");
     press_key(&mut state, KeyCode::Char('x'), KeyModifiers::CONTROL);
+    state
+}
+
+fn build_commands_act_running() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(3)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    select_label(&mut state, "agents restart");
+    let args = vec![
+        "agents".to_owned(),
+        "restart".to_owned(),
+        "@witty-lens#main".to_owned(),
+    ];
+    state.begin_act(&args, "agents restart".to_owned());
+    state.tick_act(Duration::from_secs(3), 0, false);
+    state
+}
+
+fn fixture_worktree_list_lines() -> Vec<String> {
+    vec![
+        "103 worktrees in ~/workspace/rimio-ai/rimz-worktrees · 5 removable (rimz worktree sweep) · 89 in use · 8 with unlanded work".to_owned(),
+        String::new(),
+        "WORKTREE             BRANCH               PR  STATE             HOLDERS".to_owned(),
+        "add-comments         add-comments         -   landed            @yagni#add-comments".to_owned(),
+        "age-clock-hour       age-clock-hour       -   landed            @yagni#age-clock-hour".to_owned(),
+        "agent-transcript     agent-transcript     -   landed            @triager#agent-transcript".to_owned(),
+        "agy-join             agy-join             -   landed            team spot".to_owned(),
+        "agy-limit-report     agy-limit-report     -   landed            team forge".to_owned(),
+        "agy-rest             agy-rest             -   unlanded          -".to_owned(),
+        "fix-checks           fix-checks           -   unlanded          @reviewer#fix-checks @coder#fix-checks +1 loop task shell-handy-lumen loop task team-forge-fix-checks-coder-ci-failed".to_owned(),
+        "board-seats          board-seats          -   landed            @triager#board-seats".to_owned(),
+        "cache-clocks         cache-clocks         -   landed            @yagni#cache-clocks".to_owned(),
+        "ci-test-archive      ci-test-archive      -   landed            @coder#ci-test-archive @reviewer#ci-test-archive loop task team-spot-ci-test-archive-coder-ci-failed".to_owned(),
+        "ci-testkit-split     ci-testkit-split     -   unlanded          @coder#ci-testkit-split @reviewer#ci-testkit-split loop task team-spot-ci-testkit-split-coder-ci-failed".to_owned(),
+        "claude-account-home  claude-account-home  -   landed            @yagni#claude-account-home".to_owned(),
+        "claude-compact-read  claude-compact-read  -   landed            @yagni#claude-compact-read".to_owned(),
+        "claude-plan          claude-plan          -   landed            @yagni#claude-plan".to_owned(),
+        "claude-retain        claude-retain        -   landed            @yagni#claude-retain".to_owned(),
+        "close-flicker        close-flicker        -   landed            -".to_owned(),
+        "closed-trim          closed-trim          -   unlanded          -".to_owned(),
+        "compact-strand       compact-strand       -   landed            -".to_owned(),
+        "config-comments      config-comments      -   landed            @yagni#config-comments".to_owned(),
+        "engine-dedup         engine-dedup         -   unlanded          @coder#engine-dedup @scout#engine-dedup @reviewer#engine-dedup +1 loop task team-forge-engine-dedup-coder-ci-failed".to_owned(),
+        "entry-lines          entry-lines          -   landed            @triager#entry-lines".to_owned(),
+        "fast-close           fast-close           -   landed · dirty    @reviewer#fast-close @coder#fast-close".to_owned(),
+        "figure-checks        figure-checks        -   unlanded          @coder#figure-checks @scout#figure-checks".to_owned(),
+        "frozen-slow          frozen-slow          -   unlanded          @yagni#frozen-slow".to_owned(),
+        "ghostty-escape       ghostty-escape       -   landed            team spot".to_owned(),
+        "git-warm             git-warm             -   landed            @yagni#git-warm".to_owned(),
+        "global-chords        global-chords        -   landed            -".to_owned(),
+    ]
+}
+
+fn fixture_logs_stream_lines() -> Vec<String> {
+    vec![
+        "#main".to_owned(),
+        String::new(),
+        "rimz  → @level-kernel  12:36".to_owned(),
+        "Your background agent settled:".to_owned(),
+        "- @ux-palette-r2b: completed in 20m56s, task: \"palette UX round 2b (m2 final)\", response: /home/user/.rimz/ws/rimz-7552/out/level-kernel/ux-palette-r2b.output (~1.2k tokens, 36 lines)".to_owned(),
+        "│".to_owned(),
+        "│ @level-kernel  12:37".to_owned(),
+        "│ Milestone 2 (the one-screen launch) is now building.".to_owned(),
+        "│ When it lands, you'll be able to press Alt+n then".to_owned(),
+        "│ pick a profile and worktree in one frame.".to_owned(),
+        "│".to_owned(),
+        "│ @coder  12:38".to_owned(),
+        "│ Output view streaming and cancel ladder are wired.".to_owned(),
+    ]
+}
+
+fn build_output_done() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "worktree list");
+    state.open_output_view_from_commands(
+        vec!["worktree".to_owned(), "list".to_owned()],
+        true,
+        false,
+    );
+    let view = state.output_view_mut().expect("output view");
+    view.set_lines_for_test(fixture_worktree_list_lines(), 0);
+    view.status = OutputStatus::Exited {
+        code: Some(0),
+        elapsed: Duration::from_millis(300),
+    };
+    state
+}
+
+fn build_output_nowrap() -> PaletteState {
+    let mut state = build_output_done();
+    press_key(&mut state, KeyCode::Char('w'), KeyModifiers::NONE);
+    state
+}
+
+fn build_output_find() -> PaletteState {
+    let mut state = build_output_done();
+    press_key(&mut state, KeyCode::Char('/'), KeyModifiers::NONE);
+    type_chars(&mut state, "engine");
+    state
+}
+
+fn build_output_truncated() -> PaletteState {
+    let mut state = build_output_done();
+    let view = state.output_view_mut().expect("output view");
+    view.set_lines_for_test(fixture_worktree_list_lines(), 1_204);
+    view.status = OutputStatus::Exited {
+        code: Some(0),
+        elapsed: Duration::from_millis(1_200),
+    };
+    state
+}
+
+fn build_output_running() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "agents logs @level-kernel#main -n 40 -f");
+    state.open_output_view_from_commands(
+        vec![
+            "agents".to_owned(),
+            "logs".to_owned(),
+            "@level-kernel#main".to_owned(),
+            "-n".to_owned(),
+            "40".to_owned(),
+            "-f".to_owned(),
+        ],
+        true,
+        true,
+    );
+    let view = state.output_view_mut().expect("output view");
+    view.set_lines_for_test(fixture_logs_stream_lines(), 0);
+    view.status = OutputStatus::Running {
+        elapsed: Duration::from_secs(41),
+        frame: 0,
+        canceling: false,
+    };
+    state
+}
+
+fn build_output_scrolled() -> PaletteState {
+    let mut state = build_output_running();
+    let _ = render_state_buffer(&mut state, 60, 16, true);
+    press_key(&mut state, KeyCode::Char('g'), KeyModifiers::NONE);
+    state
+}
+
+fn build_output_failed() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "worktree remove stage-file");
+    state.open_output_view_from_commands(
+        vec![
+            "worktree".to_owned(),
+            "remove".to_owned(),
+            "stage-file".to_owned(),
+        ],
+        true,
+        false,
+    );
+    let view = state.output_view_mut().expect("output view");
+    view.set_lines_for_test(
+        vec![
+            "error: worktree `stage-file` has uncommitted changes (2 files); commit or stash them, or pass --force".to_owned(),
+        ],
+        0,
+    );
+    view.status = OutputStatus::Exited {
+        code: Some(1),
+        elapsed: Duration::from_millis(200),
+    };
+    state
+}
+
+fn build_output_canceled() -> PaletteState {
+    let mut state = build_output_running();
+    let view = state.output_view_mut().expect("output view");
+    view.follow = false;
+    view.status = OutputStatus::Canceled {
+        elapsed: Duration::from_secs(44),
+    };
+    state
+}
+
+fn build_output_start_failed() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "doctor");
+    state.open_output_view_from_commands(vec!["doctor".to_owned()], true, false);
+    state.fail_output_start("No such file or directory (os error 2)".to_owned());
+    state
+}
+
+fn build_output_empty() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "worktree list");
+    state.open_output_view_from_commands(
+        vec!["worktree".to_owned(), "list".to_owned()],
+        true,
+        false,
+    );
+    let view = state.output_view_mut().expect("output view");
+    view.status = OutputStatus::Exited {
+        code: Some(0),
+        elapsed: Duration::from_millis(100),
+    };
+    state
+}
+
+fn build_output_find_none() -> PaletteState {
+    let mut state = build_output_done();
+    press_key(&mut state, KeyCode::Char('/'), KeyModifiers::NONE);
+    type_chars(&mut state, "zzqxy");
     state
 }
 
@@ -6340,6 +6665,16 @@ fn build_actions_lane_not_worktree() -> PaletteState {
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
     press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    state
+}
+
+fn build_actions_show() -> PaletteState {
+    let mut state = build_agents_inbox();
+    select_label(&mut state, "@witty-lens");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    for _ in 0..2 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
     state
 }
 

@@ -796,15 +796,15 @@ pub(super) fn target_actions(
                 TargetActionKind::Show,
                 true,
                 "Show",
-                "report in this terminal".to_owned(),
-                Some("print it"),
+                "shown here".to_owned(),
+                Some("show output"),
                 "agents show",
                 Action {
                     args: vec!["agents".into(), "show".into(), session_ref.clone()],
                     effect: Effect::Show,
                 },
                 format!(
-                    "Prints {display}'s status, asks and its last six turns in this terminal. A key closes it."
+                    "Shows {display}'s status, asks and its last six turns here; esc returns to the actions."
                 ),
                 None,
             ));
@@ -813,7 +813,7 @@ pub(super) fn target_actions(
                 true,
                 "Logs",
                 "last 40 entries".to_owned(),
-                Some("print it"),
+                Some("show output"),
                 "agents logs -n 40",
                 Action {
                     args: vec![
@@ -825,7 +825,9 @@ pub(super) fn target_actions(
                     ],
                     effect: Effect::Show,
                 },
-                format!("Prints {display}'s last 40 transcript entries in this terminal."),
+                format!(
+                    "Shows {display}'s last 40 transcript entries here; esc returns to the actions."
+                ),
                 None,
             ));
         }
@@ -880,15 +882,15 @@ pub(super) fn target_actions(
                     TargetActionKind::Show,
                     true,
                     "Show",
-                    "report in this terminal".to_owned(),
-                    Some("print it"),
+                    "shown here".to_owned(),
+                    Some("show output"),
                     "agents show",
                     Action {
                         args: vec!["agents".into(), "show".into(), card.target.clone()],
                         effect: Effect::Show,
                     },
                     format!(
-                        "Prints {}'s status, asks and its last six turns in this terminal. A key closes it.",
+                        "Shows {}'s status, asks and its last six turns here; esc returns to the actions.",
                         card.label
                     ),
                     None,
@@ -898,7 +900,7 @@ pub(super) fn target_actions(
                     true,
                     "Logs",
                     "last 40 entries".to_owned(),
-                    Some("print it"),
+                    Some("show output"),
                     "agents logs -n 40",
                     Action {
                         args: vec![
@@ -911,7 +913,7 @@ pub(super) fn target_actions(
                         effect: Effect::Show,
                     },
                     format!(
-                        "Prints {}'s last 40 transcript entries in this terminal.",
+                        "Shows {}'s last 40 transcript entries here; esc returns to the actions.",
                         card.label
                     ),
                     None,
@@ -982,13 +984,16 @@ pub(super) fn target_actions(
                 false,
                 "Capture pane",
                 String::new(),
-                Some("print it"),
+                Some("show output"),
                 "pane capture",
                 Action {
                     args: vec!["pane".into(), "capture".into(), card.target.clone()],
                     effect: Effect::Show,
                 },
-                format!("Prints {}'s pane contents in this terminal.", card.label),
+                format!(
+                    "Shows {}'s pane contents here; esc returns to the actions.",
+                    card.label
+                ),
                 None,
             ));
         }

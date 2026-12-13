@@ -7,7 +7,7 @@ expression: buffer_text(&buffer)
  ACTIONS for @warm-camp
    Go to pane                                        #main
    New agent here                     main · room checkout
-   Show                            report in this terminal
+   Show                                         shown here
    Logs                                    last 40 entries
    Restart                         same session, same pane
 ▶  Stop                                    closes its pane

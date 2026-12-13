@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]                    rimz-7552
+ > doctor › output                        ✗ could not start
+
+
+
+
+
+
+
+
+
+
+
+
+ ✗ could not start: No such file or directory (os error 2)
+ $ rimz doctor               ⏎ rerun  ⇥ arguments  esc back

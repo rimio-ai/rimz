@@ -30,5 +30,5 @@ expression: buffer_text(&buffer)
   web start            Start the writable browser daemon  │
   web restart          Restart the browser daemons and …  │
   web stop             Stop both browser daemons (the s… ↓│
- ✗ exit status: 1: agent pane did not accept compact
+ ✗ agent pane did not accept compact · exit 1
  $ rimz agents compact @level-kernel#root                       ⏎ compact  ⇥ arguments  esc for j/k

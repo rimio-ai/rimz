@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 175);
+    assert_eq!(FIXTURES.len(), 188);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 175);
+    assert_eq!(unique.len(), 188);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 239);
+    assert_eq!(expected_pairs.len(), 252);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -1274,6 +1274,85 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(rowless[(rowless_footer_x, 29)].fg, muted);
             let sigil_x = find_substring_x(&scope, 1, "#");
             assert_eq!(scope[(sigil_x, 1)].fg, accent);
+        }
+    }
+
+    for no_color in [false, true] {
+        let out_done = render_fixture_buffer(fixture("output.done"), FixtureSize::L, no_color);
+        let out_nowrap = render_fixture_buffer(fixture("output.nowrap"), FixtureSize::L, no_color);
+        let out_find = render_fixture_buffer(fixture("output.find"), FixtureSize::L, no_color);
+        let out_running =
+            render_fixture_buffer(fixture("output.running"), FixtureSize::S, no_color);
+        let out_failed = render_fixture_buffer(fixture("output.failed"), FixtureSize::S, no_color);
+        let out_canceled =
+            render_fixture_buffer(fixture("output.canceled"), FixtureSize::S, no_color);
+        let out_start_failed =
+            render_fixture_buffer(fixture("output.start-failed"), FixtureSize::S, no_color);
+        let out_empty = render_fixture_buffer(fixture("output.empty"), FixtureSize::S, no_color);
+        let act_running =
+            render_fixture_buffer(fixture("commands.act-running"), FixtureSize::S, no_color);
+
+        if no_color {
+            assert_all_reset(&out_done);
+            assert_all_reset(&out_nowrap);
+            assert_all_reset(&out_find);
+            assert_all_reset(&out_running);
+            assert_all_reset(&out_failed);
+            assert_all_reset(&out_canceled);
+            assert_all_reset(&out_start_failed);
+            assert_all_reset(&out_empty);
+            assert_all_reset(&act_running);
+        } else {
+            let check_x = find_substring_x(&out_done, 1, "✓");
+            assert_eq!(out_done[(check_x, 1)].fg, body);
+            let exit0_x = find_substring_x(&out_done, 1, "exit 0");
+            assert_eq!(out_done[(exit0_x, 1)].fg, muted);
+            let wrap_y = (3..out_done.area.height)
+                .find(|&y| out_done[(0, y)].symbol() == "↪")
+                .expect("output.done must show wrapped continuation glyph");
+            assert_eq!(out_done[(0, wrap_y)].fg, faint);
+
+            let cut_y = (3..out_nowrap.area.height)
+                .find(|&y| row_text(&out_nowrap, y).contains('→'))
+                .expect("output.nowrap must show horizontal cut arrow");
+            let cut_x = find_substring_x(&out_nowrap, cut_y, "→");
+            assert_eq!(out_nowrap[(cut_x, cut_y)].fg, faint);
+
+            let match_y = (3..out_find.area.height)
+                .find(|&y| row_text(&out_find, y).contains("engine"))
+                .expect("output.find must show highlighted match");
+            let match_x = find_substring_x(&out_find, match_y, "engine");
+            assert!(
+                out_find[(match_x, match_y)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            assert_eq!(out_find[(match_x, match_y)].fg, accent);
+            assert_eq!(out_find[(match_x, match_y)].bg, selection_bg);
+
+            let run_spin_x = find_substring_x(&out_running, 1, "⠋");
+            assert_eq!(out_running[(run_spin_x, 1)].fg, accent);
+            let follow_x = find_substring_x(&out_running, 1, "following");
+            assert_eq!(out_running[(follow_x, 1)].fg, muted);
+
+            let fail_x = find_substring_x(&out_failed, 1, "✗ exit 1");
+            assert_eq!(out_failed[(fail_x, 1)].fg, alarm);
+
+            let cancel_x = find_substring_x(&out_canceled, 1, "■ canceled");
+            assert_eq!(out_canceled[(cancel_x, 1)].fg, warn);
+
+            let start_fail_x = find_substring_x(&out_start_failed, 1, "✗ could not start");
+            assert_eq!(out_start_failed[(start_fail_x, 1)].fg, alarm);
+            let start_notice_x = find_substring_x(&out_start_failed, 14, "✗ could not start:");
+            assert_eq!(out_start_failed[(start_notice_x, 14)].fg, alarm);
+
+            let empty_x = find_substring_x(&out_empty, 2, "no output");
+            assert_eq!(out_empty[(empty_x, 2)].fg, muted);
+
+            let act_spin_x = find_substring_x(&act_running, 15, "⠋");
+            assert_eq!(act_running[(act_spin_x, 15)].fg, accent);
+            let act_cmd_x = find_substring_x(&act_running, 15, "agents restart");
+            assert_eq!(act_running[(act_cmd_x, 15)].fg, body);
         }
     }
 }

@@ -8,7 +8,7 @@ expression: buffer_text(&buffer)
    Go to pane                                       #forge
    New agent here                     main · room checkout
 ▶  Continue forge#forge                lane not a worktree
-   Show                            report in this terminal
+   Show                                         shown here
    Logs                                    last 40 entries
    Compact
    Restart                         same session, same pane

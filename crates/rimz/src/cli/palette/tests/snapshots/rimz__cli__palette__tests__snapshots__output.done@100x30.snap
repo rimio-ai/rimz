@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]                                                            rimz-7552
+ > worktree list › output                                                 30 lines  ✓ exit 0 · 0.3s
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ 103 worktrees in ~/workspace/rimio-ai/rimz-worktrees · 5 removable (rimz worktree sweep) · 89 in u
+↪se · 8 with unlanded work
+
+ WORKTREE             BRANCH               PR  STATE             HOLDERS
+ add-comments         add-comments         -   landed            @yagni#add-comments
+ age-clock-hour       age-clock-hour       -   landed            @yagni#age-clock-hour
+ agent-transcript     agent-transcript     -   landed            @triager#agent-transcript
+ agy-join             agy-join             -   landed            team spot
+ agy-limit-report     agy-limit-report     -   landed            team forge
+ agy-rest             agy-rest             -   unlanded          -
+ fix-checks           fix-checks           -   unlanded          @reviewer#fix-checks @coder#fix-ch
+↪ecks +1 loop task shell-handy-lumen loop task team-forge-fix-checks-coder-ci-failed
+ board-seats          board-seats          -   landed            @triager#board-seats
+ cache-clocks         cache-clocks         -   landed            @yagni#cache-clocks
+ ci-test-archive      ci-test-archive      -   landed            @coder#ci-test-archive @reviewer#c
+↪i-test-archive loop task team-spot-ci-test-archive-coder-ci-failed
+ ci-testkit-split     ci-testkit-split     -   unlanded          @coder#ci-testkit-split @reviewer#
+↪ci-testkit-split loop task team-spot-ci-testkit-split-coder-ci-failed
+ claude-account-home  claude-account-home  -   landed            @yagni#claude-account-home
+ claude-compact-read  claude-compact-read  -   landed            @yagni#claude-compact-read
+ claude-plan          claude-plan          -   landed            @yagni#claude-plan
+ claude-retain        claude-retain        -   landed            @yagni#claude-retain
+ close-flicker        close-flicker        -   landed            -
+ closed-trim          closed-trim          -   unlanded          -
+ compact-strand       compact-strand       -   landed            -                                 ↓
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ rimz worktree list                                          ⏎ rerun  / find  w no wrap  esc back

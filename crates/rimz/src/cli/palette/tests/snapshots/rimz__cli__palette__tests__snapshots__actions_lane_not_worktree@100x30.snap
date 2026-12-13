@@ -9,7 +9,7 @@ expression: buffer_text(&buffer)
    Go to pane                                     #forge  │ forge#forge runs in the room checkout;
    New agent here                   main · room checkout  │ reopen its seats from CLOSED.
 ▶  Continue forge#forge              lane not a worktree  │ ───────────────────────────────────────
-   Show                          report in this terminal  │   where   main  room checkout
+   Show                                       shown here  │   where   main  room checkout
    Logs                                  last 40 entries  │   team    forge#forge
    Compact                                                │   seats   coder     live
    Restart                       same session, same pane  │           scout     live

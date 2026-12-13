@@ -73,6 +73,10 @@ use super::new_draft::{
     edit_touches_model_or_tier_flag, first_unseen_warning, format_revalidation_warning,
     resolve_new_draft,
 };
+use super::output::{
+    ActOutcome, ActRunningState, OutputKeyAction, OutputOrigin, OutputViewState,
+    command_path_for_args,
+};
 use super::picker::{
     ActiveField, FormField, PickerChoice, PickerContext, PickerView, apply_choice_to_query,
     apply_text_field_to_query, build_picker_view,
@@ -1156,7 +1160,7 @@ fn focus_pane_action(pane: &PaneId) -> Action {
     }
 }
 
-fn extract_error_line(stderr: &str) -> Option<String> {
+pub(super) fn extract_error_line(stderr: &str) -> Option<String> {
     let lines: Vec<&str> = stderr.lines().collect();
     if let Some(idx) = lines.iter().rposition(|line| line.starts_with("error:")) {
         let first = lines[idx]["error:".len()..].trim();
@@ -2124,6 +2128,9 @@ pub(super) enum KeyOutcome {
     OpenExternalEditor,
     AnswerLaunch(bool),
     ResumeLaunch(Box<PendingLaunch>),
+    CancelOutput,
+    RerunOutput,
+    CancelAct,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2376,6 +2383,7 @@ fn classify_resume_args(args: &[String], worktree_name: &str) -> (String, String
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BodyTakeover {
     Plan(Box<PlanViewState>),
+    Output(Box<OutputViewState>),
     LaunchAsk(Box<LaunchAskState>),
     LaunchRefused(Box<LaunchRefusedState>),
     ContinueOutcome(Box<ContinueOutcomeState>),
@@ -2387,7 +2395,7 @@ pub(super) enum BodyTakeover {
 impl BodyTakeover {
     pub(super) const fn is_full_width(&self) -> bool {
         match self {
-            Self::Plan(_) => true,
+            Self::Plan(_) | Self::Output(_) => true,
             Self::LaunchAsk(_)
             | Self::LaunchRefused(_)
             | Self::ContinueOutcome(_)
@@ -2501,6 +2509,7 @@ pub(super) struct PaletteState {
     command_completer_seq: u64,
     command_completer_pending: Option<(u64, CompleterId)>,
     takeover: Option<BodyTakeover>,
+    act_running: Option<ActRunningState>,
     commands_team_load: Option<(String, TeamSeatLoadState)>,
     cards: Vec<Candidate>,
     groups: Vec<RoomGroup>,
@@ -2552,6 +2561,7 @@ impl PaletteState {
             command_completer_seq: 0,
             command_completer_pending: None,
             takeover: None,
+            act_running: None,
             commands_team_load: None,
             cards: Vec::new(),
             groups: Vec::new(),
@@ -2597,6 +2607,150 @@ impl PaletteState {
         match self.takeover.as_mut() {
             Some(BodyTakeover::Plan(plan)) => Some(plan),
             _ => None,
+        }
+    }
+
+    pub(super) fn output_view(&self) -> Option<&OutputViewState> {
+        match self.takeover.as_ref() {
+            Some(BodyTakeover::Output(view)) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(super) fn output_view_mut(&mut self) -> Option<&mut OutputViewState> {
+        match self.takeover.as_mut() {
+            Some(BodyTakeover::Output(view)) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub(super) fn act_running(&self) -> Option<&ActRunningState> {
+        self.act_running.as_ref()
+    }
+
+    pub(super) fn is_act_running(&self) -> bool {
+        self.act_running.is_some()
+    }
+
+    pub(super) fn begin_act(&mut self, args: &[String], command_path: String) {
+        let cmd = command_line(args);
+        let display_command = cmd.strip_prefix("rimz ").unwrap_or(&cmd).to_owned();
+        self.notice = None;
+        self.act_running = Some(ActRunningState::starting(display_command, command_path));
+    }
+
+    pub(super) fn tick_act(&mut self, elapsed: Duration, frame: usize, canceling: bool) -> bool {
+        let Some(act) = self.act_running.as_mut() else {
+            return false;
+        };
+        let was_visible = act.is_visible();
+        let prev_frame = act.frame % crate::cli::spinner::SPINNER_FRAMES.len();
+        let prev_secs = act.elapsed.as_secs();
+        let prev_canceling = act.canceling;
+        act.elapsed = elapsed;
+        act.frame = frame;
+        act.canceling = canceling;
+        let is_visible = act.is_visible();
+        if !is_visible && !was_visible {
+            return false;
+        }
+        was_visible != is_visible
+            || prev_canceling != canceling
+            || frame % crate::cli::spinner::SPINNER_FRAMES.len() != prev_frame
+            || elapsed.as_secs() != prev_secs
+    }
+
+    pub(super) fn finish_act(&mut self, outcome: ActOutcome) {
+        self.act_running = None;
+        match outcome {
+            ActOutcome::Success => {
+                self.closed = true;
+            }
+            ActOutcome::Failed { notice } => {
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Alarm,
+                    text: notice,
+                });
+            }
+            ActOutcome::Canceled {
+                command_path,
+                killed,
+            } => {
+                let verb = if killed { "killed" } else { "canceled" };
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("{verb} {command_path}"),
+                });
+            }
+        }
+    }
+
+    pub(super) fn open_output_view_from_commands(
+        &mut self,
+        args: Vec<String>,
+        records_history: bool,
+        stream_follow_default: bool,
+    ) {
+        let entries = self.entries();
+        let (parsed, _, _) = self.resolve_command_view(&entries);
+        let (entry, form_args, command_path) = if let Some(parsed) = parsed {
+            (
+                Some(parsed.entry),
+                parsed.display_args,
+                parsed.entry.path.join(" "),
+            )
+        } else if let Some(row) = entries
+            .get(self.selected)
+            .and_then(|e| e.command_row.as_deref())
+        {
+            let path = row.entry.map_or_else(
+                || command_path_for_args(&row.base_args),
+                |cat| cat.path.join(" "),
+            );
+            (row.entry, row.base_args.clone(), path)
+        } else {
+            let path = command_path_for_args(&args);
+            (None, args.clone(), path)
+        };
+        let origin = OutputOrigin::Commands { entry, form_args };
+        let view = OutputViewState::starting(
+            origin,
+            command_path,
+            args,
+            records_history,
+            stream_follow_default,
+        );
+        self.notice = None;
+        self.command_field = None;
+        self.takeover = Some(BodyTakeover::Output(Box::new(view)));
+    }
+
+    pub(super) fn open_output_view_from_actions(&mut self, args: Vec<String>) {
+        let command_path = command_path_for_args(&args);
+        let origin = match self.takeover.take() {
+            Some(BodyTakeover::CardActions(actions)) => OutputOrigin::CardActions(actions),
+            other => {
+                self.takeover = other;
+                OutputOrigin::Commands {
+                    entry: None,
+                    form_args: Vec::new(),
+                }
+            }
+        };
+        let view = OutputViewState::starting(origin, command_path, args, false, false);
+        self.notice = None;
+        self.takeover = Some(BodyTakeover::Output(Box::new(view)));
+    }
+
+    pub(super) fn restart_output_view(&mut self) -> Option<(Vec<String>, bool)> {
+        let view = self.output_view_mut()?;
+        view.restart();
+        Some((view.args.clone(), view.records_history))
+    }
+
+    pub(super) fn fail_output_start(&mut self, error: String) {
+        if let Some(view) = self.output_view_mut() {
+            view.set_start_error(error);
         }
     }
 
@@ -4880,6 +5034,7 @@ impl PaletteState {
         }
         if self.is_launching()
             || self.is_checking()
+            || self.is_act_running()
             || matches!(
                 self.takeover,
                 Some(
@@ -4891,6 +5046,10 @@ impl PaletteState {
                 )
             )
         {
+            return;
+        }
+        if let Some(view) = self.output_view_mut() {
+            view.handle_paste(raw);
             return;
         }
         if let Some(editor) = self.prompt_editor_mut() {
@@ -5034,6 +5193,22 @@ impl PaletteState {
                 _ => KeyOutcome::Continue,
             };
         }
+        if let Some(act) = self.act_running.as_mut() {
+            return match (code, modifiers) {
+                (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                    KeyOutcome::Close
+                }
+                (KeyCode::Esc, _) => {
+                    if !act.canceling {
+                        act.canceling = true;
+                        KeyOutcome::CancelAct
+                    } else {
+                        KeyOutcome::Continue
+                    }
+                }
+                _ => KeyOutcome::Continue,
+            };
+        }
         if self.is_checking() {
             return match (code, modifiers) {
                 (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => {
@@ -5045,6 +5220,9 @@ impl PaletteState {
                 }
                 _ => KeyOutcome::Continue,
             };
+        }
+        if matches!(self.takeover, Some(BodyTakeover::Output(_))) {
+            return self.handle_output_key(code, modifiers, page_size, now);
         }
         if matches!(self.takeover, Some(BodyTakeover::Plan(_))) {
             if is_bare_enter && in_burst {
@@ -6531,6 +6709,98 @@ impl PaletteState {
         self.input_scroll = 0;
         self.input_mode = InputMode::Typing;
         self.preview_trigger = PreviewTrigger::QueryIdle;
+    }
+
+    fn handle_output_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+        now: Option<Instant>,
+    ) -> KeyOutcome {
+        let Some(view) = self.output_view_mut() else {
+            return KeyOutcome::Continue;
+        };
+        match view.handle_key(code, modifiers, page_size) {
+            OutputKeyAction::Continue => KeyOutcome::Continue,
+            OutputKeyAction::ClosePalette => KeyOutcome::Close,
+            OutputKeyAction::CancelRunning => KeyOutcome::CancelOutput,
+            OutputKeyAction::Rerun => KeyOutcome::RerunOutput,
+            OutputKeyAction::Back => {
+                self.close_output_back();
+                KeyOutcome::Continue
+            }
+            OutputKeyAction::OpenForm => {
+                self.close_output_to_form(now);
+                KeyOutcome::Continue
+            }
+        }
+    }
+
+    fn close_output_back(&mut self) {
+        let Some(BodyTakeover::Output(view)) = self.takeover.take() else {
+            return;
+        };
+        if let OutputOrigin::CardActions(mut actions) = view.origin {
+            let mut disappeared: Option<(String, InputMode)> = None;
+            let read_error = matches!(self.room_state, RoomState::ReadError(_));
+            match &actions.target {
+                ActionTarget::LiveCard(card) => {
+                    if let Some(updated) = self.cards.iter().find(|c| c.id == card.id) {
+                        actions.update_target(ActionTarget::LiveCard(Box::new(updated.clone())));
+                    } else if !read_error {
+                        disappeared = Some((card.label.clone(), actions.return_input_mode));
+                    }
+                }
+                ActionTarget::RowlessGroup(group) => {
+                    if let Some(updated) = self
+                        .groups
+                        .iter()
+                        .find(|g| g.key == group.key && g.stands_without_rows)
+                    {
+                        actions
+                            .update_target(ActionTarget::RowlessGroup(Box::new(updated.clone())));
+                    } else if !read_error {
+                        disappeared =
+                            Some((format!("#{}", group.label), actions.return_input_mode));
+                    }
+                }
+                ActionTarget::Closed { .. } => {}
+            }
+            if let Some((label, return_mode)) = disappeared {
+                self.input_mode = return_mode;
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Warn,
+                    text: format!("{label} left the room"),
+                });
+            } else {
+                self.takeover = Some(BodyTakeover::CardActions(actions));
+            }
+        }
+    }
+
+    fn close_output_to_form(&mut self, now: Option<Instant>) {
+        let Some(BodyTakeover::Output(view)) = self.takeover.take() else {
+            return;
+        };
+        if let OutputOrigin::Commands {
+            entry: Some(cat_entry),
+            form_args,
+        } = view.origin
+        {
+            let form = build_command_form(cat_entry, &form_args, None, 4);
+            if let Some(first_id) = form.field_ids().first().cloned() {
+                self.open_command_field_by_id(
+                    cat_entry,
+                    first_id,
+                    form_args,
+                    self.query.clone(),
+                    self.input_mode,
+                    self.input_mode,
+                    now,
+                );
+            }
+        }
     }
 
     fn handle_plan_key(
@@ -8083,7 +8353,14 @@ impl PaletteState {
         if let Some(ask) = self.launch_ask() {
             return Some(ask.notice());
         }
-        if self.is_launching() || self.is_checking() || self.plan_view().is_some() {
+        if let Some(view) = self.output_view() {
+            return view.start_error_notice();
+        }
+        if self.is_launching()
+            || self.is_checking()
+            || self.is_act_running()
+            || self.plan_view().is_some()
+        {
             return None;
         }
         if let Some(refused) = self.launch_refused() {
@@ -8453,6 +8730,14 @@ impl PaletteState {
                 prompt: None,
                 muted_suffix: None,
                 enabled: false,
+            };
+        }
+        if let Some(view) = self.output_view() {
+            return FooterCommand {
+                text: format!("$ {}", command_line(&view.args)),
+                prompt: None,
+                muted_suffix: None,
+                enabled: view.status.is_exited(),
             };
         }
         if let Some(actions) = self.card_actions() {
@@ -9555,6 +9840,7 @@ impl PaletteState {
         self.footer_command().0
     }
 
+    #[cfg(test)]
     pub(super) fn activate(&mut self, runner: impl FnOnce(&Action) -> ChildOutcome) {
         let Some(action) = self.selected_action() else {
             return;

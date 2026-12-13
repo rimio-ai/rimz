@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]                    rimz-7552
+ > agents logs › output                   ⠋ 41s · following
+ - @ux-palette-r2b: completed in 20m56s, task: "palette UX ↑
+↪round 2b (m2 final)", response: /home/user/.rimz/ws/rimz-7
+↪552/out/level-kernel/ux-palette-r2b.output (~1.2k tokens,
+↪36 lines)
+ │
+ │ @level-kernel  12:37
+ │ Milestone 2 (the one-screen launch) is now building.
+ │ When it lands, you'll be able to press Alt+n then
+ │ pick a profile and worktree in one frame.
+ │
+ │ @coder  12:38
+ │ Output view streaming and cancel ladder are wired.
+
+ $ rimz agents logs @level-kernel#main -n 40 -f  esc cancel

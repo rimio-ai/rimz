@@ -6,6 +6,7 @@ mod commands;
 mod launch;
 mod model;
 mod new_draft;
+mod output;
 mod picker;
 mod plan;
 mod prompt_editor;
@@ -19,6 +20,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -47,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::agents_cmd::draft::{
     DraftParse, DraftPlace, LaunchDraft, Slot, TeamDraft, TeamDraftParse, set_flag,
 };
+use crate::cli::catalog::TerminalAfter;
 
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
@@ -64,6 +67,10 @@ use model::{
     room_roster_with_root_at,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
+use output::{
+    ActOutcome, ActPoll, RunningAct, RunningOutput, command_path_for_args,
+    format_act_failure_notice, format_handoff_banner,
+};
 use plan::{ExplainChildOutcome, RunningExplain};
 use ui::{PaletteTheme, render};
 
@@ -740,6 +747,7 @@ struct LoopDriver {
     dirty: bool,
     first_frame_drawn: bool,
     page_size: usize,
+    body_width: usize,
     defer_first_refresh: bool,
     next_refresh: Instant,
 }
@@ -750,6 +758,7 @@ impl LoopDriver {
             dirty: true,
             first_frame_drawn: false,
             page_size: 1,
+            body_width: 78,
             defer_first_refresh,
             next_refresh,
         }
@@ -877,6 +886,7 @@ impl LoopDriver {
         let mut preview_needed = Vec::new();
         terminal.draw(|frame| {
             self.page_size = ui::body_height(frame.area());
+            self.body_width = ui::body_width(frame.area());
             preview_needed = render(frame, state, theme);
         })?;
         self.dirty = false;
@@ -985,6 +995,8 @@ fn run_terminal(
     let last_launch = ctx.runtime().palette_last_launch_path();
     let mut running_launch: Option<RunningLaunch> = None;
     let mut running_explain: Option<RunningExplain> = None;
+    let mut running_output: Option<RunningOutput> = None;
+    let mut running_act: Option<RunningAct> = None;
     let mut reader =
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
     let mut launch_loader = LaunchLoader::new();
@@ -1036,7 +1048,34 @@ fn run_terminal(
     loop {
         let now = Instant::now();
         driver.poll_launch_at(&mut running_launch, &last_launch, &mut state, Some(now));
-        driver.poll_continue_focus(now, &mut state, |action| run_child(ctx, mux, action));
+        driver.poll_continue_focus(now, &mut state, |action| run_focus_child(ctx, mux, action));
+        if state.output_view().is_none() {
+            running_output = None;
+        } else if let Some(running) = running_output.as_mut()
+            && let Some(view) = state.output_view_mut()
+        {
+            let (changed, finished) = running.poll_into(view);
+            driver.mark_dirty(changed);
+            if finished {
+                running_output = None;
+            }
+        }
+        if let Some(running) = running_act.as_ref() {
+            match running.poll() {
+                ActPoll::Running {
+                    elapsed,
+                    frame,
+                    canceling,
+                } => {
+                    driver.mark_dirty(state.tick_act(elapsed, frame, canceling));
+                }
+                ActPoll::Done(outcome) => {
+                    running_act = None;
+                    state.finish_act(outcome);
+                    driver.mark_dirty(true);
+                }
+            }
+        }
         if state.closed {
             return Ok(());
         }
@@ -1119,7 +1158,7 @@ fn run_terminal(
             }
             let after_refresh = Instant::now();
             driver.poll_continue_focus(after_refresh, &mut state, |action| {
-                run_child(ctx, mux, action)
+                run_focus_child(ctx, mux, action)
             });
             if state.closed {
                 return Ok(());
@@ -1195,7 +1234,10 @@ fn run_terminal(
                 || state.is_waiting_continue_focus()
                 || team_seat_loader.is_busy()
                 || command_completer_loader.is_busy(),
-            preview_worker.is_busy() || closed_loader.is_pending(),
+            preview_worker.is_busy()
+                || closed_loader.is_pending()
+                || running_output.is_some()
+                || running_act.is_some(),
         );
         if let Some(wait) = state.command_completer_deadline(poll_now) {
             timeout = timeout.min(wait);
@@ -1226,7 +1268,13 @@ fn run_terminal(
             continue;
         };
         match outcome {
-            KeyOutcome::Continue => {}
+            KeyOutcome::Continue => {
+                if state.output_view().is_none()
+                    && let Some(running) = running_output.take()
+                {
+                    running.cancel_and_drain();
+                }
+            }
             KeyOutcome::OpenExternalEditor => {
                 if let Some(initial) = state.prompt_editor_text() {
                     if let Some(active) = guard.as_mut() {
@@ -1250,7 +1298,37 @@ fn run_terminal(
                     driver.mark_dirty(true);
                 }
             }
-            KeyOutcome::Close => return Ok(()),
+            KeyOutcome::Close => {
+                if let Some(running) = running_output.take() {
+                    running.cancel_and_drain();
+                }
+                if let Some(running) = running_act.take() {
+                    running.cancel_and_drain();
+                }
+                return Ok(());
+            }
+            KeyOutcome::CancelOutput => {
+                if let Some(running) = running_output.as_ref() {
+                    running.cancel();
+                }
+                driver.mark_dirty(true);
+            }
+            KeyOutcome::RerunOutput => {
+                if let Some((args, should_record)) = state.restart_output_view() {
+                    if should_record {
+                        state.record_command_run(&args, Timestamp::now());
+                    }
+                    running_output =
+                        spawn_output_in_frame(ctx, mux, &args, driver.body_width, &mut state);
+                    driver.mark_dirty(true);
+                }
+            }
+            KeyOutcome::CancelAct => {
+                if let Some(running) = running_act.as_ref() {
+                    running.cancel();
+                }
+                driver.mark_dirty(true);
+            }
             KeyOutcome::AnswerLaunch(answer) => {
                 if let Some(running) = running_launch.as_mut() {
                     if !answer {
@@ -1302,70 +1380,69 @@ fn run_terminal(
                                 driver.mark_dirty(true);
                             }
                             CommandExec::OpenKeys { args } => {
-                                let action = Action {
-                                    args,
-                                    effect: Effect::Show,
-                                };
-                                drop(guard.take());
-                                if let ChildOutcome::Failure(error) = run_child(ctx, mux, &action) {
-                                    let first = error.lines().next().unwrap_or_default().trim();
-                                    let stripped = first
-                                        .strip_prefix("error:")
-                                        .map(str::trim_start)
-                                        .filter(|rest| !rest.is_empty())
-                                        .unwrap_or(first);
-                                    writeln!(super::render::err(), "{stripped}")?;
-                                }
-                                wait_for_key()?;
-                                return Ok(());
+                                state.open_output_view_from_commands(args.clone(), false, false);
+                                running_output = spawn_output_in_frame(
+                                    ctx,
+                                    mux,
+                                    &args,
+                                    driver.body_width,
+                                    &mut state,
+                                );
+                                driver.mark_dirty(true);
                             }
                             CommandExec::Act(args) => {
                                 if should_record {
                                     state.record_command_run(&args, Timestamp::now());
                                 }
-                                let action = Action {
-                                    args,
-                                    effect: Effect::Act,
-                                };
-                                match run_child(ctx, mux, &action) {
-                                    ChildOutcome::Success => return Ok(()),
-                                    ChildOutcome::Failure(error) => {
-                                        let first = error.lines().next().unwrap_or_default().trim();
-                                        let stripped = first
-                                            .strip_prefix("error:")
-                                            .map(str::trim_start)
-                                            .filter(|rest| !rest.is_empty())
-                                            .unwrap_or(first);
-                                        state.notice = Some(Notice {
-                                            tone: NoticeTone::Alarm,
-                                            text: stripped.to_owned(),
-                                        });
-                                        driver.mark_dirty(true);
-                                    }
-                                }
+                                running_act = spawn_act_in_frame(ctx, mux, &args, &mut state);
+                                driver.mark_dirty(true);
                             }
-                            CommandExec::Output(args)
-                            | CommandExec::Stream(args)
-                            | CommandExec::Terminal { args, .. } => {
+                            CommandExec::Output(args) => {
                                 if should_record {
                                     state.record_command_run(&args, Timestamp::now());
                                 }
-                                let action = Action {
-                                    args,
-                                    effect: Effect::Show,
-                                };
-                                drop(guard.take());
-                                if let ChildOutcome::Failure(error) = run_child(ctx, mux, &action) {
-                                    let first = error.lines().next().unwrap_or_default().trim();
-                                    let stripped = first
-                                        .strip_prefix("error:")
-                                        .map(str::trim_start)
-                                        .filter(|rest| !rest.is_empty())
-                                        .unwrap_or(first);
-                                    writeln!(super::render::err(), "{stripped}")?;
+                                state.open_output_view_from_commands(args.clone(), true, false);
+                                running_output = spawn_output_in_frame(
+                                    ctx,
+                                    mux,
+                                    &args,
+                                    driver.body_width,
+                                    &mut state,
+                                );
+                                driver.mark_dirty(true);
+                            }
+                            CommandExec::Stream(args) => {
+                                if should_record {
+                                    state.record_command_run(&args, Timestamp::now());
                                 }
-                                wait_for_key()?;
-                                return Ok(());
+                                state.open_output_view_from_commands(args.clone(), true, true);
+                                running_output = spawn_output_in_frame(
+                                    ctx,
+                                    mux,
+                                    &args,
+                                    driver.body_width,
+                                    &mut state,
+                                );
+                                driver.mark_dirty(true);
+                            }
+                            CommandExec::Terminal { args, after } => {
+                                if should_record {
+                                    state.record_command_run(&args, Timestamp::now());
+                                }
+                                let should_close = run_terminal_handoff(
+                                    ctx,
+                                    mux,
+                                    &args,
+                                    after,
+                                    &theme,
+                                    &mut guard,
+                                    &mut terminal,
+                                )?;
+                                if should_close {
+                                    return Ok(());
+                                }
+                                driver.next_refresh = Instant::now();
+                                driver.mark_dirty(true);
                             }
                         }
                         continue;
@@ -1400,21 +1477,15 @@ fn run_terminal(
                         }
                     }
                     Effect::Show => {
-                        drop(guard.take());
-                        state.activate(|selected| run_child(ctx, mux, selected));
-                        if let Some(notice) = &state.notice {
-                            writeln!(super::render::err(), "{}", notice.text)?;
-                        }
-                        wait_for_key()?;
-                        if state.closed {
-                            return Ok(());
-                        }
+                        let args = action.args;
+                        state.open_output_view_from_actions(args.clone());
+                        running_output =
+                            spawn_output_in_frame(ctx, mux, &args, driver.body_width, &mut state);
+                        driver.mark_dirty(true);
                     }
                     Effect::Act => {
-                        state.activate(|selected| run_child(ctx, mux, selected));
-                        if state.closed {
-                            return Ok(());
-                        }
+                        running_act = spawn_act_in_frame(ctx, mux, &action.args, &mut state);
+                        driver.mark_dirty(true);
                     }
                 }
             }
@@ -1829,43 +1900,145 @@ pub(super) fn read_captured_text(file: &mut std::fs::File) -> String {
     anstream::adapter::strip_str(&raw).to_string()
 }
 
-fn run_child(ctx: &Ctx, mux: MuxName, action: &Action) -> ChildOutcome {
-    let outcome = (|| -> Result<_> {
-        let program = std::env::current_exe()?;
-        let mut command = child_command(&program, &ctx.workspace, mux, &action.args);
-        let (status, stderr) = match action.effect {
-            Effect::Show => (command.status()?, String::new()),
-            Effect::Act => {
-                let output = command.stdin(Stdio::null()).output()?;
-                let raw = String::from_utf8_lossy(&output.stderr);
-                let clean = anstream::adapter::strip_str(&raw).to_string();
-                (
-                    output.status,
-                    model::extract_failure_notice(output.status.code(), &clean),
-                )
-            }
-            Effect::Launch => bail!("launch actions run through RunningLaunch"),
-        };
-        Ok((status, stderr))
-    })();
-    match outcome {
-        Ok((status, _)) if status.success() => ChildOutcome::Success,
-        Ok((status, stderr)) => ChildOutcome::Failure(if stderr.is_empty() {
-            status.to_string()
-        } else {
-            stderr
-        }),
-        Err(error) => ChildOutcome::Failure(error.to_string()),
+fn spawn_output_in_frame(
+    ctx: &Ctx,
+    mux: MuxName,
+    args: &[String],
+    columns: usize,
+    state: &mut PaletteState,
+) -> Option<RunningOutput> {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => {
+            state.fail_output_start(error.to_string());
+            return None;
+        }
+    };
+    let mut command = child_command(&program, &ctx.workspace, mux, args);
+    command.env("COLUMNS", columns.to_string());
+    match RunningOutput::spawn(command) {
+        Ok(running) => Some(running),
+        Err(error) => {
+            state.fail_output_start(error.to_string());
+            None
+        }
     }
 }
 
-fn wait_for_key() -> Result<()> {
-    writeln!(super::render::out(), "\nPress any key to close")?;
-    let _guard =
-        TerminalModeGuard::enable_with_paste(MouseCapture::Off, Screen::Main, BracketedPaste::On)?;
-    loop {
-        if matches!(event::read()?, Event::Key(key) if key.kind != KeyEventKind::Release) {
-            return Ok(());
+fn spawn_act_in_frame(
+    ctx: &Ctx,
+    mux: MuxName,
+    args: &[String],
+    state: &mut PaletteState,
+) -> Option<RunningAct> {
+    let command_path = command_path_for_args(args);
+    state.begin_act(args, command_path.clone());
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => {
+            state.finish_act(ActOutcome::Failed {
+                notice: format!("could not start: {error}"),
+            });
+            return None;
         }
+    };
+    let command = child_command(&program, &ctx.workspace, mux, args);
+    match RunningAct::spawn(command, command_path) {
+        Ok(running) => Some(running),
+        Err(error) => {
+            state.finish_act(ActOutcome::Failed {
+                notice: format!("could not start: {error}"),
+            });
+            None
+        }
+    }
+}
+
+fn run_terminal_handoff(
+    ctx: &Ctx,
+    mux: MuxName,
+    args: &[String],
+    after: TerminalAfter,
+    theme: &PaletteTheme,
+    guard: &mut Option<TerminalModeGuard>,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+) -> Result<bool> {
+    if let Some(active) = guard.as_mut() {
+        active.suspend()?;
+    }
+    let cmd_display = command_line(args);
+    {
+        let mut out = super::render::out();
+        writeln!(out, "$ {cmd_display}")?;
+        out.flush()?;
+    }
+    let sigint_flag = Arc::new(AtomicBool::new(false));
+    let sig_id = signal_hook::flag::register(signal_hook::consts::SIGINT, sigint_flag).ok();
+    let status_result = std::env::current_exe().and_then(|program| {
+        let mut command = child_command(&program, &ctx.workspace, mux, args);
+        command.status()
+    });
+    if let Some(id) = sig_id {
+        signal_hook::low_level::unregister(id);
+    }
+    if after == TerminalAfter::CloseOnSuccess && status_result.as_ref().is_ok_and(|s| s.success()) {
+        return Ok(true);
+    }
+    let (prefix, status_part, suffix, is_alarm) =
+        format_handoff_banner(&cmd_display, &status_result);
+    {
+        let mut out = super::render::out();
+        let muted = theme.cli_muted();
+        let status_style = if is_alarm { theme.cli_alarm() } else { muted };
+        writeln!(
+            out,
+            "\n{}{}{}",
+            super::render::paint(muted, &prefix),
+            super::render::paint(status_style, &status_part),
+            super::render::paint(muted, &suffix),
+        )?;
+        out.flush()?;
+    }
+    {
+        let _wait_guard = TerminalModeGuard::enable_with_paste(
+            MouseCapture::Off,
+            Screen::Main,
+            BracketedPaste::On,
+        )?;
+        loop {
+            if matches!(event::read()?, Event::Key(key) if key.kind != KeyEventKind::Release) {
+                break;
+            }
+        }
+    }
+    if let Some(active) = guard.as_mut() {
+        active.resume()?;
+    }
+    execute!(
+        io::stdout(),
+        terminal::Clear(ClearType::All),
+        cursor::MoveTo(0, 0)
+    )?;
+    *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    Ok(false)
+}
+
+fn run_focus_child(ctx: &Ctx, mux: MuxName, action: &Action) -> ChildOutcome {
+    let outcome = (|| -> Result<_> {
+        let program = std::env::current_exe()?;
+        let mut command = child_command(&program, &ctx.workspace, mux, &action.args);
+        let output = command.stdin(Stdio::null()).output()?;
+        let raw = String::from_utf8_lossy(&output.stderr);
+        let clean = anstream::adapter::strip_str(&raw).to_string();
+        let command_path = command_path_for_args(&action.args);
+        Ok((
+            output.status,
+            format_act_failure_notice(&command_path, output.status.code(), &clean),
+        ))
+    })();
+    match outcome {
+        Ok((status, _)) if status.success() => ChildOutcome::Success,
+        Ok((_, notice)) => ChildOutcome::Failure(notice),
+        Err(error) => ChildOutcome::Failure(format!("could not start: {error}")),
     }
 }

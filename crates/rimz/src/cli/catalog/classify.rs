@@ -525,6 +525,26 @@ pub(crate) fn excluded() -> &'static [ExcludedCommand] {
     EXCLUDED
 }
 
+pub(crate) fn match_known_path(args: &[String]) -> Option<&'static [&'static str]> {
+    let mut best: Option<&'static [&'static str]> = None;
+    for path in ADMITTED
+        .iter()
+        .map(|entry| entry.path)
+        .chain(EXCLUDED.iter().map(|entry| entry.path))
+    {
+        if args.len() >= path.len()
+            && path
+                .iter()
+                .zip(args.iter())
+                .all(|(segment, arg)| *segment == arg.as_str())
+            && best.is_none_or(|prev| path.len() > prev.len())
+        {
+            best = Some(path);
+        }
+    }
+    best
+}
+
 pub(super) fn variants_for(path: &[&str]) -> (Vec<Variant>, bool) {
     match path {
         ["sidebar", "walk"] => (

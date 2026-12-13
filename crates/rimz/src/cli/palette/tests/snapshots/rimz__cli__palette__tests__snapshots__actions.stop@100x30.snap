@@ -8,7 +8,7 @@ expression: buffer_text(&buffer)
  ACTIONS for @witty-lens                                  │ Stop
    Go to pane                                      #main  │ Stops @witty-lens and its children and
    New agent here                   main · room checkout  │ closes its pane. Its session stays
-   Show                          report in this terminal  │ resumable: it moves to CLOSED, where ⏎
+   Show                                       shown here  │ resumable: it moves to CLOSED, where ⏎
    Logs                                  last 40 entries  │ reopens it.
    Compact                                   context 17%  │ ───────────────────────────────────────
    Restart                       same session, same pane  │   status  ! failed 9m ago

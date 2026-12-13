@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]                    rimz-7552
+ > worktree list › find: zzqxy█                    no match
+ 103 worktrees in ~/workspace/rimio-ai/rimz-worktrees · 5 r
+↪emovable (rimz worktree sweep) · 89 in use · 8 with unland
+↪ed work
+
+ WORKTREE             BRANCH               PR  STATE
+↪      HOLDERS
+ add-comments         add-comments         -   landed
+↪      @yagni#add-comments
+ age-clock-hour       age-clock-hour       -   landed
+↪      @yagni#age-clock-hour
+ agent-transcript     agent-transcript     -   landed
+↪      @triager#agent-transcript                           ↓
+
+ $ rimz worktree list                     ⏎ next  esc clear
