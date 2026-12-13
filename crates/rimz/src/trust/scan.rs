@@ -1276,6 +1276,7 @@ pub(super) fn scan_single_item_digest(
 pub(super) fn build_item_reports(
     scanned: &ScannedProject,
     records: &BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>,
+    extra_corrupt: &mut Vec<store::CorruptRecord>,
 ) -> Result<Vec<ItemReport>> {
     let ids: BTreeSet<&ItemId> = scanned.items.keys().chain(records.keys()).collect();
     let mut reports = Vec::with_capacity(ids.len());
@@ -1306,7 +1307,7 @@ pub(super) fn build_item_reports(
             ) = (live_item, record)
         {
             match store::read_item_record(record_path)? {
-                None => {
+                store::RecordRead::Missing => {
                     decision = ItemDecision {
                         state: ItemState::New,
                         current_digest: Some(digest.clone()),
@@ -1315,7 +1316,20 @@ pub(super) fn build_item_reports(
                         reason: None,
                     };
                 }
-                Some(full_record) if full_record.digest == *digest => {
+                store::RecordRead::Corrupt { detail } => {
+                    extra_corrupt.push(store::CorruptRecord {
+                        path: record_path.clone(),
+                        detail,
+                    });
+                    decision = ItemDecision {
+                        state: ItemState::New,
+                        current_digest: Some(digest.clone()),
+                        granted_digest: None,
+                        granted_at: None,
+                        reason: None,
+                    };
+                }
+                store::RecordRead::Valid(full_record) if full_record.digest == *digest => {
                     decision = ItemDecision {
                         state: ItemState::Granted,
                         current_digest: Some(digest.clone()),
@@ -1324,16 +1338,12 @@ pub(super) fn build_item_reports(
                         reason: None,
                     };
                 }
-                Some(full_record) => {
+                store::RecordRead::Valid(full_record) => {
                     decision.granted_digest = Some(full_record.digest);
                     decision.granted_at = Some(full_record.granted_at);
                     match materialize_item_content(scanned, id, digest, content) {
                         Ok((_, live_content)) => {
-                            diff = Some(diff_item_content(
-                                record_path,
-                                &full_record.content,
-                                &live_content,
-                            )?);
+                            diff = Some(diff_item_content(&full_record.content, &live_content));
                         }
                         Err(reason) => {
                             decision.state = ItemState::Unreadable;

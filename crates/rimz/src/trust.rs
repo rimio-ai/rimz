@@ -151,27 +151,6 @@ pub enum TrustErr {
         #[source]
         diagnosis: Box<ConfigFileDiagnosis>,
     },
-    #[error("cannot load {} — the file has a TOML error", display_path(path))]
-    RecordParse {
-        path: PathBuf,
-        #[source]
-        diagnosis: Box<ConfigFileDiagnosis>,
-    },
-    #[error("cannot load {} — the file has a TOML error", display_path(path))]
-    BirthPromptParse {
-        path: PathBuf,
-        #[source]
-        diagnosis: Box<ConfigFileDiagnosis>,
-    },
-    #[error(
-        "parsing stored content json in trust record at {}: {source}",
-        display_path(path)
-    )]
-    RecordSurfaceJson {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
     #[error("serializing trust record: {0}")]
     RecordSerialize(#[source] toml::ser::Error),
     #[error("serializing birth prompt dismissal: {0}")]
@@ -199,9 +178,7 @@ pub enum TrustErr {
 impl TrustErr {
     pub fn diagnosis(&self) -> Option<&ConfigFileDiagnosis> {
         match self {
-            Self::ConfigParse { diagnosis, .. }
-            | Self::RecordParse { diagnosis, .. }
-            | Self::BirthPromptParse { diagnosis, .. } => Some(diagnosis),
+            Self::ConfigParse { diagnosis, .. } => Some(diagnosis),
             _ => None,
         }
     }
@@ -437,6 +414,7 @@ pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<Trust
 
     for (id, digest, content) in ready_items {
         let unchanged = records
+            .valid
             .get(&id)
             .is_some_and(|(_, existing)| existing.digest == digest);
         if unchanged {
@@ -455,6 +433,7 @@ pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<Trust
             content: granted_content,
         };
         let path = store::write_item_record(config_root, &workspace_id, &record)?;
+        records.corrupt.retain(|corrupt| corrupt.path != path);
         if fresh_digest != digest
             && let Some(scan::ScannedItem::Ready {
                 digest: scanned_digest,
@@ -464,10 +443,11 @@ pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<Trust
             *scanned_digest = fresh_digest;
         }
         let header = Arc::new(store::ItemGrantHeader::from(&record));
-        records.insert(id, (path, header));
+        records.valid.insert(id, (path, header));
     }
 
     let removed_ids: Vec<ItemId> = records
+        .valid
         .keys()
         .filter(|id| {
             !scanned.items.contains_key(*id) && !scanned.unreadable_scopes.contains_key(&id.kind)
@@ -475,9 +455,12 @@ pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<Trust
         .cloned()
         .collect();
     for id in removed_ids {
-        if let Some((path, _)) = records.remove(&id) {
+        if let Some((path, _)) = records.valid.remove(&id) {
             store::remove_item_record(&path)?;
         }
+    }
+    for corrupt in std::mem::take(&mut records.corrupt) {
+        store::remove_item_record(&corrupt.path)?;
     }
 
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
@@ -524,6 +507,7 @@ fn grant_items_with_roots(
                     content: granted_content,
                 };
                 let path = store::write_item_record(config_root, &workspace_id, &record)?;
+                records.corrupt.retain(|corrupt| corrupt.path != path);
                 if fresh_digest != digest
                     && let Some(scan::ScannedItem::Ready {
                         digest: scanned_digest,
@@ -533,7 +517,7 @@ fn grant_items_with_roots(
                     *scanned_digest = fresh_digest;
                 }
                 let header = Arc::new(store::ItemGrantHeader::from(&record));
-                records.insert(id.clone(), (path, header));
+                records.valid.insert(id.clone(), (path, header));
             }
             Some(scan::ScannedItem::Unreadable { reason, .. }) => {
                 return Err(TrustErr::UnreadableItem {
@@ -547,7 +531,7 @@ fn grant_items_with_roots(
                         item: id.clone(),
                         reason: reason.clone(),
                     });
-                } else if records.contains_key(id) {
+                } else if records.valid.contains_key(id) {
                     return Err(TrustErr::RemovedItem { item: id.clone() });
                 } else {
                     return Err(TrustErr::UnknownItem { item: id.clone() });
@@ -576,11 +560,21 @@ pub fn revoke_item_with_roots(
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let scanned = scan::scan_project(project_root, config_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
-    if !scanned.items.contains_key(id) && !records.contains_key(id) {
+    let target_path = store::item_record_path(config_root, &workspace_id, id);
+    let target_corrupt = records
+        .corrupt
+        .iter()
+        .any(|corrupt| corrupt.path == target_path);
+    if !scanned.items.contains_key(id) && !records.valid.contains_key(id) && !target_corrupt {
         return Err(TrustErr::UnknownItem { item: id.clone() });
     }
-    if let Some((path, _)) = records.remove(id) {
+    if let Some((path, _)) = records.valid.remove(id) {
         store::remove_item_record(&path)?;
+    } else if target_corrupt {
+        store::remove_item_record(&target_path)?;
+        records
+            .corrupt
+            .retain(|corrupt| corrupt.path != target_path);
     }
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
     assemble_report(project_root, config_root, workspace_id, scanned, &records)
@@ -593,11 +587,19 @@ pub fn is_item_granted_with_roots(
 ) -> Result<bool> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let path = store::item_record_path(config_root, &workspace_id, id);
-    let Some(record) = store::read_item_record_header(&path)? else {
+    let store::RecordHeaderRead::Valid(record) = store::read_item_record_header(&path)? else {
         return Ok(false);
     };
     Ok(scan::scan_single_item_digest(project_root, config_root, id)
         .is_some_and(|digest| digest == record.digest))
+}
+
+fn format_corrupt_record_warning(corrupt: &store::CorruptRecord) -> String {
+    format!(
+        "corrupt trust grant record at {}: {} (treating as not granted; run `rimz trust grant` or `rimz trust revoke` to repair)",
+        display_path(&corrupt.path),
+        crate::packs::one_line(&corrupt.detail),
+    )
 }
 
 fn assemble_report(
@@ -605,9 +607,10 @@ fn assemble_report(
     config_root: &Path,
     workspace_id: WorkspaceId,
     scanned: scan::ScannedProject,
-    records: &BTreeMap<ItemId, (PathBuf, Arc<store::ItemGrantHeader>)>,
+    records: &store::LoadedRecordHeaders,
 ) -> Result<TrustReport> {
-    let mut items = scan::build_item_reports(&scanned, records)?;
+    let mut extra_corrupt = Vec::new();
+    let mut items = scan::build_item_reports(&scanned, &records.valid, &mut extra_corrupt)?;
     #[cfg(any(test, feature = "testkit"))]
     testkit::count_privilege_extraction();
     crate::config::trust_review::attach_item_privileges(
@@ -620,6 +623,13 @@ fn assemble_report(
     let granted_at = items.iter().filter_map(|item| item.granted_at).max();
     let record_dir = store::items_dir(config_root, &workspace_id);
     let legacy_notice_due = store::legacy_notice_due(config_root, &workspace_id);
+    let mut warnings = scanned.warnings;
+    let mut seen_corrupt_paths = std::collections::BTreeSet::new();
+    for corrupt in records.corrupt.iter().chain(extra_corrupt.iter()) {
+        if seen_corrupt_paths.insert(corrupt.path.clone()) {
+            warnings.push(format_corrupt_record_warning(corrupt));
+        }
+    }
     Ok(TrustReport {
         workspace_id,
         project_root: project_root.to_path_buf(),
@@ -630,7 +640,7 @@ fn assemble_report(
         definitions: scanned.definitions,
         workflows: scanned.workflow_folders.into_keys().collect(),
         unreadable_files: scanned.unreadable_files,
-        warnings: scanned.warnings,
+        warnings,
         legacy_notice_due,
         config_diagnosis: scanned.config_diagnosis,
     })
@@ -692,9 +702,11 @@ fn decide_repo_item_status(
     let record = match &live {
         Some(scan::LiveItem::Ready { .. }) => {
             store::read_item_record_header(&store::item_record_path(config_root, workspace_id, id))?
+                .into_valid()
         }
         None if unreadable_scope.is_some() => {
             store::read_item_record_header(&store::item_record_path(config_root, workspace_id, id))?
+                .into_valid()
         }
         _ => None,
     };
@@ -713,7 +725,7 @@ fn unreadable_scope_refusals(
 ) -> Result<Vec<(ItemId, HeldItemRefusal)>> {
     let records = store::read_item_record_headers_for_kind(config_root, workspace_id, kind)?;
     let mut refusals = Vec::new();
-    for (id, (_, rec)) in records {
+    for (id, (_, rec)) in records.valid {
         if let Some(decision) = scan::decide_item_state(None, Some(reason), Some(rec.as_ref()))
             && let Some(RepoItemStatus::Held(refusal)) =
                 status_from_decision(&id, decision, project_root)
@@ -863,7 +875,7 @@ impl SeatPolicyRepoKey {
         let mut items = BTreeMap::new();
         for (id, item) in &scanned.items {
             let path = store::item_record_path(config_root, &workspace_id, id);
-            let record = store::read_item_record_header(&path)?;
+            let record = store::read_item_record_header(&path)?.into_valid();
             let probe = match item {
                 scan::ScannedItem::Ready { digest, .. } => SeatPolicyItemProbe::Ready {
                     digest: digest.clone(),
@@ -883,7 +895,7 @@ impl SeatPolicyRepoKey {
         for kind in scanned.unreadable_scopes.keys() {
             let records =
                 store::read_item_record_headers_for_kind(config_root, &workspace_id, *kind)?;
-            for (id, (_, rec)) in records {
+            for (id, (_, rec)) in records.valid {
                 if !items.contains_key(&id) {
                     unreadable_scope_grants.insert(id, rec.digest.clone());
                 }

@@ -1,11 +1,9 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::store::{GrantedContent, WorkflowFileSnapshot};
-use super::{Result, TrustErr};
 
 pub const BINARY_OR_LARGE_CHANGED: &str = "binary or large file changed";
 
@@ -56,24 +54,22 @@ pub(super) fn parse_unbounded_json(json: &str) -> std::result::Result<Value, ser
     Ok(value)
 }
 
-pub(super) fn diff_item_content(
-    record_path: &Path,
-    granted: &GrantedContent,
-    current: &GrantedContent,
-) -> Result<ItemDiff> {
+pub(super) fn diff_item_content(granted: &GrantedContent, current: &GrantedContent) -> ItemDiff {
     match (granted, current) {
         (GrantedContent::Config { json: g_json }, GrantedContent::Config { json: c_json }) => {
-            let g_val = parse_unbounded_json(g_json).map_err(|source| {
-                TrustErr::RecordSurfaceJson {
-                    path: record_path.to_path_buf(),
-                    source,
+            let g_val = match parse_unbounded_json(g_json) {
+                Ok(val) => val,
+                Err(source) => {
+                    return ItemDiff::Message {
+                        detail: format!("stored config JSON unreadable: {source}"),
+                    };
                 }
-            })?;
+            };
             // Live config content is produced by `toml_to_canonical_json`, so it always parses.
             let c_val = parse_unbounded_json(c_json).expect("live canonical config JSON parses");
-            Ok(ItemDiff::Config {
+            ItemDiff::Config {
                 entries: config_value_diff(&g_val, &c_val),
-            })
+            }
         }
         (
             GrantedContent::File {
@@ -90,28 +86,28 @@ pub(super) fn diff_item_content(
             if let (Some(old), Some(new)) = (g_text, c_text)
                 && old != new
             {
-                return Ok(ItemDiff::Text {
+                return ItemDiff::Text {
                     granted: old.clone(),
                     current: new.clone(),
-                });
+                };
             }
             if g_link != c_link {
-                return Ok(ItemDiff::Message {
+                return ItemDiff::Message {
                     detail: format!(
                         "symlink target changed: {} -> {}",
                         g_link.as_deref().unwrap_or("(regular file)"),
                         c_link.as_deref().unwrap_or("(regular file)"),
                     ),
-                });
+                };
             }
             if g_mode != c_mode {
-                return Ok(ItemDiff::Message {
+                return ItemDiff::Message {
                     detail: format!("file mode changed: {g_mode} -> {c_mode}"),
-                });
+                };
             }
-            Ok(ItemDiff::Message {
+            ItemDiff::Message {
                 detail: BINARY_OR_LARGE_CHANGED.to_owned(),
-            })
+            }
         }
         (
             GrantedContent::Workflow { files: g_files },
@@ -142,11 +138,11 @@ pub(super) fn diff_item_content(
                     (None, None) => {}
                 }
             }
-            Ok(ItemDiff::Workflow { files })
+            ItemDiff::Workflow { files }
         }
-        _ => Ok(ItemDiff::Message {
+        _ => ItemDiff::Message {
             detail: "item content format changed".to_owned(),
-        }),
+        },
     }
 }
 
