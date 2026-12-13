@@ -14,9 +14,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use rimz::config::{GlyphRole, ThemeConfig, ThemeProviderStyle};
 use rimz::store::snapshot::{ProcessState, WorktreeCi, WorktreeMarker};
-use rimz::theme::{
-    Palette, Tone, resolve_provider_brand, status_head_glyph, status_head_tone, theme_glyphs,
-};
+use rimz::theme::{Palette, Tone, resolve_provider_brand, theme_glyphs};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
@@ -70,20 +68,20 @@ impl PaletteTheme {
     ) -> (&str, Style) {
         match head {
             RowStatusHead::Agent(role) => {
-                let glyph = self.glyph(status_head_glyph(role));
-                let mut style = match status_head_tone(role, &self.palette) {
+                let (glyph, tone) = self.palette.status_head_appearance(role);
+                let mut style = match tone {
                     Some(tone) => self.fg(tone),
                     None => self.body(),
                 };
                 if selected {
                     style = self.on_selection(style);
                 }
-                (glyph, style)
+                (self.glyph(glyph), style)
             }
             RowStatusHead::Process { state, role } => {
-                let glyph = self.glyph(status_head_glyph(role));
+                let (glyph, tone) = self.palette.status_head_appearance(role);
                 let mut style = match state {
-                    ProcessState::Stuck => match status_head_tone(role, &self.palette) {
+                    ProcessState::Stuck => match tone {
                         Some(tone) => self.fg(tone).add_modifier(Modifier::BOLD),
                         None => self.alarm().add_modifier(Modifier::BOLD),
                     },
@@ -92,7 +90,7 @@ impl PaletteTheme {
                 if selected {
                     style = self.on_selection(style);
                 }
-                (glyph, style)
+                (self.glyph(glyph), style)
             }
         }
     }

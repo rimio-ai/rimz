@@ -27275,7 +27275,7 @@ fn actions_verbs_exact_argv_effects_hints_and_stop_resumable_warning() {
     }
     let config = ThemeConfig::default();
     let palette = rimz::theme::Palette::resolve(&config, config.effective_theme_mode().depth(true));
-    let warn = crate::cli::render::tui_color(palette.warn());
+    let warn = crate::cli::render::tui_color(palette.warn);
 
     let nr_buf_l = fixtures::render_state_buffer(&mut non_resumable, 100, 30, false);
     let nr_text_l = fixtures::buffer_text(&nr_buf_l);
@@ -27297,7 +27297,7 @@ fn actions_verbs_exact_argv_effects_hints_and_stop_resumable_warning() {
     assert_eq!(
         nr_buf_s[(warn_x, 14)].fg,
         warn,
-        "strip warning must use theme.warn()"
+        "strip warning must use the theme's warn tone"
     );
 }
 
