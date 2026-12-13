@@ -403,6 +403,7 @@ fn fold_spending_parse_job(
         return;
     }
 
+    parsed.entries.shrink_to_fit();
     cache.files.insert(
         job.key.clone(),
         FileCacheEntry {

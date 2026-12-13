@@ -677,6 +677,7 @@ pub(crate) fn compact_spending_cache(
             }
         }
         retained.extend(retained_rollups.into_values());
+        retained.shrink_to_fit();
         changed |= retained.len() != before_len;
         cached_file.entries = retained;
     }
@@ -694,10 +695,9 @@ fn evict_and_shrink_spending_cache(cache: &mut SpendingDiskCache, now_secs: u64)
         .files
         .retain(|_, file| !cold_parse_out_of_window(file.stat.newest_mtime_secs(), now_secs));
     let evicted = cache.files.len() != before;
-    for file in cache.files.values_mut() {
-        file.entries.shrink_to_fit();
+    if evicted {
+        cache.files.shrink_to_fit();
     }
-    cache.files.shrink_to_fit();
     evicted
 }
 
@@ -972,6 +972,9 @@ pub fn read_spending_cache(path: &Path) -> SpendingDiskCache {
         .filter(|cache| cache.version == SPENDING_CACHE_VERSION)
         .unwrap_or_default();
     cache.version = SPENDING_CACHE_VERSION;
+    for file in cache.files.values_mut() {
+        file.entries.shrink_to_fit();
+    }
     cache
 }
 
