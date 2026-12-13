@@ -114,6 +114,16 @@ pub(in crate::agents) use refresh::{
 pub(in crate::agents) use time::{iso_to_unix_ms, iso_to_unix_secs};
 pub use time::{unix_secs_now, utc_date};
 
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) fn serve_request(
+    walker: &mut SpendingWalker,
+    runtime: &crate::RuntimePaths,
+    request: &service::SpendingServiceRequest,
+    progress: &mut dyn FnMut(SpendProgress),
+) -> SpendingCaches {
+    engine::serve_request(walker, runtime, request, progress)
+}
+
 /// Cadence for cursor checkpoints and partial aggregates of changed spending history.
 const WALK_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(1);
 

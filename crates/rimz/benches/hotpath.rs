@@ -2413,6 +2413,232 @@ fn spending_discovery_fixture(warm: bool) -> SpendingFixture {
     fixture
 }
 
+struct MultiRoomSpendingFixture {
+    _tempdir: TempDir,
+    env: BTreeMap<String, String>,
+    cwd: PathBuf,
+    projects: [PathBuf; 4],
+    runtimes: [rimz::RuntimePaths; 4],
+    walker: rimz::agents::spending::SpendingWalker,
+    spec: rimz::agents::spending::HeadlineSpec,
+}
+
+fn spending_multi_room_fixture() -> MultiRoomSpendingFixture {
+    const FILES: usize = 10_600;
+    const ENTRIES_PER_FILE: usize = 10;
+    const USER_INPUT_RECORDS: usize = 2_000;
+
+    let tempdir = TempDir::new().expect("tempdir");
+    let home = tempdir.path().join("home");
+    let rimz_home = tempdir.path().join("rimz-home");
+    let claude_home = tempdir.path().join("claude-home");
+    let runtime_root = tempdir.path().join("runtime");
+    let xdg_config = tempdir.path().join("xdg-config");
+    let xdg_data = tempdir.path().join("xdg-data");
+    let xdg_cache = tempdir.path().join("xdg-cache");
+    let xdg_state = tempdir.path().join("xdg-state");
+    for dir in [
+        &home,
+        &rimz_home,
+        &claude_home,
+        &runtime_root,
+        &xdg_config,
+        &xdg_data,
+        &xdg_cache,
+        &xdg_state,
+    ] {
+        std::fs::create_dir_all(dir).expect("fixture directory");
+    }
+
+    let projects = std::array::from_fn(|room| {
+        let path = tempdir.path().join(format!("room-{room}"));
+        std::fs::create_dir_all(&path).expect("room project directory");
+        path
+    });
+    let runtimes = projects.each_ref().map(|project| {
+        let runtime =
+            rimz::RuntimePaths::under(rimz::WorkspaceId::from_project_root(project), &runtime_root)
+                .expect("runtime paths");
+        runtime.ensure_dirs().expect("runtime dirs");
+        runtime
+    });
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_secs();
+
+    let history_root = claude_home.join("projects");
+    let cache_path = runtimes[0].shared_spending_cursor_path();
+    let mut cache = rimz::agents::spending::read_spending_cache(&cache_path);
+    cache.files = HashMap::with_capacity(FILES);
+    for file_index in 0..FILES {
+        let transcript = history_root
+            .join(format!("{:04}", file_index / 100))
+            .join(format!("cached-{file_index}.jsonl"));
+        std::fs::create_dir_all(transcript.parent().expect("history parent"))
+            .expect("history directory");
+        std::fs::write(&transcript, b"").expect("transcript");
+        let entries = (0..ENTRIES_PER_FILE)
+            .map(|offset| {
+                let index = file_index * ENTRIES_PER_FILE + offset;
+                rimz::agents::spending::CachedEntry {
+                    ts_secs: now_secs - 600 + u64::try_from(offset * 30).expect("offset fits u64"),
+                    cost_usd: 0.001,
+                    input: 1200,
+                    output: 80,
+                    cache_write: 0,
+                    cache_read: 800,
+                    tool_calls: Default::default(),
+                    message_id: Some(format!("msg-{index}").into_boxed_str()),
+                    request_id: Some(format!("req-{index}").into_boxed_str()),
+                    dedup_key: None,
+                    thread_id: Some(format!("thread-{index}").into_boxed_str()),
+                    is_sidechain: false,
+                    has_speed: false,
+                    fast: false,
+                    model: Some("claude-opus-4-8".into()),
+                    rolled: false,
+                    timing: None,
+                }
+            })
+            .collect();
+        cache.files.insert(
+            transcript.to_string_lossy().into_owned(),
+            rimz::agents::spending::FileCacheEntry {
+                stat: rimz::agents::TranscriptStat::from_path(&transcript)
+                    .expect("transcript stat"),
+                cursor: rimz::agents::spending::SpendCursor::with_state(
+                    0,
+                    &serde_json::json!({
+                        "current_message": {
+                            "message_id": format!("msg-{}", file_index * ENTRIES_PER_FILE),
+                            "start_ms": now_secs * 1_000,
+                        },
+                        "latest_user_ms": now_secs * 1_000,
+                        "pricing_fingerprint": serde_json::Value::Null,
+                    }),
+                ),
+                origin_path: Some(projects[file_index % projects.len()].clone()),
+                entries,
+                unknown_models: BTreeMap::new(),
+            },
+        );
+    }
+    rimz::agents::spending::write_spending_cache(&cache_path, &cache);
+
+    let logs_dir = rimz_home.join("logs");
+    std::fs::create_dir_all(&logs_dir).expect("logs directory");
+    let mut user_input_bytes = Vec::new();
+    for index in 0..USER_INPUT_RECORDS {
+        let ts = now_secs - 1_200 + (index as u64 * 1_199 / (USER_INPUT_RECORDS as u64 - 1));
+        let record = rimz::agents::spending::user_input::UserInputRecord {
+            at: jiff::Timestamp::from_second(i64::try_from(ts).expect("ts fits i64"))
+                .expect("timestamp"),
+            kind: rimz::ids::AgentKind::new_unchecked("claude"),
+            origin: Some(projects[index % projects.len()].clone()),
+        };
+        serde_json::to_writer(&mut user_input_bytes, &record).expect("user input record");
+        user_input_bytes.push(b'\n');
+    }
+    std::fs::write(logs_dir.join("user-inputs.log.jsonl"), user_input_bytes)
+        .expect("user inputs log");
+
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+        (
+            "RIMZ_HOME".to_owned(),
+            rimz_home.to_string_lossy().into_owned(),
+        ),
+        (
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            claude_home.to_string_lossy().into_owned(),
+        ),
+        (
+            "XDG_CONFIG_HOME".to_owned(),
+            xdg_config.to_string_lossy().into_owned(),
+        ),
+        (
+            "XDG_DATA_HOME".to_owned(),
+            xdg_data.to_string_lossy().into_owned(),
+        ),
+        (
+            "XDG_CACHE_HOME".to_owned(),
+            xdg_cache.to_string_lossy().into_owned(),
+        ),
+        (
+            "XDG_STATE_HOME".to_owned(),
+            xdg_state.to_string_lossy().into_owned(),
+        ),
+        ("RIMZ_PRICING_OFFLINE".to_owned(), "1".to_owned()),
+    ]);
+    const STALE_AGE_MS: u64 = 20_000;
+    let cwd = tempdir.path().to_path_buf();
+    let spec = rimz::agents::spending::HeadlineSpec::default();
+    let mut walker = rimz::agents::spending::SpendingWalker::new();
+
+    let expected_fleet_usd = (FILES * ENTRIES_PER_FILE) as f64 * 0.001;
+    let expected_room_usd = expected_fleet_usd / projects.len() as f64;
+    let mut warmed_workspaces = Vec::with_capacity(projects.len());
+    rimz::utils::env::with_frame(env.clone(), cwd.clone(), || {
+        for (room, (runtime, project)) in runtimes.iter().zip(&projects).enumerate() {
+            let warm = rimz::testkit::serve_spending_workspace_request(
+                &mut walker,
+                runtime,
+                project,
+                &spec,
+            );
+            if room == 0 {
+                assert!(
+                    (warm.provider.spending.total.year.usd - expected_fleet_usd).abs() < 1e-6,
+                    "warmup fleet year usd mismatch: {}",
+                    warm.provider.spending.total.year.usd
+                );
+                assert!(
+                    (warm.provider.spending.total.headline.usd - expected_fleet_usd).abs() < 1e-6,
+                    "warmup fleet headline usd mismatch: {}",
+                    warm.provider.spending.total.headline.usd
+                );
+            }
+            assert!(
+                (warm.workspace.tally.year.usd - expected_room_usd).abs() < 1e-6,
+                "warmup room {room} year usd mismatch: {}",
+                warm.workspace.tally.year.usd
+            );
+            assert!(
+                (warm.workspace.tally.headline.usd - expected_room_usd).abs() < 1e-6,
+                "warmup room {room} headline usd mismatch: {}",
+                warm.workspace.tally.headline.usd
+            );
+            warmed_workspaces.push((runtime, warm.workspace));
+        }
+    });
+
+    for (runtime, mut workspace) in warmed_workspaces {
+        let fresh_at_ms = workspace.refreshed_at_ms;
+        workspace.refreshed_at_ms = fresh_at_ms.saturating_sub(STALE_AGE_MS);
+        assert!(
+            !workspace.is_fresh(fresh_at_ms, &workspace.scope_hash),
+            "aged workspace sidecar must read stale on the timed cycle"
+        );
+        rimz::agents::spending::write_workspace_spending_cache(
+            &runtime.workspace_spending_path(&workspace.scope_hash),
+            &workspace,
+        );
+    }
+    let _ = std::fs::remove_file(runtimes[0].shared_provider_spending_path());
+
+    MultiRoomSpendingFixture {
+        _tempdir: tempdir,
+        env,
+        cwd,
+        projects,
+        runtimes,
+        walker,
+        spec,
+    }
+}
+
 #[divan::bench(sample_count = 20, sample_size = 1, skip_ext_time)]
 fn fuse_owned_no_overlay(bencher: Bencher) {
     bencher
@@ -2801,6 +3027,24 @@ fn spending_live_scale_additional_workspace_partial_scope(bencher: Bencher) {
                 SPENDING_NOW_SECS,
                 &rimz::agents::spending::HeadlineSpec::default(),
             ));
+        });
+}
+
+#[divan::bench(sample_count = 3, sample_size = 1, skip_ext_time)]
+fn spending_live_scale_multi_room_cycle(bencher: Bencher) {
+    bencher
+        .with_inputs(spending_multi_room_fixture)
+        .bench_local_refs(|fixture| {
+            rimz::utils::env::with_frame(fixture.env.clone(), fixture.cwd.clone(), || {
+                for (runtime, project) in fixture.runtimes.iter().zip(&fixture.projects) {
+                    divan::black_box(rimz::testkit::serve_spending_workspace_request(
+                        &mut fixture.walker,
+                        runtime,
+                        project,
+                        &fixture.spec,
+                    ));
+                }
+            });
         });
 }
 
