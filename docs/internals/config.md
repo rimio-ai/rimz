@@ -40,7 +40,7 @@ A hand-written `Deserialize` under `crates/rimz/src/config.rs::parse_toml_collec
 
 Each memo reuses its cached `Arc` within `crates/rimz/src/config.rs::CONFIG_STAMP_TTL` without re-checking the filesystem, and after that TTL re-checks the input stamp (`crates/rimz/src/config.rs::ConfigStamp` for `LOAD_MEMO`, `crates/rimz/src/disk/parse_cache.rs::StampedPath` for file memos) before re-reading; `crates/rimz/src/config.rs::LoadMemoKey` isolates entries across mount-view states and thread-local environment frames (used by `crates/rimz/src/hook_drain.rs::with_frame_env` and tests).
 
-In-process writes to `config.toml` and `loop.toml` call `crates/rimz/src/config.rs::forget_core_memos` or `crates/rimz/src/config.rs::forget_loop_memos` so subsequent reads in the same process observe the write within the TTL; `theme.toml` writes in `crates/rimz/src/config/edit.rs::write_file` clear no memo.
+In-process writes to `config.toml`, `loop.toml`, and `theme.toml` call `crates/rimz/src/config.rs::forget_core_memos`, `crates/rimz/src/config.rs::forget_loop_memos`, or `crates/rimz/src/config.rs::forget_theme_memos` so subsequent reads in the same process observe the write within the TTL.
 
 On a stamp miss, `crates/rimz/src/config.rs::read_memoized` caches only a read that `crates/rimz/src/config.rs::read_stable` saw settle, and otherwise returns the last cached value (or an uncached read on a cold memo), so a read that overlaps a write landing within the quiet window is not cached; [performance.md](./performance.md) gives the quiet window and attempt count.
 

@@ -4342,6 +4342,32 @@ fn config_edit_refuses_retired_throttle_check_keys_with_replacement_hint() {
 }
 
 #[test]
+fn config_edit_refuses_retired_lsp_kill_floor_with_replacement_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = unset_editor(&dir);
+    let core = editor.files().core_path().to_path_buf();
+    let key = "lsp.kill-floor-percent";
+    let expected = "config key `lsp.kill-floor-percent` is retired; the watchdog now stops servers at the reserve (`reserve-percent`, `reserve-min`)";
+    for (verb, result) in [
+        ("set", editor.set(key, "20").map(|_| ())),
+        ("get", editor.get(Some(key)).map(|_| ())),
+        ("unset", editor.unset(key).map(|_| ())),
+    ] {
+        let err = result.expect_err(&format!("{verb} {key} must refuse"));
+        assert!(
+            matches!(&err, ConfigEditErr::UnknownKey { key: refused } if refused == key),
+            "{verb} {key}: expected UnknownKey({key:?}), got {err:?}"
+        );
+        assert_eq!(err.to_string(), expected, "{verb} {key}");
+    }
+    assert!(
+        !core.exists(),
+        "retired lsp floor refusal must not write {}",
+        core.display()
+    );
+}
+
+#[test]
 fn unset_refuses_what_set_refuses_and_named_accounts() {
     let dir = tempfile::tempdir().unwrap();
     let editor = unset_editor(&dir);
@@ -4996,6 +5022,40 @@ fn pin_edits_invalidate_core_and_full_config_memos_immediately() {
             .pins()
             .is_empty(),
         "LOAD_MEMO must see the removed pin immediately"
+    );
+}
+
+#[test]
+fn theme_writes_invalidate_load_memo_within_ttl() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let agents = dir.path().join("agents-home");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(&path, &agents));
+
+    assert_eq!(
+        MachineConfig::load_lenient_with_memo(&path, &agents)
+            .theme
+            .mode,
+        super::super::ThemeMode::Auto,
+        "LOAD_MEMO starts with default theme.mode"
+    );
+
+    editor.set("theme.mode", "truecolor").unwrap();
+    assert_eq!(
+        MachineConfig::load_lenient_with_memo(&path, &agents)
+            .theme
+            .mode,
+        super::super::ThemeMode::Truecolor,
+        "LOAD_MEMO must see the written theme.mode immediately"
+    );
+
+    editor.unset("theme.mode").unwrap();
+    assert_eq!(
+        MachineConfig::load_lenient_with_memo(&path, &agents)
+            .theme
+            .mode,
+        super::super::ThemeMode::Auto,
+        "LOAD_MEMO must see the unset theme.mode immediately"
     );
 }
 

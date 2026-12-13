@@ -96,7 +96,7 @@ pub enum ConfigEditErr {
 }
 
 fn unknown_key_message(key: &str) -> String {
-    if let Some(fix) = super::retired_key_fix(key) {
+    if let Some(fix) = super::retired_key_fix(key, false) {
         return format!("config key `{key}` is retired; {fix}");
     }
     if let Some(model) = key.strip_prefix("tiers.display.")
@@ -911,7 +911,7 @@ fn write_file(kind: MachineConfigFileKind, path: &Path, bytes: &[u8]) -> Result<
     match kind {
         MachineConfigFileKind::Core => super::forget_core_memos(),
         MachineConfigFileKind::Loop => super::forget_loop_memos(),
-        MachineConfigFileKind::Theme => {}
+        MachineConfigFileKind::Theme => super::forget_theme_memos(),
     }
     Ok(())
 }
