@@ -26,7 +26,7 @@ pub(super) fn consensus(
     name: &str,
     names: &[String],
     stages: &[String],
-    read: impl Fn(&Path) -> Result<String, String>,
+    read: impl Fn(&Path) -> TextRead,
 ) -> Result<Pieces, String> {
     let fail = |message: String| format!("team '{name}' consensus: {message}");
     let mut seen = Vec::new();
