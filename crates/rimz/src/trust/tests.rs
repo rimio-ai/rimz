@@ -526,7 +526,7 @@ fn grant_record_stores_canonical_surface_json() {
     let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
     let granted = grant_with_roots(dir.path(), config.path()).expect("grant");
-    let record = read_trust_record(&granted.record_path)
+    let record = read_toml::<TrustRecord>(&granted.record_path)
         .expect("read trust record")
         .expect("record present");
     let parsed: Value = serde_json::from_str(&record.surface_json).expect("surface json");
@@ -558,7 +558,7 @@ fn trust_record_without_surface_json_fails_to_parse() {
 
     let err = status_with_roots(dir.path(), config.path()).expect_err("status must fail");
     match err {
-        TrustErr::RecordParse { path, diagnosis } => {
+        TrustErr::Parse { path, diagnosis } => {
             assert_eq!(path, record_path);
             let rendered = diagnosis.to_string();
             assert!(
@@ -1188,7 +1188,7 @@ fn workflow_only_project_trust_lifecycle_and_stale_diff() {
     let granted = grant_with_roots(project.path(), config.path()).expect("grant");
     assert_eq!(granted.state, TrustState::Trusted);
     assert_eq!(granted.workflows, vec!["ship".to_owned()]);
-    let record = read_trust_record(&granted.record_path)
+    let record = read_toml::<TrustRecord>(&granted.record_path)
         .expect("read record")
         .expect("record present");
     assert!(
@@ -1341,7 +1341,7 @@ fn repo_workflow_walk_follows_in_folder_symlinks_and_records_refused_links_by_ta
 
     let granted = grant_with_roots(&project, home.path()).expect("grant with symlinks");
     assert_eq!(granted.state, TrustState::Trusted);
-    let record = read_trust_record(&granted.record_path)
+    let record = read_toml::<TrustRecord>(&granted.record_path)
         .expect("read record")
         .expect("record");
     let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
@@ -1452,7 +1452,7 @@ fn repo_workflow_walk_keys_non_utf8_names_injectively_and_hashes_executable_bit(
 
     let granted = grant_with_roots(project.path(), home.path()).expect("grant");
     assert_eq!(granted.state, TrustState::Trusted);
-    let record = read_trust_record(&granted.record_path)
+    let record = read_toml::<TrustRecord>(&granted.record_path)
         .expect("read record")
         .expect("record");
     let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
@@ -1536,7 +1536,7 @@ fn repo_workflow_walk_records_fifo_without_opening() {
         .expect("trust walk hung on FIFO instead of recording it by kind")
         .expect("grant with fifo");
     assert_eq!(granted.state, TrustState::Trusted);
-    let record = read_trust_record(&granted.record_path)
+    let record = read_toml::<TrustRecord>(&granted.record_path)
         .expect("read record")
         .expect("record");
     let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
@@ -1723,7 +1723,7 @@ fn definitions_only_project_trust_lifecycle_and_stale_diff() {
         granted.definitions,
         vec!["agents/coder.md".to_owned(), "traits/concise.md".to_owned()]
     );
-    let record = read_trust_record(&granted.record_path)
+    let record = read_toml::<TrustRecord>(&granted.record_path)
         .expect("read record")
         .expect("record present");
     assert!(
@@ -1837,7 +1837,7 @@ fn repo_definitions_hash_allowed_symlinks_and_refused_links_without_reading_outs
 
     let granted = grant_with_roots(&project, home.path()).expect("grant with links");
     assert_eq!(granted.state, TrustState::Trusted);
-    let record = read_trust_record(&granted.record_path)
+    let record = read_toml::<TrustRecord>(&granted.record_path)
         .expect("read record")
         .expect("record");
     let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
@@ -1966,7 +1966,7 @@ fn repo_workflows_never_read_or_hash_folders_escaping_dot_rimz() {
     let granted = grant_with_roots(&project, home.path()).expect("grant");
     assert_eq!(granted.state, TrustState::Trusted);
     assert_eq!(granted.workflows, vec!["in_rimz".to_owned()]);
-    let record = read_trust_record(&granted.record_path)
+    let record = read_toml::<TrustRecord>(&granted.record_path)
         .expect("read record")
         .expect("record");
     assert!(

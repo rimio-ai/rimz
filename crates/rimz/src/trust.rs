@@ -51,19 +51,7 @@ pub enum TrustErr {
         source: std::io::Error,
     },
     #[error("cannot load {path} — the file has a TOML error")]
-    ConfigParse {
-        path: PathBuf,
-        #[source]
-        diagnosis: Box<ConfigFileDiagnosis>,
-    },
-    #[error("cannot load {path} — the file has a TOML error")]
-    RecordParse {
-        path: PathBuf,
-        #[source]
-        diagnosis: Box<ConfigFileDiagnosis>,
-    },
-    #[error("cannot load {path} — the file has a TOML error")]
-    BirthPromptParse {
+    Parse {
         path: PathBuf,
         #[source]
         diagnosis: Box<ConfigFileDiagnosis>,
@@ -86,9 +74,7 @@ impl TrustErr {
     /// The classified TOML failure for a project-trust file.
     pub fn diagnosis(&self) -> Option<&ConfigFileDiagnosis> {
         match self {
-            Self::ConfigParse { diagnosis, .. }
-            | Self::RecordParse { diagnosis, .. }
-            | Self::BirthPromptParse { diagnosis, .. } => Some(diagnosis),
+            Self::Parse { diagnosis, .. } => Some(diagnosis),
             _ => None,
         }
     }
@@ -232,7 +218,7 @@ pub(crate) fn repo_workflows_with_roots(
 ) -> Result<RepoWorkflows> {
     let loaded = load_project_surface(project_root, config_root)?;
     let workspace_id = WorkspaceId::from_project_root(project_root);
-    let record = read_trust_record(&trust_record_path(config_root, &workspace_id))?;
+    let record: Option<TrustRecord> = read_toml(&trust_record_path(config_root, &workspace_id))?;
     let state = trust_state(
         loaded
             .surface
@@ -445,7 +431,7 @@ fn granted_roots_with_config(config_root: &Path) -> Result<Vec<PathBuf>> {
                 continue;
             }
         };
-        match read_trust_record(&path) {
+        match read_toml::<TrustRecord>(&path) {
             Ok(Some(record)) => {
                 roots.insert(record.project_root);
             }
@@ -468,7 +454,7 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
     let current_hash = surface
         .as_ref()
         .map(|surface| surface.snapshot.hash.clone());
-    let record = read_trust_record(&record_path)?;
+    let record: Option<TrustRecord> = read_toml(&record_path)?;
     let state = trust_state(current_hash.as_deref(), record.as_ref());
 
     let surface_diff = match (&surface, &record, state) {
@@ -522,7 +508,7 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
     };
 
     let current_surface = surface.snapshot;
-    let previous_record = read_trust_record(&record_path)?;
+    let previous_record: Option<TrustRecord> = read_toml(&record_path)?;
     let surface_diff = match previous_record.as_ref() {
         Some(record) if record.surface_hash != current_surface.hash => Some(
             surface_diff_for_record(&record_path, record, &current_surface.value)?,
@@ -583,10 +569,10 @@ fn birth_prompt_with_roots(
     if loaded.config.is_none() && loaded.definitions.is_empty() && loaded.folders.is_empty() {
         return Ok(None);
     }
-    if read_trust_record(&trust_record_path(config_root, &workspace_id))?.is_some() {
+    if read_toml::<TrustRecord>(&trust_record_path(config_root, &workspace_id))?.is_some() {
         return Ok(None);
     }
-    if read_birth_prompt_dismissal(&birth_prompt_path(config_root, &workspace_id))?
+    if read_toml::<BirthPromptDismissal>(&birth_prompt_path(config_root, &workspace_id))?
         .is_some_and(|record| record.dismissed_hash == loaded.snapshot.hash)
     {
         return Ok(None);
@@ -751,7 +737,7 @@ fn read_project_file_at(
     if crate::disk::paths::holds_rimz_home(project_root, config_root) {
         return Ok(None);
     }
-    read_project_file(&project_root.join(CONFIG_REL))
+    read_toml_with_text(&project_root.join(CONFIG_REL))
 }
 
 pub(crate) fn project_packs(project_root: &Path) -> Result<Option<toml::Value>> {
@@ -766,55 +752,17 @@ pub(crate) fn project_config_text(project_root: &Path) -> Result<Option<String>>
 
 #[cfg(test)]
 fn read_project_config(path: &Path) -> Result<Option<ProjectConfig>> {
-    Ok(read_project_file(path)?.map(|(_, config)| config))
+    read_toml(path)
 }
 
-fn read_project_file(path: &Path) -> Result<Option<(String, ProjectConfig)>> {
+fn read_toml_with_text<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<(String, T)>> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
-            let config =
-                toml::from_str::<ProjectConfig>(&text).map_err(|source| TrustErr::ConfigParse {
-                    path: path.to_path_buf(),
-                    diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
-                })?;
-            Ok(Some((text, config)))
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(TrustErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
-}
-
-fn read_trust_record(path: &Path) -> Result<Option<TrustRecord>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let record =
-                toml::from_str::<TrustRecord>(&text).map_err(|source| TrustErr::RecordParse {
-                    path: path.to_path_buf(),
-                    diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
-                })?;
-            Ok(Some(record))
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(TrustErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
-}
-
-fn read_birth_prompt_dismissal(path: &Path) -> Result<Option<BirthPromptDismissal>> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let record = toml::from_str::<BirthPromptDismissal>(&text).map_err(|source| {
-                TrustErr::BirthPromptParse {
-                    path: path.to_path_buf(),
-                    diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
-                }
+            let value = toml::from_str::<T>(&text).map_err(|source| TrustErr::Parse {
+                path: path.to_path_buf(),
+                diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
             })?;
-            Ok(Some(record))
+            Ok(Some((text, value)))
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(TrustErr::Io {
@@ -822,6 +770,10 @@ fn read_birth_prompt_dismissal(path: &Path) -> Result<Option<BirthPromptDismissa
             source,
         }),
     }
+}
+
+fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    Ok(read_toml_with_text(path)?.map(|(_, value)| value))
 }
 
 fn remove_birth_prompt_dismissal(path: &Path) {
