@@ -798,7 +798,11 @@ impl MachineConfig {
                 error = %err,
                 "per-machine notifications config invalid; using built-in defaults",
             );
-            self.notifications = NotificationsPrefs::default();
+            let enabled = self.notifications.enabled;
+            self.notifications = NotificationsPrefs {
+                enabled,
+                ..NotificationsPrefs::default()
+            };
         }
     }
 

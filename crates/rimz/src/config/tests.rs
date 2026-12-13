@@ -648,6 +648,35 @@ fn broken_machine_files_reports_switched_on_notifications_even_with_broken_theme
 }
 
 #[test]
+fn lenient_load_preserves_notifications_enabled_when_resetting_invalid_table() {
+    for (enabled, body) in [
+        (
+            false,
+            "[notifications]\nenabled = false\n\n[[notifications.handler]]\nname = \"bad\"\ncommand = \"\"\n",
+        ),
+        (
+            true,
+            "[notifications]\nenabled = true\n\n[[notifications.handler]]\nname = \"bad\"\ncommand = \"\"\n",
+        ),
+    ] {
+        let dir = tempdir().expect("tempdir");
+        let theme_path = dir.path().join(THEME_FILE);
+        let path = write(&dir, body);
+        let loaded = MachineConfig::load_lenient_from(
+            &path,
+            &dir.path().join("agents-home"),
+            &BTreeMap::new(),
+        );
+        assert_eq!(loaded.notifications.enabled, enabled, "{body}");
+        assert!(loaded.notifications.handler.is_empty(), "{body}");
+
+        let settings = MachineConfig::load_settings_lenient_from(&path, &theme_path);
+        assert_eq!(settings.notifications.enabled, enabled, "{body}");
+        assert!(settings.notifications.handler.is_empty(), "{body}");
+    }
+}
+
+#[test]
 fn broken_machine_files_reports_theme_without_failing_strict_load() {
     let dir = tempdir().expect("tempdir");
     let path = write(&dir, "");
