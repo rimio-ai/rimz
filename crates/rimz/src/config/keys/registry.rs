@@ -512,7 +512,7 @@ pub fn bindings_for_argv(keymap: &RoomKeymap, argv: &[&str]) -> Vec<KeyBinding> 
             let matched = match &binding.runs {
                 ActionRuns::Rimz(cmd) => strip_room_flags(cmd.iter().copied()) == target,
                 ActionRuns::Custom(args) => {
-                    strip_room_flags(args.iter().map(String::as_str)) == target
+                    args.iter().map(String::as_str).eq(target.iter().copied())
                 }
                 _ => false,
             };

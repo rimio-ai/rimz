@@ -430,29 +430,44 @@ fn bindings_for_argv_matches_named_and_custom_bindings_without_room_flags() {
          [keys]\nkeymap = 'tmux'\n\
          [keys.bind.normal]\n\
          'Alt+y' = { run = 'rimz worktree list' }\n\
+         'Alt+r' = { run = 'rimz --root /other/repo worktree list' }\n\
+         'Alt+z' = { run = 'rimz pane zoom --session-name B' }\n\
          'Alt+u' = { run = 'rimz --mux tmux sidebar walk next --session-name demo --from-pane tmux:%1' }\n\
          'Alt+m' = { run = 'rimz message @coder -- --session-name literal' }\n",
     )
     .room_keymap();
 
     let next_bindings = bindings_for_argv(&km, &["sidebar", "walk", "next"]);
-    assert_eq!(next_bindings.len(), 3);
-    assert_eq!(next_bindings[0].mode, KeyMode::Normal);
-    assert_eq!(next_bindings[0].chord, chord("Alt+j"));
+    let worktree = bindings_for_argv(&km, &["worktree", "list"]);
+    let zoom = bindings_for_argv(&km, &["pane", "zoom"]);
+    let matched_chords = |bindings: &[KeyBinding]| -> Vec<(KeyMode, KeyChord)> {
+        bindings.iter().map(|b| (b.mode, b.chord)).collect()
+    };
+    assert_eq!(
+        vec![
+            ("sidebar walk next", matched_chords(&next_bindings)),
+            ("worktree list", matched_chords(&worktree)),
+            ("pane zoom", matched_chords(&zoom)),
+        ],
+        vec![
+            (
+                "sidebar walk next",
+                vec![
+                    (KeyMode::Normal, chord("Alt+j")),
+                    (KeyMode::Prefix, chord("j")),
+                ],
+            ),
+            ("worktree list", vec![(KeyMode::Normal, chord("Alt+y"))]),
+            ("pane zoom", vec![(KeyMode::Prefix, chord("z"))]),
+        ]
+    );
+
     assert_eq!(
         next_bindings[0].runs,
         ActionRuns::Rimz(&["sidebar", "walk", "next"])
     );
-    assert_eq!(next_bindings[1].mode, KeyMode::Normal);
-    assert_eq!(next_bindings[1].chord, chord("Alt+u"));
     assert_eq!(
-        next_bindings[1].origin,
-        BindingOrigin::User(KeyMode::Normal)
-    );
-    assert_eq!(next_bindings[2].mode, KeyMode::Prefix);
-    assert_eq!(next_bindings[2].chord, chord("j"));
-    assert_eq!(
-        next_bindings[2].chord_path,
+        next_bindings[1].chord_path,
         Some(vec![chord("Ctrl+b"), chord("j")])
     );
 
@@ -477,13 +492,11 @@ fn bindings_for_argv_matches_named_and_custom_bindings_without_room_flags() {
         next_bindings
     );
 
-    let worktree = bindings_for_argv(&km, &["worktree", "list"]);
-    assert_eq!(worktree.len(), 1);
-    assert_eq!(worktree[0].chord, chord("Alt+y"));
     assert_eq!(
         worktree[0].runs,
         ActionRuns::Custom(vec!["worktree".into(), "list".into()])
     );
+    assert_eq!(zoom[0].chord_path, Some(vec![chord("Ctrl+b"), chord("z")]));
 
     let close = bindings_for_argv(&km, &["sidebar", "close"]);
     assert_eq!(close.len(), 1);
