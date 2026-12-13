@@ -2859,6 +2859,18 @@ pub(super) fn scenario_group(key: &str) -> SidebarWorktreeGroup {
     group
 }
 
+fn derived_window_for_percent(tokens: u64, pct: u8) -> Option<u64> {
+    if tokens == 0 || pct == 0 {
+        return None;
+    }
+    let scaled = u128::from(tokens) * 100;
+    let window = u64::try_from(scaled / u128::from(pct))
+        .ok()
+        .filter(|&window| window > 0)?;
+    let achieved = (scaled / u128::from(window)).min(100) as u8;
+    (achieved == pct).then_some(window)
+}
+
 pub(super) fn apply_verb(row: &mut SidebarRow, verb: &Verb, now: jiff::Timestamp) {
     use crate::agents::{AgentStatus, PendingWait, PendingWaitTrigger, TurnPhase};
     if !matches!(verb, Verb::Set(_)) {
@@ -2875,49 +2887,108 @@ pub(super) fn apply_verb(row: &mut SidebarRow, verb: &Verb, now: jiff::Timestamp
                     .usage
                     .reading()
                     .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens);
-                let window = existing_tokens
-                    .filter(|&tokens| tokens > 0 && *pct > 0)
-                    .map(|tokens| ((tokens as f64) * 100.0 / f64::from(*pct)).round() as u64)
-                    .unwrap_or_else(|| context_window_for_kind(&kind));
-                card.usage.context_window = Some(window);
-                if existing_tokens
-                    .filter(|&tokens| tokens > 0 && *pct > 0)
-                    .is_none()
-                    && let Some(occupancy) =
-                        crate::agents::context::reading::Occupancy::percent(f64::from(*pct))
+                if let Some(window) =
+                    existing_tokens.and_then(|tokens| derived_window_for_percent(tokens, *pct))
                 {
-                    card.usage.write_reading(
-                        crate::agents::context::reading::ContextReading::occupancy_only(
-                            occupancy,
-                            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
-                            now,
-                        ),
-                    );
+                    card.usage.context_window = Some(window);
+                } else {
+                    card.usage.context_window = Some(context_window_for_kind(&kind));
+                    if let Some(occupancy) =
+                        crate::agents::context::reading::Occupancy::percent(f64::from(*pct))
+                    {
+                        card.usage.write_reading(
+                            crate::agents::context::reading::ContextReading::occupancy_only(
+                                occupancy,
+                                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                                now,
+                            ),
+                        );
+                    }
                 }
+                let fill_tokens = card
+                    .context_fill()
+                    .and_then(crate::agents::context::reading::ContextFill::tokens);
                 card.context_severity = Some(crate::agents::ContextSeverity::classify(
                     *pct,
-                    existing_tokens,
+                    fill_tokens,
                     &Default::default(),
                 ));
             }
             Field::Tokens(tokens) => {
-                if let Some(pct) = card
-                    .usage
-                    .reading()
-                    .and_then(crate::agents::context::reading::ContextReading::occupancy_percent)
+                use crate::agents::context::reading::{
+                    ContextReading, Occupancy, OccupancyMeasure,
+                };
+                let existing = card.usage.reading();
+                if let Some(pct) = existing
+                    .and_then(ContextReading::occupancy_percent)
                     .filter(|pct| *pct > 0.0)
                     && *tokens > 0
                 {
-                    card.usage.context_window =
-                        Some(((*tokens as f64) * 100.0 / pct).round() as u64);
+                    card.usage.context_window = derived_window_for_percent(*tokens, pct as u8)
+                        .or_else(|| Some(((*tokens as f64) * 100.0 / pct).floor() as u64));
                 }
-                card.usage.write_reading(
-                    crate::agents::context::reading::ContextReading::occupancy_only(
-                        crate::agents::context::reading::Occupancy::tokens(*tokens),
-                        crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                let occupancy = Occupancy::tokens(*tokens);
+                let reading = match existing.and_then(ContextReading::call) {
+                    Some(call) if *tokens > 0 => {
+                        ContextReading::provider_and_call(occupancy, call, now)
+                    }
+                    _ => ContextReading::occupancy_only(
+                        occupancy,
+                        OccupancyMeasure::ProviderFigure,
                         now,
                     ),
-                );
+                };
+                card.usage.write_reading(reading);
+                if let Some(fill) = card.context_fill()
+                    && let Some(pct) = fill.display_percent()
+                {
+                    card.context_severity = Some(crate::agents::ContextSeverity::classify(
+                        pct,
+                        fill.tokens(),
+                        &Default::default(),
+                    ));
+                }
+            }
+            Field::Call(call) => {
+                use crate::agents::context::reading::{ContextReading, Occupancy, ReadingBody};
+                let reading = match card.usage.reading() {
+                    Some(existing)
+                        if matches!(
+                            existing.body(),
+                            ReadingBody::OccupancyOnly { .. } | ReadingBody::ProviderAndCall { .. }
+                        ) =>
+                    {
+                        if let Some(tokens) =
+                            existing.occupancy_tokens().filter(|tokens| *tokens > 0)
+                        {
+                            ContextReading::provider_and_call(Occupancy::tokens(tokens), *call, now)
+                        } else {
+                            if let Some(pct) = existing.occupancy_percent().filter(|pct| *pct > 0.0)
+                            {
+                                card.usage.context_window =
+                                    derived_window_for_percent(call.input_tokens(), pct as u8)
+                                        .or_else(|| {
+                                            Some(
+                                                ((call.input_tokens() as f64) * 100.0 / pct).floor()
+                                                    as u64,
+                                            )
+                                        });
+                            }
+                            ContextReading::from_call(*call, now)
+                        }
+                    }
+                    _ => ContextReading::from_call(*call, now),
+                };
+                card.usage.write_reading(reading);
+                if let Some(fill) = card.context_fill()
+                    && let Some(pct) = fill.display_percent()
+                {
+                    card.context_severity = Some(crate::agents::ContextSeverity::classify(
+                        pct,
+                        fill.tokens(),
+                        &Default::default(),
+                    ));
+                }
             }
             Field::Model(model) => card.model = Some(model.clone()),
             Field::Cost(usd) => {

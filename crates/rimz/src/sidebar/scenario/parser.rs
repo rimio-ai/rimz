@@ -558,7 +558,7 @@ fn field(statement: &mut Statement, kind: &AgentKind) -> Result<Field, ScenarioE
     let column = field.column;
     let field = field.text.clone();
     let concern = match field.as_str() {
-        "context" | "tokens" => IntegrationConcern::ContextUsage,
+        "context" | "tokens" | "call" => IntegrationConcern::ContextUsage,
         "cost" => IntegrationConcern::RealtimeCost,
         "model" => IntegrationConcern::RichContext,
         _ => {
@@ -567,7 +567,7 @@ fn field(statement: &mut Statement, kind: &AgentKind) -> Result<Field, ScenarioE
                 column,
                 &field,
                 "field",
-                ["context", "cost", "tokens", "model"],
+                ["context", "cost", "tokens", "call", "model"],
             ));
         }
     };
@@ -589,6 +589,9 @@ fn field(statement: &mut Statement, kind: &AgentKind) -> Result<Field, ScenarioE
                 .parse()
                 .map_err(|_| error("tokens must be a non-negative integer"))?,
         ),
+        "call" => Field::Call(parse_call_split(&value.text).ok_or_else(|| {
+            error("call must be fresh/cache_write/cache_read/output with nonzero input")
+        })?),
         "cost" => Field::Cost(
             value
                 .text
@@ -599,6 +602,24 @@ fn field(statement: &mut Statement, kind: &AgentKind) -> Result<Field, ScenarioE
         ),
         _ => Field::Model(value.text.clone()),
     })
+}
+
+fn parse_call_split(raw: &str) -> Option<crate::agents::context::reading::CallSplit> {
+    let mut parts = raw.split('/');
+    let fresh = parts.next()?.parse::<u64>().ok()?;
+    let cache_write = parts.next()?.parse::<u64>().ok()?;
+    let cache_read = parts.next()?.parse::<u64>().ok()?;
+    let output = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    crate::agents::context::reading::CallSplit::new(
+        Some(fresh),
+        Some(cache_write),
+        Some(cache_read),
+        Some(output),
+    )
+    .filter(|call| !call.is_zero_input())
 }
 
 fn ui(statement: &mut Statement, room: &Room) -> Result<UiAction, ScenarioError> {

@@ -1,0 +1,8 @@
+# Antigravity card whose provider occupancy exceeds its latest call's input sum.
+scenario reading width 54 height 34 length 3s pets off
+agent @agy antigravity
+0s @agy runs "audit context reading divergence"
+0s @agy set model "Gemini 3.1 Pro"
+0s @agy set tokens 160000
+0s @agy set call 21000/12000/82000/2000
+0s @agy set context 16%

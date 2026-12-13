@@ -114,6 +114,7 @@ pub(crate) enum Field {
     Context(u8),
     Cost(f64),
     Tokens(u64),
+    Call(crate::agents::context::reading::CallSplit),
     Model(String),
 }
 
