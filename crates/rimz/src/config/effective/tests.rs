@@ -10526,3 +10526,472 @@ fn unreadable_project_config_holds_previously_granted_tasks_and_keeps_others_iso
         "{wrong_type:?}"
     );
 }
+
+#[test]
+fn project_agent_task_with_subagent_profile_checks_subagent_scope() {
+    let config = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/agents/helper.md",
+        "---\nharness: claude\n---\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/helper.md",
+        "---\nharness: claude\n---\n",
+    );
+    write_project_config(
+        &project,
+        r#"
+[tasks.sub]
+kind = "agent"
+target = "helper"
+args = ["--subagent-profile", "--prompt", "check"]
+cron = "0 9 * * *"
+
+[tasks.prompt-val]
+kind = "agent"
+target = "helper"
+args = ["--prompt", "--subagent-profile"]
+cron = "0 9 * * *"
+
+[tasks.passthrough]
+kind = "agent"
+target = "helper"
+args = ["--", "--subagent-profile"]
+cron = "0 9 * * *"
+"#,
+    );
+    for id in [
+        ItemId::new(ItemKind::Task, "sub"),
+        ItemId::new(ItemKind::Task, "prompt-val"),
+        ItemId::new(ItemKind::Task, "passthrough"),
+        ItemId::new(ItemKind::Agent, "helper"),
+    ] {
+        crate::trust::grant_item_with_roots(project.path(), config.path(), &id).unwrap();
+    }
+
+    let loaded = load_project_tasks(project.path(), config.path()).expect("project tasks");
+    for name in ["sub", "prompt-val", "passthrough"] {
+        assert!(
+            loaded.tasks.0[name].refused.is_none(),
+            "task {name} must not be refused: {:?}",
+            loaded.tasks.0[name].refused
+        );
+    }
+    let sub_refusal = loaded
+        .held
+        .get("sub")
+        .expect("task with --subagent-profile must be held on ungranted subagent:helper");
+    assert_eq!(
+        sub_refusal.held(),
+        &ItemId::new(ItemKind::Subagent, "helper")
+    );
+    assert_eq!(
+        sub_refusal.requested(),
+        Some(&ItemId::new(ItemKind::Task, "sub"))
+    );
+    assert!(
+        !loaded.held.contains_key("prompt-val"),
+        "flag value --subagent-profile after --prompt stays in agents scope: {:?}",
+        loaded.held
+    );
+    assert!(
+        !loaded.held.contains_key("passthrough"),
+        "passthrough --subagent-profile after -- stays in agents scope: {:?}",
+        loaded.held
+    );
+
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        config.path(),
+        &ItemId::new(ItemKind::Subagent, "helper"),
+    )
+    .unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/agents/helper.md",
+        "---\nharness: claude\n---\nupdated agent\n",
+    );
+
+    let after = load_project_tasks(project.path(), config.path()).expect("project tasks");
+    assert!(
+        !after.held.contains_key("sub"),
+        "task with --subagent-profile must not be held by changed agent:helper: {:?}",
+        after.held
+    );
+    assert_eq!(
+        after
+            .held
+            .get("prompt-val")
+            .expect("prompt-val still targets agent:helper")
+            .held(),
+        &ItemId::new(ItemKind::Agent, "helper")
+    );
+    assert_eq!(
+        after
+            .held
+            .get("passthrough")
+            .expect("passthrough still targets agent:helper")
+            .held(),
+        &ItemId::new(ItemKind::Agent, "helper")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_harness_base_never_blocks_builtin_and_granted_file_keeps_frontmatter_name() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "agents/worker.md",
+        "---\ndescription: Home worker\nharness: codex\n---\nHome worker.\n",
+    );
+    let mut machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    machine
+        .agents
+        .commands
+        .0
+        .insert("mycmd".to_owned(), "echo hi".to_owned());
+
+    let dangling_project = tempdir().unwrap();
+    std::fs::create_dir_all(dangling_project.path().join(".rimz/agents")).unwrap();
+    symlink(
+        "./missing.md",
+        dangling_project.path().join(".rimz/agents/claude.md"),
+    )
+    .unwrap();
+    let dangling_eff = load_with_roots(&machine, dangling_project.path(), home.path()).unwrap();
+    assert!(
+        dangling_eff
+            .check_target_runnable(
+                ProfileScope::Agents,
+                "claude",
+                &machine.agents.commands,
+                None
+            )
+            .is_ok(),
+        "dangling .rimz/agents/claude.md must not block built-in claude"
+    );
+
+    let eloop_project = tempdir().unwrap();
+    std::fs::create_dir_all(eloop_project.path().join(".rimz/agents")).unwrap();
+    symlink(
+        "claude.md",
+        eloop_project.path().join(".rimz/agents/claude.md"),
+    )
+    .unwrap();
+    let eloop_report = crate::trust::status_with_roots(eloop_project.path(), home.path()).unwrap();
+    assert!(
+        eloop_report.items.iter().any(|item| {
+            item.id == ItemId::new(ItemKind::Agent, "claude")
+                && item.state == crate::trust::ItemState::Unreadable
+        }),
+        "self-loop .rimz/agents/claude.md must surface as unreadable: {:?}",
+        eloop_report.items
+    );
+    let eloop_eff = load_with_roots(&machine, eloop_project.path(), home.path()).unwrap();
+    assert!(
+        eloop_eff
+            .check_target_runnable(
+                ProfileScope::Agents,
+                "claude",
+                &machine.agents.commands,
+                None
+            )
+            .is_ok(),
+        "unreadable .rimz/agents/claude.md must not block built-in claude"
+    );
+    assert!(eloop_eff.profiles.failed("~claude").is_none());
+
+    let fallback_project = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    write_test_file(
+        fallback_project.path(),
+        ".rimz/agents/claude.md",
+        "---\ndescription: Shadow attempt\nharness: claude\n---\nNo.\n",
+    );
+    write_test_file(
+        fallback_project.path(),
+        ".rimz/teams/mycmd.md",
+        "---\ndescription: Command collision\n---\n@lead claude\n",
+    );
+    write_test_file(
+        fallback_project.path(),
+        ".rimz/agents/file.md",
+        "---\nname: worker\ndescription: Repo worker\nharness: claude\n---\nRepo.\n",
+    );
+    crate::trust::grant_with_roots(fallback_project.path(), home.path()).unwrap();
+
+    let file_md = fallback_project.path().join(".rimz/agents/file.md");
+    std::fs::remove_file(&file_md).unwrap();
+    symlink("file.md", &file_md).unwrap();
+    let file_eloop_eff = load_with_roots(&machine, fallback_project.path(), home.path()).unwrap();
+    let worker_err = file_eloop_eff
+        .check_target_runnable(
+            ProfileScope::Agents,
+            "worker",
+            &machine.agents.commands,
+            None,
+        )
+        .expect_err("unreadable granted file.md with name: worker must hold worker");
+    assert!(
+        matches!(worker_err, EffectiveConfigErr::Held(ref refusal)
+            if refusal.held() == &ItemId::new(ItemKind::Agent, "file")
+                && refusal.state() == crate::trust::ItemState::Unreadable),
+        "{worker_err}"
+    );
+    assert!(
+        file_eloop_eff.profiles.failed("~file").is_none(),
+        "file.md with name: worker must claim worker, not its stem"
+    );
+
+    std::fs::remove_dir_all(fallback_project.path().join(".rimz/agents")).unwrap();
+    std::fs::remove_dir_all(fallback_project.path().join(".rimz/teams")).unwrap();
+    symlink(outside.path(), fallback_project.path().join(".rimz/agents")).unwrap();
+    symlink(outside.path(), fallback_project.path().join(".rimz/teams")).unwrap();
+
+    let scope_eff = load_with_roots(&machine, fallback_project.path(), home.path()).unwrap();
+    assert!(
+        scope_eff
+            .check_target_runnable(
+                ProfileScope::Agents,
+                "claude",
+                &machine.agents.commands,
+                None
+            )
+            .is_ok(),
+        "fallback unreadable agent:claude must not block built-in claude"
+    );
+    assert!(
+        !scope_eff.held_teams.contains_key("mycmd"),
+        "fallback unreadable team:mycmd must not claim command name"
+    );
+    let fallback_worker_err = scope_eff
+        .check_target_runnable(
+            ProfileScope::Agents,
+            "worker",
+            &machine.agents.commands,
+            None,
+        )
+        .expect_err("fallback unreadable granted file.md must hold frontmatter name worker");
+    assert!(
+        matches!(fallback_worker_err, EffectiveConfigErr::Held(ref refusal)
+            if refusal.held() == &ItemId::new(ItemKind::Agent, "file")
+                && refusal.state() == crate::trust::ItemState::Unreadable),
+        "{fallback_worker_err}"
+    );
+}
+
+#[test]
+fn malformed_granted_lsp_row_preserves_machine_namesake() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let machine = MachineConfig::parse_text(
+        &home.path().join("config.toml"),
+        "[lsp.servers.rust]\ncommand = ['rust-analyzer']\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\n",
+        home.path(),
+    )
+    .unwrap();
+    write_project_config(
+        &project,
+        "[lsp.servers.rust]\ncommand = 123\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\n",
+    );
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        home.path(),
+        &ItemId::new(ItemKind::Lsp, "rust"),
+    )
+    .unwrap();
+
+    let effective = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let machine_rust = effective
+        .lsp_servers
+        .get("rust")
+        .expect("machine LSP namesake must stay in effective map when repo row is malformed");
+    assert_eq!(machine_rust.command, vec!["rust-analyzer".to_owned()]);
+    let refusal = effective
+        .held_lsp_servers
+        .get("rust")
+        .expect("malformed granted repo LSP row must still be held");
+    assert_eq!(refusal.state(), crate::trust::ItemState::Unreadable);
+}
+
+#[test]
+fn fast_suffix_held_check_respects_exact_resolving_profile() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "agents/home-fast.md",
+        "---\ndescription: Home fast\nharness: codex\n---\nHome fast.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/writer.md",
+        "---\ndescription: Held writer\nharness: claude\n---\nHeld.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/writer-fast.md",
+        "---\ndescription: Granted writer fast\nharness: claude\n---\nGranted.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/home.md",
+        "---\ndescription: Held home base\nharness: claude\n---\nHeld.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/other.md",
+        "---\ndescription: Held other\nharness: claude\n---\nHeld.\n",
+    );
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        home.path(),
+        &ItemId::new(ItemKind::Agent, "writer-fast"),
+    )
+    .unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let effective = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    for allowed in ["writer-fast", "~writer-fast", "home-fast"] {
+        effective
+            .check_target_runnable(
+                ProfileScope::Agents,
+                allowed,
+                &machine.agents.commands,
+                None,
+            )
+            .unwrap_or_else(|err| {
+                panic!("exact profile `{allowed}` must not be blocked by held base: {err}")
+            });
+    }
+    let other_err = effective
+        .check_target_runnable(
+            ProfileScope::Agents,
+            "other-fast",
+            &machine.agents.commands,
+            None,
+        )
+        .expect_err("unresolved other-fast must be held on agent:other");
+    assert!(
+        matches!(other_err, EffectiveConfigErr::Held(ref refusal)
+            if refusal.held() == &ItemId::new(ItemKind::Agent, "other")),
+        "{other_err}"
+    );
+}
+
+#[test]
+fn block_held_recorded_profile_strips_inline_role_and_fast_suffix() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/agents/worker.md",
+        "---\ndescription: Held worker\nharness: claude\n---\nHeld.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/writer.md",
+        "---\ndescription: Held writer\nharness: claude\n---\nHeld.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/writer-fast.md",
+        "---\ndescription: Granted writer fast\nharness: claude\n---\nGranted.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/workflow.js",
+        "export default () => 1;\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/agents/runner.md",
+        "---\ndescription: Embedded runner\nharness: claude\n---\nRun.\n",
+    );
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        home.path(),
+        &ItemId::new(ItemKind::Agent, "writer-fast"),
+    )
+    .unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let effective = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    for (recorded, expected_cmd) in [
+        ("~worker:lead", "rimz trust grant agent:worker"),
+        ("~worker-fast", "rimz trust grant agent:worker"),
+        ("~worker-fast:lead", "rimz trust grant agent:worker"),
+        ("ship~runner:lead", "rimz trust grant workflow:ship"),
+        ("ship~runner-fast", "rimz trust grant workflow:ship"),
+    ] {
+        let err = effective
+            .block_held_recorded_profile(recorded, ProfileScope::Agents)
+            .expect_err(&format!("expected held refusal for {recorded}"));
+        assert!(
+            matches!(err, EffectiveConfigErr::Held(ref refusal)
+                if refusal.grant_command() == expected_cmd),
+            "{recorded}: {err}"
+        );
+    }
+    for allowed in ["~writer-fast", "~writer-fast:lead"] {
+        effective
+            .block_held_recorded_profile(allowed, ProfileScope::Agents)
+            .unwrap_or_else(|err| {
+                panic!("granted exact recorded profile {allowed} must stay runnable: {err}")
+            });
+    }
+}
+
+#[test]
+fn workflow_runnable_and_project_task_normalise_trailing_slash() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/workflow.js",
+        "export default () => 1;\n",
+    );
+    write_project_config(
+        &project,
+        r#"
+[tasks.deploy]
+kind = "workflow"
+target = "ship/"
+cron = "0 9 * * *"
+"#,
+    );
+    let task_id = ItemId::new(ItemKind::Task, "deploy");
+    crate::trust::grant_item_with_roots(project.path(), home.path(), &task_id).unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let effective = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let err = effective
+        .check_workflow_runnable("ship/", Some(&task_id))
+        .expect_err("trailing slash workflow target must be held on workflow:ship");
+    assert!(
+        matches!(err, EffectiveConfigErr::Held(ref refusal)
+            if refusal.held() == &ItemId::new(ItemKind::Workflow, "ship")
+                && refusal.requested() == Some(&task_id)),
+        "{err}"
+    );
+
+    let loaded = load_project_tasks(project.path(), home.path()).expect("project tasks");
+    let refusal = loaded
+        .held
+        .get("deploy")
+        .expect("project workflow task with target `ship/` must be held on workflow:ship");
+    assert_eq!(refusal.held(), &ItemId::new(ItemKind::Workflow, "ship"));
+    assert_eq!(refusal.requested(), Some(&task_id));
+}

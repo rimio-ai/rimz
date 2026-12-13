@@ -1178,6 +1178,35 @@ pub fn task_tail_value_flags(
     task_tail_flag_tables(kind, resume_subcommand)
 }
 
+pub(super) fn agent_tail_uses_subagent_profile(args: &[String]) -> bool {
+    let (required_value_flags, optional_value_flags) =
+        task_tail_flag_tables(LaunchKind::Agent, false);
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg == "--subagent-profile" {
+            return true;
+        }
+        if required_value_flags.contains(&arg) {
+            i = (i + 2).min(args.len());
+            continue;
+        }
+        if optional_value_flags.contains(&arg) {
+            if args.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 struct ParsedTail {
     flags: TaskTailFlags,
     mode_override: Option<PermissionMode>,
@@ -1368,11 +1397,7 @@ fn extract_agent_task(
         Err(reason) => return ItemPrivilege::Uncomputed { reason },
     };
 
-    let scope = if parsed.flags.subagent_profile {
-        ProfileScope::Subagents
-    } else {
-        ProfileScope::Agents
-    };
+    let scope = ProfileScope::for_subagent_profile(parsed.flags.subagent_profile);
     let primary = match scope {
         ProfileScope::Agents => &ctx.profiles,
         ProfileScope::Subagents => &ctx.subagent_profiles,

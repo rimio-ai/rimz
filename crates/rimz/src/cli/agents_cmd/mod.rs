@@ -1668,17 +1668,16 @@ pub(super) fn check_loop_launch(
     }
     let machine_config = crate::cli::machine_config();
     let effective = rimz::config::effective::load(&machine_config, place.project_root)?;
-    let scope = if launch.subagent_profile {
+    let scope =
+        rimz::config::effective::ProfileScope::for_subagent_profile(launch.subagent_profile);
+    if scope == rimz::config::effective::ProfileScope::Subagents {
         rimz::harness::plan::check_subagent_profile_spec(
             &effective,
             &machine_config.agents.commands,
             launch.spec.as_deref(),
             rimz::harness::plan::EmbeddedAdmission::None,
         )?;
-        rimz::config::effective::ProfileScope::Subagents
-    } else {
-        rimz::config::effective::ProfileScope::Agents
-    };
+    }
     // The lane a fire launches into, as the launch reads it; a fire's own worktree is not
     // known yet, so only the tail's `--channel` names one there.
     let lane = launch
