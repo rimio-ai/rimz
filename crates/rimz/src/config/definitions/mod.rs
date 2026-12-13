@@ -1243,7 +1243,10 @@ impl BaseLoad<'_> {
                 crate::agents::find_definition(name)
                     .is_some_and(|definition| definition.spec().kind == kind)
             });
-            let Some(text) = builtin::text(kind).filter(|_| !has_base) else {
+            if has_base {
+                continue;
+            }
+            let Some(text) = builtin::text(definition) else {
                 continue;
             };
             if let Some(problem) = broken_pack {
