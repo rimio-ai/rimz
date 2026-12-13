@@ -8,6 +8,7 @@ mod memo;
 pub(crate) mod memory;
 mod pane_probe;
 pub(crate) mod pressure;
+pub mod stream;
 
 pub(crate) use bounded::{BoundedOutput, KillScope, pump_child, run_bounded_output};
 

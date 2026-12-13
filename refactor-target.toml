@@ -29,7 +29,7 @@ layers = [
     "theme",
 ],
     ["agents", "diag"],
-    ["store", "lsp", "launch_history", "prompt_history"],
+    ["store", "lsp", "launch_history", "prompt_history", "command_history"],
     [
     "address",
     "message",
@@ -331,7 +331,7 @@ upward-dependencies = [
     "agents",
     "agents::registry",
 ]
-surface-budget = 159
+surface-budget = 186
 
 [[module]]
 path = "crates/rimz/src/reload.rs"

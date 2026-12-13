@@ -90,6 +90,7 @@ pub(in crate::cli) struct DraftSlots<'a> {
     pub(in crate::cli) place: Option<DraftPlace<'a>>,
     pub(in crate::cli) placement: Option<rimz::launcher::placement::Placement>,
     pub(in crate::cli) bg: bool,
+    pub(in crate::cli) existing: bool,
     pub(in crate::cli) name: Option<&'a str>,
     pub(in crate::cli) prompt: Option<&'a str>,
     pub(in crate::cli) extras: &'a [String],
@@ -123,6 +124,8 @@ pub(in crate::cli) enum Slot {
     Placement,
     /// Tokens: `--bg`. Query flag text (`"--bg"`).
     Background,
+    #[allow(dead_code)]
+    Existing,
     /// Tokens: `-n` / `--name`. Raw agent name (for example `"lead"`); rendered as `-n` or
     /// `--name=…` for a leading hyphen.
     Name,
@@ -157,7 +160,12 @@ impl Slot {
             Self::Effort => Some(format_flag_value("--effort", "--effort", raw)),
             Self::Name => Some(format_flag_value("-n", "--name", raw)),
             Self::Prompt => Some(format_flag_value("--prompt", "--prompt", raw)),
-            Self::Fast | Self::Mode | Self::Place | Self::Placement | Self::Background => {
+            Self::Fast
+            | Self::Mode
+            | Self::Place
+            | Self::Placement
+            | Self::Background
+            | Self::Existing => {
                 let trimmed = raw.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_owned())
             }
@@ -503,6 +511,7 @@ impl LaunchDraft {
             place,
             placement,
             bg: self.args.cohort.bg,
+            existing: self.args.cohort.existing,
             name: self.args.name.as_deref(),
             prompt: self.args.prompt(),
             extras: &self.extras,
@@ -1079,6 +1088,7 @@ pub(in crate::cli) struct TeamDraft {
     lane: Option<String>,
     place: Option<String>,
     bg: bool,
+    existing: bool,
     prompt: Option<String>,
     extras: Vec<String>,
     isolation: Option<rimz::config::Isolation>,
@@ -1106,6 +1116,7 @@ pub(in crate::cli) struct TeamDraftSlots<'a> {
     pub(in crate::cli) place: Option<&'a str>,
     /// Whether `--bg` (stay here without focusing the new team tab) was set.
     pub(in crate::cli) bg: bool,
+    pub(in crate::cli) existing: bool,
     /// Positional prompt delivered to the team's configured leader, if set.
     pub(in crate::cli) prompt: Option<&'a str>,
     /// Unmodelled `rimz teams launch` flags (`--budget`, `--timeout`, `--isolation`, `--report`,
@@ -1124,6 +1135,8 @@ pub(in crate::cli) enum TeamSlot {
     Place,
     /// Tokens: `--bg`. Query flag text (`"--bg"`).
     Background,
+    #[allow(dead_code)]
+    Existing,
     /// Positional `PROMPT` delivered to the team's leader. Raw prompt text.
     Prompt,
 }
@@ -1219,6 +1232,7 @@ impl TeamDraft {
             };
 
             let bg = matches.get_flag("bg");
+            let existing = matches.get_flag("existing");
             let prompt = matches.get_one::<String>("prompt").cloned();
             let isolation = matches
                 .get_one::<rimz::config::Isolation>("isolation")
@@ -1234,6 +1248,7 @@ impl TeamDraft {
                 lane,
                 place,
                 bg,
+                existing,
                 prompt,
                 extras,
                 isolation,
@@ -1250,6 +1265,7 @@ impl TeamDraft {
             lane: self.lane.as_deref(),
             place: self.place.as_deref(),
             bg: self.bg,
+            existing: self.existing,
             prompt: self.prompt.as_deref(),
             extras: &self.extras,
         }
@@ -1412,7 +1428,7 @@ pub(in crate::cli) fn set_team_flag(query: &str, slot: TeamSlot, value: Option<&
 
     match slot {
         TeamSlot::Prompt => set_team_prompt(query, words, &scanned, value),
-        TeamSlot::Place | TeamSlot::Background => {
+        TeamSlot::Place | TeamSlot::Background | TeamSlot::Existing => {
             set_team_flag_slot(query, words, &scanned, slot, value)
         }
     }
@@ -1760,7 +1776,7 @@ fn per_agent_flag_thing(arg: &clap::Arg) -> &'static str {
         Some(Slot::Mode) => "modes",
         Some(Slot::Name) => "names",
         Some(Slot::Placement) => "panes",
-        Some(Slot::Place | Slot::Background | Slot::Prompt) | None => "settings",
+        Some(Slot::Place | Slot::Background | Slot::Existing | Slot::Prompt) | None => "settings",
     }
 }
 
