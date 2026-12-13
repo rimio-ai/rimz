@@ -1690,6 +1690,23 @@ fn launch_history_paths() {
 }
 
 #[test]
+fn command_history_paths() {
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        command_history_dir_under(home.path()),
+        home.path().join("command-history")
+    );
+    assert_eq!(
+        command_history_path_under(home.path()),
+        home.path().join("command-history/commands.json")
+    );
+    assert_eq!(
+        command_history_lock_under(home.path()),
+        home.path().join("command-history/commands.lock")
+    );
+}
+
+#[test]
 fn loop_throttle_tickets_sort_by_enqueue_time() {
     let queue = Path::new("/tmp/queue");
     let earlier = loop_throttle_ticket_in(queue, 9);

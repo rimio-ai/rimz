@@ -1738,6 +1738,18 @@ pub(crate) fn prompt_history_lock_under(home: &Path) -> PathBuf {
     launch_history_dir_under(home).join("prompts.lock")
 }
 
+fn command_history_dir_under(home: &Path) -> PathBuf {
+    home.join("command-history")
+}
+
+pub fn command_history_path_under(home: &Path) -> PathBuf {
+    command_history_dir_under(home).join("commands.json")
+}
+
+pub(crate) fn command_history_lock_under(home: &Path) -> PathBuf {
+    command_history_dir_under(home).join("commands.lock")
+}
+
 pub(crate) fn loop_launch_logs_dir() -> PathBuf {
     loops_dir().join("launches")
 }
