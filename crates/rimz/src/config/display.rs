@@ -168,11 +168,11 @@ impl Default for DisplayConfig {
         Self {
             refresh_ms: DEFAULT_REFRESH_MS,
             pixel: PixelMode::default(),
-            max_provider_blocks: default_max_provider_blocks(),
+            max_provider_blocks: 3,
             provider_tabs: ProviderTabsMode::default(),
             provider_list: Vec::new(),
             width_percent: None,
-            max_cols: default_sidebar_max_cols(),
+            max_cols: const { NonZeroU16::new(72).unwrap() },
             max_percent: 50,
             scrollbar: ScrollbarMode::default(),
             card_density: CardDensityMode::default(),
@@ -393,17 +393,4 @@ impl PopupConfig {
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
-}
-
-/// Default column cap on the sidebar pane width: comfortably past the widest
-/// card tier while keeping the configured split from swallowing an ultra-wide
-/// terminal.
-fn default_sidebar_max_cols() -> NonZeroU16 {
-    // Provably non-zero literal.
-    NonZeroU16::new(72).expect("non-zero literal")
-}
-
-/// Default cap on provider blocks in the bottom dashboard.
-fn default_max_provider_blocks() -> usize {
-    3
 }
