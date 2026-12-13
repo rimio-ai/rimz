@@ -14,7 +14,6 @@ const OLDER_THAN_UNITS: &[DurationUnit] = &[
     DurationUnit::Day,
 ];
 
-/// Forever-or-duration retention for histories and run-note archives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HistoryRetention {
     #[default]
@@ -50,19 +49,15 @@ impl<'de> Deserialize<'de> for HistoryRetention {
     }
 }
 
-/// Garbage collection policy: history retention, temp-unit grace and free-space reserve.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct GcConfig {
-    /// Enable daily sweeps and free-space pressure eviction from open rooms.
     pub auto: bool,
-    /// Age cutoff `rimz gc` uses when `--older-than` is absent.
     #[serde(with = "older_than_serde")]
     pub older_than: Duration,
     pub transcript_retention: HistoryRetention,
     #[serde(deserialize_with = "deserialize_team_notes_retention")]
     pub team_notes_retention: HistoryRetention,
-    /// Grace after a temp unit's latest owner ends and its latest modification.
     #[serde(
         serialize_with = "older_than_serde::serialize",
         deserialize_with = "deserialize_tmp_grace"
@@ -144,7 +139,6 @@ fn deserialize_tmp_floor_min<'de, D: serde::Deserializer<'de>>(
     Ok(raw)
 }
 
-/// Parse a gc retention span (`30s`, `5m`, `8h`, `3d`); zero is refused.
 pub fn parse_older_than(raw: &str) -> Result<Duration, String> {
     let duration = parse_duration_units(raw, OLDER_THAN_UNITS).map_err(|err| err.to_string())?;
     if duration.is_zero() {
