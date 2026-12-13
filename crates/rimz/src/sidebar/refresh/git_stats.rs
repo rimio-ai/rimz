@@ -23,8 +23,8 @@ use crate::disk::atomic;
 use crate::disk::single_flight::{self, Coalesced};
 use crate::sidebar::timing::{
     DIFF_STATS_FOCUSED_COMMIT_TTL, DIFF_STATS_FOCUSED_LOCAL_TTL, DIFF_STATS_HIBERNATED_TTL,
-    DIFF_STATS_IDLE_TTL, DIFF_STATS_QUIET_TTL, DIFF_STATS_RETIRED_TTL, DIFF_STATS_TTL,
-    WORKTREE_ROOTS_TTL,
+    DIFF_STATS_IDLE_TTL, DIFF_STATS_QUIET_TTL, DIFF_STATS_RETIRED_TTL, DIFF_STATS_STAMP_FLUSH_TTL,
+    DIFF_STATS_TTL, WORKTREE_ROOTS_TTL,
 };
 use crate::store::snapshot::{SidebarSnapshot, SidebarWorktreeGroup};
 use crate::utils::time::unix_now_ms;
@@ -61,8 +61,70 @@ pub struct DiffStatsCache {
 type FirstParentSet = Arc<HashSet<String>>;
 type FirstParentSlot = Arc<OnceLock<Option<FirstParentSet>>>;
 
-/// Long-lived producer state for content-derived Git facts that do not belong
-/// in the renderer-consumed cache. Unneeded roots retain only unexpired lock windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RefreshStamps {
+    local: u64,
+    commit: Option<u64>,
+}
+
+impl RefreshStamps {
+    fn from_entry(entry: &DiffStatsCacheEntry) -> Self {
+        Self {
+            local: entry.refreshed_at_ms,
+            commit: entry.commit_refreshed_at_ms,
+        }
+    }
+
+    fn merge(self, other: Self) -> Self {
+        Self {
+            local: self.local.max(other.local),
+            commit: match (self.commit, other.commit) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            },
+        }
+    }
+
+    fn newest(self) -> u64 {
+        self.local.max(self.commit.unwrap_or(0))
+    }
+
+    fn oldest(self) -> u64 {
+        self.local.min(self.commit.unwrap_or(0))
+    }
+
+    fn local_fresh_for(self, now_ms: u64, ttl: Duration) -> bool {
+        now_ms.saturating_sub(self.local) <= ttl.as_millis() as u64
+    }
+
+    fn commit_fresh_for(self, now_ms: u64, ttl: Duration) -> bool {
+        self.commit
+            .is_some_and(|stamp| now_ms.saturating_sub(stamp) <= ttl.as_millis() as u64)
+    }
+
+    fn leads_by_more_than(self, disk: Self, bound_ms: u64) -> bool {
+        self.local.saturating_sub(disk.local) > bound_ms
+            || self
+                .commit
+                .is_some_and(|commit| commit.saturating_sub(disk.commit.unwrap_or(0)) > bound_ms)
+    }
+}
+
+fn effective_stamps(
+    entry: &DiffStatsCacheEntry,
+    stamps: &HashMap<String, RefreshStamps>,
+    path: &str,
+) -> RefreshStamps {
+    let disk = RefreshStamps::from_entry(entry);
+    stamps
+        .get(path)
+        .copied()
+        .map_or(disk, |mem| disk.merge(mem))
+}
+
+/// Long-lived producer state for content-derived Git facts and unpublished
+/// freshness stamps. Unneeded roots retain only unexpired lock windows and
+/// unretired stamps.
 #[derive(Debug, Default)]
 pub(super) struct GitRefreshState {
     untracked: HashMap<String, UntrackedLineMemo>,
@@ -70,6 +132,7 @@ pub(super) struct GitRefreshState {
     index_refresh: HashMap<String, IndexRefreshState>,
     first_parents: HashMap<PathBuf, (String, FirstParentSet)>,
     path_repos: HashMap<String, PathBuf>,
+    stamps: HashMap<String, RefreshStamps>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -91,7 +154,7 @@ impl IndexRefreshState {
 }
 
 impl GitRefreshState {
-    fn retain_needed(&mut self, needed: &[String]) {
+    fn retain_needed(&mut self, needed: &[String], now_ms: u64) {
         self.untracked
             .retain(|path, _| needed.iter().any(|needed| needed == path));
         let now = Instant::now();
@@ -106,6 +169,19 @@ impl GitRefreshState {
         let active_repos: HashSet<&PathBuf> = self.path_repos.values().collect();
         self.first_parents
             .retain(|repo, _| active_repos.contains(repo));
+        self.stamps.retain(|path, stamp| {
+            needed.iter().any(|needed| needed == path)
+                || now_ms.saturating_sub(stamp.newest())
+                    <= DIFF_STATS_RETIRED_TTL.as_millis() as u64
+        });
+    }
+
+    fn record_stamps(&mut self, path: &str, stamps: RefreshStamps) {
+        if let Some(existing) = self.stamps.get_mut(path) {
+            *existing = existing.merge(stamps);
+        } else {
+            self.stamps.insert(path.to_owned(), stamps);
+        }
     }
 
     fn replace_if_successful(&mut self, path: String, memo: Option<UntrackedLineMemo>) {
@@ -375,15 +451,61 @@ pub struct DiffStatsCacheEntry {
 impl DiffStatsCacheEntry {
     /// Local-fact freshness under the caller's tier. Saturating, so a clock
     /// that ran backwards reads fresh rather than re-forking every tick.
+    #[cfg(test)]
     fn local_fresh_for(&self, now_ms: u64, ttl: Duration) -> bool {
-        now_ms.saturating_sub(self.refreshed_at_ms) <= ttl.as_millis() as u64
+        RefreshStamps::from_entry(self).local_fresh_for(now_ms, ttl)
     }
 
     /// Commit-fact freshness under the caller's tier. Old entries with no
     /// split stamp are commit-stale and get re-probed once.
+    #[cfg(test)]
     fn commit_fresh_for(&self, now_ms: u64, ttl: Duration) -> bool {
-        self.commit_refreshed_at_ms
-            .is_some_and(|stamp| now_ms.saturating_sub(stamp) <= ttl.as_millis() as u64)
+        RefreshStamps::from_entry(self).commit_fresh_for(now_ms, ttl)
+    }
+
+    fn same_facts(&self, other: &Self) -> bool {
+        let Self {
+            refreshed_at_ms: _,
+            commit_refreshed_at_ms: _,
+            added,
+            removed,
+            commits,
+            behind,
+            trunk,
+            branch,
+            clean,
+            landed,
+            did_work,
+            from_pr,
+            merge_in_progress,
+            head_sha,
+            trunk_sha,
+            merge_base,
+            stats_head_sha,
+            stats_merge_base,
+            stats_dirty_key,
+            untracked_added,
+            commit_key,
+        } = self;
+        *added == other.added
+            && *removed == other.removed
+            && *commits == other.commits
+            && *behind == other.behind
+            && *trunk == other.trunk
+            && *branch == other.branch
+            && *clean == other.clean
+            && *landed == other.landed
+            && *did_work == other.did_work
+            && *from_pr == other.from_pr
+            && *merge_in_progress == other.merge_in_progress
+            && *head_sha == other.head_sha
+            && *trunk_sha == other.trunk_sha
+            && *merge_base == other.merge_base
+            && *stats_head_sha == other.stats_head_sha
+            && *stats_merge_base == other.stats_merge_base
+            && *stats_dirty_key == other.stats_dirty_key
+            && *untracked_added == other.untracked_added
+            && *commit_key == other.commit_key
     }
 
     pub(in crate::sidebar) fn stats(&self) -> Option<DiffStats> {
@@ -404,6 +526,15 @@ fn entry_limit(pass: RefreshPass) -> Option<usize> {
     }
 }
 
+fn spawn_budget_for_pass(pass: RefreshPass, prior_spawns: u64) -> Option<u64> {
+    match pass {
+        RefreshPass::Host => {
+            Some(crate::sidebar::meter::TICK_SPAWN_BUDGET.saturating_sub(prior_spawns))
+        }
+        RefreshPass::OneShot => None,
+    }
+}
+
 /// Refresh the producer's per-worktree git facts. The git forks are the
 /// producer's job — consumers and the fetch worker project the published cache
 /// without reaching here.
@@ -413,6 +544,7 @@ pub(super) fn refresh_diff_stats_for(
     pass: RefreshPass,
     state: &mut GitRefreshState,
     probe_demand: &BTreeMap<String, BTreeSet<String>>,
+    prior_spawns: u64,
 ) {
     let cache_path = runtime.diff_stats_path();
     let now_ms = unix_now_ms();
@@ -433,6 +565,7 @@ pub(super) fn refresh_diff_stats_for(
         &hibernated,
         now_ms,
         pass,
+        prior_spawns,
         state,
     );
 }
@@ -531,9 +664,10 @@ pub(super) fn focused_worktree_paths(snapshot: &SidebarSnapshot) -> BTreeSet<Str
 /// the common case — every needed entry already fresh — touches no lock and
 /// forks no git. Otherwise one elected producer forks git for the stale entries
 /// ([`select_for_pass`]: on a [`RefreshPass::Host`] pass only a capped share) and
-/// writes the shared cache once; the rest read its write back once their own
-/// selection is fresh, or refresh that selection locally after a bounded wait
-/// without writing — never overwriting the elected producer's map.
+/// writes the shared cache on change or bounded stamp flush; the rest read its
+/// write back once their own selection is fresh, or refresh that selection
+/// locally after a bounded wait without writing — never overwriting the elected
+/// producer's map.
 #[allow(
     clippy::too_many_arguments,
     reason = "the refresh boundary carries its selected roots, cadence tiers, and process-local memo"
@@ -547,9 +681,10 @@ fn refresh_diff_stats(
     hibernated: &BTreeSet<String>,
     now_ms: u64,
     pass: RefreshPass,
+    prior_spawns: u64,
     state: &mut GitRefreshState,
 ) -> Arc<DiffStatsCache> {
-    state.retain_needed(needed);
+    state.retain_needed(needed, now_ms);
     let cache = read_diff_stats_cache(cache_path);
     let thawed: BTreeMap<_, _> = state
         .hibernated
@@ -557,10 +692,8 @@ fn refresh_diff_stats(
         .filter(|path| needed.contains(path))
         .map(|path| {
             let baseline = cache.entries.get(path).map_or((0, 0), |entry| {
-                (
-                    entry.refreshed_at_ms,
-                    entry.commit_refreshed_at_ms.unwrap_or(0),
-                )
+                let stamps = effective_stamps(entry, &state.stamps, path);
+                (stamps.local, stamps.commit.unwrap_or(0))
             });
             (path.clone(), baseline)
         })
@@ -570,27 +703,41 @@ fn refresh_diff_stats(
     // verdict — the no-lock fast path, the single-flight loser's probe, and both
     // produce arms — goes through it, so the tiers cannot disagree and a loser
     // never spin-produces what the winner correctly skipped.
-    let stale = |cache: &DiffStatsCache| {
-        stale_paths(cache, needed, focused, hot, hibernated, &thawed, now_ms)
+    let stale = |cache: &DiffStatsCache, stamps: &HashMap<String, RefreshStamps>| {
+        stale_paths(
+            cache, stamps, needed, focused, hot, hibernated, &thawed, now_ms,
+        )
     };
 
     // Fast path: nothing stale — no lock, no git, as the all-fresh tick already
     // behaved before the single-flight.
-    if stale(&cache).is_empty() {
+    if stale(&cache, &state.stamps).is_empty() {
         return cache;
     }
 
     // The capped winner leaves some entries due on purpose, so the loser waits
     // for, and falls back to, only the selection it fixed from its first read.
-    let select = |cache: &DiffStatsCache| {
-        select_for_pass(stale(cache), cache, focused, &thawed, entry_limit(pass))
+    let spawn_budget = spawn_budget_for_pass(pass, prior_spawns);
+    let select = |cache: &DiffStatsCache, stamps: &HashMap<String, RefreshStamps>| {
+        select_for_pass(
+            stale(cache, stamps),
+            cache,
+            stamps,
+            focused,
+            &thawed,
+            entry_limit(pass),
+            spawn_budget,
+        )
     };
-    let selection = select(&cache);
+    let selection = select(&cache, &state.stamps);
+    if selection.is_empty() {
+        return cache;
+    }
     let selected: HashSet<&str> = selection.iter().map(|(path, _)| path.as_str()).collect();
     let lock_path = runtime.lock_path("diff-stats.lock");
     let fresh = || {
         let cache = read_diff_stats_cache(cache_path);
-        let selection_stale = stale(&cache)
+        let selection_stale = stale(&cache, &state.stamps)
             .iter()
             .any(|(path, _)| selected.contains(path.as_str()));
         (!selection_stale).then_some(cache)
@@ -605,14 +752,30 @@ fn refresh_diff_stats(
         Coalesced::Shared(cache) => cache,
         // We won: re-read (a peer may have written between our miss and the
         // lock), refresh this pass's selection of what is still stale — git forks
-        // run in parallel across worktrees — and write once.
+        // run in parallel across worktrees — and write on fact change, pruning, or
+        // bounded stamp flush.
         Coalesced::Produce(_guard) => {
             let mut cache: DiffStatsCache = atomic::read_json_cache(cache_path);
-            let refreshed = refresh_entries(&select(&cache), &cache, now_ms, pass, state);
-            let pruned = prune_retired(&mut cache, needed, now_ms);
-            let changed = pruned || !refreshed.entries.is_empty();
+            let produce_selection = select(&cache, &state.stamps);
+            let refreshed = refresh_entries(&produce_selection, &cache, now_ms, pass, state);
+            let pruned = prune_retired(&mut cache, needed, &state.stamps, now_ms);
             refreshed.memos.save_dirty();
             state.record_first_parents(refreshed.first_parents);
+            let mut facts_changed = false;
+            let mut candidate_stamps = HashMap::with_capacity(refreshed.entries.len());
+            for item in &refreshed.entries {
+                candidate_stamps.insert(item.path.clone(), RefreshStamps::from_entry(&item.entry));
+                if cache
+                    .entries
+                    .get(&item.path)
+                    .is_none_or(|prior| !prior.same_facts(&item.entry))
+                {
+                    facts_changed = true;
+                }
+            }
+            let write_disk = facts_changed
+                || pruned
+                || stamp_flush_due(&cache, &state.stamps, &candidate_stamps);
             for item in refreshed.entries {
                 cache.entries.insert(item.path.clone(), item.entry);
                 if pass == RefreshPass::Host {
@@ -623,8 +786,25 @@ fn refresh_diff_stats(
                 state.record_repo(item.path.clone(), item.common_dir);
                 state.replace_if_successful(item.path, item.untracked_memo);
             }
-            if changed && let Err(err) = atomic::write_temp_then_rename_cache(cache_path, &cache) {
-                tracing::warn!(path = %cache_path.display(), error = %err, "sidebar diff-stats cache write failed");
+            apply_memory_stamps(&mut cache, &state.stamps);
+            let committed = if write_disk {
+                match atomic::write_temp_then_rename_cache(cache_path, &cache) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        tracing::warn!(path = %cache_path.display(), error = %err, "sidebar diff-stats cache write failed");
+                        false
+                    }
+                }
+            } else {
+                true
+            };
+            if committed {
+                for (path, stamps) in candidate_stamps {
+                    state.record_stamps(&path, stamps);
+                }
+                state
+                    .stamps
+                    .retain(|path, _| needed.contains(path) || cache.entries.contains_key(path));
             }
             Arc::new(cache)
         }
@@ -649,15 +829,43 @@ fn refresh_diff_stats(
     }
 }
 
+fn stamp_flush_due(
+    disk_cache: &DiffStatsCache,
+    stamps: &HashMap<String, RefreshStamps>,
+    candidate: &HashMap<String, RefreshStamps>,
+) -> bool {
+    let bound_ms = DIFF_STATS_STAMP_FLUSH_TTL.as_millis() as u64;
+    disk_cache.entries.iter().any(|(path, entry)| {
+        let disk = RefreshStamps::from_entry(entry);
+        let effective = effective_stamps(entry, stamps, path);
+        let effective = candidate
+            .get(path)
+            .copied()
+            .map_or(effective, |next| effective.merge(next));
+        effective.leads_by_more_than(disk, bound_ms)
+    })
+}
+
+fn apply_memory_stamps(cache: &mut DiffStatsCache, stamps: &HashMap<String, RefreshStamps>) {
+    for (path, entry) in cache.entries.iter_mut() {
+        let merged = effective_stamps(entry, stamps, path);
+        entry.refreshed_at_ms = merged.local;
+        entry.commit_refreshed_at_ms = merged.commit;
+    }
+}
+
 /// Drop the entries no path in `needed` keeps whose newer stamp is older than
 /// [`DIFF_STATS_RETIRED_TTL`], and report whether any went. Saturating, so a
 /// clock that ran backwards keeps the entry.
-fn prune_retired(cache: &mut DiffStatsCache, needed: &[String], now_ms: u64) -> bool {
+fn prune_retired(
+    cache: &mut DiffStatsCache,
+    needed: &[String],
+    stamps: &HashMap<String, RefreshStamps>,
+    now_ms: u64,
+) -> bool {
     let before = cache.entries.len();
     cache.entries.retain(|path, entry| {
-        let stamp = entry
-            .refreshed_at_ms
-            .max(entry.commit_refreshed_at_ms.unwrap_or(0));
+        let stamp = effective_stamps(entry, stamps, path).newest();
         needed.contains(path)
             || now_ms.saturating_sub(stamp) <= DIFF_STATS_RETIRED_TTL.as_millis() as u64
     });
@@ -666,8 +874,13 @@ fn prune_retired(cache: &mut DiffStatsCache, needed: &[String], now_ms: u64) -> 
 
 /// The `needed` paths whose cached entry is due under their tier, with which
 /// fact groups are due, in `needed` order.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "freshness verdicts combine disk entries, memory stamps, tiers, and thaw baselines"
+)]
 fn stale_paths(
     cache: &DiffStatsCache,
+    stamps: &HashMap<String, RefreshStamps>,
     needed: &[String],
     focused: &BTreeSet<String>,
     hot: &BTreeMap<String, HotWorktree>,
@@ -682,28 +895,28 @@ fn stale_paths(
             let Some(entry) = entry else {
                 return Some((path.clone(), DueFacts::all()));
             };
+            let effective = effective_stamps(entry, stamps, path);
             // A peer must advance both stamps beyond our first read. Equal
             // millisecond stamps do not prove that it observed the thaw.
             if thawed.get(path).is_some_and(|(local, commit)| {
-                entry.refreshed_at_ms <= *local
-                    || entry.commit_refreshed_at_ms.unwrap_or(0) <= *commit
+                effective.local <= *local || effective.commit.unwrap_or(0) <= *commit
             }) {
                 return Some((path.clone(), DueFacts::all()));
             }
             let (local_ttl, commit_ttl) = diff_stats_tier(path, focused, hot, hibernated);
             let mut due = DueFacts {
-                local: !entry.local_fresh_for(now_ms, local_ttl),
-                commit: !entry.commit_fresh_for(now_ms, commit_ttl),
+                local: !effective.local_fresh_for(now_ms, local_ttl),
+                commit: !effective.commit_fresh_for(now_ms, commit_ttl),
             };
             if !focused.contains(path)
                 && let Some(activity) = hot.get(path).filter(|activity| activity.tool_hooked)
             {
-                due.local &= activity.latest_activity_ms >= entry.refreshed_at_ms
-                    || !entry.local_fresh_for(now_ms, DIFF_STATS_QUIET_TTL);
-                due.commit &= entry
-                    .commit_refreshed_at_ms
+                due.local &= activity.latest_activity_ms >= effective.local
+                    || !effective.local_fresh_for(now_ms, DIFF_STATS_QUIET_TTL);
+                due.commit &= effective
+                    .commit
                     .is_none_or(|stamp| activity.latest_activity_ms >= stamp)
-                    || !entry.commit_fresh_for(now_ms, DIFF_STATS_QUIET_TTL);
+                    || !effective.commit_fresh_for(now_ms, DIFF_STATS_QUIET_TTL);
             }
             if local_ttl == commit_ttl {
                 due = DueFacts::same(due.local || due.commit);
@@ -715,33 +928,47 @@ fn stale_paths(
 
 /// The due entries this pass refreshes, in refresh order: focused paths, then
 /// thawed ones (each in `needed` order), then oldest due first (a missing entry
-/// or stamp reads 0), ties in `needed` order. A limit keeps every priority
-/// entry and fills up to it from the rest.
+/// or stamp reads 0), ties in `needed` order. Entry and spawn-estimate limits
+/// keep every priority entry and fill from the rest while both fit.
 fn select_for_pass(
     due: Vec<(String, DueFacts)>,
     cache: &DiffStatsCache,
+    stamps: &HashMap<String, RefreshStamps>,
     focused: &BTreeSet<String>,
     thawed: &BTreeMap<String, (u64, u64)>,
     limit: Option<usize>,
+    spawn_budget: Option<u64>,
 ) -> Vec<(String, DueFacts)> {
     let (mut priority, mut rest): (Vec<_>, Vec<_>) = due
         .into_iter()
         .partition(|(path, _)| focused.contains(path) || thawed.contains_key(path));
     // Stable sorting keeps `needed` order within focused and thawed tiers.
     priority.sort_by_key(|(path, _)| !focused.contains(path));
-    rest.sort_by_key(|(path, _)| oldest_due_stamp(cache.entries.get(path.as_str())));
-    let take = limit.map_or(rest.len(), |limit| limit.saturating_sub(priority.len()));
-    rest.truncate(take);
-    priority.extend(rest);
+    rest.sort_by_key(|(path, _)| oldest_due_stamp(cache.entries.get(path.as_str()), stamps, path));
+    let mut spent: u64 = priority
+        .iter()
+        .map(|(_, due)| due_spawn_estimate(*due))
+        .sum();
+    for (path, due) in rest {
+        if limit.is_some_and(|limit| priority.len() >= limit) {
+            break;
+        }
+        let cost = due_spawn_estimate(due);
+        if spawn_budget.is_some_and(|budget| spent.saturating_add(cost) > budget) {
+            break;
+        }
+        spent = spent.saturating_add(cost);
+        priority.push((path, due));
+    }
     priority
 }
 
-fn oldest_due_stamp(entry: Option<&DiffStatsCacheEntry>) -> u64 {
-    entry.map_or(0, |entry| {
-        entry
-            .refreshed_at_ms
-            .min(entry.commit_refreshed_at_ms.unwrap_or(0))
-    })
+fn oldest_due_stamp(
+    entry: Option<&DiffStatsCacheEntry>,
+    stamps: &HashMap<String, RefreshStamps>,
+    path: &str,
+) -> u64 {
+    entry.map_or(0, |entry| effective_stamps(entry, stamps, path).oldest())
 }
 
 /// `(local, commit)` TTLs: focused, hot, hibernated, else idle.
@@ -864,11 +1091,22 @@ struct HeadFacts {
 /// keeps a many-worktree fleet from bursting a fork storm.
 const MAX_PARALLEL_GIT: usize = 8;
 
-/// Most due worktrees one host pass refreshes, one wave of the worker pool. A
-/// cold start or a clump of expiring stamps then spreads over several passes
-/// instead of bursting in one. Viewed and just-thawed worktrees count against
-/// it but are always selected, first.
+/// Most due worktrees one host pass refreshes, one wave of the worker pool;
+/// `select_for_pass` also caps non-priority picks by estimated spawns against
+/// `TICK_SPAWN_BUDGET`. Viewed and just-thawed worktrees count against both
+/// limits but are always selected, first.
 const MAX_HOST_PASS_ENTRIES: usize = 8;
+
+const HOST_COMMIT_DUE_SPAWN_ESTIMATE: u64 = 10;
+const HOST_LOCAL_ONLY_SPAWN_ESTIMATE: u64 = 3;
+
+fn due_spawn_estimate(due: DueFacts) -> u64 {
+    if due.commit {
+        HOST_COMMIT_DUE_SPAWN_ESTIMATE
+    } else {
+        HOST_LOCAL_ONLY_SPAWN_ESTIMATE
+    }
+}
 
 struct RefreshedEntry {
     path: String,

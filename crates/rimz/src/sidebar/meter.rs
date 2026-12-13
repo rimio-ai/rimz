@@ -22,7 +22,7 @@ const TICK_FOLD_BYTES_BUDGET: u64 = 256 * 1024;
 /// Warm produce with fresh inputs is pinned at zero spawns; a host git pass
 /// refreshes at most one wave of worktrees, so a backlog spreads over passes
 /// rather than bursting past this in one.
-const TICK_SPAWN_BUDGET: u64 = 32;
+pub(super) const TICK_SPAWN_BUDGET: u64 = 32;
 /// Mux subprocess wait budget. Mux waits are accounted separately from
 /// in-process work.
 const TICK_MUX_WAIT_BUDGET_MS: u64 = 5_000;

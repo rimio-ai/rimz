@@ -530,9 +530,12 @@ pub(super) fn refresh_heavy_lanes(
         );
     });
     let probe_demand = steps.step("diff_stats", || {
+        let lane = crate::lane::current();
+        let before_probe = crate::lane::spawn_count(lane);
         let demand =
             crate::harness::schedule::probe::probe_demand(runtime, base.project_root.as_deref());
-        refresh_diff_stats_for(base, runtime, pass, &mut state.git, &demand);
+        let prior_spawns = crate::lane::spawn_count(lane).saturating_sub(before_probe);
+        refresh_diff_stats_for(base, runtime, pass, &mut state.git, &demand, prior_spawns);
         demand
     });
     steps.step("cohort_spend", || {

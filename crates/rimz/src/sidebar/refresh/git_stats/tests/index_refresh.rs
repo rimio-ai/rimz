@@ -401,7 +401,9 @@ fn pass(
         .entries
         .get(repo.path_str())
         .map_or(1_000_000, |entry| {
-            entry.refreshed_at_ms + DIFF_STATS_HIBERNATED_TTL.as_millis() as u64 + 1
+            effective_stamps(entry, &state.stamps, repo.path_str()).local
+                + DIFF_STATS_HIBERNATED_TTL.as_millis() as u64
+                + 1
         });
     refresh_diff_stats(
         &runtime.diff_stats_path(),
@@ -412,6 +414,7 @@ fn pass(
         &BTreeSet::new(),
         now_ms,
         kind,
+        0,
         state,
     )
     .entries
@@ -597,6 +600,7 @@ fn a_contended_index_refresh_returns_facts_and_consumes_its_lock_window() {
             &BTreeSet::new(),
             u64::MAX,
             RefreshPass::Host,
+            0,
             &mut state,
         );
         pass(&repo, &runtime, &mut state, RefreshPass::Host);
@@ -643,7 +647,7 @@ fn unused_index_refresh_state_expires_only_after_its_lock_window() {
         ]),
         ..Default::default()
     };
-    state.retain_needed(&["/needed".to_owned()]);
+    state.retain_needed(&["/needed".to_owned()], BACKLOG_NOW_MS);
     assert_eq!(
         state
             .index_refresh

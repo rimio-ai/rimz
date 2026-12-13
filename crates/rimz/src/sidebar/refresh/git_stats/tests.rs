@@ -154,6 +154,7 @@ fn hot_git_gate_obeys_floor_activity_and_quiet_fallback() {
         )]);
         let due = stale_paths(
             &cache,
+            &HashMap::new(),
             &needed,
             &BTreeSet::new(),
             &hot,
@@ -187,6 +188,7 @@ fn hot_git_gate_obeys_floor_activity_and_quiet_fallback() {
         assert_eq!(
             stale_paths(
                 &split,
+                &HashMap::new(),
                 &needed,
                 &BTreeSet::new(),
                 &hot,
@@ -214,6 +216,7 @@ fn hot_git_gate_obeys_floor_activity_and_quiet_fallback() {
         assert_eq!(
             stale_paths(
                 &cache,
+                &HashMap::new(),
                 &needed,
                 &BTreeSet::from([path.clone()]),
                 &hot,
@@ -305,6 +308,7 @@ fn diff_stats_pass_stamp_keeps_a_tool_call_during_git_due() {
         &BTreeSet::new(),
         started,
         RefreshPass::Host,
+        0,
         &mut GitRefreshState::default(),
     );
     let mut snapshot = SidebarSnapshot::build(
@@ -324,6 +328,7 @@ fn diff_stats_pass_stamp_keeps_a_tool_call_during_git_due() {
     .into();
     let due = stale_paths(
         &cache,
+        &HashMap::new(),
         std::slice::from_ref(&path),
         &BTreeSet::new(),
         &hot_worktree_paths(&snapshot),
@@ -783,6 +788,7 @@ fn hibernated_tier_sits_below_focus_and_hot_above_idle() {
         assert_eq!(
             !stale_paths(
                 &cache,
+                &HashMap::new(),
                 &["/wt".into()],
                 &none,
                 &BTreeMap::new(),
@@ -881,6 +887,7 @@ fn thaw_force_accepts_only_peer_stamps_after_both_baselines() {
         observations.push(
             !stale_paths(
                 &cache,
+                &HashMap::new(),
                 &needed,
                 &none,
                 &BTreeMap::new(),
@@ -914,7 +921,17 @@ fn idle_tier_boundaries_and_precedence() {
         let cache = DiffStatsCache {
             entries: BTreeMap::from([(path.to_owned(), entry.clone())]),
         };
-        !stale_paths(&cache, &needed, focused, hot, &none, &BTreeMap::new(), at).is_empty()
+        !stale_paths(
+            &cache,
+            &HashMap::new(),
+            &needed,
+            focused,
+            hot,
+            &none,
+            &BTreeMap::new(),
+            at,
+        )
+        .is_empty()
     };
     let idle = DIFF_STATS_IDLE_TTL.as_millis() as u64;
     assert_eq!(DIFF_STATS_IDLE_TTL, Duration::from_secs(300));
@@ -959,6 +976,7 @@ fn idle_tier_boundaries_and_precedence() {
     assert_eq!(
         stale_paths(
             &empty,
+            &HashMap::new(),
             &needed,
             &none,
             &BTreeMap::new(),
@@ -1731,7 +1749,7 @@ fn git_refresh_state_prunes_worktrees_and_retains_failed_status_memos() {
         ..Default::default()
     };
     let needed = ["/keep".to_owned()];
-    state.retain_needed(&needed);
+    state.retain_needed(&needed, BACKLOG_NOW_MS);
     assert_eq!(state.untracked.len(), 1);
 
     state.replace_if_successful("/keep".to_owned(), None);
@@ -1987,6 +2005,7 @@ fn focused_diff_stats_refreshes_local_facts_before_commit_facts() {
         &BTreeSet::new(),
         1_000 + DIFF_STATS_FOCUSED_LOCAL_TTL.as_millis() as u64 + 1,
         RefreshPass::OneShot,
+        0,
         &mut GitRefreshState::default(),
     );
     let entry = refreshed.entries.get(&path).unwrap();
@@ -2054,6 +2073,7 @@ fn non_focused_diff_stats_refreshes_local_and_commit_facts_together() {
         &BTreeSet::new(),
         now_ms,
         RefreshPass::OneShot,
+        0,
         &mut GitRefreshState::default(),
     );
     let entry = refreshed.entries.get(&path).unwrap();
@@ -2934,6 +2954,8 @@ fn refresh_entry_ignores_tag_named_like_trunk() {
 /// not git repositories: a refresh stamps them without needing a fixture. All
 /// are due at `BACKLOG_NOW_MS`, entry `i` stamped `1_000 + i`.
 const BACKLOG_NOW_MS: u64 = 1_000_000;
+const HOST_COMMIT_PASS_SHARE: usize =
+    (crate::sidebar::meter::TICK_SPAWN_BUDGET / HOST_COMMIT_DUE_SPAWN_ESTIMATE) as usize;
 
 fn backlog_fixture(count: usize) -> (tempfile::TempDir, Vec<String>, DiffStatsCache) {
     let root = tempfile::tempdir().unwrap();
@@ -2984,6 +3006,7 @@ fn run_pass(
         &BTreeSet::new(),
         BACKLOG_NOW_MS,
         pass,
+        0,
         &mut GitRefreshState::default(),
     ))
     .clone()
@@ -3016,7 +3039,7 @@ fn diff_stats_publication_leaves_group_roots_byte_identical() {
 
     assert_eq!(std::fs::read(runtime.group_roots_path()).unwrap(), before);
     let published: DiffStatsCache = atomic::read_json_cache(&runtime.diff_stats_path());
-    let selected: Vec<_> = needed[..MAX_HOST_PASS_ENTRIES]
+    let selected: Vec<_> = needed[..HOST_COMMIT_PASS_SHARE]
         .iter()
         .map(String::as_str)
         .collect();
@@ -3091,22 +3114,83 @@ fn selection_puts_priority_first_then_oldest_and_caps_the_rest() {
             .collect()
     };
     let focused = BTreeSet::from([paths[1].clone()]);
-    let order = |limit| -> Vec<String> {
-        select_for_pass(due(), &cache, &focused, &BTreeMap::new(), limit)
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect()
+    let order = |limit, spawn_budget| -> Vec<String> {
+        select_for_pass(
+            due(),
+            &cache,
+            &HashMap::new(),
+            &focused,
+            &BTreeMap::new(),
+            limit,
+            spawn_budget,
+        )
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
     };
     let by = |indexes: &[usize]| -> Vec<String> {
         indexes.iter().map(|index| paths[*index].clone()).collect()
     };
 
     // Focused, then missing (stamp 0), oldest stamp, ties in `needed` order.
-    assert_eq!(order(None), by(&[1, 5, 0, 2, 3, 4]));
-    assert_eq!(order(Some(4)), by(&[1, 5, 0, 2]));
+    assert_eq!(order(None, None), by(&[1, 5, 0, 2, 3, 4]));
+    assert_eq!(order(Some(4), None), by(&[1, 5, 0, 2]));
     // Priority entries are never dropped, even past the limit.
-    assert_eq!(order(Some(1)), by(&[1]));
-    assert_eq!(order(Some(0)), by(&[1]));
+    assert_eq!(order(Some(1), None), by(&[1]));
+    assert_eq!(order(Some(0), None), by(&[1]));
+
+    assert_eq!(
+        order(
+            Some(MAX_HOST_PASS_ENTRIES),
+            Some(crate::sidebar::meter::TICK_SPAWN_BUDGET)
+        ),
+        by(&[1, 5, 0])
+    );
+    assert_eq!(order(Some(MAX_HOST_PASS_ENTRIES), Some(0)), by(&[1]));
+
+    let local_due: Vec<(String, DueFacts)> = paths
+        .iter()
+        .map(|path| (path.clone(), LOCAL_ONLY))
+        .collect();
+    let local_order: Vec<String> = select_for_pass(
+        local_due,
+        &cache,
+        &HashMap::new(),
+        &focused,
+        &BTreeMap::new(),
+        Some(MAX_HOST_PASS_ENTRIES),
+        Some(10),
+    )
+    .into_iter()
+    .map(|(path, _)| path)
+    .collect();
+    assert_eq!(local_order, by(&[1, 5, 0]));
+
+    let mixed_due: Vec<(String, DueFacts)> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let due = if index == 1 {
+                LOCAL_ONLY
+            } else {
+                DueFacts::all()
+            };
+            (path.clone(), due)
+        })
+        .collect();
+    let mixed_order: Vec<String> = select_for_pass(
+        mixed_due,
+        &cache,
+        &HashMap::new(),
+        &focused,
+        &BTreeMap::new(),
+        Some(MAX_HOST_PASS_ENTRIES),
+        Some(crate::sidebar::meter::TICK_SPAWN_BUDGET),
+    )
+    .into_iter()
+    .map(|(path, _)| path)
+    .collect();
+    assert_eq!(mixed_order, by(&[1, 5, 0]));
 }
 
 #[test]
@@ -3126,7 +3210,7 @@ fn host_pass_refreshes_a_capped_oldest_first_share_and_one_shot_all() {
     );
     assert_eq!(
         refreshed_paths(&host),
-        needed[..MAX_HOST_PASS_ENTRIES]
+        needed[..HOST_COMMIT_PASS_SHARE]
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>(),
@@ -3134,22 +3218,29 @@ fn host_pass_refreshes_a_capped_oldest_first_share_and_one_shot_all() {
     );
 
     // The next passes drain the backlog without repeating an entry.
-    let second = run_pass(
-        &runtime,
-        &needed,
-        &none,
-        &BTreeMap::new(),
-        RefreshPass::Host,
-    );
-    assert_eq!(refreshed_paths(&second).len(), total);
+    let mut latest = host.clone();
+    let mut passes = 1usize;
+    while refreshed_paths(&latest).len() < total {
+        assert!(passes < total);
+        latest = run_pass(
+            &runtime,
+            &needed,
+            &none,
+            &BTreeMap::new(),
+            RefreshPass::Host,
+        );
+        passes += 1;
+    }
+    assert_eq!(passes, total.div_ceil(HOST_COMMIT_PASS_SHARE));
+    assert_eq!(refreshed_paths(&latest).len(), total);
     assert!(
         needed
             .iter()
-            .all(|path| second.entries[path].refreshed_at_ms == BACKLOG_NOW_MS)
+            .all(|path| latest.entries[path].refreshed_at_ms == BACKLOG_NOW_MS)
     );
     let first_wave = host.entries[&needed[0]].refreshed_at_ms;
     assert_eq!(
-        second.entries[&needed[0]].refreshed_at_ms, first_wave,
+        latest.entries[&needed[0]].refreshed_at_ms, first_wave,
         "an entry refreshed in the first pass is not refreshed again"
     );
 
@@ -3194,6 +3285,7 @@ fn thawed_paths_are_due_and_priority_beyond_the_host_cap() {
         &none,
         BACKLOG_NOW_MS,
         RefreshPass::Host,
+        0,
         &mut state,
     );
     assert_eq!(
@@ -3223,6 +3315,7 @@ fn host_pass_always_takes_every_due_focused_and_thawed_entry() {
         &BTreeSet::new(),
         BACKLOG_NOW_MS,
         RefreshPass::Host,
+        0,
         &mut GitRefreshState {
             hibernated: thawed,
             ..Default::default()
@@ -3230,7 +3323,7 @@ fn host_pass_always_takes_every_due_focused_and_thawed_entry() {
     );
 
     let refreshed = refreshed_paths(&pass);
-    assert_eq!(refreshed.len(), MAX_HOST_PASS_ENTRIES);
+    assert_eq!(refreshed.len(), HOST_COMMIT_PASS_SHARE);
     assert!(refreshed.contains(&needed[total - 1].as_str()));
     assert!(refreshed.contains(&needed[total - 2].as_str()));
     assert!(!refreshed.contains(&needed[total - 3].as_str()));
@@ -3329,7 +3422,7 @@ fn timed_out_loser_refreshes_at_most_its_own_selection_and_writes_nothing() {
     writer.join().unwrap();
     drop(guard);
 
-    assert_eq!(refreshed_paths(&loser).len(), MAX_HOST_PASS_ENTRIES);
+    assert_eq!(refreshed_paths(&loser).len(), HOST_COMMIT_PASS_SHARE);
     let on_disk: DiffStatsCache = atomic::read_json_cache(&cache_path);
     assert_eq!(on_disk.entries[&needed[0]].refreshed_at_ms, peer_start);
     assert!(
@@ -3354,6 +3447,7 @@ fn retirement_pass(
         &BTreeSet::new(),
         RETIRED_NOW_MS,
         pass,
+        0,
         &mut GitRefreshState::default(),
     ))
     .clone()
@@ -3475,6 +3569,7 @@ fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
             RefreshPass::OneShot,
+            0,
             &mut GitRefreshState::default(),
         )
     });
@@ -3499,6 +3594,7 @@ fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
             RefreshPass::OneShot,
+            0,
             &mut GitRefreshState::default(),
         )
     });
@@ -3531,6 +3627,7 @@ fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
             RefreshPass::OneShot,
+            0,
             &mut GitRefreshState::default(),
         )
     });
@@ -3567,6 +3664,7 @@ fn sidebar_diff_stats_reuses_landed_memo_across_fresh_state_and_cli() {
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
             RefreshPass::OneShot,
+            0,
             &mut GitRefreshState::default(),
         )
     });
@@ -3599,6 +3697,7 @@ fn timed_out_landed_probe_publishes_no_verdict_and_reprobes_next_due_pass() {
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
             RefreshPass::OneShot,
+            0,
             &mut state,
         )
     };
@@ -3626,6 +3725,7 @@ fn timed_out_landed_probe_publishes_no_verdict_and_reprobes_next_due_pass() {
         &BTreeSet::new(),
         next_ms,
         RefreshPass::OneShot,
+        0,
         &mut state,
     );
     assert_eq!(
@@ -3658,6 +3758,7 @@ fn timed_out_first_parent_probe_publishes_no_did_work_and_reprobes_next_due_pass
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
             RefreshPass::OneShot,
+            0,
             &mut state,
         )
     };
@@ -3680,6 +3781,7 @@ fn timed_out_first_parent_probe_publishes_no_did_work_and_reprobes_next_due_pass
         &BTreeSet::new(),
         next_ms,
         RefreshPass::OneShot,
+        0,
         &mut state,
     );
     assert_eq!(
@@ -3757,6 +3859,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeSet::new(),
         t1,
         RefreshPass::Host,
+        0,
         &mut state,
     );
     assert_eq!(pass1.entries[&path].commits, Some(1));
@@ -3778,6 +3881,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeSet::new(),
         t2,
         RefreshPass::Host,
+        0,
         &mut state,
     );
     assert_ne!(pass2.entries[&path].head_sha, pass1.entries[&path].head_sha);
@@ -3793,6 +3897,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeSet::new(),
         t3,
         RefreshPass::Host,
+        0,
         &mut state,
     );
     assert_eq!(
@@ -3812,6 +3917,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeSet::new(),
         t4,
         RefreshPass::Host,
+        0,
         &mut state,
     );
     assert_ne!(
@@ -3831,6 +3937,7 @@ fn local_only_pass_after_head_or_trunk_move_does_not_launder_stale_commit_facts(
         &BTreeSet::new(),
         t5,
         RefreshPass::Host,
+        0,
         &mut state,
     );
     assert_eq!(
@@ -3954,6 +4061,7 @@ fn first_parent_scan_is_reused_across_paths_and_passes_for_one_trunk_oid() {
             &BTreeSet::new(),
             BACKLOG_NOW_MS,
             RefreshPass::OneShot,
+            0,
             &mut state,
         )
     });
@@ -4001,6 +4109,7 @@ fn first_parent_scan_is_reused_across_paths_and_passes_for_one_trunk_oid() {
             &BTreeSet::new(),
             t2,
             RefreshPass::OneShot,
+            0,
             &mut state,
         )
     });
@@ -4027,6 +4136,7 @@ fn first_parent_scan_is_reused_across_paths_and_passes_for_one_trunk_oid() {
             &BTreeSet::new(),
             t3,
             RefreshPass::OneShot,
+            0,
             &mut state,
         )
     });
@@ -4071,6 +4181,7 @@ fn refresh_diff_stats_leaves_prior_cached_arc_unmutated() {
         &BTreeSet::new(),
         1_000_000,
         RefreshPass::OneShot,
+        0,
         &mut GitRefreshState::default(),
     );
     let after_lanes = crate::disk::parse_cache::testkit::lane_read_counts();
@@ -4086,4 +4197,1159 @@ fn refresh_diff_stats_leaves_prior_cached_arc_unmutated() {
 
     let reloaded = read_diff_stats_cache(&path);
     assert!(reloaded.entries.contains_key(repo.path_str()));
+}
+
+fn cache_file_identity(path: &Path) -> (u64, Vec<u8>) {
+    let bytes = std::fs::read(path).unwrap();
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).unwrap().ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0;
+    (ino, bytes)
+}
+
+#[test]
+fn unchanged_due_pass_skips_file_rewrite_advances_memory_stamps_and_flushes_after_bound() {
+    let repo = feature_branch_fixture();
+    assert!(repo.initialized);
+    let (_dir, runtime) = runtime_for(repo.path());
+    let cache_path = runtime.diff_stats_path();
+    let path = repo.path_str().to_owned();
+    let focused = BTreeSet::from([path.clone()]);
+    let local_step = DIFF_STATS_FOCUSED_LOCAL_TTL.as_millis() as u64 + 1;
+    let flush_ms = DIFF_STATS_STAMP_FLUSH_TTL.as_millis() as u64;
+    let mut state = GitRefreshState::default();
+
+    let t1 = BACKLOG_NOW_MS;
+    let pass1 = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t1,
+        RefreshPass::Host,
+        0,
+        &mut state,
+    );
+    assert_eq!(pass1.entries[&path].clean, Some(true));
+    let id1 = cache_file_identity(&cache_path);
+
+    let mut rewrites_inside_bound = 0u32;
+    let mut prev_id = id1.clone();
+    let t2 = t1 + local_step;
+    let (pass2, spawns2) = spawns_during(|| {
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            std::slice::from_ref(&path),
+            &focused,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t2,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        )
+    });
+    assert!(spawns2 > 0, "due focused root must probe git status");
+    assert_eq!(pass2.entries[&path].refreshed_at_ms, t2);
+    let id2 = cache_file_identity(&cache_path);
+    if id2 != prev_id {
+        rewrites_inside_bound += 1;
+        prev_id = id2;
+    }
+
+    let t3 = t2 + 1_000;
+    let (_, spawns3) = spawns_during(|| {
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            std::slice::from_ref(&path),
+            &focused,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t3,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        )
+    });
+    assert_eq!(
+        spawns3, 0,
+        "memory stamp must keep unchanged root fresh on the next pass without a disk rewrite"
+    );
+
+    let t4 = t1 + flush_ms;
+    let _ = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t4,
+        RefreshPass::Host,
+        0,
+        &mut state,
+    );
+    let id4 = cache_file_identity(&cache_path);
+    if id4 != prev_id {
+        rewrites_inside_bound += 1;
+        prev_id = id4;
+    }
+    assert_eq!(
+        rewrites_inside_bound, 0,
+        "unchanged due refreshes within the stamp flush bound must perform zero disk rewrites"
+    );
+    assert_eq!(prev_id, id1);
+
+    let t5 = t4 + local_step;
+    let _ = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t5,
+        RefreshPass::Host,
+        0,
+        &mut state,
+    );
+    let id5 = cache_file_identity(&cache_path);
+    assert_ne!(
+        id5, id1,
+        "stamp flush must rewrite diff-stats.json once memory stamps pass the flush bound"
+    );
+    let flushed_disk: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(flushed_disk.entries[&path].refreshed_at_ms, t5);
+
+    repo.write("dirty.txt", "changed\n");
+    let t6 = t5 + local_step;
+    let pass6 = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        std::slice::from_ref(&path),
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t6,
+        RefreshPass::Host,
+        0,
+        &mut state,
+    );
+    let id6 = cache_file_identity(&cache_path);
+    assert_ne!(
+        id6, id5,
+        "a fact change must rewrite diff-stats.json immediately even inside the stamp flush bound"
+    );
+    let changed_disk: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(pass6.entries[&path].clean, Some(false));
+    assert_eq!(changed_disk.entries[&path].clean, Some(false));
+
+    let repo_b = feature_branch_fixture();
+    assert!(repo_b.initialized);
+    let path_b = repo_b.path_str().to_owned();
+    let both = vec![path.clone(), path_b.clone()];
+    let mut multi_state = GitRefreshState::default();
+    let (_multi_dir, multi_runtime) = runtime_for(repo.path());
+    let multi_cache_path = multi_runtime.diff_stats_path();
+
+    let m1 = BACKLOG_NOW_MS;
+    let _ = refresh_diff_stats(
+        &multi_cache_path,
+        &multi_runtime,
+        &both,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        m1,
+        RefreshPass::OneShot,
+        0,
+        &mut multi_state,
+    );
+
+    repo.write("churn.txt", "frequent\n");
+    let m2 = m1 + DIFF_STATS_IDLE_TTL.as_millis() as u64 / 2;
+    let _ = refresh_diff_stats(
+        &multi_cache_path,
+        &multi_runtime,
+        &both,
+        &BTreeSet::from([path.clone()]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        m2,
+        RefreshPass::Host,
+        0,
+        &mut multi_state,
+    );
+    let mid_disk: DiffStatsCache = atomic::read_json_cache(&multi_cache_path);
+    assert_eq!(mid_disk.entries[&path].refreshed_at_ms, m2);
+    assert_eq!(mid_disk.entries[&path_b].refreshed_at_ms, m1);
+    let id_mid = cache_file_identity(&multi_cache_path);
+
+    let m3 = m1 + flush_ms;
+    let _ = refresh_diff_stats(
+        &multi_cache_path,
+        &multi_runtime,
+        &both,
+        &BTreeSet::new(),
+        &hot_paths([path_b.clone()]),
+        &BTreeSet::new(),
+        m3,
+        RefreshPass::Host,
+        0,
+        &mut multi_state,
+    );
+    assert_eq!(
+        cache_file_identity(&multi_cache_path),
+        id_mid,
+        "quiet root at exact flush bound must not rewrite yet"
+    );
+
+    let m4 = m1 + flush_ms + DIFF_STATS_TTL.as_millis() as u64 + 1;
+    let _ = refresh_diff_stats(
+        &multi_cache_path,
+        &multi_runtime,
+        &both,
+        &BTreeSet::new(),
+        &hot_paths([path_b.clone()]),
+        &BTreeSet::new(),
+        m4,
+        RefreshPass::Host,
+        0,
+        &mut multi_state,
+    );
+    assert_ne!(
+        cache_file_identity(&multi_cache_path),
+        id_mid,
+        "a busy root's recent disk stamp must not keep another root's disk stamp stale past the flush bound"
+    );
+    let flushed_multi: DiffStatsCache = atomic::read_json_cache(&multi_cache_path);
+    assert_eq!(flushed_multi.entries[&path_b].refreshed_at_ms, m4);
+    assert_eq!(
+        flushed_multi.entries[&path_b].commit_refreshed_at_ms,
+        Some(m4)
+    );
+}
+
+#[test]
+fn host_pass_on_trunk_advance_stays_within_tick_spawn_budget_with_focused_first() {
+    let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
+    assert!(repo.initialized);
+    repo.write("base.txt", "base\n");
+    assert!(repo.git(&["add", "base.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "base"]));
+    let main_oid = git_line(repo.path(), &["rev-parse", "main"]).unwrap();
+
+    let wt_parent = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for index in 0..8 {
+        let name = format!("wt-{index}");
+        let branch = format!("feat-{index}");
+        let wt = wt_parent.path().join(&name);
+        assert!(repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            wt.to_str().unwrap(),
+            "main",
+        ]));
+        std::fs::write(wt.join(format!("f{index}.txt")), "one\n").unwrap();
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&wt)
+                .args(["add", "."])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&wt)
+                .args(["commit", "-q", "-m", "work"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        write_marker_at(&wt, repo.path(), &name, &branch, &main_oid, None);
+        paths.push(wt.to_str().unwrap().to_owned());
+    }
+
+    let (_dir, runtime) = runtime_for(repo.path());
+    let cache_path = runtime.diff_stats_path();
+    let mut state = GitRefreshState::default();
+    let t1 = BACKLOG_NOW_MS;
+    let _ = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        &paths,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t1,
+        RefreshPass::OneShot,
+        0,
+        &mut state,
+    );
+
+    repo.write("trunk.txt", "advance\n");
+    assert!(repo.git(&["add", "trunk.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "advance"]));
+
+    let focused_path = paths[paths.len() - 1].clone();
+    let focused = BTreeSet::from([focused_path.clone()]);
+    let t2 = t1 + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+
+    let (pass1, spawns1) = spawns_during(|| {
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            &paths,
+            &focused,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t2,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        )
+    });
+    assert!(
+        spawns1 <= crate::sidebar::meter::TICK_SPAWN_BUDGET,
+        "host diff_stats pass on trunk advance exceeded tick spawn budget: {spawns1} > {}",
+        crate::sidebar::meter::TICK_SPAWN_BUDGET,
+    );
+    assert_eq!(
+        pass1.entries[&focused_path].behind,
+        Some(1),
+        "focused root must refresh in the first host pass on a trunk advance"
+    );
+
+    let mut latest = pass1;
+    let mut pass_spawns = vec![spawns1];
+    while paths
+        .iter()
+        .any(|path| latest.entries[path].behind != Some(1))
+    {
+        assert!(
+            pass_spawns.len() < 16,
+            "host passes must drain all deferred roots"
+        );
+        let (next, spawns) = spawns_during(|| {
+            refresh_diff_stats(
+                &cache_path,
+                &runtime,
+                &paths,
+                &focused,
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+                t2,
+                RefreshPass::Host,
+                0,
+                &mut state,
+            )
+        });
+        assert!(
+            spawns <= crate::sidebar::meter::TICK_SPAWN_BUDGET,
+            "drain pass {} exceeded tick spawn budget: {spawns} > {}",
+            pass_spawns.len(),
+            crate::sidebar::meter::TICK_SPAWN_BUDGET,
+        );
+        latest = next;
+        pass_spawns.push(spawns);
+    }
+    assert_eq!(
+        pass_spawns,
+        vec![31, 30, 21],
+        "8 clean ahead worktrees on a trunk advance drain within the 32-spawn host pass budget"
+    );
+
+    repo.write("trunk2.txt", "advance 2\n");
+    assert!(repo.git(&["add", "trunk2.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "advance 2"]));
+    let t3 = t2 + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let (one_shot, one_shot_spawns) = spawns_during(|| {
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            &paths,
+            &focused,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t3,
+            RefreshPass::OneShot,
+            0,
+            &mut state,
+        )
+    });
+    assert!(
+        paths
+            .iter()
+            .all(|path| one_shot.entries[path].behind == Some(2)),
+        "one-shot pass stays uncapped and refreshes all 8 roots in one pass"
+    );
+    assert_eq!(
+        one_shot_spawns, 76,
+        "one-shot pass on 8-root trunk advance confirms uncapped baseline"
+    );
+}
+
+#[test]
+fn timed_out_git_status_publishes_no_verdict_and_reprobes_next_due_pass() {
+    let repo = feature_branch_fixture();
+    assert!(repo.initialized);
+    let (_dir, runtime) = runtime_for(repo.path());
+    let cache_path = runtime.diff_stats_path();
+    let path = repo.path_str().to_owned();
+    let mut state = GitRefreshState::default();
+
+    let first = {
+        let _timeout =
+            crate::proc::replay::timeout_matching(|_, args| args.iter().any(|a| a == "status"));
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            std::slice::from_ref(&path),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            BACKLOG_NOW_MS,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        )
+    };
+    let entry = &first.entries[&path];
+    assert_eq!(entry.clean, None);
+    assert_eq!(entry.stats_dirty_key, None);
+    assert_eq!(entry.landed, None);
+    assert_eq!(entry.refreshed_at_ms, BACKLOG_NOW_MS);
+    let on_disk: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(on_disk.entries[&path].clean, None);
+
+    let t2 = BACKLOG_NOW_MS + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let second = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        std::slice::from_ref(&path),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t2,
+        RefreshPass::Host,
+        0,
+        &mut state,
+    );
+    assert_eq!(second.entries[&path].clean, Some(true));
+    assert_eq!(second.entries[&path].landed, Some(false));
+    let on_disk: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(on_disk.entries[&path].clean, Some(true));
+
+    let t3 = t2 + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let third = {
+        let _timeout =
+            crate::proc::replay::timeout_matching(|_, args| args.iter().any(|a| a == "status"));
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            std::slice::from_ref(&path),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t3,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        )
+    };
+    assert_eq!(third.entries[&path].clean, None);
+    let on_disk: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(on_disk.entries[&path].clean, None);
+
+    let t4 = t3 + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let fourth = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        std::slice::from_ref(&path),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t4,
+        RefreshPass::Host,
+        0,
+        &mut state,
+    );
+    assert_eq!(fourth.entries[&path].clean, Some(true));
+}
+
+#[test]
+fn memory_stamps_preserve_oldest_due_ordering_thaw_baseline_and_retirement() {
+    let a = "/wt-a".to_owned();
+    let b = "/wt-b".to_owned();
+    let retired = "/wt-retired".to_owned();
+    let mut cache = DiffStatsCache {
+        entries: BTreeMap::from([
+            (
+                a.clone(),
+                DiffStatsCacheEntry {
+                    refreshed_at_ms: 100,
+                    commit_refreshed_at_ms: Some(100),
+                    ..Default::default()
+                },
+            ),
+            (
+                b.clone(),
+                DiffStatsCacheEntry {
+                    refreshed_at_ms: 200,
+                    commit_refreshed_at_ms: Some(200),
+                    ..Default::default()
+                },
+            ),
+            (
+                retired.clone(),
+                DiffStatsCacheEntry {
+                    refreshed_at_ms: 100,
+                    commit_refreshed_at_ms: Some(100),
+                    ..Default::default()
+                },
+            ),
+        ]),
+    };
+    let retired_ttl = DIFF_STATS_RETIRED_TTL.as_millis() as u64;
+    let stamps = HashMap::from([
+        (
+            a.clone(),
+            RefreshStamps {
+                local: 500,
+                commit: Some(500),
+            },
+        ),
+        (
+            retired.clone(),
+            RefreshStamps {
+                local: 1_000,
+                commit: Some(1_000),
+            },
+        ),
+    ]);
+
+    let due = vec![(a.clone(), DueFacts::all()), (b.clone(), DueFacts::all())];
+    let ordered: Vec<String> = select_for_pass(
+        due,
+        &cache,
+        &stamps,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        Some(1),
+        None,
+    )
+    .into_iter()
+    .map(|(path, _)| path)
+    .collect();
+    assert_eq!(ordered, vec![b.clone()]);
+
+    let thawed = BTreeMap::from([(a.clone(), (500, 500))]);
+    assert!(
+        !stale_paths(
+            &cache,
+            &stamps,
+            std::slice::from_ref(&a),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &thawed,
+            501,
+        )
+        .is_empty(),
+        "thawed root with memory stamp equal to baseline stays due"
+    );
+
+    let pruned = prune_retired(
+        &mut cache,
+        &[a.clone(), b.clone()],
+        &stamps,
+        1_000 + retired_ttl,
+    );
+    assert!(!pruned);
+    assert!(cache.entries.contains_key(&retired));
+
+    let pruned = prune_retired(
+        &mut cache,
+        &[a.clone(), b.clone()],
+        &stamps,
+        1_000 + retired_ttl + 1,
+    );
+    assert!(pruned);
+    assert!(!cache.entries.contains_key(&retired));
+
+    let flush_ms = DIFF_STATS_STAMP_FLUSH_TTL.as_millis() as u64;
+    let disk = DiffStatsCache {
+        entries: BTreeMap::from([
+            (
+                a.clone(),
+                DiffStatsCacheEntry {
+                    refreshed_at_ms: 1_000,
+                    commit_refreshed_at_ms: Some(1_000),
+                    ..Default::default()
+                },
+            ),
+            (
+                b.clone(),
+                DiffStatsCacheEntry {
+                    refreshed_at_ms: 1_000 + flush_ms / 2,
+                    commit_refreshed_at_ms: Some(1_000 + flush_ms / 2),
+                    ..Default::default()
+                },
+            ),
+        ]),
+    };
+    let at_bound = HashMap::from([(
+        a.clone(),
+        RefreshStamps {
+            local: 1_000 + flush_ms,
+            commit: Some(1_000),
+        },
+    )]);
+    let empty = HashMap::new();
+    assert!(!stamp_flush_due(&disk, &at_bound, &empty));
+    let past_bound = HashMap::from([(
+        a,
+        RefreshStamps {
+            local: 1_000 + flush_ms + 1,
+            commit: Some(1_000),
+        },
+    )]);
+    assert!(stamp_flush_due(&disk, &past_bound, &empty));
+    assert!(stamp_flush_due(&disk, &at_bound, &past_bound));
+}
+
+#[test]
+fn host_pass_spawn_budget_accounts_for_prior_step_spawns_and_keeps_priority_roots() {
+    let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
+    assert!(repo.initialized);
+    repo.write("base.txt", "base\n");
+    assert!(repo.git(&["add", "base.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "base"]));
+    let main_oid = git_line(repo.path(), &["rev-parse", "main"]).unwrap();
+
+    let wt_parent = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for index in 0..4 {
+        let name = format!("thaw-{index}");
+        let branch = format!("thaw-{index}");
+        let wt = wt_parent.path().join(&name);
+        assert!(repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            wt.to_str().unwrap(),
+            "main",
+        ]));
+        std::fs::write(wt.join(format!("f{index}.txt")), "one\n").unwrap();
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&wt)
+                .args(["add", "."])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&wt)
+                .args(["commit", "-q", "-m", "work"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        write_marker_at(&wt, repo.path(), &name, &branch, &main_oid, None);
+        paths.push(wt.to_str().unwrap().to_owned());
+    }
+
+    let (_dir, runtime) = runtime_for(repo.path());
+    let cache_path = runtime.diff_stats_path();
+    let mut state = GitRefreshState::default();
+    let t1 = BACKLOG_NOW_MS;
+    let _ = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        &paths,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t1,
+        RefreshPass::OneShot,
+        0,
+        &mut state,
+    );
+
+    repo.write("trunk.txt", "advance\n");
+    assert!(repo.git(&["add", "trunk.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "advance"]));
+
+    let t2 = t1 + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let (exhausted, spawns0) = spawns_during(|| {
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            &paths,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t2,
+            RefreshPass::Host,
+            crate::sidebar::meter::TICK_SPAWN_BUDGET,
+            &mut state,
+        )
+    });
+    assert_eq!(
+        spawns0, 0,
+        "exhausted prior spawn budget with no priority roots must fork nothing"
+    );
+    assert!(
+        paths
+            .iter()
+            .all(|path| exhausted.entries[path].behind == Some(0))
+    );
+
+    let prior_spawns = crate::sidebar::meter::TICK_SPAWN_BUDGET - HOST_COMMIT_DUE_SPAWN_ESTIMATE;
+    let pass1 = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        &paths,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t2,
+        RefreshPass::Host,
+        prior_spawns,
+        &mut state,
+    );
+    assert_eq!(pass1.entries[&paths[0]].behind, Some(1));
+    assert!(
+        paths[1..]
+            .iter()
+            .all(|path| pass1.entries[path].behind == Some(0)),
+        "only one non-priority commit-due root fits the remaining spawn estimate"
+    );
+
+    state.hibernated = BTreeSet::from([paths[2].clone()]);
+    let focused = BTreeSet::from([paths[3].clone()]);
+    let pass2 = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        &paths,
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t2,
+        RefreshPass::Host,
+        crate::sidebar::meter::TICK_SPAWN_BUDGET,
+        &mut state,
+    );
+    assert!(state.hibernated.is_empty());
+    assert_eq!(pass2.entries[&paths[3]].behind, Some(1));
+    assert_eq!(pass2.entries[&paths[2]].behind, Some(1));
+    assert_eq!(
+        pass2.entries[&paths[1]].behind,
+        Some(0),
+        "priority roots always run even with zero remaining budget while non-priority roots defer"
+    );
+
+    let pass3 = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        &paths,
+        &focused,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t2,
+        RefreshPass::Host,
+        0,
+        &mut state,
+    );
+    assert!(
+        paths
+            .iter()
+            .all(|path| pass3.entries[path].behind == Some(1))
+    );
+}
+
+#[test]
+fn unchanged_idle_and_hibernated_waves_skip_rewrites_until_flush_bound() {
+    let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
+    assert!(repo.initialized);
+    repo.write("base.txt", "base\n");
+    assert!(repo.git(&["add", "base.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "base"]));
+
+    let wt_parent = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for index in 0..6 {
+        let name = format!("wave-{index}");
+        let branch = format!("wave-{index}");
+        let wt = wt_parent.path().join(&name);
+        assert!(repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            wt.to_str().unwrap(),
+            "main",
+        ]));
+        paths.push(wt.to_str().unwrap().to_owned());
+    }
+
+    let drain_wave = |cache_path: &Path,
+                      runtime: &crate::RuntimePaths,
+                      hibernated: &BTreeSet<String>,
+                      now_ms: u64,
+                      state: &mut GitRefreshState|
+     -> (u32, u32) {
+        let mut prev_id = cache_file_identity(cache_path);
+        let mut passes = 0u32;
+        let mut rewrites = 0u32;
+        loop {
+            passes += 1;
+            assert!(passes <= 16, "host wave must drain all 6 roots");
+            let latest = refresh_diff_stats(
+                cache_path,
+                runtime,
+                &paths,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                hibernated,
+                now_ms,
+                RefreshPass::Host,
+                0,
+                state,
+            );
+            let next_id = cache_file_identity(cache_path);
+            if next_id != prev_id {
+                rewrites += 1;
+                prev_id = next_id;
+            }
+            if paths
+                .iter()
+                .all(|path| latest.entries[path].refreshed_at_ms == now_ms)
+            {
+                return (passes, rewrites);
+            }
+        }
+    };
+
+    let (_idle_dir, idle_runtime) = runtime_for(repo.path());
+    let idle_cache_path = idle_runtime.diff_stats_path();
+    let mut idle_state = GitRefreshState::default();
+    let t0 = BACKLOG_NOW_MS;
+    let _ = refresh_diff_stats(
+        &idle_cache_path,
+        &idle_runtime,
+        &paths,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t0,
+        RefreshPass::OneShot,
+        0,
+        &mut idle_state,
+    );
+    let idle_seed_id = cache_file_identity(&idle_cache_path);
+    let idle_step = DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    let mut idle_rewrites_inside_bound = 0u32;
+    let mut idle_passes_inside_bound = 0u32;
+    for wave in 1..=5 {
+        let wave_ms = t0 + wave * idle_step;
+        let (passes, rewrites) = drain_wave(
+            &idle_cache_path,
+            &idle_runtime,
+            &BTreeSet::new(),
+            wave_ms,
+            &mut idle_state,
+        );
+        assert_eq!(passes, 2, "6 idle roots drain in 2 host passes");
+        idle_passes_inside_bound += passes;
+        idle_rewrites_inside_bound += rewrites;
+        let (_, quiet_spawns) = spawns_during(|| {
+            refresh_diff_stats(
+                &idle_cache_path,
+                &idle_runtime,
+                &paths,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+                wave_ms + 1_000,
+                RefreshPass::Host,
+                0,
+                &mut idle_state,
+            )
+        });
+        assert_eq!(
+            quiet_spawns, 0,
+            "memory stamps keep unchanged idle wave {wave} fresh without rewriting disk"
+        );
+    }
+    assert_eq!(idle_passes_inside_bound, 10);
+    assert_eq!(
+        idle_rewrites_inside_bound, 0,
+        "five unchanged idle waves inside the flush bound must perform zero disk rewrites"
+    );
+    assert_eq!(cache_file_identity(&idle_cache_path), idle_seed_id);
+
+    let wave6_ms = t0 + 6 * idle_step;
+    let (wave6_passes, wave6_rewrites) = drain_wave(
+        &idle_cache_path,
+        &idle_runtime,
+        &BTreeSet::new(),
+        wave6_ms,
+        &mut idle_state,
+    );
+    assert_eq!(wave6_passes, 2);
+    assert_eq!(
+        wave6_rewrites, 1,
+        "idle wave past the flush bound flushes once across the full 6-root wave"
+    );
+    let idle_flushed: DiffStatsCache = atomic::read_json_cache(&idle_cache_path);
+    let wave5_ms = t0 + 5 * idle_step;
+    assert!(paths.iter().all(|path| {
+        let stamp = idle_flushed.entries[path].refreshed_at_ms;
+        stamp == wave5_ms || stamp == wave6_ms
+    }));
+    assert!(paths.iter().all(|path| {
+        wave6_ms.saturating_sub(idle_flushed.entries[path].refreshed_at_ms)
+            < DIFF_STATS_RETIRED_TTL.as_millis() as u64
+    }));
+
+    let (_hib_dir, hib_runtime) = runtime_for(repo.path());
+    let hib_cache_path = hib_runtime.diff_stats_path();
+    let hib_set: BTreeSet<String> = paths.iter().cloned().collect();
+    let mut hib_state = GitRefreshState::default();
+    let _ = refresh_diff_stats(
+        &hib_cache_path,
+        &hib_runtime,
+        &paths,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &hib_set,
+        t0,
+        RefreshPass::OneShot,
+        0,
+        &mut hib_state,
+    );
+    let hib_seed_id = cache_file_identity(&hib_cache_path);
+    let hib_step = DIFF_STATS_HIBERNATED_TTL.as_millis() as u64 + 1;
+    let mut hib_rewrites_inside_bound = 0u32;
+    let mut hib_passes_inside_bound = 0u32;
+    for wave in 1..=2 {
+        let wave_ms = t0 + wave * hib_step;
+        let (passes, rewrites) = drain_wave(
+            &hib_cache_path,
+            &hib_runtime,
+            &hib_set,
+            wave_ms,
+            &mut hib_state,
+        );
+        assert_eq!(passes, 2, "6 hibernated roots drain in 2 host passes");
+        hib_passes_inside_bound += passes;
+        hib_rewrites_inside_bound += rewrites;
+    }
+    assert_eq!(hib_passes_inside_bound, 4);
+    assert_eq!(
+        hib_rewrites_inside_bound, 0,
+        "two unchanged hibernated waves inside the flush bound must perform zero disk rewrites"
+    );
+    assert_eq!(cache_file_identity(&hib_cache_path), hib_seed_id);
+
+    let hib_wave3_ms = t0 + 3 * hib_step;
+    let (hib_wave3_passes, hib_wave3_rewrites) = drain_wave(
+        &hib_cache_path,
+        &hib_runtime,
+        &hib_set,
+        hib_wave3_ms,
+        &mut hib_state,
+    );
+    assert_eq!(hib_wave3_passes, 2);
+    assert_eq!(
+        hib_wave3_rewrites, 1,
+        "hibernated wave past the flush bound flushes once across the full 6-root wave"
+    );
+    let hib_flushed: DiffStatsCache = atomic::read_json_cache(&hib_cache_path);
+    let hib_wave2_ms = t0 + 2 * hib_step;
+    assert!(paths.iter().all(|path| {
+        let stamp = hib_flushed.entries[path].refreshed_at_ms;
+        stamp == hib_wave2_ms || stamp == hib_wave3_ms
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_cache_write_does_not_commit_memory_stamps_and_reprobes_next_pass() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct ModeRestore(PathBuf, u32);
+    impl Drop for ModeRestore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let repo_a = feature_branch_fixture();
+    let repo_b = feature_branch_fixture();
+    assert!(repo_a.initialized && repo_b.initialized);
+    let (_dir, runtime) = runtime_for(repo_a.path());
+    let cache_path = runtime.diff_stats_path();
+    let lanes_dir = cache_path.parent().unwrap().to_path_buf();
+    let path_a = repo_a.path_str().to_owned();
+    let path_b = repo_b.path_str().to_owned();
+    let both = vec![path_a.clone(), path_b.clone()];
+    let mut state = GitRefreshState::default();
+
+    let t1 = BACKLOG_NOW_MS;
+    let seed = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        &both,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t1,
+        RefreshPass::OneShot,
+        0,
+        &mut state,
+    );
+    assert_eq!(seed.entries[&path_a].clean, Some(true));
+    assert_eq!(seed.entries[&path_b].clean, Some(true));
+
+    repo_a.write("dirty.txt", "changed\n");
+    let t2 = t1 + DIFF_STATS_IDLE_TTL.as_millis() as u64 + 1;
+    {
+        let _restore = ModeRestore(lanes_dir.clone(), 0o755);
+        std::fs::set_permissions(&lanes_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = lanes_dir.join(".unwritable-probe");
+        if std::fs::File::create(&probe).is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return;
+        }
+        let _ = refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            &both,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t2,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        );
+    }
+
+    let after_fail: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(after_fail.entries[&path_a].clean, Some(true));
+    assert_eq!(after_fail.entries[&path_a].refreshed_at_ms, t1);
+
+    repo_b.write("other.txt", "sibling change\n");
+    let t3 = t2 + 1_000;
+    let _ = refresh_diff_stats(
+        &cache_path,
+        &runtime,
+        &both,
+        &BTreeSet::from([path_b.clone()]),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        t3,
+        RefreshPass::Host,
+        crate::sidebar::meter::TICK_SPAWN_BUDGET,
+        &mut state,
+    );
+    let after_sibling: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(after_sibling.entries[&path_b].clean, Some(false));
+    assert_eq!(
+        after_sibling.entries[&path_a].refreshed_at_ms, t1,
+        "a sibling write must not persist an uncommitted stamp from a failed write"
+    );
+
+    let t4 = t3 + 1_000;
+    let (retry, retry_spawns) = spawns_during(|| {
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            &both,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t4,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        )
+    });
+    assert!(
+        retry_spawns > 0,
+        "after a failed write, the next pass must re-probe without waiting for the tier TTL"
+    );
+    assert_eq!(retry.entries[&path_a].clean, Some(false));
+    let recovered: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(recovered.entries[&path_a].clean, Some(false));
+    assert_eq!(recovered.entries[&path_a].refreshed_at_ms, t4);
+
+    let t5 = t4
+        + DIFF_STATS_STAMP_FLUSH_TTL.as_millis() as u64
+        + DIFF_STATS_IDLE_TTL.as_millis() as u64
+        + 1;
+    {
+        let _restore = ModeRestore(lanes_dir.clone(), 0o755);
+        std::fs::set_permissions(&lanes_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let _ = refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            &both,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t5,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        );
+    }
+    let after_flush_fail: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(after_flush_fail.entries[&path_a].refreshed_at_ms, t4);
+
+    let t6 = t5 + 1_000;
+    let (_, flush_retry_spawns) = spawns_during(|| {
+        refresh_diff_stats(
+            &cache_path,
+            &runtime,
+            &both,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            t6,
+            RefreshPass::Host,
+            0,
+            &mut state,
+        )
+    });
+    assert!(
+        flush_retry_spawns > 0,
+        "after a failed stamp flush write, the next pass must re-probe and flush"
+    );
+    let flushed: DiffStatsCache = atomic::read_json_cache(&cache_path);
+    assert_eq!(flushed.entries[&path_a].refreshed_at_ms, t6);
 }
