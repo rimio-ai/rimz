@@ -12,7 +12,7 @@ use rquickjs::allocator::{Allocator, RustAllocator};
 
 /// What a pass's allocator counted: the bytes it handed out and those the pass holds beside them,
 /// the cap, and whether it refused.
-pub(super) struct Heap {
+pub(in crate::harness) struct Heap {
     used: Cell<usize>,
     limit: Cell<usize>,
     refused: Cell<bool>,
@@ -21,7 +21,7 @@ pub(super) struct Heap {
 impl Heap {
     /// An uncapped heap: a context's creation must not run out of memory, since QuickJS-NG
     /// 0.16.2 frees memory twice when it does. `cap` sets the limit once the context is built.
-    pub(super) fn new() -> Rc<Self> {
+    pub(in crate::harness) fn new() -> Rc<Self> {
         Rc::new(Self {
             used: Cell::new(0),
             limit: Cell::new(usize::MAX),
@@ -29,19 +29,19 @@ impl Heap {
         })
     }
 
-    pub(super) fn cap(&self, limit: usize) {
+    pub(in crate::harness) fn cap(&self, limit: usize) {
         self.limit.set(limit);
     }
 
     /// Whether the allocator refused an allocation past the cap during this pass.
-    pub(super) fn refused(&self) -> bool {
+    pub(in crate::harness) fn refused(&self) -> bool {
         self.refused.get()
     }
 
     /// Run `f` without letting an allocation refusal inside it mark the pass as having passed the
     /// memory cap: the cap itself still bounds allocations while `f` runs, so display
     /// serialization degrades to `null` near the cap instead of failing the run.
-    pub(super) fn soft<T>(&self, f: impl FnOnce() -> T) -> T {
+    pub(in crate::harness) fn soft<T>(&self, f: impl FnOnce() -> T) -> T {
         let prior = self.refused.get();
         let out = f();
         self.refused.set(prior);
@@ -50,7 +50,7 @@ impl Heap {
 
     /// Count `bytes` the pass keeps for the script outside the engine's heap, when they fit under
     /// the cap; a refusal is recorded.
-    pub(super) fn hold(&self, bytes: usize) -> bool {
+    pub(in crate::harness) fn hold(&self, bytes: usize) -> bool {
         let fits = self.admit(bytes);
         if fits {
             self.used.set(self.used.get() + bytes);
@@ -59,7 +59,7 @@ impl Heap {
     }
 
     /// Whether `more` bytes fit under the cap; a refusal is recorded.
-    pub(super) fn admit(&self, more: usize) -> bool {
+    pub(in crate::harness) fn admit(&self, more: usize) -> bool {
         let fits = self
             .used
             .get()
@@ -73,7 +73,7 @@ impl Heap {
 }
 
 /// `RustAllocator` behind the count of a `Heap`.
-pub(super) struct Capped(pub(super) Rc<Heap>);
+pub(in crate::harness) struct Capped(pub(in crate::harness) Rc<Heap>);
 
 // SAFETY: every block comes from `RustAllocator` and goes back to it unchanged, so its
 // contract holds as `RustAllocator`'s does; this type only counts sizes and returns null for an

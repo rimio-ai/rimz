@@ -1,0 +1,1665 @@
+use std::cell::Cell;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::*;
+
+fn write_file(dir: &Path, rel: &str, content: &str) {
+    let path = dir.join(rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn stems(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+fn sample_fields(req: &SeatRequest) -> PlanFields {
+    PlanFields {
+        kind: "claude".to_owned(),
+        harness: req
+            .harness
+            .map_or_else(|| "claude".to_owned(), |runtime| runtime.name().to_owned()),
+        model: req.model.clone().or_else(|| Some("sonnet".to_owned())),
+        tier: None,
+        account: req
+            .account
+            .as_ref()
+            .map_or_else(|| "default".to_owned(), ToString::to_string),
+        mode: Some("ask".to_owned()),
+        isolation: "none".to_owned(),
+        budget: req.budget.map(|spec| format!("${}", spec.cap_usd)),
+        readiness: PlanReadiness::Yes,
+        passes: Vec::new(),
+        read_at: Some("2026-12-13T12:00:00Z".to_owned()),
+    }
+}
+
+fn sample_ctx() -> Value {
+    json!({
+        "origin": "typed",
+        "loop": null,
+        "workflow": null,
+        "caller": null,
+        "launch": {
+            "cwd": "/tmp/work",
+            "checkout": "/tmp/work",
+            "worktree": null,
+            "team": null,
+            "seats": [{ "request": { "profile": "claude" }, "plan": null }]
+        },
+        "seat": { "index": 0, "role": null, "prompt": null },
+        "now": "2026-12-13T12:00:00Z"
+    })
+}
+
+fn ok_next(req: &SeatRequest) -> Result<ResolvedPlan<String>, String> {
+    Ok(ResolvedPlan {
+        fields: sample_fields(req),
+        handle: format!(
+            "{}:{}",
+            req.model.as_deref().unwrap_or("default"),
+            req.account
+                .as_ref()
+                .map_or("default", |login| login.as_str())
+        ),
+    })
+}
+
+#[test]
+fn empty_chain_reads_no_files_and_forwards_outcome() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing_dir = tmp.path().join("does-not-exist");
+    let chain = Chain::load(&missing_dir, &[]).unwrap();
+    assert!(chain.is_empty());
+
+    let base = SeatRequest::for_profile("claude");
+    let non_send_handle = Rc::new(Cell::new(7usize));
+    let outcome = chain
+        .evaluate(&base, &sample_ctx(), |req| {
+            non_send_handle.set(non_send_handle.get() + 1);
+            Ok::<_, String>(ResolvedPlan {
+                fields: sample_fields(req),
+                handle: Rc::clone(&non_send_handle),
+            })
+        })
+        .unwrap();
+    let EvalOutcome::Plan(plan) = outcome else {
+        panic!("expected plan, got {outcome:?}");
+    };
+    assert_eq!(plan.handle.get(), 8);
+    assert_eq!(plan.request, base);
+    assert!(plan.notes.is_empty());
+    assert!(plan.logs.is_empty());
+
+    let refused = chain
+        .evaluate(&base, &sample_ctx(), |_| {
+            Err::<ResolvedPlan<()>, _>("resolver refused")
+        })
+        .unwrap();
+    let EvalOutcome::Refusal(refusal) = refused else {
+        panic!("expected refusal, got {refused:?}");
+    };
+    assert_eq!(refusal.error, "resolver refused");
+    assert!(refusal.changes.is_empty());
+    assert_eq!(refusal.request, base);
+}
+
+#[test]
+fn chain_order_is_outermost_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "outer.js",
+        r#"
+        export default function (req, ctx, next) {
+            log("outer-before");
+            const plan = next({ ...req, model: (req.model || "") + "outer->" });
+            log("outer-after");
+            return note(plan, "outer");
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner.js",
+        r#"
+        export default function (req, ctx, next) {
+            log("inner-before");
+            const plan = next({ ...req, model: (req.model || "") + "inner" });
+            log("inner-after");
+            return note(plan, "inner");
+        }
+        "#,
+    );
+
+    let chain = Chain::load(tmp.path(), &stems(&["outer", "inner"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+    let outcome = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let EvalOutcome::Plan(plan) = outcome else {
+        panic!("expected plan, got {outcome:?}");
+    };
+    assert_eq!(plan.request.model.as_deref(), Some("outer->inner"));
+    assert_eq!(plan.notes, vec!["inner", "outer"]);
+    let messages: Vec<&str> = plan
+        .logs
+        .iter()
+        .map(|entry| entry.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        vec!["outer-before", "inner-before", "inner-after", "outer-after"]
+    );
+    assert_eq!(plan.logs[0].stem, "outer");
+    assert_eq!(plan.logs[1].stem, "inner");
+}
+
+#[test]
+fn helpers_and_frozen_plan_shape_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "inspect.js",
+        r#"
+        export default function (req, ctx, next) {
+            if (!Object.isFrozen(req)) throw new Error("req not frozen");
+            if (!Object.isFrozen(ctx) || !Object.isFrozen(ctx.launch) || !Object.isFrozen(ctx.launch.seats[0])) {
+                throw new Error("ctx not deeply frozen");
+            }
+            if ("model" in req) throw new Error("unset req field must be absent");
+            const plan = next({ ...req, model: "opus", effort: "high", fast: true, maxTurns: 6 });
+            if (!Object.isFrozen(plan) || !Object.isFrozen(plan.request) || !Object.isFrozen(plan.notes) || !Object.isFrozen(plan.passes)) {
+                throw new Error("plan not deeply frozen");
+            }
+            if ("reason" in plan) throw new Error("reason must be absent when ready is yes");
+            if (plan.ready !== "yes") throw new Error("unexpected ready: " + plan.ready);
+            if (plan.passes.length !== 2) throw new Error("expected 2 passes");
+            if ("error" in plan.passes[0]) throw new Error("non-unbuildable pass must omit error");
+            if (plan.passes[1].reason !== "unbuildable" || plan.passes[1].error !== "missing binary") {
+                throw new Error("bad unbuildable pass");
+            }
+            const noted = note(plan, "picked opus");
+            if (plan.notes.length !== 0) throw new Error("note mutated original plan");
+            if (noted.notes.length !== 1 || noted.notes[0] !== "picked opus") {
+                throw new Error("note missing on returned plan");
+            }
+            log("picked", noted.model, { fast: noted.request.fast });
+            return noted;
+        }
+        "#,
+    );
+
+    let chain = Chain::load(tmp.path(), &stems(&["inspect"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+    let outcome = chain
+        .evaluate(&base, &sample_ctx(), |req| {
+            let mut fields = sample_fields(req);
+            fields.passes = vec![
+                PlanPass {
+                    model: "haiku".to_owned(),
+                    reason: PlanPassReason::Unavailable(PlanUnavailableReason::Exhausted),
+                },
+                PlanPass {
+                    model: "broken".to_owned(),
+                    reason: PlanPassReason::Unbuildable {
+                        error: "missing binary".to_owned(),
+                    },
+                },
+            ];
+            Ok::<_, String>(ResolvedPlan {
+                fields,
+                handle: "ok".to_owned(),
+            })
+        })
+        .unwrap();
+    let EvalOutcome::Plan(plan) = outcome else {
+        panic!("expected plan, got {outcome:?}");
+    };
+    assert_eq!(plan.request.model.as_deref(), Some("opus"));
+    assert_eq!(plan.request.effort.as_deref(), Some("high"));
+    assert_eq!(plan.request.fast, Some(true));
+    assert_eq!(plan.request.max_turns, Some(6));
+    assert_eq!(plan.notes, vec!["picked opus"]);
+    assert_eq!(plan.logs.len(), 1);
+    assert_eq!(plan.logs[0].message, r#"picked opus {"fast":true}"#);
+
+    let json = plan.plan_json().unwrap();
+    assert_eq!(json["ready"], "yes");
+    assert!(json.get("reason").is_none());
+    assert_eq!(json["notes"], json!(["picked opus"]));
+}
+
+#[test]
+fn plan_readiness_no_and_unknown_wire_shapes() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "check_ready.js",
+        r#"
+        export default function (req, ctx, next) {
+            const p1 = next({ ...req, account: "spent" });
+            if (p1.ready !== "no" || p1.reason !== "daily_cap") {
+                throw new Error("bad no readiness: " + JSON.stringify(p1));
+            }
+            const p2 = next({ ...req, account: "mystery" });
+            if (p2.ready !== "unknown" || p2.reason !== "stale_probe" || p2.readAt !== null) {
+                throw new Error("bad unknown readiness: " + JSON.stringify(p2));
+            }
+            return p2;
+        }
+        "#,
+    );
+
+    let chain = Chain::load(tmp.path(), &stems(&["check_ready"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+    let outcome = chain
+        .evaluate(&base, &sample_ctx(), |req| {
+            let mut fields = sample_fields(req);
+            match req.account.as_ref().map(|login| login.as_str()) {
+                Some("spent") => {
+                    fields.readiness = PlanReadiness::No(PlanUnavailableReason::DailyCap);
+                }
+                Some("mystery") => {
+                    fields.readiness = PlanReadiness::Unknown(PlanUnknownReason::StaleProbe);
+                    fields.read_at = None;
+                }
+                _ => {}
+            }
+            Ok::<_, String>(ResolvedPlan { fields, handle: () })
+        })
+        .unwrap();
+    assert!(matches!(outcome, EvalOutcome::Plan(_)));
+}
+
+#[test]
+fn reject_and_hold_outcomes_carry_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "rejector.js",
+        r#"
+        export default function (req, ctx, next) {
+            return reject("account not allowed", ["use --account work", "run rimz accounts"]);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "holder.js",
+        r#"
+        export default function (req, ctx, next) {
+            return hold("waiting for quota reset", { key: "quota-5h" });
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let reject_chain = Chain::load(tmp.path(), &stems(&["rejector"])).unwrap();
+    let outcome = reject_chain
+        .evaluate(&base, &sample_ctx(), ok_next)
+        .unwrap();
+    let EvalOutcome::Reject(rejected) = outcome else {
+        panic!("expected reject, got {outcome:?}");
+    };
+    assert_eq!(rejected.stem, "rejector");
+    assert_eq!(rejected.file, tmp.path().join("rejector.js"));
+    assert_eq!(rejected.reason, "account not allowed");
+    assert_eq!(
+        rejected.fixes,
+        vec!["use --account work", "run rimz accounts"]
+    );
+
+    let hold_chain = Chain::load(tmp.path(), &stems(&["holder"])).unwrap();
+    let outcome = hold_chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let EvalOutcome::Hold(held) = outcome else {
+        panic!("expected hold, got {outcome:?}");
+    };
+    assert_eq!(held.stem, "holder");
+    assert_eq!(held.file, tmp.path().join("holder.js"));
+    assert_eq!(held.reason, "waiting for quota reset");
+    assert_eq!(held.key, "quota-5h");
+}
+
+#[test]
+fn inner_reject_hold_and_refusal_survive_outer_try_catch_and_attempt_takes_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "swallow_return_undef.js",
+        r#"
+        export default function (req, ctx, next) {
+            try {
+                return next(req);
+            } catch (e) {}
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "swallow_return_plan.js",
+        r#"
+        export default function (req, ctx, next) {
+            const first = next({ ...req, model: "ok" });
+            try {
+                next({ ...req, model: "bad" });
+            } catch (e) {}
+            return first;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_reject.js",
+        r#"
+        export default function (req, ctx, next) {
+            if (req.model === "ok") return next(req);
+            return reject("blocked by policy", ["pick another model"]);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_hold.js",
+        r#"
+        export default function (req, ctx, next) {
+            if (req.model === "ok") return next(req);
+            return hold("cooldown", { key: "cool" });
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "attempt_balancer.js",
+        r#"
+        export default function (req, ctx, next) {
+            const r1 = attempt(() => next({ ...req, model: "reject-me" }));
+            if (!r1.reject || r1.reject.reason !== "blocked by policy" || r1.reject.fixes[0] !== "pick another model") {
+                throw new Error("expected reject outcome, got " + JSON.stringify(r1));
+            }
+            const r2 = attempt(() => next({ ...req, model: "hold-me" }));
+            if (!r2.hold || r2.hold.reason !== "cooldown" || r2.hold.key !== "cool") {
+                throw new Error("expected hold outcome, got " + JSON.stringify(r2));
+            }
+            const r3 = attempt(() => next({ ...req, model: "refuse-me" }));
+            if (!r3.refusal || r3.refusal.message !== "model refused by resolver") {
+                throw new Error("expected refusal outcome, got " + JSON.stringify(r3));
+            }
+            const r4 = attempt(() => next({ ...req, model: "ok" }));
+            if (!r4.plan) throw new Error("expected plan outcome");
+            return r4.plan;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_mixed.js",
+        r#"
+        export default function (req, ctx, next) {
+            if (req.model === "reject-me") return reject("blocked by policy", ["pick another model"]);
+            if (req.model === "hold-me") return hold("cooldown", { key: "cool" });
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    for outer in ["swallow_return_undef", "swallow_return_plan"] {
+        let chain = Chain::load(tmp.path(), &stems(&[outer, "inner_reject"])).unwrap();
+        let outcome = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+        let EvalOutcome::Reject(rejected) = outcome else {
+            panic!("{outer}: expected reject to survive try/catch, got {outcome:?}");
+        };
+        assert_eq!(rejected.stem, "inner_reject");
+        assert_eq!(rejected.reason, "blocked by policy");
+
+        let hold_chain = Chain::load(tmp.path(), &stems(&[outer, "inner_hold"])).unwrap();
+        let outcome = hold_chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+        let EvalOutcome::Hold(held) = outcome else {
+            panic!("{outer}: expected hold to survive try/catch, got {outcome:?}");
+        };
+        assert_eq!(held.stem, "inner_hold");
+        assert_eq!(held.key, "cool");
+    }
+
+    let refusal_chain = Chain::load(tmp.path(), &stems(&["swallow_return_plan"])).unwrap();
+    let outcome = refusal_chain
+        .evaluate(&base, &sample_ctx(), |req| {
+            if req.model.as_deref() == Some("bad") {
+                return Err("resolver said no");
+            }
+            Ok(ResolvedPlan {
+                fields: sample_fields(req),
+                handle: (),
+            })
+        })
+        .unwrap();
+    let EvalOutcome::Refusal(refusal) = outcome else {
+        panic!("expected refusal to survive try/catch, got {outcome:?}");
+    };
+    assert_eq!(refusal.error, "resolver said no");
+    assert_eq!(refusal.changes.len(), 1);
+    assert_eq!(refusal.changes[0].stem, "swallow_return_plan");
+    assert_eq!(refusal.changes[0].fields, vec![RequestField::Model]);
+
+    let balancer = Chain::load(tmp.path(), &stems(&["attempt_balancer", "inner_mixed"])).unwrap();
+    let outcome = balancer
+        .evaluate(&base, &sample_ctx(), |req| {
+            if req.model.as_deref() == Some("refuse-me") {
+                return Err("model refused by resolver");
+            }
+            Ok(ResolvedPlan {
+                fields: sample_fields(req),
+                handle: req.model.clone().unwrap_or_default(),
+            })
+        })
+        .unwrap();
+    let EvalOutcome::Plan(plan) = outcome else {
+        panic!("expected plan after attempt recovery, got {outcome:?}");
+    };
+    assert_eq!(plan.handle, "ok");
+}
+
+#[test]
+fn refusal_attributes_every_middleware_that_changed_refused_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "pass.js",
+        r#"export default (req, ctx, next) => next(req);"#,
+    );
+    write_file(
+        tmp.path(),
+        "set_model.js",
+        r#"
+        export default function (req, ctx, next) {
+            attempt(() => next({ ...req, effort: "low" }));
+            return next({ ...req, model: "opus" });
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "set_account.js",
+        r#"export default (req, ctx, next) => next({ ...req, account: "work" });"#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    let unchanged_chain = Chain::load(tmp.path(), &stems(&["pass"])).unwrap();
+    let outcome = unchanged_chain
+        .evaluate(&base, &sample_ctx(), |_| {
+            Err::<ResolvedPlan<()>, _>("base refused")
+        })
+        .unwrap();
+    let EvalOutcome::Refusal(refusal) = outcome else {
+        panic!("expected refusal, got {outcome:?}");
+    };
+    assert_eq!(refusal.error, "base refused");
+    assert!(refusal.changes.is_empty());
+
+    let chain = Chain::load(tmp.path(), &stems(&["set_model", "pass", "set_account"])).unwrap();
+    let outcome = chain
+        .evaluate(&base, &sample_ctx(), |req| {
+            if req.effort.as_deref() == Some("low") {
+                return Err("dropped candidate refusal");
+            }
+            Err::<ResolvedPlan<()>, _>("final refusal")
+        })
+        .unwrap();
+    let EvalOutcome::Refusal(refusal) = outcome else {
+        panic!("expected refusal, got {outcome:?}");
+    };
+    assert_eq!(refusal.error, "final refusal");
+    assert_eq!(refusal.changes.len(), 2);
+    assert_eq!(refusal.changes[0].stem, "set_model");
+    assert_eq!(refusal.changes[0].fields, vec![RequestField::Model]);
+    assert_eq!(refusal.changes[1].stem, "set_account");
+    assert_eq!(refusal.changes[1].fields, vec![RequestField::Account]);
+}
+
+#[test]
+fn script_fault_survives_outer_try_catch_and_attempt() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "outer_catch.js",
+        r#"
+        export default function (req, ctx, next) {
+            try {
+                return next(req);
+            } catch (e) {}
+            return reject("should not win", []);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "outer_attempt.js",
+        r#"
+        export default function (req, ctx, next) {
+            const res = attempt(() => next(req));
+            return reject("attempt should not take fault", []);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_throw.js",
+        r#"
+        export default function (req, ctx, next) {
+            throw new Error("inner bug");
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_decode_error.js",
+        r#"
+        export default function (req, ctx, next) {
+            return next({ ...req, bogusField: 123 });
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    for outer in ["outer_catch", "outer_attempt"] {
+        let throw_chain = Chain::load(tmp.path(), &stems(&[outer, "inner_throw"])).unwrap();
+        let err = throw_chain
+            .evaluate(&base, &sample_ctx(), ok_next)
+            .expect_err("inner throw must survive outer catch/attempt");
+        let rendered = err.to_string();
+        assert!(rendered.contains("inner_throw.js"), "{rendered}");
+        assert!(rendered.contains("inner bug"), "{rendered}");
+        assert!(err.location.is_some(), "{err:?}");
+
+        let decode_chain = Chain::load(tmp.path(), &stems(&[outer, "inner_decode_error"])).unwrap();
+        let err = decode_chain
+            .evaluate(&base, &sample_ctx(), ok_next)
+            .expect_err("decode error must survive outer catch/attempt");
+        let rendered = err.to_string();
+        assert!(rendered.contains("inner_decode_error.js"), "{rendered}");
+        assert!(rendered.contains("bogusField"), "{rendered}");
+    }
+}
+
+#[test]
+fn returning_another_invocations_plan_or_fake_object_is_chain_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "shared.js",
+        r#"export const stash = { plan: null };"#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_stash.js",
+        r#"
+        import { stash } from "./shared.js";
+        export default function (req, ctx, next) {
+            const plan = next(req);
+            stash.plan = plan;
+            return plan;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "outer_steal.js",
+        r#"
+        import { stash } from "./shared.js";
+        export default function (req, ctx, next) {
+            next(req);
+            return stash.plan;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "outer_launder_via_note.js",
+        r#"
+        import { stash } from "./shared.js";
+        export default function (req, ctx, next) {
+            next(req);
+            return note(stash.plan, "laundered");
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "fake_object.js",
+        r#"
+        export default function (req, ctx, next) {
+            const plan = next(req);
+            return { ...plan };
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "wrong_primitive.js",
+        r#"
+        export default function (req, ctx, next) {
+            return 42;
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    for (chain_stems, offender) in [
+        (vec!["outer_steal", "inner_stash"], "outer_steal.js"),
+        (
+            vec!["outer_launder_via_note", "inner_stash"],
+            "outer_launder_via_note.js",
+        ),
+        (vec!["fake_object"], "fake_object.js"),
+        (vec!["wrong_primitive"], "wrong_primitive.js"),
+    ] {
+        let chain = Chain::load(tmp.path(), &stems(&chain_stems)).unwrap();
+        let err = chain
+            .evaluate(&base, &sample_ctx(), ok_next)
+            .expect_err("invalid plan return must fail");
+        let rendered = err.to_string();
+        assert!(rendered.contains(offender), "{rendered}");
+    }
+}
+
+#[test]
+fn note_on_dropped_candidate_is_absent_from_accepted_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "pick.js",
+        r#"
+        export default function (req, ctx, next) {
+            const first = note(next({ ...req, model: "first" }), "dropped note");
+            if (first.notes[0] !== "dropped note") throw new Error("expected note on first");
+            const second = next({ ...req, model: "second" });
+            return note(second, "kept note");
+        }
+        "#,
+    );
+
+    let chain = Chain::load(tmp.path(), &stems(&["pick"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+    let outcome = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let EvalOutcome::Plan(plan) = outcome else {
+        panic!("expected plan, got {outcome:?}");
+    };
+    assert_eq!(plan.request.model.as_deref(), Some("second"));
+    assert_eq!(plan.notes, vec!["kept note"]);
+}
+
+#[test]
+fn purity_promise_clock_random_and_weak_collections_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "async_mw.js",
+        r#"export default async function (req, ctx, next) { return next(req); }"#,
+    );
+    write_file(
+        tmp.path(),
+        "promise_mw.js",
+        r#"export default function (req, ctx, next) { return Promise.resolve(next(req)); }"#,
+    );
+    write_file(
+        tmp.path(),
+        "clock_now.js",
+        r#"
+        export default function (req, ctx, next) {
+            try { Date.now(); } catch {}
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "clock_ctor.js",
+        r#"
+        export default function (req, ctx, next) {
+            new Date();
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "clock_call.js",
+        r#"
+        export default function (req, ctx, next) {
+            Date();
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "zone_local.js",
+        r#"
+        export default function (req, ctx, next) {
+            const d = new Date(ctx.now);
+            d.getHours();
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "random_mw.js",
+        r#"
+        export default function (req, ctx, next) {
+            try { Math.random(); } catch {}
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "zoned_date_ok.js",
+        r#"
+        export default function (req, ctx, next) {
+            const d = new Date(ctx.now);
+            if (d.getUTCHours() !== 12) throw new Error("unexpected hour");
+            if (typeof WeakMap !== "undefined" || typeof WeakSet !== "undefined") {
+                throw new Error("WeakMap/WeakSet must be removed");
+            }
+            if (typeof setTimeout !== "undefined") {
+                throw new Error("timers must be absent");
+            }
+            return next(req);
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    for name in [
+        "async_mw",
+        "promise_mw",
+        "clock_now",
+        "clock_ctor",
+        "clock_call",
+        "zone_local",
+        "random_mw",
+    ] {
+        let chain = Chain::load(tmp.path(), &stems(&[name])).unwrap();
+        let Err(err) = chain.evaluate(&base, &sample_ctx(), ok_next) else {
+            panic!("{name} must be refused");
+        };
+        let rendered = err.to_string();
+        assert!(rendered.contains(&format!("{name}.js")), "{rendered}");
+    }
+
+    let ok_chain = Chain::load(tmp.path(), &stems(&["zoned_date_ok"])).unwrap();
+    let outcome = ok_chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    assert!(matches!(outcome, EvalOutcome::Plan(_)));
+}
+
+#[test]
+fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "passthrough.js",
+        r#"export default (req, ctx, next) => next(req);"#,
+    );
+    write_file(
+        tmp.path(),
+        "oom.js",
+        r#"
+        export default function (req, ctx, next) {
+            const chunks = [];
+            try {
+                for (let i = 0; i < 1000; i++) {
+                    chunks.push("x".repeat(1024 * 1024));
+                }
+            } catch {}
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "spin.js",
+        r#"
+        export default function (req, ctx, next) {
+            while (true) {}
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "slow_next.js",
+        r#"
+        export default function (req, ctx, next) {
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "sixteen.js",
+        r#"
+        export default function (req, ctx, next) {
+            let plan;
+            for (let i = 0; i < 16; i++) {
+                plan = next({ ...req, model: "m" + i });
+            }
+            return plan;
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "seventeen.js",
+        r#"
+        export default function (req, ctx, next) {
+            let plan;
+            for (let i = 0; i < 17; i++) {
+                plan = next({ ...req, model: "m" + i });
+            }
+            return plan;
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    let passthrough = Chain::load(tmp.path(), &stems(&["passthrough"])).unwrap();
+    let outcome = passthrough.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    assert!(matches!(outcome, EvalOutcome::Plan(_)));
+
+    let oom_chain = Chain::load(tmp.path(), &stems(&["oom"])).unwrap();
+    let oom_err = oom_chain
+        .evaluate(&base, &sample_ctx(), ok_next)
+        .expect_err("heap cap must fail even if caught");
+    assert!(oom_err.to_string().contains("oom.js"), "{oom_err}");
+    assert!(oom_err.to_string().contains("memory limit"), "{oom_err}");
+
+    let short_wall = Limits {
+        wall_time: Duration::from_millis(40),
+        ..Limits::DEFAULT
+    };
+
+    let spin_chain = Chain::load(tmp.path(), &stems(&["spin"])).unwrap();
+    let spin_err = engine::evaluate_chain(&spin_chain, &base, &sample_ctx(), short_wall, ok_next)
+        .expect_err("JS spin loop must hit wall limit");
+    assert!(spin_err.to_string().contains("spin.js"), "{spin_err}");
+    assert!(
+        spin_err.to_string().contains("wall-time limit"),
+        "{spin_err}"
+    );
+
+    let slow_chain = Chain::load(tmp.path(), &stems(&["slow_next"])).unwrap();
+    let slow_err = engine::evaluate_chain(&slow_chain, &base, &sample_ctx(), short_wall, |req| {
+        std::thread::sleep(Duration::from_millis(60));
+        ok_next(req)
+    })
+    .expect_err("host time inside next must count toward wall limit");
+    assert!(slow_err.to_string().contains("slow_next.js"), "{slow_err}");
+    assert!(
+        slow_err.to_string().contains("wall-time limit"),
+        "{slow_err}"
+    );
+
+    let sixteen = Chain::load(tmp.path(), &stems(&["sixteen"])).unwrap();
+    let mut sixteen_calls = 0usize;
+    let outcome = sixteen
+        .evaluate(&base, &sample_ctx(), |req| {
+            sixteen_calls += 1;
+            ok_next(req)
+        })
+        .unwrap();
+    assert!(matches!(outcome, EvalOutcome::Plan(_)));
+    assert_eq!(sixteen_calls, 16);
+
+    let seventeen = Chain::load(tmp.path(), &stems(&["seventeen"])).unwrap();
+    let mut seventeen_calls = 0usize;
+    let seventeen_err = seventeen
+        .evaluate(&base, &sample_ctx(), |req| {
+            seventeen_calls += 1;
+            ok_next(req)
+        })
+        .expect_err("17th next call must fail");
+    assert_eq!(seventeen_calls, 16);
+    assert!(
+        seventeen_err.to_string().contains("seventeen.js"),
+        "{seventeen_err}"
+    );
+    assert!(
+        seventeen_err.to_string().contains("16 `next` calls"),
+        "{seventeen_err}"
+    );
+}
+
+#[test]
+fn imports_confined_symlinks_checked_dynamic_import_refused_and_snapshot_cached() {
+    let parent = tempfile::tempdir().unwrap();
+    let mw_dir = parent.path().join("middleware");
+    fs::create_dir_all(&mw_dir).unwrap();
+    write_file(parent.path(), "outside.js", "export const secret = 1;");
+
+    write_file(
+        &mw_dir,
+        "helpers/pick.js",
+        r#"export const MODEL = "opus";"#,
+    );
+    write_file(
+        &mw_dir,
+        "good.js",
+        r#"
+        import { MODEL } from "./helpers/pick.js";
+        export default (req, ctx, next) => next({ ...req, model: MODEL });
+        "#,
+    );
+    write_file(
+        &mw_dir,
+        "escape_rel.js",
+        r#"
+        import { secret } from "../outside.js";
+        export default (req, ctx, next) => next({ ...req, model: String(secret) });
+        "#,
+    );
+    symlink(
+        parent.path().join("outside.js"),
+        mw_dir.join("sym_helper.js"),
+    )
+    .unwrap();
+    write_file(
+        &mw_dir,
+        "escape_sym_import.js",
+        r#"
+        import { secret } from "./sym_helper.js";
+        export default (req, ctx, next) => next({ ...req, model: String(secret) });
+        "#,
+    );
+    symlink(
+        parent.path().join("outside.js"),
+        mw_dir.join("escape_sym_entry.js"),
+    )
+    .unwrap();
+    write_file(
+        &mw_dir,
+        "bare_import.js",
+        r#"
+        import foo from "pkg";
+        export default (req, ctx, next) => next(req);
+        "#,
+    );
+    write_file(
+        &mw_dir,
+        "dyn_return.js",
+        r#"
+        export default function (req, ctx, next) {
+            return import("./helpers/pick.js");
+        }
+        "#,
+    );
+    write_file(
+        &mw_dir,
+        "dyn_swallowed.js",
+        r#"
+        export default function (req, ctx, next) {
+            import("./helpers/pick.js").catch(() => {});
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        &mw_dir,
+        "syntax_bad.js",
+        "const ok = 1;\nconst bad = @@@;\nexport default (req, ctx, next) => next(req);\n",
+    );
+    write_file(&mw_dir, "not_fn.js", "export default 123;");
+
+    let base = SeatRequest::for_profile("claude");
+
+    let good = Chain::load(&mw_dir, &stems(&["good"])).unwrap();
+    fs::write(
+        mw_dir.join("helpers/pick.js"),
+        r#"export const MODEL = "mutated";"#,
+    )
+    .unwrap();
+    fs::remove_file(mw_dir.join("good.js")).unwrap();
+    let outcome = good.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let EvalOutcome::Plan(plan) = outcome else {
+        panic!("expected cached snapshot plan, got {outcome:?}");
+    };
+    assert_eq!(plan.request.model.as_deref(), Some("opus"));
+
+    for bad in [
+        "escape_rel",
+        "escape_sym_import",
+        "escape_sym_entry",
+        "bare_import",
+        "not_fn",
+    ] {
+        let Err(err) = Chain::load(&mw_dir, &stems(&[bad])) else {
+            panic!("{bad} must fail to load");
+        };
+        assert!(err.to_string().contains(&format!("{bad}.js")), "{err}");
+    }
+
+    let missing_err = Chain::load(&mw_dir, &stems(&["missing"])).expect_err("missing must fail");
+    assert!(
+        missing_err
+            .to_string()
+            .contains(&mw_dir.join("missing.js").display().to_string()),
+        "{missing_err}"
+    );
+
+    let syntax_err =
+        Chain::load(&mw_dir, &stems(&["syntax_bad"])).expect_err("syntax error must fail");
+    let rendered = syntax_err.to_string();
+    assert!(rendered.contains("syntax_bad.js:2"), "{rendered}");
+
+    for dyn_name in ["dyn_return", "dyn_swallowed"] {
+        let chain = Chain::load(&mw_dir, &stems(&[dyn_name])).unwrap();
+        let Err(err) = chain.evaluate(&base, &sample_ctx(), ok_next) else {
+            panic!("{dyn_name} must refuse dynamic import");
+        };
+        assert!(err.to_string().contains(&format!("{dyn_name}.js")), "{err}");
+    }
+}
+
+#[test]
+fn module_state_does_not_carry_from_seat_zero_to_seat_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "stateful.js",
+        r#"
+        let count = 0;
+        export default function (req, ctx, next) {
+            count += 1;
+            return next({ ...req, maxTurns: count });
+        }
+        "#,
+    );
+
+    let chain = Chain::load(tmp.path(), &stems(&["stateful"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+
+    let EvalOutcome::Plan(seat0) = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+        panic!("expected seat 0 plan");
+    };
+    let EvalOutcome::Plan(seat1) = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+        panic!("expected seat 1 plan");
+    };
+    assert_eq!(seat0.request.max_turns, Some(1));
+    assert_eq!(seat1.request.max_turns, Some(1));
+}
+
+#[test]
+fn check_chain_reports_each_listed_file_independently() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "valid.js",
+        r#"export default (req, ctx, next) => next(req);"#,
+    );
+    write_file(tmp.path(), "bad_export.js", r#"export const x = 1;"#);
+    write_file(tmp.path(), "throws.js", r#"throw new Error("boom");"#);
+
+    let checks = check_chain(
+        tmp.path(),
+        &stems(&["valid", "missing", "bad_export", "throws"]),
+    );
+    assert_eq!(checks.len(), 4);
+    assert_eq!(checks[0].stem, "valid");
+    assert!(checks[0].error.is_none(), "{:?}", checks[0].error);
+
+    assert_eq!(checks[1].stem, "missing");
+    let missing_err = checks[1].error.as_ref().expect("missing should fail");
+    assert!(
+        missing_err
+            .to_string()
+            .contains(&tmp.path().join("missing.js").display().to_string()),
+        "{missing_err}"
+    );
+
+    assert_eq!(checks[2].stem, "bad_export");
+    assert!(checks[2].error.is_some());
+
+    assert_eq!(checks[3].stem, "throws");
+    let throws_err = checks[3].error.as_ref().expect("throws should fail");
+    assert!(throws_err.to_string().contains("boom"), "{throws_err}");
+}
+
+#[test]
+fn invalid_helper_arguments_and_top_level_restrictions_fail_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "bad_reject_empty.js",
+        r#"export default () => reject("   ", []);"#,
+    );
+    write_file(
+        tmp.path(),
+        "bad_reject_fixes.js",
+        r#"export default () => reject("no", "not-an-array");"#,
+    );
+    write_file(
+        tmp.path(),
+        "bad_hold_missing_key.js",
+        r#"export default () => hold("wait", {});"#,
+    );
+    write_file(
+        tmp.path(),
+        "bad_hold_extra_key.js",
+        r#"export default () => hold("wait", { key: "k", extra: 1 });"#,
+    );
+    write_file(
+        tmp.path(),
+        "bad_note_fake.js",
+        r#"export default (req, ctx, next) => { next(req); return note({}, "hi"); };"#,
+    );
+    write_file(
+        tmp.path(),
+        "bad_attempt_arg.js",
+        r#"export default () => attempt(123);"#,
+    );
+    write_file(
+        tmp.path(),
+        "swallow_then_attempt.js",
+        r#"
+        export default function (req, ctx, next) {
+            try {
+                next({ ...req, model: "bad" });
+            } catch {}
+            attempt(() => next({ ...req, model: "ok" }));
+            return next({ ...req, model: "ok" });
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_reject.js",
+        r#"
+        export default function (req, ctx, next) {
+            if (req.model === "bad") return reject("first reject", []);
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "top_level_await.js",
+        r#"
+        const x = await Promise.resolve(1);
+        export default (req, ctx, next) => next(req);
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "top_level_clock.js",
+        r#"
+        try { Date.now(); } catch {}
+        export default (req, ctx, next) => next(req);
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "helpers/broken.js",
+        "export const a = 1;\nexport const b = @@@;\n",
+    );
+    write_file(
+        tmp.path(),
+        "imports_broken.js",
+        r#"
+        import { a } from "./helpers/broken.js";
+        export default (req, ctx, next) => next({ ...req, maxTurns: a });
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "helpers/real.js",
+        r#"export const M = "haiku";"#,
+    );
+    symlink(
+        tmp.path().join("helpers/real.js"),
+        tmp.path().join("helpers/link.js"),
+    )
+    .unwrap();
+    write_file(
+        tmp.path(),
+        "uses_internal_link.js",
+        r#"
+        import { M } from "./helpers/link.js";
+        export default (req, ctx, next) => next({ ...req, model: M });
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    for bad in [
+        "bad_reject_empty",
+        "bad_reject_fixes",
+        "bad_hold_missing_key",
+        "bad_hold_extra_key",
+        "bad_note_fake",
+        "bad_attempt_arg",
+    ] {
+        let chain = Chain::load(tmp.path(), &stems(&[bad])).unwrap();
+        let Err(err) = chain.evaluate(&base, &sample_ctx(), ok_next) else {
+            panic!("{bad} must fail");
+        };
+        assert!(err.to_string().contains(&format!("{bad}.js")), "{err}");
+    }
+
+    let steal_chain = Chain::load(
+        tmp.path(),
+        &stems(&["swallow_then_attempt", "inner_reject"]),
+    )
+    .unwrap();
+    let outcome = steal_chain.evaluate(&base, &sample_ctx(), ok_next).unwrap();
+    let EvalOutcome::Reject(rejected) = outcome else {
+        panic!("pre-latched reject must not be stolen by later attempt, got {outcome:?}");
+    };
+    assert_eq!(rejected.reason, "first reject");
+
+    let tla = Chain::load(tmp.path(), &stems(&["top_level_await"]))
+        .expect_err("top-level await must fail load");
+    assert!(tla.to_string().contains("top-level await"), "{tla}");
+
+    let tlc = Chain::load(tmp.path(), &stems(&["top_level_clock"]))
+        .expect_err("top-level clock must fail load even when caught");
+    assert!(tlc.to_string().contains("no clock"), "{tlc}");
+
+    let helper_syn = Chain::load(tmp.path(), &stems(&["imports_broken"]))
+        .expect_err("helper syntax error must fail load");
+    let rendered = helper_syn.to_string();
+    assert!(rendered.contains("imports_broken.js"), "{rendered}");
+    assert!(rendered.contains("broken.js:2"), "{rendered}");
+
+    let internal_link = Chain::load(tmp.path(), &stems(&["uses_internal_link"])).unwrap();
+    fs::remove_file(tmp.path().join("helpers/link.js")).unwrap();
+    fs::remove_file(tmp.path().join("helpers/real.js")).unwrap();
+    let EvalOutcome::Plan(plan) = internal_link
+        .evaluate(&base, &sample_ctx(), ok_next)
+        .unwrap()
+    else {
+        panic!("internal symlink must evaluate from cached snapshot");
+    };
+    assert_eq!(plan.request.model.as_deref(), Some("haiku"));
+}
+
+#[test]
+fn bootstrap_and_passthrough_heap_have_fourfold_headroom_under_default_cap() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "pass.js",
+        r#"export default (req, ctx, next) => next(req);"#,
+    );
+    let chain = Chain::load(tmp.path(), &stems(&["pass"])).unwrap();
+    let base = SeatRequest::for_profile("claude");
+
+    let mut lo = 1usize;
+    let mut hi = Limits::DEFAULT.memory;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let limits = Limits {
+            memory: mid,
+            ..Limits::DEFAULT
+        };
+        if engine::evaluate_chain(&chain, &base, &sample_ctx(), limits, ok_next).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let passthrough_peak_bytes = lo;
+    assert!(
+        passthrough_peak_bytes * 4 <= Limits::DEFAULT.memory,
+        "passthrough peak {passthrough_peak_bytes} bytes lacks 4x headroom under default cap {}",
+        Limits::DEFAULT.memory
+    );
+}
+
+#[test]
+fn unbounded_recursion_returns_chain_error_without_aborting() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "recurse.js",
+        "export default function f(req, ctx, next) { return f(req, ctx, next); }\n",
+    );
+    write_file(
+        tmp.path(),
+        "recurse_attempt.js",
+        "export default function f(req, ctx, next) { return attempt(() => f(req, ctx, next)); }\n",
+    );
+    write_file(
+        tmp.path(),
+        "recurse_load.js",
+        "function f() { return f(); }\nf();\nexport default (req, ctx, next) => next(req);\n",
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    let chain = Chain::load(tmp.path(), &stems(&["recurse"])).unwrap();
+    let err = chain
+        .evaluate(&base, &sample_ctx(), ok_next)
+        .expect_err("unbounded recursion must return a chain error");
+    assert!(err.to_string().contains("recurse.js"), "{err}");
+    assert!(err.message.to_ascii_lowercase().contains("stack"), "{err}");
+
+    let attempt_chain = Chain::load(tmp.path(), &stems(&["recurse_attempt"])).unwrap();
+    let attempt_err = attempt_chain
+        .evaluate(&base, &sample_ctx(), ok_next)
+        .expect_err("unbounded recursion through attempt must return a chain error");
+    assert!(
+        attempt_err.to_string().contains("recurse_attempt.js"),
+        "{attempt_err}"
+    );
+    assert!(
+        attempt_err.message.to_ascii_lowercase().contains("stack"),
+        "{attempt_err}"
+    );
+
+    let load_err = Chain::load(tmp.path(), &stems(&["recurse_load"]))
+        .expect_err("top-level unbounded recursion must return a chain error");
+    assert!(
+        load_err.to_string().contains("recurse_load.js"),
+        "{load_err}"
+    );
+    assert!(
+        load_err.message.to_ascii_lowercase().contains("stack"),
+        "{load_err}"
+    );
+}
+
+#[test]
+fn async_callback_or_middleware_over_latched_outcome_fails_as_promise_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "inner_reject.js",
+        r#"export default () => reject("blocked", []);"#,
+    );
+    write_file(
+        tmp.path(),
+        "inner_hold.js",
+        r#"export default () => hold("waiting", { key: "k" });"#,
+    );
+    write_file(
+        tmp.path(),
+        "attempt_async.js",
+        r#"
+        export default function (req, ctx, next) {
+            const out = attempt(async () => next(req));
+            return out.plan ?? next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "async_outer.js",
+        r#"
+        export default async function (req, ctx, next) {
+            return next(req);
+        }
+        "#,
+    );
+    write_file(
+        tmp.path(),
+        "thenable_outer.js",
+        r#"
+        export default function (req, ctx, next) {
+            try { next(req); } catch {}
+            return { then() {} };
+        }
+        "#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    let attempt_refusal = Chain::load(tmp.path(), &stems(&["attempt_async"])).unwrap();
+    let err = attempt_refusal
+        .evaluate(&base, &sample_ctx(), |_| {
+            Err::<ResolvedPlan<String>, _>("resolver refused")
+        })
+        .expect_err("async attempt over refusal must fail as chain error");
+    assert!(err.to_string().contains("attempt_async.js"), "{err}");
+    assert!(err.to_string().contains("promise"), "{err}");
+
+    let attempt_reject =
+        Chain::load(tmp.path(), &stems(&["attempt_async", "inner_reject"])).unwrap();
+    let err = attempt_reject
+        .evaluate(&base, &sample_ctx(), ok_next)
+        .expect_err("async attempt over inner reject must fail as chain error");
+    assert!(err.to_string().contains("attempt_async.js"), "{err}");
+    assert!(err.to_string().contains("promise"), "{err}");
+
+    let async_hold = Chain::load(tmp.path(), &stems(&["async_outer", "inner_hold"])).unwrap();
+    let err = async_hold
+        .evaluate(&base, &sample_ctx(), ok_next)
+        .expect_err("async middleware over inner hold must fail as chain error");
+    assert!(err.to_string().contains("async_outer.js"), "{err}");
+    assert!(err.to_string().contains("promise"), "{err}");
+
+    let async_refusal = Chain::load(tmp.path(), &stems(&["async_outer"])).unwrap();
+    let err = async_refusal
+        .evaluate(&base, &sample_ctx(), |_| {
+            Err::<ResolvedPlan<String>, _>("resolver refused")
+        })
+        .expect_err("async middleware over refusal must fail as chain error");
+    assert!(err.to_string().contains("async_outer.js"), "{err}");
+    assert!(err.to_string().contains("promise"), "{err}");
+
+    let thenable_reject =
+        Chain::load(tmp.path(), &stems(&["thenable_outer", "inner_reject"])).unwrap();
+    let err = thenable_reject
+        .evaluate(&base, &sample_ctx(), ok_next)
+        .expect_err("thenable returned over inner reject must fail as chain error");
+    assert!(err.to_string().contains("thenable_outer.js"), "{err}");
+    assert!(err.to_string().contains("promise"), "{err}");
+}
+
+#[test]
+fn invalid_next_request_field_types_fail_as_chain_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cases: [(&str, &str, &[&str]); 13] = [
+        (
+            "fn_account",
+            r#"export default (req, ctx, next) => next({ ...req, account: () => "work" });"#,
+            &["account", "function"],
+        ),
+        (
+            "ctor_fn_account",
+            r#"export default (req, ctx, next) => next({ ...req, account: function () { return "work"; } });"#,
+            &["account", "function"],
+        ),
+        (
+            "sym_account",
+            r#"export default (req, ctx, next) => next({ ...req, account: Symbol("work") });"#,
+            &["account", "symbol"],
+        ),
+        (
+            "undef_account",
+            r#"export default (req, ctx, next) => next({ ...req, account: undefined });"#,
+            &["account", "undefined"],
+        ),
+        (
+            "undef_unknown",
+            r#"export default (req, ctx, next) => next({ ...req, typo: undefined });"#,
+            &["typo", "undefined"],
+        ),
+        (
+            "nan_turns",
+            r#"export default (req, ctx, next) => next({ ...req, maxTurns: NaN });"#,
+            &["maxTurns", "non-finite number"],
+        ),
+        (
+            "inf_turns",
+            r#"export default (req, ctx, next) => next({ ...req, maxTurns: Infinity });"#,
+            &["maxTurns", "non-finite number"],
+        ),
+        (
+            "float_turns",
+            r#"export default (req, ctx, next) => next({ ...req, maxTurns: 1.5 });"#,
+            &["maxTurns"],
+        ),
+        (
+            "neg_turns",
+            r#"export default (req, ctx, next) => next({ ...req, maxTurns: -1 });"#,
+            &["maxTurns"],
+        ),
+        (
+            "string_fast",
+            r#"export default (req, ctx, next) => next({ ...req, fast: "true" });"#,
+            &["fast"],
+        ),
+        (
+            "null_req",
+            r#"export default (req, ctx, next) => next(null);"#,
+            &["object"],
+        ),
+        (
+            "array_req",
+            r#"export default (req, ctx, next) => next([]);"#,
+            &["object"],
+        ),
+        (
+            "date_req",
+            r#"export default (req, ctx, next) => next(new Date(0));"#,
+            &[],
+        ),
+    ];
+    for (stem, src, _) in cases {
+        write_file(tmp.path(), &format!("{stem}.js"), src);
+    }
+    write_file(
+        tmp.path(),
+        "sym_key.js",
+        r#"export default (req, ctx, next) => next({ ...req, [Symbol("k")]: "v" });"#,
+    );
+    write_file(
+        tmp.path(),
+        "proto_req.js",
+        r#"export default (req, ctx, next) => next(Object.assign(Object.create({ inherited: "ignored" }), req));"#,
+    );
+    write_file(
+        tmp.path(),
+        "clear_account.js",
+        r#"export default (req, ctx, next) => next({ ...req, account: null });"#,
+    );
+    write_file(
+        tmp.path(),
+        "big_turns.js",
+        r#"export default (req, ctx, next) => next({ ...req, maxTurns: 3000000000 });"#,
+    );
+
+    let mut base = SeatRequest::for_profile("claude");
+    base.account = Some("work".parse().unwrap());
+    base.max_turns = Some(5);
+
+    for (stem, _, expected_parts) in cases {
+        let chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let err = chain
+            .evaluate(&base, &sample_ctx(), ok_next)
+            .expect_err(&format!("{stem} must fail request decode as chain error"));
+        let rendered = err.to_string();
+        assert!(rendered.contains(&format!("{stem}.js")), "{rendered}");
+        for part in expected_parts {
+            assert!(
+                rendered.contains(part),
+                "{stem}: expected error to contain `{part}`, got: {rendered}"
+            );
+        }
+    }
+
+    for stem in ["sym_key", "proto_req"] {
+        let chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let EvalOutcome::Plan(plan) = chain.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+            panic!("{stem} must succeed with stringify-ignored properties");
+        };
+        assert_eq!(plan.request, base);
+    }
+
+    let clear = Chain::load(tmp.path(), &stems(&["clear_account"])).unwrap();
+    let EvalOutcome::Plan(plan) = clear.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+        panic!("clearing account with null must still succeed");
+    };
+    assert_eq!(plan.request.account, None);
+
+    let big = Chain::load(tmp.path(), &stems(&["big_turns"])).unwrap();
+    let EvalOutcome::Plan(plan) = big.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+        panic!("large u32 maxTurns must succeed");
+    };
+    assert_eq!(plan.request.max_turns, Some(3_000_000_000));
+}
+
+#[test]
+fn blank_and_padded_model_or_effort_normalize_on_decode() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_file(
+        tmp.path(),
+        "blank_preset.js",
+        r#"export default (req, ctx, next) => next({ ...req, model: "   ", effort: "  " });"#,
+    );
+    write_file(
+        tmp.path(),
+        "padded_preset.js",
+        r#"export default (req, ctx, next) => next({ ...req, model: " opus ", effort: " high " });"#,
+    );
+
+    let base = SeatRequest::for_profile("claude");
+
+    let blank = Chain::load(tmp.path(), &stems(&["blank_preset"])).unwrap();
+    let EvalOutcome::Plan(plan) = blank.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+        panic!("blank preset must decode as unset");
+    };
+    assert_eq!(plan.request.model, None);
+    assert_eq!(plan.request.effort, None);
+    assert!(changed_fields(&base, &plan.request).is_empty());
+
+    let EvalOutcome::Refusal(refusal) = blank
+        .evaluate(&base, &sample_ctx(), |_| {
+            Err::<ResolvedPlan<String>, _>("nope")
+        })
+        .unwrap()
+    else {
+        panic!("expected refusal");
+    };
+    assert!(
+        refusal.changes.is_empty(),
+        "blank model/effort must not blame middleware: {:?}",
+        refusal.changes
+    );
+
+    let padded = Chain::load(tmp.path(), &stems(&["padded_preset"])).unwrap();
+    let EvalOutcome::Plan(plan) = padded.evaluate(&base, &sample_ctx(), ok_next).unwrap() else {
+        panic!("padded preset must decode cleanly");
+    };
+    assert_eq!(plan.request.model.as_deref(), Some("opus"));
+    assert_eq!(plan.request.effort.as_deref(), Some("high"));
+
+    let mut same_base = SeatRequest::for_profile("claude");
+    same_base.model = Some("opus".to_owned());
+    same_base.effort = Some("high".to_owned());
+    let EvalOutcome::Refusal(refusal) = padded
+        .evaluate(&same_base, &sample_ctx(), |_| {
+            Err::<ResolvedPlan<String>, _>("nope")
+        })
+        .unwrap()
+    else {
+        panic!("expected refusal");
+    };
+    assert!(
+        refusal.changes.is_empty(),
+        "padded same model/effort must not blame middleware: {:?}",
+        refusal.changes
+    );
+}

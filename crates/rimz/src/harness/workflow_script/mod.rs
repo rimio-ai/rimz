@@ -27,9 +27,12 @@ use serde_json::Value;
 use crate::harness::block::{BlockName, Cause, Failure, WorkflowTarget};
 
 mod engine;
-mod heap;
+pub(in crate::harness) mod heap;
 mod load;
 
+pub(in crate::harness) use engine::{
+    ResolveErr, first_frame, json_of, json_value, resolve_relative,
+};
 pub use load::Meta;
 
 /// The bounds of one pass of a script.
