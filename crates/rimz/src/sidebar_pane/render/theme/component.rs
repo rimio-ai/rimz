@@ -439,7 +439,7 @@ impl Component {
             Input => palette.expense,
             CacheExpired => palette.cache_expired,
             BudgetExhausted => palette.budget_exhausted,
-            FastMode => palette.fast_mode(),
+            FastMode => palette.fast_mode,
             WorktreeRootLabel | WorktreeQualifier | WorktreeBranchName | InactiveChip
             | WindowMedium | RemoteControlOff | ContextCompacted | WorkflowOpenSteps
             | StallLeadFading | StallFading | StallOverflow | NoticeLeadQuiet

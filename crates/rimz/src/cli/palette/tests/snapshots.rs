@@ -99,13 +99,13 @@ fn fixture_buffer_snapshots() {
 fn targeted_style_assertions_in_colour_and_no_colour() {
     let config = ThemeConfig::default();
     let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
-    let selection = tui_color(palette.selection());
-    let selection_bg = tui_color(palette.selection_bg());
-    let accent = tui_color(palette.accent());
-    let muted = tui_color(palette.muted());
-    let faint = tui_color(palette.faint());
-    let alarm = tui_color(palette.alarm());
-    let warn = tui_color(palette.warn());
+    let selection = tui_color(palette.selection);
+    let selection_bg = tui_color(palette.selection_bg);
+    let accent = tui_color(palette.accent);
+    let muted = tui_color(palette.muted);
+    let faint = tui_color(palette.faint);
+    let alarm = tui_color(palette.alarm);
+    let warn = tui_color(palette.warn);
 
     // 1. Active tab & selected row background & enabled footer.
     for no_color in [false, true] {

@@ -42,7 +42,7 @@ impl CliTheme {
         self.style(
             self.palette
                 .pace_tone(reading, &self.budget_bar.burn_rate)
-                .unwrap_or_else(|| self.palette.body()),
+                .unwrap_or(self.palette.body),
         )
     }
 
@@ -51,7 +51,7 @@ impl CliTheme {
     }
 
     fn logo(&self) -> anstyle::Style {
-        self.style(self.palette.accent()).bold()
+        self.style(self.palette.accent).bold()
     }
 }
 
@@ -73,47 +73,47 @@ pub(crate) fn rgb_bg(rgb: (u8, u8, u8)) -> anstyle::Style {
 }
 
 pub(crate) fn good() -> anstyle::Style {
-    THEME.style(THEME.palette.good())
+    THEME.style(THEME.palette.good)
 }
 
 pub(crate) fn warn() -> anstyle::Style {
-    THEME.style(THEME.palette.warn())
+    THEME.style(THEME.palette.warn)
 }
 
 pub(crate) fn alarm() -> anstyle::Style {
-    THEME.style(THEME.palette.alarm())
+    THEME.style(THEME.palette.alarm)
 }
 
 pub(crate) fn accent() -> anstyle::Style {
-    THEME.style(THEME.palette.accent())
+    THEME.style(THEME.palette.accent)
 }
 
 pub(crate) fn fast_mode() -> anstyle::Style {
-    THEME.style(THEME.palette.fast_mode()).bold()
+    THEME.style(THEME.palette.fast_mode).bold()
 }
 
 pub(crate) fn cool() -> anstyle::Style {
-    THEME.style(THEME.palette.cool())
+    THEME.style(THEME.palette.cool)
 }
 
 pub(crate) fn meta() -> anstyle::Style {
-    THEME.style(THEME.palette.meta())
+    THEME.style(THEME.palette.meta)
 }
 
 pub(crate) fn body() -> anstyle::Style {
-    THEME.style(THEME.palette.body())
+    THEME.style(THEME.palette.body)
 }
 
 pub(crate) fn muted() -> anstyle::Style {
-    THEME.style(THEME.palette.muted())
+    THEME.style(THEME.palette.muted)
 }
 
 pub(crate) fn faint() -> anstyle::Style {
-    THEME.style(THEME.palette.faint())
+    THEME.style(THEME.palette.faint)
 }
 
 pub(crate) fn rule() -> anstyle::Style {
-    THEME.style(THEME.palette.rule())
+    THEME.style(THEME.palette.rule)
 }
 
 pub(crate) fn header() -> anstyle::Style {
@@ -140,14 +140,14 @@ pub(crate) fn pace(reading: rimz::agents::context::PaceReading) -> anstyle::Styl
 
 pub(crate) fn human_chip() -> anstyle::Style {
     anstyle::Style::new()
-        .bg_color(Some(tone_color(THEME.palette.cool())))
-        .fg_color(Some(tone_color(THEME.palette.selection_bg())))
+        .bg_color(Some(tone_color(THEME.palette.cool)))
+        .fg_color(Some(tone_color(THEME.palette.selection_bg)))
 }
 
 pub(crate) fn system_chip() -> anstyle::Style {
     anstyle::Style::new()
-        .bg_color(Some(tone_color(THEME.palette.meta())))
-        .fg_color(Some(tone_color(THEME.palette.selection_bg())))
+        .bg_color(Some(tone_color(THEME.palette.meta)))
+        .fg_color(Some(tone_color(THEME.palette.selection_bg)))
 }
 
 pub(crate) fn identity(kind: &str) -> anstyle::Style {
@@ -179,7 +179,7 @@ pub(crate) fn model_styles(
             .into_iter()
             .map(style)
             .collect(),
-        style(THEME.palette.muted()),
+        style(THEME.palette.muted),
     )
 }
 
@@ -202,7 +202,7 @@ mod tests {
             true,
         );
         let default = CliTheme::resolve(&ThemeConfig::default(), true);
-        assert_ne!(afterglow.palette.good(), default.palette.good());
+        assert_ne!(afterglow.palette.good, default.palette.good);
 
         let overridden = CliTheme::resolve(
             &ThemeConfig {
@@ -212,7 +212,7 @@ mod tests {
             true,
         );
         assert_eq!(
-            overridden.style(overridden.palette.good()).get_fg_color(),
+            overridden.style(overridden.palette.good).get_fg_color(),
             Some(anstyle::Color::Rgb(anstyle::RgbColor(1, 2, 3)))
         );
     }
@@ -244,7 +244,7 @@ mod tests {
 
         assert_ne!(afterglow.logo(), default.logo());
         for theme in [&default, &afterglow, &overridden, &indexed] {
-            assert_eq!(theme.logo(), theme.style(theme.palette.accent()).bold());
+            assert_eq!(theme.logo(), theme.style(theme.palette.accent).bold());
         }
         assert_eq!(
             overridden.logo().get_fg_color(),
@@ -255,14 +255,14 @@ mod tests {
     #[test]
     fn budget_style_walks_the_heat_ramp_and_follows_configured_zones() {
         let default = CliTheme::resolve(&ThemeConfig::default(), true);
-        assert_eq!(default.budget(100), default.style(default.palette.good()));
-        assert_eq!(default.budget(50), default.style(default.palette.warn()));
-        assert_eq!(default.budget(0), default.style(default.palette.alarm()));
+        assert_eq!(default.budget(100), default.style(default.palette.good));
+        assert_eq!(default.budget(50), default.style(default.palette.warn));
+        assert_eq!(default.budget(0), default.style(default.palette.alarm));
 
         let mut theme = ThemeConfig::default();
         theme.display.budget_bar.yellow = 80;
         let tuned = CliTheme::resolve(&theme, true);
-        assert_eq!(tuned.budget(80), tuned.style(tuned.palette.warn()));
+        assert_eq!(tuned.budget(80), tuned.style(tuned.palette.warn));
         assert_ne!(tuned.budget(80), default.budget(80));
     }
 
@@ -276,17 +276,17 @@ mod tests {
         };
         assert_eq!(
             default.pace(reading(1.0)),
-            default.style(default.palette.body())
+            default.style(default.palette.body)
         );
         assert_eq!(
             default.pace(reading(2.0)),
-            default.style(default.palette.alarm())
+            default.style(default.palette.alarm)
         );
         let mut theme = ThemeConfig::default();
         theme.display.budget_bar.burn_rate.red = 300;
         let tuned = CliTheme::resolve(&theme, true);
         assert_ne!(tuned.pace(reading(2.0)), default.pace(reading(2.0)));
-        assert_eq!(tuned.pace(reading(3.0)), tuned.style(tuned.palette.alarm()));
+        assert_eq!(tuned.pace(reading(3.0)), tuned.style(tuned.palette.alarm));
     }
 
     #[test]
@@ -299,7 +299,7 @@ mod tests {
             true,
         );
         assert_eq!(
-            indexed.palette.good(),
+            indexed.palette.good,
             Tone::from_rgb((0x9e, 0xce, 0x6a), ColorDepth::Indexed)
         );
     }

@@ -56,12 +56,12 @@ impl HoldTheme {
         let brand = resolve_provider_brand(kind, &theme.providers).tone(&palette);
         Self {
             no_color,
-            cool: palette.cool(),
+            cool: palette.cool,
             brand,
-            body: palette.body(),
-            muted: palette.muted(),
-            faint: palette.faint(),
-            alarm: palette.alarm(),
+            body: palette.body,
+            muted: palette.muted,
+            faint: palette.faint,
+            alarm: palette.alarm,
             unloaded_glyph: glyphs(GlyphRole::CardUnloaded),
             seam_glyph: glyphs(GlyphRole::Seam),
         }

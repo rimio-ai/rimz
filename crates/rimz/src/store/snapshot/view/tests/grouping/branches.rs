@@ -178,12 +178,12 @@ fn worktree_and_process_marks_pin_priority_glyphs_and_tones() {
             (
                 WorktreeMarker::Reconciling,
                 GlyphRole::WorktreeReconciling,
-                palette.warn(),
+                palette.warn,
             ),
             (
                 WorktreeMarker::PrDequeued,
                 GlyphRole::WorktreePrQueue,
-                palette.alarm(),
+                palette.alarm,
             ),
             (
                 WorktreeMarker::PrConflict,
@@ -193,37 +193,37 @@ fn worktree_and_process_marks_pin_priority_glyphs_and_tones() {
             (
                 WorktreeMarker::PrQueued,
                 GlyphRole::WorktreePrQueue,
-                palette.cool(),
+                palette.cool,
             ),
             (
                 WorktreeMarker::PrOpen,
                 GlyphRole::WorktreePrOpen,
-                palette.cool(),
+                palette.cool,
             ),
             (
                 WorktreeMarker::PrMerged,
                 GlyphRole::WorktreeTrunkMerge,
-                palette.muted(),
+                palette.muted,
             ),
             (
                 WorktreeMarker::PrClosed,
                 GlyphRole::WorktreePrClosed,
-                palette.alarm(),
+                palette.alarm,
             ),
             (
                 WorktreeMarker::TrunkMerged,
                 GlyphRole::WorktreeTrunkMerge,
-                palette.muted(),
+                palette.muted,
             ),
             (
                 WorktreeMarker::TrunkPristine,
                 GlyphRole::WorktreeTrunkEqual,
-                palette.faint(),
+                palette.faint,
             ),
             (
                 WorktreeMarker::TrunkDiverged,
                 GlyphRole::WorktreeTrunkBranch,
-                palette.body(),
+                palette.body,
             ),
         ];
         for (marker, glyph, tone) in marker_cases {
@@ -235,17 +235,17 @@ fn worktree_and_process_marks_pin_priority_glyphs_and_tones() {
             (
                 WorktreeCi::Pending,
                 GlyphRole::WorktreeCiPending,
-                palette.warn(),
+                palette.warn,
             ),
             (
                 WorktreeCi::Passing,
                 GlyphRole::WorktreeCiPassing,
-                palette.good(),
+                palette.good,
             ),
             (
                 WorktreeCi::Failing,
                 GlyphRole::WorktreeCiFailing,
-                palette.alarm(),
+                palette.alarm,
             ),
         ];
         for (ci, glyph, tone) in ci_cases {

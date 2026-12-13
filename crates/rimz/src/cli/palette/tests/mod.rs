@@ -4336,8 +4336,8 @@ fn effort_preview_runs_off_draw_path_at_most_one_in_flight_and_latest_wins() {
     let buf_pending = fixtures::render_state_buffer(&mut state, 100, 30, false);
     let cfg = ThemeConfig::default();
     let pal = Palette::resolve(&cfg, cfg.effective_theme_mode().depth(true));
-    let muted = tui_color(pal.muted());
-    let body = tui_color(pal.body());
+    let muted = tui_color(pal.muted);
+    let body = tui_color(pal.body);
     let effort_row = (0..buf_pending.area.height)
         .find(|&y| {
             let line: String = (59..100).map(|x| buf_pending[(x, y)].symbol()).collect();
@@ -7274,7 +7274,7 @@ fn launch_result_blocks_keep_errors_first_and_mark_bottom_cut_when_overflowing()
 
     let config = ThemeConfig::default();
     let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
-    let muted = crate::cli::render::tui_color(palette.muted());
+    let muted = crate::cli::render::tui_color(palette.muted);
 
     let detail_lines = |buf: &ratatui::buffer::Buffer| -> Vec<(u16, u16, String)> {
         let sep_x = (0..buf.area.width)
@@ -14726,8 +14726,8 @@ fn preview_unset_mode_and_fast_show_faint_default_source() {
 
     let config = ThemeConfig::default();
     let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
-    let faint = tui_color(palette.faint());
-    let muted = tui_color(palette.muted());
+    let faint = tui_color(palette.faint);
+    let muted = tui_color(palette.muted);
     assert_ne!(faint, muted);
 
     let mut state = picker_test_state(None, FoldedHistory::default());
@@ -17225,8 +17225,8 @@ fn actions_continue_yields_per_seat_steps_in_definition_order_and_plus_more_foot
 
     let config = ThemeConfig::default();
     let palette = rimz::theme::Palette::resolve(&config, config.effective_theme_mode().depth(true));
-    let accent = crate::cli::render::tui_color(palette.accent());
-    let muted = crate::cli::render::tui_color(palette.muted());
+    let accent = crate::cli::render::tui_color(palette.accent);
+    let muted = crate::cli::render::tui_color(palette.muted);
     let buf_l = fixtures::render_state_buffer(&mut state, 100, 30, false);
     let footer_row: String = (0..buf_l.area.width)
         .map(|x| buf_l[(x, 29)].symbol())

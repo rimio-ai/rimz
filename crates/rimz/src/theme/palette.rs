@@ -65,10 +65,10 @@ pub struct Palette {
     raw: RawPalette,
     heat_ramp: [(u8, u8, u8); HEAT_RAMP_STOPS],
     calm_ramp: [(u8, u8, u8); 2],
-    pub(crate) good: Tone,
-    pub(crate) warn: Tone,
+    pub good: Tone,
+    pub warn: Tone,
     pub(crate) caution: Tone,
-    pub(crate) alarm: Tone,
+    pub alarm: Tone,
     /// The fresh-input cost tone — `alarm` deepened a step past the ramp's red
     /// stop into the reddest marker on screen, so the costliest read always reads
     /// hotter than the bar's scaled-to-red health run. Derived like `heat_ramp`,
@@ -80,18 +80,18 @@ pub struct Palette {
     /// The pixel budget bar's fully spent strip, `alarm` dimmed toward the
     /// background; derived, not a tunable slot.
     pub(crate) budget_exhausted: Tone,
-    pub(crate) accent: Tone,
+    pub accent: Tone,
     /// The fast-mode bolt's amber, derived from `warn` and kept readable against
     /// the scheme background at the emitted depth; not a tunable slot.
-    fast_mode: Tone,
-    pub(crate) cool: Tone,
-    pub(crate) meta: Tone,
-    pub(crate) body: Tone,
-    pub(crate) muted: Tone,
-    pub(crate) faint: Tone,
-    pub(crate) rule: Tone,
-    pub(crate) selection: Tone,
-    pub(crate) selection_bg: Tone,
+    pub fast_mode: Tone,
+    pub cool: Tone,
+    pub meta: Tone,
+    pub body: Tone,
+    pub muted: Tone,
+    pub faint: Tone,
+    pub rule: Tone,
+    pub selection: Tone,
+    pub selection_bg: Tone,
 }
 
 /// Suppress cool underspend until enough of the window has elapsed.
@@ -287,7 +287,7 @@ impl Palette {
                 readable_rgb(emitted_rgb(tone), self.depth, self.raw.background)
             }
         };
-        let muted = emitted_rgb(self.muted());
+        let muted = emitted_rgb(self.muted);
         let distinct_blend = |tone, pool: &[(Tone, Option<BrandColor>)]| {
             (50..=100)
                 .chain((0..50).rev())
@@ -410,46 +410,6 @@ impl Palette {
             }
         }
         self.rgb_tone(self.raw.background)
-    }
-
-    pub fn good(&self) -> Tone {
-        self.good
-    }
-    pub fn warn(&self) -> Tone {
-        self.warn
-    }
-    pub fn alarm(&self) -> Tone {
-        self.alarm
-    }
-    pub fn accent(&self) -> Tone {
-        self.accent
-    }
-    pub fn fast_mode(&self) -> Tone {
-        self.fast_mode
-    }
-    pub fn cool(&self) -> Tone {
-        self.cool
-    }
-    pub fn meta(&self) -> Tone {
-        self.meta
-    }
-    pub fn body(&self) -> Tone {
-        self.body
-    }
-    pub fn muted(&self) -> Tone {
-        self.muted
-    }
-    pub fn faint(&self) -> Tone {
-        self.faint
-    }
-    pub fn rule(&self) -> Tone {
-        self.rule
-    }
-    pub fn selection(&self) -> Tone {
-        self.selection
-    }
-    pub fn selection_bg(&self) -> Tone {
-        self.selection_bg
     }
 }
 
@@ -652,7 +612,7 @@ mod tests {
                     if !brands[..index]
                         .iter()
                         .any(|earlier| emitted_rgb(earlier.tone(&palette)) == emitted_rgb(authored))
-                        && emitted_rgb(authored) != emitted_rgb(palette.muted())
+                        && emitted_rgb(authored) != emitted_rgb(palette.muted)
                         && oklab::contrast_ratio(emitted_rgb(authored), palette.raw.background)
                             >= 3.0
                         && emitted_rgb(tones[index]) != emitted_rgb(authored)
@@ -818,7 +778,7 @@ mod tests {
             for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
                 let palette = Palette::resolve(&config, depth);
                 for tone in palette.model_tones(&model_brands(), |_, _| true) {
-                    if emitted_rgb(tone) == emitted_rgb(palette.muted()) {
+                    if emitted_rgb(tone) == emitted_rgb(palette.muted) {
                         failures.push((scheme.name.clone(), depth, tone));
                     }
                 }
@@ -900,7 +860,7 @@ mod tests {
         };
         let background = raw_palette_for_theme(&config).background;
         for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
-            let bolt = emitted_rgb(Palette::resolve(&config, depth).fast_mode());
+            let bolt = emitted_rgb(Palette::resolve(&config, depth).fast_mode);
             let contrast = oklab::contrast_ratio(bolt, background);
             assert!(
                 contrast >= 3.0,
@@ -926,7 +886,7 @@ mod tests {
                 ..ThemeConfig::default()
             };
             let raw = raw_palette_for_theme(&config);
-            let bolt = emitted_rgb(Palette::resolve(&config, ColorDepth::Truecolor).fast_mode());
+            let bolt = emitted_rgb(Palette::resolve(&config, ColorDepth::Truecolor).fast_mode);
             let white = (255, 255, 255);
             assert!(
                 oklab::contrast_ratio(bolt, white) > oklab::contrast_ratio(raw.yellow, white),

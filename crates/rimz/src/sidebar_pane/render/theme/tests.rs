@@ -557,7 +557,7 @@ fn fast_mode_is_amber_between_warn_and_caution() {
     use std::f32::consts::{PI, TAU};
 
     let palette = truecolor_default().palette;
-    let fast_mode = tone_color(palette.fast_mode());
+    let fast_mode = tone_color(palette.fast_mode);
     for tone in [
         palette.good,
         palette.warn,
@@ -579,8 +579,8 @@ fn fast_mode_is_amber_between_warn_and_caution() {
     );
 
     let indexed = Theme::fixed(false).palette;
-    assert_ne!(indexed.fast_mode(), indexed.cool);
-    assert_ne!(indexed.fast_mode(), indexed.warn);
+    assert_ne!(indexed.fast_mode, indexed.cool);
+    assert_ne!(indexed.fast_mode, indexed.warn);
     // Indexed amber may share caution's cell; the bold glyph and placement distinguish it.
 }
 
@@ -594,14 +594,14 @@ fn fast_mode_follows_warn_but_not_accent_overrides_at_both_depths() {
         for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
             let palette = Palette::resolve(&config, depth);
             let baseline = Palette::resolve(&ThemeConfig::default(), depth);
-            assert_ne!(palette.fast_mode(), baseline.fast_mode());
+            assert_ne!(palette.fast_mode, baseline.fast_mode);
             let accent_only = ThemeConfig {
                 accent: Some(color),
                 ..Default::default()
             };
             assert_eq!(
-                Palette::resolve(&accent_only, depth).fast_mode(),
-                baseline.fast_mode(),
+                Palette::resolve(&accent_only, depth).fast_mode,
+                baseline.fast_mode,
                 "accent does not recolor the bolt at {depth:?}"
             );
         }
