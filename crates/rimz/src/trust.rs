@@ -1,19 +1,3 @@
-//! Project trust — the executable-surface hash and the grant record.
-//!
-//! Command-running config at `<project_root>/.rimz/config.toml`, repository
-//! Markdown definitions under
-//! `<project_root>/.rimz/{agents,subagents,teams,traits}/*.md`, and claiming
-//! repository workflows under `<project_root>/.rimz/workflows/<name>/` are
-//! inert until the workspace is trusted. A trust grant pins a SHA-256 of every
-//! command-running field, hashed definition file, and hashed workflow file;
-//! every later [`status`] call re-hashes the live surface and demotes the state
-//! to `stale` when the hash drifts. That re-hash is the "auto-revoke" half of
-//! the contract — no separate sweep is required.
-//!
-//! Adding a new command-running field that isn't projected by
-//! `ExecutableSurface` is a CI invariant violation per
-//! [`docs/guide/security.md`](../../docs/guide/security.md).
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -71,7 +55,6 @@ pub enum TrustErr {
 }
 
 impl TrustErr {
-    /// The classified TOML failure for a project-trust file.
     pub fn diagnosis(&self) -> Option<&ConfigFileDiagnosis> {
         match self {
             Self::Parse { diagnosis, .. } => Some(diagnosis),
@@ -82,23 +65,12 @@ impl TrustErr {
 
 pub type Result<T> = std::result::Result<T, TrustErr>;
 
-/// Trust state for a project workspace. Derived from the executable-surface
-/// hash (`.rimz/config.toml`, repository Markdown definitions under
-/// `.rimz/{agents,subagents,teams,traits}/*.md`, and claiming
-/// `.rimz/workflows/<name>/` folders) and the on-disk grant record; never
-/// written as state directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustState {
-    /// None of `.rimz/config.toml`, repository Markdown definition files, or
-    /// claiming `.rimz/workflows/<name>/` folders exists — the project has no
-    /// executable surface.
     NoConfig,
-    /// Executable surface present, no grant record on this machine.
     Untrusted,
-    /// Executable surface present, grant record present, hashes match.
     Trusted,
-    /// Executable surface present, grant record present, surface hash drifted.
     Stale,
 }
 
@@ -113,7 +85,6 @@ impl TrustState {
     }
 }
 
-/// Human fix lines for a blocked trust state, shared by every trust-gated refusal.
 pub fn blocked_fix(state: TrustState) -> &'static str {
     match state {
         TrustState::Stale => {
@@ -176,7 +147,6 @@ pub struct TrustReport {
     pub unreadable_files: Vec<UnreadableRepoFile>,
 }
 
-/// Offer shown by a fresh interactive `rimz start` for a never-granted project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BirthPromptOffer {
     pub current_hash: String,
@@ -184,7 +154,6 @@ pub struct BirthPromptOffer {
     pub summary: SurfaceSummary,
 }
 
-/// Human summary of the project's executable surface.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SurfaceSummary {
     pub lsp_servers: Vec<String>,
@@ -195,7 +164,6 @@ pub struct SurfaceSummary {
     pub workflows: Vec<String>,
 }
 
-/// Trust state and claiming repository workflow folders (`name -> dir`) at a project root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepoWorkflows {
     pub state: TrustState,
@@ -205,13 +173,10 @@ pub struct RepoWorkflows {
     pub(crate) unreadable_files: Vec<UnreadableRepoFile>,
 }
 
-/// Evaluate project trust and list claiming repository workflow folders at `project_root`.
 pub fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
     repo_workflows_with_roots(project_root, &rimz_home())
 }
 
-/// Evaluate project trust and list claiming repository workflow folders at `project_root` against
-/// an explicit RimZ config root.
 pub(crate) fn repo_workflows_with_roots(
     project_root: &Path,
     config_root: &Path,
@@ -286,7 +251,6 @@ impl SurfaceSummary {
     }
 }
 
-/// Leaf-level change from the granted surface to the current surface.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SurfaceDiffEntry {
     pub kind: SurfaceDiffKind,
@@ -305,30 +269,22 @@ pub enum SurfaceDiffKind {
     Changed,
 }
 
-/// Read the current trust state for `project_root`. The executable-surface
-/// hash is recomputed every call; that's the auto-revoke contract.
 pub fn status(project_root: &Path) -> Result<TrustReport> {
     status_with_roots(project_root, &rimz_home())
 }
 
-/// Pin the current executable-surface hash as trusted on this machine.
 pub fn grant(project_root: &Path) -> Result<TrustReport> {
     grant_with_roots(project_root, &rimz_home())
 }
 
-/// Delete the trust record. The state reverts to `Untrusted`, or `NoConfig`
-/// when none of `.rimz/config.toml`, repository Markdown definition files, or
-/// claiming `.rimz/workflows/<name>/` folders exists.
 pub fn revoke(project_root: &Path) -> Result<TrustReport> {
     revoke_with_roots(project_root, &rimz_home())
 }
 
-/// Return the one-time birth trust offer for an untrusted project, when due.
 pub fn birth_prompt(project_root: &Path) -> Result<Option<BirthPromptOffer>> {
     birth_prompt_with_roots(project_root, &rimz_home())
 }
 
-/// Mark a shown birth prompt as declined using its already-computed surface hash.
 pub fn dismiss_birth_prompt_offer(project_root: &Path, offer: &BirthPromptOffer) -> Result<()> {
     dismiss_birth_prompt_offer_with_roots(project_root, &rimz_home(), offer)
 }
@@ -339,7 +295,6 @@ struct FolderTrustDismissal {
     dismissed_at: Timestamp,
 }
 
-/// Provider kinds whose folder-trust birth offer the user declined.
 pub fn dismissed_folder_trust_kinds(project_root: &Path) -> Vec<String> {
     read_folder_trust_dismissal(project_root, &rimz_home())
 }
@@ -356,7 +311,6 @@ fn read_folder_trust_dismissal(project_root: &Path, config_root: &Path) -> Vec<S
         .map_or_else(Vec::new, |record| record.dismissed_kinds)
 }
 
-/// Remember an attended decline without suppressing newly detected kinds.
 pub fn dismiss_folder_trust_prompt(project_root: &Path, kinds: &[String]) -> Result<()> {
     write_folder_trust_dismissal(project_root, &rimz_home(), kinds)
 }
@@ -383,7 +337,6 @@ fn write_folder_trust_dismissal(
     Ok(())
 }
 
-/// Re-open the folder-trust birth offer after an explicit trust grant.
 pub fn clear_folder_trust_dismissal(project_root: &Path) -> Result<()> {
     remove_folder_trust_dismissal(project_root, &rimz_home())
 }
@@ -397,11 +350,6 @@ fn remove_folder_trust_dismissal(project_root: &Path, config_root: &Path) -> Res
     remove_if_present(&path).map_err(|source| TrustErr::Io { path, source })
 }
 
-/// Project roots with a durable trust grant on this machine.
-///
-/// Callers still re-evaluate each root's current trust state before executing
-/// its configuration; this is only the discovery index for roots that have
-/// ever been granted.
 pub fn granted_roots() -> Result<Vec<PathBuf>> {
     granted_roots_with_config(&rimz_home())
 }
@@ -596,23 +544,13 @@ fn dismiss_birth_prompt_offer_with_roots(
     Ok(())
 }
 
-/// Launch-time `[[agents]]` env for one agent kind, resolved under the trust
-/// gate. [`AgentEnv::Apply`] carries the vars an agent launcher injects into
-/// the agent process; [`AgentEnv::Blocked`] names the trust state so the
-/// launcher refuses at the entry point with the fix.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEnv {
-    /// No `[[agents]]` entry with env vars names this kind.
     Unconfigured,
-    /// The workspace is trusted; inject these vars into the agent process.
     Apply(BTreeMap<String, String>),
-    /// Env is configured but the trust gate is closed.
     Blocked(TrustState),
 }
 
-/// Resolve the `[[agents]]` env for `kind` under the trust gate. Entries
-/// sharing a name merge in declaration order; later entries win on key
-/// collisions. Values are injected literally — no shell expansion.
 pub(crate) fn agent_env(project_root: &Path, kind: &str) -> Result<AgentEnv> {
     agent_env_with_roots(project_root, &rimz_home(), kind)
 }
@@ -639,24 +577,15 @@ fn agent_env_with_roots(project_root: &Path, config_root: &Path, kind: &str) -> 
     }
     match status_with_roots(project_root, config_root)?.state {
         TrustState::Trusted => Ok(AgentEnv::Apply(env)),
-        // The config vanished between the read above and the status re-read;
-        // nothing remains to apply.
         TrustState::NoConfig => Ok(AgentEnv::Unconfigured),
         state => Ok(AgentEnv::Blocked(state)),
     }
 }
 
-/// The project's `[accounts]` room selection, resolved under the trust gate.
-/// [`ProjectLogins::Apply`] is the default a fresh room births with;
-/// [`ProjectLogins::Blocked`] names the trust state so room entry warns and
-/// account-following launches refuse rather than selecting the provider's own account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectLogins {
-    /// The project names no account for any kind.
     Unconfigured,
-    /// The workspace is trusted; birth selects these accounts by default.
     Apply(RoomLogins),
-    /// Accounts are selected but the trust gate is closed.
     Blocked(TrustState),
 }
 
@@ -664,7 +593,6 @@ pub(crate) fn project_logins(project_root: &Path) -> Result<ProjectLogins> {
     project_logins_with_roots(project_root, &rimz_home())
 }
 
-/// The refusal for a project account selection behind a closed trust gate.
 pub(crate) fn blocked_project_logins(state: TrustState) -> String {
     format!(
         "project account selections in .rimz/config.toml are {}; {}",
@@ -702,8 +630,6 @@ fn project_record_path(config_root: &Path, workspace_id: &WorkspaceId, file: &st
         .join(file)
 }
 
-/// The project layer at `project_root`; none where its `.rimz` is the RimZ
-/// home, whose `config.toml` is the machine config.
 fn read_project_config_at(
     project_root: &Path,
     config_root: &Path,
@@ -711,7 +637,6 @@ fn read_project_config_at(
     Ok(read_project_file_at(project_root, config_root)?.map(|(_, config)| config))
 }
 
-/// [`read_project_config_at`] with the text the config was parsed from.
 fn read_project_file_at(
     project_root: &Path,
     config_root: &Path,
@@ -726,8 +651,6 @@ pub(crate) fn project_packs(project_root: &Path) -> Result<Option<toml::Value>> 
     Ok(read_project_config_at(project_root, &rimz_home())?.and_then(|config| config.packs))
 }
 
-/// The project config text at `project_root`, as the trust read accepted it, for the unread-key
-/// check in `crate::config::project_key_notices`.
 pub(crate) fn project_config_text(project_root: &Path) -> Result<Option<String>> {
     Ok(read_project_file_at(project_root, &rimz_home())?.map(|(text, _)| text))
 }
@@ -776,16 +699,6 @@ fn remove_birth_prompt_dismissal(path: &Path) {
     }
 }
 
-/// Hash the executable surface of `config` — every field that can cause a process to run.
-///
-/// The hash input is canonical JSON over `ExecutableSurface`, so struct
-/// field order is fixed, `BTreeMap` keys sort, and `Option::None` serializes
-/// as `null`. Empty `lsp_servers`, `accounts`, `definitions`, and `workflows`
-/// collections are omitted for compatibility with grants made before they
-/// existed. The wire format is `sha256:<hex>`.
-/// Changing this projection is a product-invariant change that must land
-/// alongside a doc update in
-/// [`docs/internals/harness/trust.md`](../../docs/internals/harness/trust.md).
 pub fn executable_surface_hash(config: &ProjectConfig) -> String {
     surface_snapshot(config, &BTreeMap::new(), &BTreeMap::new()).hash
 }
@@ -1168,10 +1081,6 @@ fn hash_workflow_folders(
     hashed
 }
 
-/// Walk `from` with the same file set and symlink rule as `store::workflow_run::copy_tree`:
-/// follow links resolving inside `root`, skip directory cycles already in `seen`, record every
-/// symlink entry by its link text (whether followed or refused), fold the Unix executable bit into
-/// file digests, and record special files (FIFO, socket, device) by kind without opening them.
 fn hash_workflow_tree(
     root: &Path,
     from: &Path,
@@ -1320,6 +1229,7 @@ fn surface_snapshot(
     workflows: &BTreeMap<String, WorkflowSurface>,
 ) -> SurfaceSnapshot {
     let surface = ExecutableSurface::from_parts(config, definitions, workflows);
+    // ExecutableSurface has only string-keyed or empty maps and infallibly serializable values.
     let json = serde_json::to_string(&surface).expect("ExecutableSurface serializes");
     let digest = Sha256::digest(json.as_bytes());
     let value = serde_json::from_str(&json).expect("ExecutableSurface parses as JSON value");
@@ -1330,8 +1240,6 @@ fn surface_snapshot(
     }
 }
 
-/// On-disk trust record at
-/// `$RIMZ_HOME/trust/<workspace_id>/trust.toml`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct TrustRecord {
     project_root: PathBuf,
@@ -1340,17 +1248,12 @@ struct TrustRecord {
     granted_at: Timestamp,
 }
 
-/// One-time decline record for the fresh-room trust prompt.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct BirthPromptDismissal {
     dismissed_hash: String,
     dismissed_at: Timestamp,
 }
 
-/// Project config schema for the trust subsystem. Lenient on unknown keys, which deserialize
-/// without affecting the hash, but exact on the command-running fields documented in
-/// `docs/guide/security.md`. The project file's full shape, which decides the keys that warn as
-/// unread, is `crate::config::project_file::ProjectFile`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectConfig {
@@ -1358,8 +1261,6 @@ pub struct ProjectConfig {
     packs: Option<toml::Value>,
     agents: ProjectAgents,
     tasks: BTreeMap<String, ProjectTask>,
-    /// `[accounts] <kind> = "<name>"`: which provider account a fresh room
-    /// launches into. Hashed because it redirects every agent's credentials.
     accounts: RoomLogins,
 }
 
@@ -1460,13 +1361,6 @@ enum WorkflowSurface {
     Unreadable(&'static str),
 }
 
-/// Canonical projection of [`ProjectConfig`], repository Markdown definition
-/// files, and claiming repository workflows into just the fields and file
-/// digests the trust hash covers. Serialized as JSON so the byte order is
-/// stable across runs (struct field order is fixed, `BTreeMap` keys sort,
-/// `Option::None` serializes as `null`). Empty `lsp_servers`, `accounts`,
-/// `definitions`, and `workflows` collections are omitted to preserve existing
-/// grants.
 #[derive(Serialize)]
 struct ExecutableSurface<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1546,8 +1440,6 @@ impl<'a> ExecutableSurface<'a> {
                     command: &server.command,
                     editor_check_on_save: server.editor_check_on_save,
                     init_options: server.init_options.as_ref().map(|value| {
-                        // JSON values always serialize; recursively sorting also covers
-                        // preserve_order builds.
                         let mut value = value.clone();
                         value.sort_all_objects();
                         value.to_string()

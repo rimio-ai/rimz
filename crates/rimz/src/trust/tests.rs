@@ -388,13 +388,11 @@ fn task_labels_do_not_change_the_executable_hash() {
 }
 
 #[test]
-fn repo_task_without_condition_fields_keeps_base_hash() {
+fn repo_task_without_condition_or_each_worktree_fields_keeps_base_hash() {
     let config: ProjectConfig = toml::from_str(
         "[tasks.nightly]\nkind = \"shell\"\nargs = [\"cargo\", \"test\"]\ntimeout = \"15m\"\ncron = \"0 7 * * 1-5\"\n",
     )
     .unwrap();
-    // Pinned against base commit 05150e2a2f before `when`, `for`, and `each-worktree` entered
-    // `ExecutableTask`: omitting all three must keep the exact hash unchanged.
     assert_eq!(
         executable_surface_hash(&config),
         "sha256:5182b6d22b95243740a08bdab9e462ccb24e3c23c5851bcab040656a5efe7f5f"
@@ -707,17 +705,6 @@ fn lsp_default_trust_hash_is_unchanged() {
 
 #[test]
 fn hash_covers_every_documented_surface_field() {
-    // One config per documented executable-surface field. Any two must
-    // hash to distinct values; if a future refactor drops a field from
-    // `ExecutableSurface`, two cases collide and this test fires. A field
-    // added to the projection belongs here in the same commit, once per
-    // surface that carries it. A field only collides when some other case is
-    // identical but for it, so each surface opens with a bare case its
-    // optional fields pair against: the empty config, `[[agents]]` with only
-    // a name, `[tasks.x]`. A required field is paired by varying it instead.
-    // Every field the projection serializes was checked field by field
-    // against this list, by dropping it and confirming the collision, so a
-    // new field needs its pair, not just its case.
     let cases = [
         "",
         "[lsp.servers.x]\n",
@@ -1046,8 +1033,6 @@ fn project_accounts_apply_only_under_trust_and_leave_old_hashes_alone() {
     assert!(!json.contains("definitions"), "{json}");
     assert!(!json.contains("workflows"), "{json}");
 
-    // A task's account picks the windows its conditions read; it runs nothing, so it stays out
-    // of the hash.
     let hash = |text: &str| {
         executable_surface_hash(&toml::from_str::<ProjectConfig>(text).expect("parse task"))
     };
@@ -1210,7 +1195,6 @@ fn workflow_only_project_trust_lifecycle_and_stale_diff() {
         "{parsed}"
     );
 
-    // Editing a file turns the grant stale and names the workflow and file.
     std::fs::write(&helper, "export const v = 2;").expect("edit helper");
     let stale = status_with_roots(project.path(), config.path()).expect("stale status");
     assert_eq!(stale.state, TrustState::Stale);
@@ -1223,7 +1207,6 @@ fn workflow_only_project_trust_lifecycle_and_stale_diff() {
         "{entries:?}"
     );
 
-    // Adding a file enters the diff; re-granting then removing it also drifts to stale.
     let agent = write_workflow_file(
         project.path(),
         "ship",
@@ -1254,12 +1237,10 @@ fn workflow_only_project_trust_lifecycle_and_stale_diff() {
         "{entries:?}"
     );
 
-    // Revoking returns a workflow-only project to untrusted, not no_config.
     let revoked = revoke_with_roots(project.path(), config.path()).expect("revoke");
     assert_eq!(revoked.state, TrustState::Untrusted);
     assert_eq!(revoked.workflows, vec!["ship".to_owned()]);
 
-    // Removing the claiming folder returns the project to no_config.
     std::fs::remove_dir_all(project.path().join(".rimz/workflows/ship")).expect("remove workflow");
     let empty = status_with_roots(project.path(), config.path()).expect("empty status");
     assert_eq!(empty.state, TrustState::NoConfig);
@@ -1370,8 +1351,6 @@ fn repo_workflow_walk_follows_in_folder_symlinks_and_records_refused_links_by_ta
         Value::String("symlink:./missing.js".to_owned())
     );
 
-    // Adding an in-folder directory cycle link such as `agents -> .` records the link text
-    // and turns the grant stale even though `.` is already in `seen`.
     symlink(".", wf.join("agents")).expect("root cycle link");
     let stale_dir_link = status_with_roots(&project, home.path()).expect("stale after agents -> .");
     assert_eq!(stale_dir_link.state, TrustState::Stale);
@@ -1386,8 +1365,6 @@ fn repo_workflow_walk_follows_in_folder_symlinks_and_records_refused_links_by_ta
     );
     grant_with_roots(&project, home.path()).expect("regrant after agents -> .");
 
-    // Repointing an in-folder file symlink to a sibling with identical bytes still changes
-    // its recorded link text and turns the grant stale.
     std::fs::remove_file(wf.join("alias.js")).expect("unlink alias");
     symlink("lib/real_copy.js", wf.join("alias.js")).expect("repoint alias");
     let stale_repoint =
@@ -1395,13 +1372,11 @@ fn repo_workflow_walk_follows_in_folder_symlinks_and_records_refused_links_by_ta
     assert_eq!(stale_repoint.state, TrustState::Stale);
     grant_with_roots(&project, home.path()).expect("regrant after alias repoint");
 
-    // Editing the target of an in-folder symlink makes the grant stale.
     std::fs::write(&real, "v2").expect("edit real");
     let stale_in = status_with_roots(&project, home.path()).expect("stale after in-folder edit");
     assert_eq!(stale_in.state, TrustState::Stale);
     grant_with_roots(&project, home.path()).expect("regrant");
 
-    // Repointing a refused outside link changes its recorded target and makes the grant stale.
     std::fs::remove_file(wf.join("escape.js")).expect("unlink escape");
     symlink(&outside_alt, wf.join("escape.js")).expect("repoint escape");
     let stale_link = status_with_roots(&project, home.path()).expect("stale after link repoint");
@@ -1457,11 +1432,8 @@ fn repo_workflow_walk_keys_non_utf8_names_injectively_and_hashes_executable_bit(
         .expect("record");
     let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
     let ship = surface["workflows"]["ship"].as_object().expect("ship map");
-    // workflow.js, bin/run.sh, file_ff, file_fe, literal_raw, sub/file_ff, and sub/literal_raw
-    // must all keep distinct keys.
     assert_eq!(ship.len(), 7, "{ship:?}");
 
-    // Editing either non-UTF-8 file turns the grant stale (neither overwrote the other).
     std::fs::write(&file_fe, "two-edited").expect("edit fe");
     let stale_fe = status_with_roots(project.path(), home.path()).expect("stale fe");
     assert_eq!(stale_fe.state, TrustState::Stale);
@@ -1472,7 +1444,6 @@ fn repo_workflow_walk_keys_non_utf8_names_injectively_and_hashes_executable_bit(
     assert_eq!(stale_ff.state, TrustState::Stale);
     grant_with_roots(project.path(), home.path()).expect("regrant ff");
 
-    // Flipping only the executable bit on a helper turns the grant stale.
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
     let stale_exec = status_with_roots(project.path(), home.path()).expect("stale +x");
     assert_eq!(stale_exec.state, TrustState::Stale);
@@ -1555,7 +1526,6 @@ fn trust_io_error_escapes_control_characters_in_repository_path() {
     let bad_project = outer.path().join("repo\x1b[31m\nfake");
     let rimz_dir = bad_project.join(".rimz");
     std::fs::create_dir_all(&rimz_dir).expect("mkdir .rimz");
-    // A regular file at `.rimz/workflows` triggers a root-safe ENOTDIR on `read_dir`.
     std::fs::write(rimz_dir.join("workflows"), "not a directory").expect("write file");
 
     let err = status_with_roots(&bad_project, home.path())
@@ -1574,8 +1544,6 @@ fn trust_io_error_escapes_control_characters_in_repository_path() {
 #[test]
 fn rimz_home_workflows_are_excluded() {
     let outer = tempdir().expect("outer");
-    // When project_root/.rimz is the RimZ home itself, its workflows are home workflows, never
-    // repo workflows.
     let home_project = outer.path().join("home-as-project");
     let rimz_dir = home_project.join(".rimz");
     write_workflow_file(&home_project, "ship", "workflow.js", "");
@@ -1586,7 +1554,6 @@ fn rimz_home_workflows_are_excluded() {
     assert_eq!(listed.state, TrustState::NoConfig);
     assert!(listed.folders.is_empty());
 
-    // Control: a sibling project whose `.rimz/workflows` is not the home still discovers `ship`.
     let separate_home = outer.path().join("rimz-home");
     let other_project = outer.path().join("other-project");
     write_workflow_file(&other_project, "ship", "workflow.js", "");
@@ -1614,7 +1581,6 @@ fn workflow_only_project_leaves_env_logins_and_effective_tables_unblocked() {
     let machine = crate::config::MachineConfig::default();
     let commands = crate::config::CommandsConfig::default();
 
-    // Untrusted workflow-only project blocks nothing and supplies no config tables.
     assert_eq!(
         status_with_roots(project.path(), home.path())
             .expect("untrusted status")
@@ -1649,7 +1615,6 @@ fn workflow_only_project_leaves_env_logins_and_effective_tables_unblocked() {
             .is_ok()
     );
 
-    // Trusted workflow-only project loads machine tables cleanly.
     assert_eq!(
         grant_with_roots(project.path(), home.path())
             .expect("grant")
