@@ -3883,3 +3883,350 @@ fn extra_unreadable_count_counts_only_unrepresented_unreadable_files() {
     assert_eq!(granted_cfg_report.items[0].state, ItemState::Unreadable);
     assert_eq!(granted_cfg_report.extra_unreadable_count(), 0);
 }
+
+#[test]
+fn config_parse_error_exposes_display_diagnosis_and_source() {
+    let bad_config = project_with("[accounts\n");
+    let home = tempdir().expect("home");
+    let err = project_config_value_with_roots(bad_config.path(), home.path())
+        .expect_err("broken project config must fail raw config read");
+    let expected_path = bad_config.path().join(CONFIG_REL);
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "cannot load {} — the file has a TOML error",
+            expected_path.display()
+        )
+    );
+    assert!(err.diagnosis().is_some(), "{err:?}");
+    assert!(std::error::Error::source(&err).is_some(), "{err:?}");
+}
+
+#[test]
+fn removing_absent_trust_record_or_folder_dismissal_succeeds() {
+    let project = project_with("[accounts]\nclaude = \"work\"\n");
+    let home = tempdir().expect("home");
+    let revoked = revoke_with_roots(project.path(), home.path()).expect("revoke without record");
+    assert_eq!(
+        find_item(&revoked, &ItemId::new(ItemKind::Account, "claude")).state,
+        ItemState::New
+    );
+    assert!(!revoked.record_dir.exists());
+
+    let empty = tempdir().expect("empty");
+    let revoked_empty = revoke_with_roots(empty.path(), home.path()).expect("revoke empty");
+    assert!(revoked_empty.items.is_empty());
+    assert!(!revoked_empty.record_dir.exists());
+
+    remove_folder_trust_dismissal(project.path(), home.path())
+        .expect("remove absent folder trust dismissal");
+}
+
+#[cfg(unix)]
+#[test]
+fn contained_symlink_workflow_handles_unclaimed_and_unreadable_targets() {
+    use std::os::unix::fs::symlink;
+
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    let wf_dir = project.path().join(".rimz/workflows");
+    let shared_notes = project.path().join(".rimz/shared-wf/notes");
+    let shared_broken = project.path().join(".rimz/shared-wf/broken");
+    std::fs::create_dir_all(&wf_dir).expect("mkdir workflows");
+    std::fs::create_dir_all(&shared_notes).expect("mkdir shared notes");
+    std::fs::create_dir_all(&shared_broken).expect("mkdir shared broken");
+    std::fs::write(shared_notes.join("README.md"), "not a workflow").expect("write readme");
+    symlink("workflow.js", shared_broken.join("workflow.js")).expect("self-looping workflow.js");
+
+    let notes_link = wf_dir.join("notes_link");
+    let broken_link = wf_dir.join("broken_link");
+    symlink("../shared-wf/notes", &notes_link).expect("symlink notes");
+    symlink("../shared-wf/broken", &broken_link).expect("symlink broken");
+
+    let listed =
+        repo_workflow_scan_with_roots(project.path(), home.path()).expect("repo workflows");
+    assert!(!listed.entries.contains_key("notes_link"), "{listed:?}");
+    let broken_id = ItemId::new(ItemKind::Workflow, "broken_link");
+    let loop_err = std::fs::metadata(shared_broken.join("workflow.js"))
+        .expect_err("self-looping workflow.js must not resolve");
+    match listed.entries.get("broken_link") {
+        Some(RepoWorkflowEntry::Held(refusal)) => {
+            assert_eq!(refusal.held(), &broken_id);
+            assert_eq!(refusal.state(), ItemState::Unreadable);
+            assert_eq!(
+                refusal.reason(),
+                Some(format!("{}: {loop_err}", broken_link.display()).as_str())
+            );
+        }
+        other => panic!("expected held unreadable workflow for broken_link, got {other:?}"),
+    }
+    assert_eq!(listed.unreadable_files.len(), 1, "{listed:?}");
+    assert_eq!(listed.unreadable_files[0].path, broken_link);
+    assert_eq!(
+        listed.unreadable_files[0].workflow.as_deref(),
+        Some("broken_link")
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    assert!(report.workflows.is_empty(), "{report:?}");
+    assert_eq!(report.unreadable_files.len(), 1, "{report:?}");
+    assert_eq!(report.unreadable_files[0].path, broken_link);
+    assert_eq!(
+        report.unreadable_files[0].workflow.as_deref(),
+        Some("broken_link")
+    );
+    let item = find_item(&report, &broken_id);
+    assert_eq!(item.state, ItemState::Unreadable);
+    assert_eq!(item.source_path.as_deref(), Some(broken_link.as_path()));
+}
+
+#[test]
+fn grant_record_filename_mismatch_reads_as_corrupt() {
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    write_definition_file(
+        project.path(),
+        "config.toml",
+        "[tasks.good]\nargs = ['true']\ncron = '0 * * * *'\n\n\
+         [tasks.evil]\nargs = ['true']\ncron = '0 * * * *'\n",
+    );
+    let good_id = ItemId::new(ItemKind::Task, "good");
+    let evil_id = ItemId::new(ItemKind::Task, "evil");
+    grant_item_with_roots(project.path(), home.path(), &good_id).expect("grant good");
+
+    let workspace_id = WorkspaceId::from_project_root(project.path());
+    let good_record = item_record_path(home.path(), &workspace_id, &good_id);
+    let evil_record = item_record_path(home.path(), &workspace_id, &evil_id);
+    std::fs::copy(&good_record, &evil_record).expect("copy record under wrong filename");
+
+    assert!(
+        !is_item_granted_with_roots(project.path(), home.path(), &evil_id)
+            .expect("is_item_granted"),
+        "record copied under another item filename must not admit the target item"
+    );
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    assert_eq!(find_item(&report, &good_id).state, ItemState::Granted);
+    assert_eq!(find_item(&report, &evil_id).state, ItemState::New);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("does not match")),
+        "expected filename mismatch warning, got {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn env_non_string_values_mark_item_unreadable_and_match_applied_map() {
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    write_definition_file(
+        project.path(),
+        "config.toml",
+        "[[agents]]\nname = 'claude'\nenv = { LABEL = 'one' }\n\n\
+         [[agents]]\nname = 'claude'\nenv = { LABEL = 2 }\n\n\
+         [[agents]]\nname = 'codex'\nenv = { DATE = 2026-01-01 }\n\n\
+         [[agents]]\nname = 'gemini'\nenv = { FLAG = true }\n\n\
+         [[agents]]\nname = 'opencode'\nenv = { NESTED = [1, 2] }\n\n\
+         [[agents]]\nname = 'pi'\nenv = { OBJ = { a = 'b' } }\n",
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    for kind in ["claude", "codex", "gemini", "opencode", "pi"] {
+        let id = ItemId::new(ItemKind::Env, kind);
+        let item = find_item(&report, &id);
+        assert_eq!(
+            item.state,
+            ItemState::Unreadable,
+            "non-string env value for {kind} must be unreadable: {item:?}"
+        );
+        match agent_env_with_roots(project.path(), home.path(), kind).expect("agent_env") {
+            AgentEnv::Held(refusal) => {
+                assert_eq!(refusal.held(), &id);
+                assert_eq!(refusal.state(), ItemState::Unreadable);
+            }
+            other => panic!("expected held unreadable env for {kind}, got {other:?}"),
+        }
+    }
+
+    write_definition_file(
+        project.path(),
+        "config.toml",
+        "[[agents]]\nname = 'claude'\nenv = { KEEP = 'a', LABEL = 'one' }\n\n\
+         [[agents]]\nname = 'claude'\nenv = { LABEL = 'two' }\n",
+    );
+    let env_id = ItemId::new(ItemKind::Env, "claude");
+    grant_item_with_roots(project.path(), home.path(), &env_id).expect("grant env:claude");
+    assert_eq!(
+        agent_env_with_roots(project.path(), home.path(), "claude").expect("applied env"),
+        AgentEnv::Apply(BTreeMap::from([
+            ("KEEP".to_owned(), "a".to_owned()),
+            ("LABEL".to_owned(), "two".to_owned()),
+        ]))
+    );
+
+    write_definition_file(
+        project.path(),
+        "config.toml",
+        "[[agents]]\nname = 'claude'\nenv = { KEEP = 'a', LABEL = 'one' }\n\n\
+         [[agents]]\nname = 'claude'\nenv = { LABEL = 'three' }\n",
+    );
+    let changed = status_with_roots(project.path(), home.path()).expect("status after edit");
+    assert_eq!(find_item(&changed, &env_id).state, ItemState::Changed);
+}
+
+#[test]
+fn env_key_with_control_characters_is_escaped_in_warnings_and_reason() {
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    write_definition_file(
+        project.path(),
+        "config.toml",
+        "[[agents]]\nname = 'claude'\nenv = { \"X\\n  ! granted: env:claude\\u001b[2K\" = 1 }\n",
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    let item = find_item(&report, &ItemId::new(ItemKind::Env, "claude"));
+    assert_eq!(item.state, ItemState::Unreadable);
+    let reason = item.reason.clone().expect("unreadable reason");
+    assert!(
+        reason.contains(r"X\n  ! granted"),
+        "escaped key expected in {reason:?}"
+    );
+    for text in report.warnings.iter().chain(std::iter::once(&reason)) {
+        assert!(
+            !text.chars().any(char::is_control),
+            "raw control character in {text:?}"
+        );
+    }
+}
+
+#[test]
+fn empty_toml_keys_read_as_unreadable_without_corrupting_grant_records() {
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    write_definition_file(
+        project.path(),
+        "config.toml",
+        "[tasks.\"\"]\nargs = ['true']\ncron = '0 * * * *'\n\n\
+         [tasks.good]\nargs = ['true']\ncron = '0 * * * *'\n\n\
+         [lsp.servers.\"\"]\ncommand = ['rust-analyzer']\n\n\
+         [lsp.servers.rust]\ncommand = ['rust-analyzer']\n\n\
+         [accounts]\n\"\" = 'work'\nclaude = 'work'\n",
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    for kind in [ItemKind::Task, ItemKind::Lsp, ItemKind::Account] {
+        let empty_id = ItemId::new(kind, "");
+        let item = find_item(&report, &empty_id);
+        assert_eq!(
+            item.state,
+            ItemState::Unreadable,
+            "empty {kind:?} key must be unreadable: {item:?}"
+        );
+    }
+
+    let granted = grant_with_roots(project.path(), home.path()).expect("grant all");
+    assert_eq!(
+        find_item(&granted, &ItemId::new(ItemKind::Task, "good")).state,
+        ItemState::Granted
+    );
+    assert_eq!(
+        find_item(&granted, &ItemId::new(ItemKind::Lsp, "rust")).state,
+        ItemState::Granted
+    );
+    assert_eq!(
+        find_item(&granted, &ItemId::new(ItemKind::Account, "claude")).state,
+        ItemState::Granted
+    );
+
+    let after = status_with_roots(project.path(), home.path()).expect("status after grant");
+    for kind in [ItemKind::Task, ItemKind::Lsp, ItemKind::Account] {
+        assert_eq!(
+            find_item(&after, &ItemId::new(kind, "")).state,
+            ItemState::Unreadable
+        );
+    }
+    assert!(
+        !after
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("unreadable trust record")),
+        "empty key must never write a corrupt grant record: {:?}",
+        after.warnings
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn refused_or_non_directory_namespace_holds_granted_items_unreadable() {
+    use std::os::unix::fs::symlink;
+
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    let outside = tempdir().expect("outside");
+
+    write_definition_file(
+        project.path(),
+        "agents/helper.md",
+        "---\ndescription: Helper\nharness: claude\n---\nHelper.\n",
+    );
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    grant_with_roots(project.path(), home.path()).expect("grant all");
+
+    let agent_id = ItemId::new(ItemKind::Agent, "helper");
+    let workflow_id = ItemId::new(ItemKind::Workflow, "ship");
+
+    std::fs::remove_dir_all(project.path().join(".rimz/agents")).expect("rm agents");
+    std::fs::remove_dir_all(project.path().join(".rimz/workflows")).expect("rm workflows");
+    symlink(outside.path(), project.path().join(".rimz/agents")).expect("link escaping agents");
+    symlink(outside.path(), project.path().join(".rimz/workflows"))
+        .expect("link escaping workflows");
+
+    let report = status_with_roots(project.path(), home.path()).expect("status with escaping dirs");
+    assert_eq!(
+        find_item(&report, &agent_id).state,
+        ItemState::Unreadable,
+        "escaping .rimz/agents symlink must hold granted agent unreadable: {report:?}"
+    );
+    assert_eq!(
+        find_item(&report, &workflow_id).state,
+        ItemState::Unreadable,
+        "escaping .rimz/workflows symlink must hold granted workflow unreadable: {report:?}"
+    );
+    let snapshot =
+        project_snapshot_with_roots(project.path(), home.path()).expect("snapshot escaping");
+    assert!(snapshot.unreadable_scopes.contains_key(&ItemKind::Agent));
+    assert!(snapshot.unreadable_scopes.contains_key(&ItemKind::Workflow));
+    let wf_scan = repo_workflow_scan_with_roots(project.path(), home.path()).expect("wf scan");
+    match wf_scan.entries.get("ship") {
+        Some(RepoWorkflowEntry::Held(refusal)) => {
+            assert_eq!(refusal.state(), ItemState::Unreadable);
+        }
+        other => panic!("expected held unreadable workflow:ship, got {other:?}"),
+    }
+
+    std::fs::remove_file(project.path().join(".rimz/agents")).expect("unlink agents");
+    std::fs::write(project.path().join(".rimz/agents"), "not a dir").expect("file at .rimz/agents");
+    let file_report =
+        status_with_roots(project.path(), home.path()).expect("status with regular file agents");
+    assert_eq!(
+        find_item(&file_report, &agent_id).state,
+        ItemState::Unreadable,
+        "regular file at .rimz/agents must hold granted agent unreadable: {file_report:?}"
+    );
+    assert!(
+        file_report
+            .unreadable_files
+            .iter()
+            .any(|file| file.path == project.path().join(".rimz/agents")),
+        "expected .rimz/agents in unreadable_files: {:?}",
+        file_report.unreadable_files
+    );
+}
