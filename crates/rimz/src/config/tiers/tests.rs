@@ -307,6 +307,7 @@ fn tier_list_errors_name_the_setting_and_fix() {
         ("routing = 'smart'", vec!["fallback", "off"]),
         ("senior = ['']", vec!["senior", "empty", "model"]),
         ("junior = ['opus']", vec!["junior", "senior"]),
+        ("senior = ['opus', 'opus']", vec!["opus", "senior"]),
     ] {
         let result = toml::from_str::<TierConfig>(source);
         assert!(result.is_err(), "must refuse {source}");
