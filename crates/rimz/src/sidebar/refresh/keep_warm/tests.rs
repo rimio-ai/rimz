@@ -20,7 +20,7 @@ fn policy() -> SeatPolicy {
     let mut profile: Profile = toml::from_str("agent = \"claude\"").unwrap();
     profile.keep_warm = Some(KeepWarm::For(Duration::from_secs(7200)).into());
     let mut policy = SeatPolicy::default();
-    policy.profiles.0.insert("warm".into(), profile);
+    policy.profiles_mut().0.insert("warm".into(), profile);
     policy
 }
 
@@ -625,7 +625,7 @@ fn publication_and_the_card_follow_the_while_gate() {
     seat.worktree_path = Some(board.path().to_string_lossy().into_owned());
     let mut snapshot = snapshot(&runtime, vec![seat]);
     let mut policy = SeatPolicy::default();
-    policy.teams.0.insert("mill".into(), toml::from_str("keep-warm = {max = '6h', while = 'team.stage!=Done'}\nroles = [{role = 'lead', profile = 'claude'}]").unwrap());
+    policy.teams_mut().0.insert("mill".into(), toml::from_str("keep-warm = {max = '6h', while = 'team.stage!=Done'}\nroles = [{role = 'lead', profile = 'claude'}]").unwrap());
     let harness = HarnessConfig::default();
     for (stage, expected) in [("Implement", true), ("Done", false), ("Review", true)] {
         std::fs::create_dir_all(board.path().join(".rimz/team")).unwrap();

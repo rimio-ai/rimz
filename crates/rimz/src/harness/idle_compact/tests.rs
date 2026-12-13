@@ -301,12 +301,12 @@ fn producer_fires_at_each_seats_own_floor_with_its_brief() {
     for name in ["solo", "probe.lead"] {
         let mut profile: crate::config::Profile = toml::from_str("agent = \"claude\"").unwrap();
         profile.idle_compact = Some(crate::config::IdleCompact::Tokens(80_000));
-        policy.profiles.0.insert(name.to_owned(), profile);
+        policy.profiles_mut().0.insert(name.to_owned(), profile);
     }
     let mut team: crate::config::Team =
         toml::from_str("[[roles]]\nrole = \"coder\"\nprofile = \"claude\"").unwrap();
     team.roles[0].idle_compact = Some(crate::config::IdleCompact::Tokens(80_000));
-    policy.teams.0.insert("probe".to_owned(), team);
+    policy.teams_mut().0.insert("probe".to_owned(), team);
     let path = fire_record_path(&runtime, &candidate.kind, &candidate.agent_id);
     let mut fire = |seat: &AgentState| {
         std::sync::Arc::make_mut(&mut snapshot.agents)[0] = seat.clone();
@@ -544,7 +544,7 @@ fn keep_warm_holding_defers_compaction_until_the_horizon() {
         toml::from_str("[[roles]]\nrole = \"coder\"\nprofile = \"claude\"\nkeep-warm = \"2h\"")
             .unwrap();
     team.roles[0].idle_compact = Some(crate::config::IdleCompact::Tokens(50_000));
-    policy.teams.0.insert("probe".to_owned(), team);
+    policy.teams_mut().0.insert("probe".to_owned(), team);
     let config = crate::config::MachineConfig::default();
     let mut spawned = 0;
     compact_idle_agents_with(
@@ -564,14 +564,11 @@ fn keep_warm_holding_defers_compaction_until_the_horizon() {
         &runtime,
         &RoomCapacities::default(),
         &config,
-        &SeatPolicy {
-            teams: {
-                let mut teams = policy.teams.clone();
-                teams.0.get_mut("probe").unwrap().roles[0].keep_warm = None;
-                teams
-            },
-            ..SeatPolicy::default()
-        },
+        &SeatPolicy::default().with_teams({
+            let mut teams = policy.teams().clone();
+            teams.0.get_mut("probe").unwrap().roles[0].keep_warm = None;
+            teams
+        }),
         |_| {
             spawned += 1;
             false
@@ -660,7 +657,7 @@ fn idle_fires(
         toml::from_str("[[roles]]\nrole = \"coder\"\nprofile = \"claude\"\nkeep-warm = \"2h\"")
             .unwrap();
     team.roles[0].idle_compact = Some(crate::config::IdleCompact::Tokens(50_000));
-    policy.teams.0.insert("probe".to_owned(), team);
+    policy.teams_mut().0.insert("probe".to_owned(), team);
     let config = crate::config::MachineConfig {
         harness: harness.clone(),
         ..Default::default()

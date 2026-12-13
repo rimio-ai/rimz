@@ -2844,7 +2844,8 @@ fn surface_snapshot_handles_task_values_nested_past_json_parse_depth() {
 
     let config: ProjectConfig = toml::from_str(&toml_text).expect("parse deep config");
     let snap = surface_snapshot(&config, &BTreeMap::new(), &BTreeMap::new());
-    let mut cursor = &snap.value["tasks"][0]["args"];
+    let value = parse_surface_json(&snap.json).expect("deep surface json parses");
+    let mut cursor = &value["tasks"][0]["args"];
     for i in 0..70 {
         cursor = &cursor[format!("k{i}")];
     }
@@ -2852,22 +2853,4 @@ fn surface_snapshot_handles_task_values_nested_past_json_parse_depth() {
         cursor = &cursor[0];
     }
     assert_eq!(cursor, &Value::from(1));
-
-    let rich: ProjectConfig = toml::from_str(
-        "[accounts]\nclaude = \"work\"\n\
-         [lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\ninit-options = { b = 2, a = 1 }\n\
-         [tasks.rich]\nkind = \"shell\"\nargs = { pos = 7, neg = -3, flt = 1.5, nan = nan, inf = inf, ok = true, when = 2026-01-01T00:00:00Z, list = [\"x\", { nested = 4 }] }\n",
-    )
-    .expect("parse rich config");
-    let defs = BTreeMap::from([("agents/coder.md".to_owned(), "sha256:abc".to_owned())]);
-    let workflows = BTreeMap::from([(
-        "ship".to_owned(),
-        WorkflowSurface::Files(BTreeMap::from([(
-            "workflow.js".to_owned(),
-            "sha256:def".to_owned(),
-        )])),
-    )]);
-    let rich_snap = surface_snapshot(&rich, &defs, &workflows);
-    let reparsed: Value = serde_json::from_str(&rich_snap.json).expect("rich surface json parses");
-    assert_eq!(rich_snap.value, reparsed);
 }

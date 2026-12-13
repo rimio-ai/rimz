@@ -156,7 +156,7 @@ pub(super) fn refresh_launched_for(
                 match loaded_teams {
                     Some(teams) => name_leaders(&mut launched, teams),
                     None => {
-                        name_leaders(&mut launched, &SeatPolicy::load(config, Some(root)).teams)
+                        name_leaders(&mut launched, SeatPolicy::load(config, Some(root)).teams())
                     }
                 }
             }

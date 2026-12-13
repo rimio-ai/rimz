@@ -281,15 +281,15 @@ fn producer_uses_each_seats_line_including_a_pane_backed_child() {
         RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
     let config = MachineConfig::default();
     let mut policy = SeatPolicy::default();
-    policy.profiles.0.insert(
+    policy.profiles_mut().0.insert(
         "coder".to_owned(),
         toml::from_str("agent = 'claude'\nsmart-compact = '100k'").unwrap(),
     );
-    policy.subagent_profiles.0.insert(
+    policy.subagent_profiles_mut().0.insert(
         "coder".to_owned(),
         toml::from_str("agent = 'claude'\nsmart-compact = '110k'").unwrap(),
     );
-    policy.teams.0.insert(
+    policy.teams_mut().0.insert(
         "forge".to_owned(),
         toml::from_str("[[roles]]\nrole = 'coder'\nprofile = 'coder'\nsmart-compact = 'off'")
             .unwrap(),

@@ -411,7 +411,7 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
         (Some(current), Some(record), TrustState::Stale) => Some(surface_diff_for_record(
             &record_path,
             record,
-            &current.snapshot.value,
+            &current.snapshot.json,
         )?),
         _ => None,
     };
@@ -461,7 +461,7 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
     let previous_record: Option<TrustRecord> = read_toml(&record_path)?;
     let surface_diff = match previous_record.as_ref() {
         Some(record) if record.surface_hash != current_surface.hash => Some(
-            surface_diff_for_record(&record_path, record, &current_surface.value)?,
+            surface_diff_for_record(&record_path, record, &current_surface.json)?,
         ),
         _ => None,
     };
@@ -712,7 +712,6 @@ pub fn executable_surface_hash(config: &ProjectConfig) -> String {
 struct SurfaceSnapshot {
     hash: String,
     json: String,
-    value: Value,
 }
 
 struct LoadedSurface {
@@ -1238,12 +1237,9 @@ fn surface_snapshot(
     // ExecutableSurface has only string-keyed or empty maps and infallibly serializable values.
     let json = serde_json::to_string(&surface).expect("ExecutableSurface serializes");
     let digest = Sha256::digest(json.as_bytes());
-    // ExecutableSurface has only string-keyed or empty maps and infallibly serializable values.
-    let value = serde_json::to_value(&surface).expect("ExecutableSurface converts to JSON value");
     SurfaceSnapshot {
         hash: format!("{HASH_PREFIX}{}", hex::encode(digest)),
         json,
-        value,
     }
 }
 
@@ -1498,17 +1494,24 @@ impl<'a> ExecutableSurface<'a> {
 fn surface_diff_for_record(
     record_path: &Path,
     record: &TrustRecord,
-    current: &Value,
+    current_json: &str,
 ) -> Result<Vec<SurfaceDiffEntry>> {
-    let map_err = |source| TrustErr::RecordSurfaceJson {
-        path: record_path.to_path_buf(),
-        source,
-    };
-    let mut de = serde_json::Deserializer::from_str(&record.surface_json);
+    let granted =
+        parse_surface_json(&record.surface_json).map_err(|source| TrustErr::RecordSurfaceJson {
+            path: record_path.to_path_buf(),
+            source,
+        })?;
+    // surface_snapshot wrote current_json by serializing ExecutableSurface.
+    let current = parse_surface_json(current_json).expect("surface_snapshot JSON parses");
+    Ok(executable_surface_diff(&granted, &current))
+}
+
+fn parse_surface_json(json: &str) -> serde_json::Result<Value> {
+    let mut de = serde_json::Deserializer::from_str(json);
     de.disable_recursion_limit();
-    let granted = Value::deserialize(&mut de).map_err(map_err)?;
-    de.end().map_err(map_err)?;
-    Ok(executable_surface_diff(&granted, current))
+    let value = Value::deserialize(&mut de)?;
+    de.end()?;
+    Ok(value)
 }
 
 fn executable_surface_diff(granted: &Value, current: &Value) -> Vec<SurfaceDiffEntry> {

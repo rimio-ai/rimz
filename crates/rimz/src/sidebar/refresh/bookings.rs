@@ -157,10 +157,7 @@ pub(super) fn refresh_bookings_for(
                 store,
                 worktrees: &config.agents.worktree,
             };
-            let read = lane.read(state, || match loaded_teams {
-                Some(teams) => teams.clone(),
-                None => SeatPolicy::load(config, Some(root)).teams,
-            });
+            let read = lane.read(state, loaded_teams, || SeatPolicy::load(config, Some(root)));
             let Some(bookings) = read else {
                 return;
             };
@@ -208,7 +205,8 @@ impl Lane<'_> {
     fn read(
         self,
         lane: &mut BookingsState,
-        teams: impl FnOnce() -> TeamsConfig,
+        loaded_teams: Option<&TeamsConfig>,
+        fallback_policy: impl FnOnce() -> SeatPolicy,
     ) -> Option<Vec<BookingFacts>> {
         let Self {
             root,
@@ -260,7 +258,14 @@ impl Lane<'_> {
         } else {
             Vec::new()
         };
-        let teams = teams();
+        let fallback;
+        let teams = match loaded_teams {
+            Some(teams) => teams,
+            None => {
+                fallback = fallback_policy();
+                fallback.teams()
+            }
+        };
         let runs = crate::store::run::listing(&state.runs_dir).unwrap_or_default();
         let records = RoomRecords {
             source: CiSource::read(runtime),
@@ -270,13 +275,13 @@ impl Lane<'_> {
         };
         let mut facts = Vec::new();
         if booked {
-            facts = collect(catalog.visible(), &readings, &teams, &records, prior, root);
+            facts = collect(catalog.visible(), &readings, teams, &records, prior, root);
             carry(prior, &mut facts);
             reread_prs(&records.source, root, &mut facts);
         }
         let (kept, gone) = consumed(
             &ledger,
-            &teams,
+            teams,
             &records,
             prior,
             root,

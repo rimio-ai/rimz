@@ -376,7 +376,7 @@ pub(super) fn refresh_heavy_lanes(
     } else {
         SeatPolicy::default()
     };
-    let teams = &policy.teams;
+    let teams = policy.teams();
     let capacities = crate::harness::cache_keepalive::RoomCapacities::new(runtime, &logins);
     steps.step("stall_nudge", || {
         crate::harness::stall_nudge::nudge_stalled_teams(base, runtime, config, teams)
