@@ -117,6 +117,7 @@ use launch_resolve::*;
 use list::list_agents;
 pub(crate) use list::render_agents_table;
 use logs::logs_agent;
+pub(in crate::cli) use mark::mark_values;
 use molt::{MoltArgs, run_molt};
 use orphan_subagent::repair_orphan;
 use refresh::{RefreshArgs, run_refresh};

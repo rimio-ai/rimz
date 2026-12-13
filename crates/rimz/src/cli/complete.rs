@@ -11,6 +11,9 @@ use rimz::config::MachineConfig;
 use rimz::workspace::{ResolvedWorkspace, WorkspaceResolver};
 use rimz::{RuntimePaths, StatePaths, Store};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(dead_code)]
 pub(crate) enum CompleterId {
@@ -69,6 +72,36 @@ pub(crate) struct Candidate {
     pub(crate) hidden: bool,
 }
 
+impl Candidate {
+    fn new(value: impl Into<String>, help: Option<String>) -> Self {
+        Self {
+            value: value.into(),
+            help,
+            hidden: false,
+        }
+    }
+
+    fn with_help(value: impl Into<String>, help: impl Into<String>) -> Self {
+        Self::new(value, Some(help.into()))
+    }
+
+    fn hidden(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+
+    fn into_clap(self) -> CompletionCandidate {
+        let mut candidate = CompletionCandidate::new(self.value);
+        if let Some(help) = self.help {
+            candidate = candidate.help(Some(StyledStr::from(help)));
+        }
+        if self.hidden {
+            candidate = candidate.hide(true);
+        }
+        candidate
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[allow(dead_code)]
 pub(crate) enum CompletionErr {
@@ -96,11 +129,18 @@ pub(crate) struct CompletionCtx {
 #[allow(dead_code)]
 impl CompletionCtx {
     pub(crate) fn for_room(
-        _workspace: ResolvedWorkspace,
-        _paths: StatePaths,
-        _runtime: RuntimePaths,
+        workspace: ResolvedWorkspace,
+        paths: StatePaths,
+        runtime: RuntimePaths,
     ) -> Result<Self, CompletionErr> {
-        todo!("cli::complete::CompletionCtx::for_room implemented in Step 3")
+        let project_root = workspace.project_root.clone();
+        let room = open_room_context(workspace, paths, runtime)?;
+        Ok(Self {
+            room: Some(room),
+            project_root: Some(project_root),
+            machine: None,
+            current: String::new(),
+        })
     }
 
     pub(crate) fn with_machine(mut self, machine: Arc<MachineConfig>) -> Self {
@@ -119,21 +159,218 @@ impl CompletionCtx {
     }
 }
 
+const ARG_COMPLETERS: &[(&[&str], &str, CompleterId)] = &[
+    (&[], "mux", CompleterId::MuxNames),
+    (&["attach"], "workspace", CompleterId::Sessions),
+    (&["agents"], "spec", CompleterId::AgentSpecs),
+    (&["agents"], "worktree", CompleterId::Worktrees),
+    (&["agents"], "channel", CompleterId::Channels),
+    (&["agents", "launch"], "spec", CompleterId::AgentSpecs),
+    (&["agents", "launch"], "worktree", CompleterId::Worktrees),
+    (&["agents", "launch"], "channel", CompleterId::Channels),
+    (&["agents", "list"], "scope", CompleterId::ScopeNames),
+    (&["agents", "list"], "worktree", CompleterId::Worktrees),
+    (&["agents", "list"], "filters", CompleterId::FilterTerms),
+    (&["agents", "show"], "reference", CompleterId::AgentRefs),
+    (&["agents", "logs"], "reference", CompleterId::AgentRefs),
+    (&["agents", "attribution"], "scope", CompleterId::ScopeNames),
+    (&["agents", "top"], "worktree", CompleterId::ScopeNames),
+    (&["agents", "focus"], "reference", CompleterId::AgentRefs),
+    (&["agents", "wait"], "references", CompleterId::AgentRefs),
+    (&["agents", "wait"], "filters", CompleterId::FilterTerms),
+    (&["agents", "stop"], "reference", CompleterId::AgentRefs),
+    (&["agents", "stop"], "filters", CompleterId::FilterTerms),
+    (&["agents", "restart"], "reference", CompleterId::AgentRefs),
+    (&["agents", "restart"], "filters", CompleterId::FilterTerms),
+    (&["agents", "compact"], "reference", CompleterId::AgentRefs),
+    (&["agents", "resume"], "scope", CompleterId::ScopeNames),
+    (&["agents", "resume"], "worktree", CompleterId::Worktrees),
+    (&["agents", "fork"], "reference", CompleterId::AgentRefs),
+    (
+        &["agents", "hibernate"],
+        "reference",
+        CompleterId::AgentRefs,
+    ),
+    (&["agents", "refresh"], "filters", CompleterId::FilterTerms),
+    (&["agents", "mark"], "mark", CompleterId::Marks),
+    (&["agents", "mark"], "filters", CompleterId::FilterTerms),
+    (&["subagents"], "profile", CompleterId::SubagentProfiles),
+    (
+        &["subagents", "launch"],
+        "profile",
+        CompleterId::SubagentProfiles,
+    ),
+    (&["subagents", "list"], "filters", CompleterId::FilterTerms),
+    (&["teams"], "name", CompleterId::TeamNames),
+    (&["teams"], "worktree", CompleterId::Worktrees),
+    (&["teams"], "channel", CompleterId::Channels),
+    (&["teams", "launch"], "name", CompleterId::TeamNames),
+    (&["teams", "launch"], "worktree", CompleterId::Worktrees),
+    (&["teams", "launch"], "channel", CompleterId::Channels),
+    (&["teams", "show"], "name", CompleterId::TeamNames),
+    (&["teams", "show"], "worktree", CompleterId::Worktrees),
+    (&["teams", "resume"], "name", CompleterId::TeamNames),
+    (&["teams", "resume"], "worktree", CompleterId::Worktrees),
+    (&["teams", "stop"], "name", CompleterId::TeamNames),
+    (&["teams", "stop"], "worktree", CompleterId::Worktrees),
+    (&["teams", "focus"], "name", CompleterId::TeamNames),
+    (&["teams", "focus"], "worktree", CompleterId::Worktrees),
+    (&["teams", "restart"], "name", CompleterId::TeamNames),
+    (&["teams", "restart"], "worktree", CompleterId::Worktrees),
+    (&["teams", "flip"], "team", CompleterId::TeamNames),
+    (&["teams", "wait"], "references", CompleterId::TeamNames),
+    (&["teams", "wait"], "worktree", CompleterId::Worktrees),
+    (&["message"], "target", CompleterId::MessageTargets),
+    (&["message"], "filters", CompleterId::FilterTerms),
+    (&["message", "list"], "channel", CompleterId::Channels),
+    (&["message", "list"], "target", CompleterId::MessageTargets),
+    (
+        &["message", "show"],
+        "message_id",
+        CompleterId::AllMessageIds,
+    ),
+    (
+        &["message", "edit"],
+        "message_id",
+        CompleterId::QueuedMessageIds,
+    ),
+    (
+        &["message", "steer"],
+        "message_id",
+        CompleterId::QueuedMessageIds,
+    ),
+    (
+        &["message", "interrupt"],
+        "message_id",
+        CompleterId::QueuedMessageIds,
+    ),
+    (
+        &["message", "requeue"],
+        "message_id",
+        CompleterId::AllMessageIds,
+    ),
+    (
+        &["message", "cancel"],
+        "message_ids",
+        CompleterId::QueuedMessageIds,
+    ),
+    (&["message", "clear"], "target", CompleterId::MessageTargets),
+    (&["message", "clear"], "worktree", CompleterId::Worktrees),
+    (&["message", "clear"], "channel", CompleterId::Channels),
+    (&["transcript"], "target", CompleterId::TranscriptTargets),
+    (&["transcript"], "worktree", CompleterId::Worktrees),
+    (&["pane", "capture"], "target", CompleterId::PaneTargets),
+    (&["pane", "send"], "target", CompleterId::PaneTargets),
+    (&["pane", "focus"], "target", CompleterId::PaneTargets),
+    (&["worktree", "cd"], "name", CompleterId::Worktrees),
+    (&["worktree", "path"], "name", CompleterId::Worktrees),
+    (&["worktree", "merge"], "name", CompleterId::Worktrees),
+    (&["worktree", "remove"], "name", CompleterId::Worktrees),
+    (
+        &["remote", "connect"],
+        "alias_or_target",
+        CompleterId::RemoteAliases,
+    ),
+    (&["remote", "update"], "name", CompleterId::RemoteAliases),
+    (
+        &["remote", "setup"],
+        "alias_or_host",
+        CompleterId::RemoteAliases,
+    ),
+    (&["remote", "rm"], "name", CompleterId::RemoteAliases),
+    (&["remote", "rename"], "old", CompleterId::RemoteAliases),
+    (&["loop", "remove"], "names", CompleterId::LoopTasks),
+    (&["loop", "rename"], "name", CompleterId::LoopTasks),
+    (&["loop", "pause"], "name", CompleterId::LoopTasks),
+    (&["loop", "enable"], "names", CompleterId::LoopTasks),
+    (&["loop", "disable"], "names", CompleterId::LoopTasks),
+    (&["loop", "stop"], "name", CompleterId::LoopTasks),
+    (&["loop", "show"], "name", CompleterId::LoopTasks),
+    (&["loop", "logs"], "name", CompleterId::LoopTasks),
+    (&["loop", "fire"], "name", CompleterId::LoopTasks),
+    (&["config", "get"], "key", CompleterId::ConfigKeys),
+    (&["config", "set"], "key", CompleterId::ConfigKeys),
+    (&["config", "unset"], "key", CompleterId::ConfigKeys),
+];
+
 #[allow(dead_code)]
-pub(crate) fn completer_for_arg(_command_path: &[&str], _arg_id: &str) -> Option<CompleterId> {
-    todo!("cli::complete::completer_for_arg implemented in Step 3")
+pub(crate) fn completer_for_arg(command_path: &[&str], arg_id: &str) -> Option<CompleterId> {
+    ARG_COMPLETERS
+        .iter()
+        .find(|&&(path, id, _)| path == command_path && id == arg_id)
+        .map(|&(_, _, completer)| completer)
 }
 
 #[allow(dead_code)]
 pub(crate) fn candidates(
-    _id: CompleterId,
-    _ctx: &CompletionCtx,
+    id: CompleterId,
+    ctx: &CompletionCtx,
 ) -> Result<Vec<Candidate>, CompletionErr> {
-    todo!("cli::complete::candidates implemented in Step 3")
+    match id {
+        CompleterId::Handles | CompleterId::MessageTargets => {
+            let room = require_room(ctx)?;
+            Ok(handles_from_agents(
+                &room.snapshot.agents,
+                room.snapshot.now,
+            ))
+        }
+        CompleterId::QueuedMessageIds => queued_message_ids_from(require_room(ctx)?),
+        CompleterId::AllMessageIds => all_message_ids_from(require_room(ctx)?),
+        CompleterId::LoopTasks => loop_tasks_from(ctx),
+        CompleterId::AgentSpecs => Ok(agent_specs_from(resolve_machine_config(ctx)?.as_ref())),
+        CompleterId::SubagentProfiles => Ok(subagent_profiles_from(
+            resolve_machine_config(ctx)?.as_ref(),
+        )),
+        CompleterId::TeamNames => Ok(team_names_from(resolve_machine_config(ctx)?.as_ref())),
+        CompleterId::AgentRefs => agent_refs_from(require_room(ctx)?),
+        CompleterId::PaneTargets => Ok(pane_targets_from(require_room(ctx)?)),
+        CompleterId::Worktrees => {
+            let root = ctx
+                .room
+                .as_ref()
+                .map(|room| room.workspace.project_root.as_path())
+                .or(ctx.project_root.as_deref())
+                .ok_or(CompletionErr::NoRoom)?;
+            let worktrees = rimz::worktree::discover_owned(root).map_err(anyhow::Error::from)?;
+            Ok(worktree_candidates(&worktrees))
+        }
+        CompleterId::Channels => {
+            let room = require_room(ctx)?;
+            let worktrees = rimz::worktree::discover_owned(&room.workspace.project_root)
+                .map_err(anyhow::Error::from)?;
+            Ok(launch_channels(&room.snapshot.agents, &worktrees))
+        }
+        CompleterId::ScopeNames => {
+            let room = require_room(ctx)?;
+            let worktrees = rimz::worktree::discover_owned(&room.workspace.project_root)
+                .map_err(anyhow::Error::from)?;
+            Ok(scope_candidates(&room.snapshot.agents, &worktrees))
+        }
+        CompleterId::TranscriptTargets => Ok(transcript_targets_from(require_room(ctx)?)),
+        CompleterId::RemoteAliases => remote_aliases_result(),
+        CompleterId::Sessions => sessions_result(),
+        CompleterId::FilterTerms => Ok(filter_terms_candidates(&ctx.current)),
+        CompleterId::ConfigKeys => config_keys_from(resolve_machine_config(ctx)?.as_ref()),
+        CompleterId::MuxNames => Ok(mux_name_candidates()),
+        CompleterId::Marks => Ok(mark_name_candidates()),
+    }
 }
 
-fn candidate(value: impl Into<std::ffi::OsString>, help: impl Into<String>) -> CompletionCandidate {
-    CompletionCandidate::new(value).help(Some(StyledStr::from(help.into())))
+fn require_room(ctx: &CompletionCtx) -> Result<&RoomContext, CompletionErr> {
+    ctx.room.as_ref().ok_or(CompletionErr::NoRoom)
+}
+
+fn resolve_machine_config(ctx: &CompletionCtx) -> Result<Arc<MachineConfig>, CompletionErr> {
+    if let Some(machine) = &ctx.machine {
+        return Ok(Arc::clone(machine));
+    }
+    MachineConfig::load()
+        .map(Arc::new)
+        .map_err(|err| CompletionErr::Failed(err.into()))
+}
+
+fn to_clap(candidates: Vec<Candidate>) -> Vec<CompletionCandidate> {
+    candidates.into_iter().map(Candidate::into_clap).collect()
 }
 
 fn room_context() -> Option<RoomContext> {
@@ -144,32 +381,49 @@ fn room_context() -> Option<RoomContext> {
     room_context_from(workspace, paths, runtime)
 }
 
-fn room_context_from(
+fn open_room_context(
     workspace: ResolvedWorkspace,
     paths: StatePaths,
     runtime: RuntimePaths,
-) -> Option<RoomContext> {
-    let store = Store::open_existing(paths, runtime.clone())?;
+) -> Result<RoomContext, CompletionErr> {
+    if rimz::workspace::record::read_optional(&paths.workspace_record)
+        .map_err(anyhow::Error::from)?
+        .is_none()
+    {
+        return Err(CompletionErr::NoRoom);
+    }
+    let store = Store::open_existing(paths, runtime.clone()).ok_or(CompletionErr::NoRoom)?;
     let snapshot = rimz::sidebar::consumer::reap_cached_daemon_sessions(
-        store.snapshot_cached().ok()?,
+        store.snapshot_cached().map_err(anyhow::Error::from)?,
         &runtime,
         &workspace.session_name,
     );
-    Some(RoomContext {
+    Ok(RoomContext {
         workspace,
         store,
         snapshot,
     })
 }
 
+fn room_context_from(
+    workspace: ResolvedWorkspace,
+    paths: StatePaths,
+    runtime: RuntimePaths,
+) -> Option<RoomContext> {
+    open_room_context(workspace, paths, runtime).ok()
+}
+
 pub(crate) fn handles() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    handles_from_agents(&context.snapshot.agents, context.snapshot.now)
+    to_clap(handles_from_agents(
+        &context.snapshot.agents,
+        context.snapshot.now,
+    ))
 }
 
-fn handles_from_agents(agents: &[AgentState], now: jiff::Timestamp) -> Vec<CompletionCandidate> {
+fn handles_from_agents(agents: &[AgentState], now: jiff::Timestamp) -> Vec<Candidate> {
     let peers: Vec<_> = agents
         .iter()
         .filter(|agent| !agent.is_provider_subagent())
@@ -183,7 +437,7 @@ fn handles_from_agents(agents: &[AgentState], now: jiff::Timestamp) -> Vec<Compl
         .zip(&unqualified)
         .map(|(agent, base)| {
             let collides = unqualified.iter().filter(|handle| *handle == base).count() > 1;
-            candidate(
+            Candidate::with_help(
                 if collides {
                     rimz::address::agent_handle(agent, &peers, true)
                 } else {
@@ -197,16 +451,19 @@ fn handles_from_agents(agents: &[AgentState], now: jiff::Timestamp) -> Vec<Compl
     match cohorts.as_slice() {
         [] => {}
         [only] => {
-            candidates.push(candidate(
+            candidates.push(Candidate::with_help(
                 "@leader",
                 format!("team leader · {}", only.instance),
             ));
         }
         many => {
-            candidates.push(candidate("@leader", "team leader in current lane"));
+            candidates.push(Candidate::with_help(
+                "@leader",
+                "team leader in current lane",
+            ));
             for cohort in many {
                 if let Some(handle) = cohort.unique_leader_address(many) {
-                    candidates.push(candidate(
+                    candidates.push(Candidate::with_help(
                         handle,
                         format!("team leader · {}", cohort.instance),
                     ));
@@ -214,7 +471,7 @@ fn handles_from_agents(agents: &[AgentState], now: jiff::Timestamp) -> Vec<Compl
             }
         }
     }
-    candidates.push(candidate("@all", "every live agent"));
+    candidates.push(Candidate::with_help("@all", "every live agent"));
     candidates
 }
 
@@ -222,17 +479,15 @@ pub(crate) fn message_targets() -> Vec<CompletionCandidate> {
     handles()
 }
 
-pub(crate) fn queued_message_ids() -> Vec<CompletionCandidate> {
-    let Some(context) = room_context() else {
-        return Vec::new();
-    };
-    context
+fn queued_message_ids_from(context: &RoomContext) -> Result<Vec<Candidate>, CompletionErr> {
+    let pending = context
         .store
         .list_pending_messages()
-        .unwrap_or_default()
+        .map_err(anyhow::Error::from)?;
+    Ok(pending
         .into_iter()
         .map(|message| {
-            candidate(
+            Candidate::with_help(
                 message.message_id.to_string(),
                 format!(
                     "{} · {}",
@@ -241,26 +496,42 @@ pub(crate) fn queued_message_ids() -> Vec<CompletionCandidate> {
                 ),
             )
         })
-        .collect()
+        .collect())
+}
+
+pub(crate) fn queued_message_ids() -> Vec<CompletionCandidate> {
+    let Some(context) = room_context() else {
+        return Vec::new();
+    };
+    to_clap(queued_message_ids_from(&context).unwrap_or_default())
+}
+
+fn all_message_ids_from(context: &RoomContext) -> Result<Vec<Candidate>, CompletionErr> {
+    let mut messages = context.store.list_messages().map_err(anyhow::Error::from)?;
+    messages.extend(
+        context
+            .store
+            .list_message_history()
+            .map_err(anyhow::Error::from)?,
+    );
+    messages.sort_by_key(|message| message.message_id.to_string());
+    messages.dedup_by(|left, right| left.message_id == right.message_id);
+    Ok(messages
+        .into_iter()
+        .map(|message| {
+            Candidate::with_help(
+                message.message_id.to_string(),
+                format!("{} · {}", message_target(&message), message.status),
+            )
+        })
+        .collect())
 }
 
 pub(crate) fn all_message_ids() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    let mut messages = context.store.list_messages().unwrap_or_default();
-    messages.extend(context.store.list_message_history().unwrap_or_default());
-    messages.sort_by_key(|message| message.message_id.to_string());
-    messages.dedup_by(|left, right| left.message_id == right.message_id);
-    messages
-        .into_iter()
-        .map(|message| {
-            candidate(
-                message.message_id.to_string(),
-                format!("{} · {}", message_target(&message), message.status),
-            )
-        })
-        .collect()
+    to_clap(all_message_ids_from(&context).unwrap_or_default())
 }
 
 fn message_target(message: &rimz::store::message::MessageRecord) -> String {
@@ -282,11 +553,8 @@ fn text_snippet(text: &str) -> String {
     }
 }
 
-pub(crate) fn loop_tasks() -> Vec<CompletionCandidate> {
-    let project_root = WorkspaceResolver::resolve(".", None)
-        .ok()
-        .map(|workspace| workspace.project_root);
-    rimz::harness::schedule::catalog::TaskCatalog::load_lenient(project_root.as_deref())
+fn loop_task_candidates(catalog: &rimz::harness::schedule::catalog::TaskCatalog) -> Vec<Candidate> {
+    catalog
         .visible()
         .iter()
         .map(|(name, task)| {
@@ -295,38 +563,57 @@ pub(crate) fn loop_tasks() -> Vec<CompletionCandidate> {
                 .as_ref()
                 .map(|schedule| schedule.describe())
                 .unwrap_or_else(|error| format!("invalid: {error}"));
-            candidate(name, help)
+            Candidate::with_help(name, help)
         })
         .collect()
 }
 
+fn loop_tasks_from(ctx: &CompletionCtx) -> Result<Vec<Candidate>, CompletionErr> {
+    let project_root = ctx.project_root.as_deref().or_else(|| {
+        ctx.room
+            .as_ref()
+            .map(|room| room.workspace.project_root.as_path())
+    });
+    let catalog = rimz::harness::schedule::catalog::TaskCatalog::load(project_root)?;
+    Ok(loop_task_candidates(&catalog))
+}
+
+pub(crate) fn loop_tasks() -> Vec<CompletionCandidate> {
+    let project_root = WorkspaceResolver::resolve(".", None)
+        .ok()
+        .map(|workspace| workspace.project_root);
+    let catalog =
+        rimz::harness::schedule::catalog::TaskCatalog::load_lenient(project_root.as_deref());
+    to_clap(loop_task_candidates(&catalog))
+}
+
 pub(crate) fn agent_specs() -> Vec<CompletionCandidate> {
-    agent_specs_from(&MachineConfig::load_lenient())
+    to_clap(agent_specs_from(&MachineConfig::load_lenient()))
 }
 
 pub(crate) fn subagent_profiles() -> Vec<CompletionCandidate> {
-    subagent_profiles_from(&MachineConfig::load_lenient())
+    to_clap(subagent_profiles_from(&MachineConfig::load_lenient()))
 }
 
-fn subagent_profiles_from(config: &MachineConfig) -> Vec<CompletionCandidate> {
+fn subagent_profiles_from(config: &MachineConfig) -> Vec<Candidate> {
     launch_specs_from(config, &config.subagents.profiles, false)
 }
 
 pub(crate) fn team_names() -> Vec<CompletionCandidate> {
-    team_names_from(&MachineConfig::load_lenient())
+    to_clap(team_names_from(&MachineConfig::load_lenient()))
 }
 
-fn team_names_from(config: &MachineConfig) -> Vec<CompletionCandidate> {
+fn team_names_from(config: &MachineConfig) -> Vec<Candidate> {
     config
         .agents
         .teams
         .0
         .keys()
-        .map(|name| candidate(name, "team"))
+        .map(|name| Candidate::with_help(name, "team"))
         .collect()
 }
 
-fn agent_specs_from(config: &MachineConfig) -> Vec<CompletionCandidate> {
+fn agent_specs_from(config: &MachineConfig) -> Vec<Candidate> {
     launch_specs_from(config, &config.agents.profiles, true)
 }
 
@@ -334,11 +621,11 @@ fn launch_specs_from(
     config: &MachineConfig,
     profiles: &rimz::config::ProfilesConfig,
     include_commands: bool,
-) -> Vec<CompletionCandidate> {
+) -> Vec<Candidate> {
     let mut candidates = Vec::new();
     let mut suffix_bases = Vec::new();
     for name in rimz::agents::runtime_names() {
-        candidates.push(candidate(name, "agent runtime"));
+        candidates.push(Candidate::with_help(name, "agent runtime"));
     }
     for kind in rimz::agents::known_kinds() {
         suffix_bases.push(kind.to_owned());
@@ -351,7 +638,7 @@ fn launch_specs_from(
         } else {
             "profile".to_owned()
         };
-        candidates.push(candidate(name, label));
+        candidates.push(Candidate::with_help(name, label));
         suffix_bases.push(name.clone());
     }
     if include_commands {
@@ -361,13 +648,13 @@ fn launch_specs_from(
                 .commands
                 .0
                 .keys()
-                .map(|name| candidate(name, "launch command")),
+                .map(|name| Candidate::with_help(name, "launch command")),
         );
     }
     for (team_name, team) in &config.agents.teams.0 {
-        candidates.push(candidate(team_name, "team"));
+        candidates.push(Candidate::with_help(team_name, "team"));
         candidates.extend(team.roles.iter().map(|role| {
-            candidate(
+            Candidate::with_help(
                 format!("{team_name}.{}", role.role),
                 format!("team role · {}", role.profile),
             )
@@ -375,10 +662,24 @@ fn launch_specs_from(
     }
     for base in suffix_bases {
         for mode in ["auto", "auto-approve", "ask", "plan", "yolo"] {
-            candidates.push(candidate(format!("{base}-{mode}"), "permission mode").hide(true));
+            candidates
+                .push(Candidate::with_help(format!("{base}-{mode}"), "permission mode").hidden());
         }
     }
     candidates
+}
+
+fn agent_refs_from(context: &RoomContext) -> Result<Vec<Candidate>, CompletionErr> {
+    let mut candidates = handles_from_agents(&context.snapshot.agents, context.snapshot.now);
+    let runs = rimz::harness::run::list(context.store.paths()).map_err(anyhow::Error::from)?;
+    candidates.extend(runs.into_iter().filter_map(|run| {
+        let name = run.agent_name?;
+        Some(Candidate::with_help(
+            name,
+            format!("run · {:?}", run.status).to_lowercase(),
+        ))
+    }));
+    Ok(candidates)
 }
 
 pub(crate) fn agent_refs() -> Vec<CompletionCandidate> {
@@ -392,20 +693,17 @@ pub(crate) fn agent_refs() -> Vec<CompletionCandidate> {
             .into_iter()
             .filter_map(|run| {
                 let name = run.agent_name?;
-                Some(candidate(
+                Some(Candidate::with_help(
                     name,
                     format!("run · {:?}", run.status).to_lowercase(),
                 ))
             }),
     );
-    candidates
+    to_clap(candidates)
 }
 
-pub(crate) fn pane_targets() -> Vec<CompletionCandidate> {
-    let mut candidates = vec![candidate("sidebar", "RimZ sidebar pane")];
-    let Some(context) = room_context() else {
-        return candidates;
-    };
+fn pane_targets_from(context: &RoomContext) -> Vec<Candidate> {
+    let mut candidates = vec![Candidate::with_help("sidebar", "RimZ sidebar pane")];
     candidates.extend(handles_from_agents(
         &context.snapshot.agents,
         context.snapshot.now,
@@ -418,28 +716,35 @@ pub(crate) fn pane_targets() -> Vec<CompletionCandidate> {
             frame
                 .to_pane_refs()
                 .into_iter()
-                .map(|pane| CompletionCandidate::new(pane.pane_id.to_string())),
+                .map(|pane| Candidate::new(pane.pane_id.to_string(), None)),
         );
     }
     candidates
+}
+
+pub(crate) fn pane_targets() -> Vec<CompletionCandidate> {
+    let Some(context) = room_context() else {
+        return to_clap(vec![Candidate::with_help("sidebar", "RimZ sidebar pane")]);
+    };
+    to_clap(pane_targets_from(&context))
 }
 
 pub(crate) fn worktrees() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    worktree_candidates(&owned_worktrees(&context))
+    to_clap(worktree_candidates(&owned_worktrees(&context)))
 }
 
 fn owned_worktrees(context: &RoomContext) -> Vec<rimz::worktree::ManagedWorktree> {
     rimz::worktree::discover_owned(&context.workspace.project_root).unwrap_or_default()
 }
 
-fn worktree_candidates(worktrees: &[rimz::worktree::ManagedWorktree]) -> Vec<CompletionCandidate> {
+fn worktree_candidates(worktrees: &[rimz::worktree::ManagedWorktree]) -> Vec<Candidate> {
     worktrees
         .iter()
         .map(|worktree| {
-            candidate(
+            Candidate::with_help(
                 &worktree.marker.name,
                 worktree.branch.as_deref().unwrap_or("detached"),
             )
@@ -451,7 +756,10 @@ pub(crate) fn channels() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    launch_channels(&context.snapshot.agents, &owned_worktrees(&context))
+    to_clap(launch_channels(
+        &context.snapshot.agents,
+        &owned_worktrees(&context),
+    ))
 }
 
 /// The named lanes of agents that have not ended, read from their stored lane:
@@ -470,7 +778,7 @@ fn explicit_lanes(agents: &[AgentState]) -> std::collections::BTreeSet<rimz::ids
 fn launch_channels(
     agents: &[AgentState],
     worktrees: &[rimz::worktree::ManagedWorktree],
-) -> Vec<CompletionCandidate> {
+) -> Vec<Candidate> {
     explicit_lanes(agents)
         .into_iter()
         .filter(|lane| rimz::ids::LaneName::is_flat(lane.as_str()))
@@ -480,14 +788,14 @@ fn launch_channels(
                     || worktree.branch.as_deref() == Some(lane.as_str())
             })
         })
-        .map(|lane| CompletionCandidate::new(lane.to_string()))
+        .map(|lane| Candidate::new(lane.to_string(), None))
         .collect()
 }
 
 fn scope_candidates(
     agents: &[AgentState],
     worktrees: &[rimz::worktree::ManagedWorktree],
-) -> Vec<CompletionCandidate> {
+) -> Vec<Candidate> {
     let mut candidates = worktree_candidates(worktrees);
     for lane in explicit_lanes(agents) {
         if worktrees
@@ -496,8 +804,8 @@ fn scope_candidates(
         {
             continue;
         }
-        candidates.push(CompletionCandidate::new(lane.to_string()));
-        candidates.push(CompletionCandidate::new(format!("#{lane}")));
+        candidates.push(Candidate::new(lane.to_string(), None));
+        candidates.push(Candidate::new(format!("#{lane}"), None));
     }
     candidates
 }
@@ -506,13 +814,13 @@ pub(crate) fn scope_names() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    scope_candidates(&context.snapshot.agents, &owned_worktrees(&context))
+    to_clap(scope_candidates(
+        &context.snapshot.agents,
+        &owned_worktrees(&context),
+    ))
 }
 
-pub(crate) fn transcript_targets() -> Vec<CompletionCandidate> {
-    let Some(context) = room_context() else {
-        return Vec::new();
-    };
+fn transcript_targets_from(context: &RoomContext) -> Vec<Candidate> {
     let mut candidates = handles_from_agents(&context.snapshot.agents, context.snapshot.now);
     candidates.extend(
         context
@@ -522,40 +830,50 @@ pub(crate) fn transcript_targets() -> Vec<CompletionCandidate> {
             .filter_map(rimz::address::lane_label)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
-            .map(|lane| CompletionCandidate::new(format!("#{lane}"))),
+            .map(|lane| Candidate::new(format!("#{lane}"), None)),
     );
     candidates
 }
 
-pub(crate) fn remote_aliases() -> Vec<CompletionCandidate> {
-    rimz::remote::aliases::RemoteAliases::load()
-        .map(|aliases| {
-            aliases
-                .entries()
-                .iter()
-                .map(|alias| candidate(&alias.name, &alias.target))
-                .collect()
-        })
-        .unwrap_or_default()
+pub(crate) fn transcript_targets() -> Vec<CompletionCandidate> {
+    let Some(context) = room_context() else {
+        return Vec::new();
+    };
+    to_clap(transcript_targets_from(&context))
 }
 
-pub(crate) fn sessions() -> Vec<CompletionCandidate> {
-    rimz::workspace::known_workspaces()
-        .unwrap_or_default()
+fn remote_aliases_result() -> Result<Vec<Candidate>, CompletionErr> {
+    let aliases = rimz::remote::aliases::RemoteAliases::load().map_err(anyhow::Error::from)?;
+    Ok(aliases
+        .entries()
+        .iter()
+        .map(|alias| Candidate::with_help(&alias.name, &alias.target))
+        .collect())
+}
+
+pub(crate) fn remote_aliases() -> Vec<CompletionCandidate> {
+    to_clap(remote_aliases_result().unwrap_or_default())
+}
+
+fn sessions_result() -> Result<Vec<Candidate>, CompletionErr> {
+    let workspaces = rimz::workspace::known_workspaces_read_only().map_err(anyhow::Error::from)?;
+    Ok(workspaces
         .into_iter()
         .map(|workspace| {
-            candidate(
+            Candidate::with_help(
                 workspace.session_name,
                 workspace.project_root.display().to_string(),
             )
         })
-        .collect()
+        .collect())
 }
 
-/// `--filter` terms: field names, then an enum field's values after its operator.
-pub(crate) fn filter_terms(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+pub(crate) fn sessions() -> Vec<CompletionCandidate> {
+    to_clap(sessions_result().unwrap_or_default())
+}
+
+fn filter_terms_candidates(current: &str) -> Vec<Candidate> {
     use rimz::address::selector::Field;
-    let current = current.to_string_lossy();
     let term_at = current
         .char_indices()
         .rfind(|(_, ch)| ch.is_whitespace())
@@ -565,7 +883,9 @@ pub(crate) fn filter_terms(current: &std::ffi::OsStr) -> Vec<CompletionCandidate
         return Field::ALL
             .into_iter()
             .filter(|field| field.name().starts_with(term))
-            .map(|field| candidate(format!("{head}{}", field.name()), field.kind().label()))
+            .map(|field| {
+                Candidate::with_help(format!("{head}{}", field.name()), field.kind().label())
+            })
             .collect();
     };
     let Some(field) = Field::from_name(&term[..op_at]) else {
@@ -582,20 +902,27 @@ pub(crate) fn filter_terms(current: &std::ffi::OsStr) -> Vec<CompletionCandidate
         .values()
         .into_iter()
         .filter(|value| value.starts_with(typed))
-        .map(|value| CompletionCandidate::new(format!("{head}{prefix}{value}")))
+        .map(|value| Candidate::new(format!("{head}{prefix}{value}"), None))
         .collect()
 }
 
-pub(crate) fn config_keys() -> Vec<CompletionCandidate> {
-    let Ok(value) = toml::Value::try_from(&*MachineConfig::load_lenient()) else {
-        return Vec::new();
-    };
+/// `--filter` terms: field names, then an enum field's values after its operator.
+pub(crate) fn filter_terms(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    to_clap(filter_terms_candidates(&current.to_string_lossy()))
+}
+
+fn config_keys_from(config: &MachineConfig) -> Result<Vec<Candidate>, CompletionErr> {
+    let value = toml::Value::try_from(config).map_err(anyhow::Error::from)?;
     let mut leaves = Vec::new();
     collect_config_leaves(&value, "", &mut leaves);
-    leaves
+    Ok(leaves
         .into_iter()
-        .map(|(key, value)| candidate(key, value))
-        .collect()
+        .map(|(key, value)| Candidate::with_help(key, value))
+        .collect())
+}
+
+pub(crate) fn config_keys() -> Vec<CompletionCandidate> {
+    to_clap(config_keys_from(&MachineConfig::load_lenient()).unwrap_or_default())
 }
 
 fn collect_config_leaves(value: &toml::Value, prefix: &str, leaves: &mut Vec<(String, String)>) {
@@ -613,327 +940,20 @@ fn collect_config_leaves(value: &toml::Value, prefix: &str, leaves: &mut Vec<(St
     }
 }
 
-pub(crate) fn mux_names() -> Vec<CompletionCandidate> {
+fn mux_name_candidates() -> Vec<Candidate> {
     vec![
-        candidate("zellij", "Zellij backend"),
-        candidate("tmux", "tmux backend"),
+        Candidate::with_help("zellij", "Zellij backend"),
+        Candidate::with_help("tmux", "tmux backend"),
     ]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+pub(crate) fn mux_names() -> Vec<CompletionCandidate> {
+    to_clap(mux_name_candidates())
+}
 
-    #[test]
-    fn handles_include_live_agents_and_broadcast() {
-        let mut coder =
-            rimz::testkit::agent_state("codex", "sess-coder", jiff::Timestamp::UNIX_EPOCH);
-        coder.role = Some("coder".to_owned());
-        let candidates = handles_from_agents(&[coder], jiff::Timestamp::UNIX_EPOCH);
-        let values: Vec<_> = candidates
-            .iter()
-            .map(|candidate| candidate.get_value().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(values, ["@coder", "@all"]);
-    }
-
-    #[test]
-    fn handles_include_leader_for_live_team_cohorts() {
-        let mut forge = lane_agent(Some("feat-a"), "/repo/.worktrees/feat-a");
-        forge.agent_id = "sess-a".into();
-        forge.team = Some("forge".to_owned());
-        forge.role = Some("planner".to_owned());
-        let one = values(&handles_from_agents(
-            std::slice::from_ref(&forge),
-            jiff::Timestamp::UNIX_EPOCH,
-        ));
-        assert!(one.contains(&"@leader".to_owned()), "{one:?}");
-
-        let mut recon = lane_agent(Some("feat-b"), "/repo/.worktrees/feat-b");
-        recon.agent_id = "sess-b".into();
-        recon.team = Some("recon".to_owned());
-        recon.role = Some("scout".to_owned());
-        let two = values(&handles_from_agents(
-            &[forge, recon],
-            jiff::Timestamp::UNIX_EPOCH,
-        ));
-        assert!(
-            two.contains(&"@leader".to_owned())
-                && two.contains(&"@leader#feat-a".to_owned())
-                && two.contains(&"@leader#feat-b".to_owned()),
-            "{two:?}"
-        );
-    }
-
-    fn lane_agent(channel: Option<&str>, worktree_path: &str) -> AgentState {
-        let mut agent = AgentState {
-            worktree_path: Some(worktree_path.to_owned()),
-            ..rimz::testkit::agent_state("claude", "sess", jiff::Timestamp::UNIX_EPOCH)
-        };
-        if let Some(name) = channel {
-            rimz::testkit::set_lane(&mut agent, name);
-        }
-        agent
-    }
-
-    fn managed_worktree(name: &str, branch: &str) -> rimz::worktree::ManagedWorktree {
-        let path = std::path::PathBuf::from(format!("/repo/.worktrees/{name}"));
-        rimz::worktree::ManagedWorktree {
-            marker: rimz::worktree::WorktreeMarker {
-                loop_fire: None,
-                external: None,
-                version: 1,
-                name: name.to_owned(),
-                branch: branch.to_owned(),
-                base_branch: None,
-                from_pr: None,
-                base_ref: "main".to_owned(),
-                repo_root: "/repo".into(),
-                worktree_path: path.clone(),
-                created_at: jiff::Timestamp::UNIX_EPOCH,
-                pr_head: None,
-            },
-            path,
-            branch: Some(branch.to_owned()),
-        }
-    }
-
-    fn lane_fixture() -> (Vec<AgentState>, Vec<rimz::worktree::ManagedWorktree>) {
-        let ended = AgentState {
-            ended_at: Some(jiff::Timestamp::UNIX_EPOCH),
-            ..lane_agent(Some("old"), "/repo")
-        };
-        let agents = vec![
-            lane_agent(Some("design"), "/repo"),
-            lane_agent(Some("design"), "/repo"),
-            ended,
-            lane_agent(Some("feat"), "/repo/.worktrees/feat"),
-            lane_agent(None, "/repo"),
-            lane_agent(Some("forge/cell"), "/repo"),
-            lane_agent(Some("owned"), "/repo"),
-            lane_agent(Some("topic/owned"), "/repo"),
-        ];
-        let worktrees = vec![
-            managed_worktree("feat", "feat"),
-            managed_worktree("owned", "topic/owned"),
-        ];
-        (agents, worktrees)
-    }
-
-    fn values(candidates: &[CompletionCandidate]) -> Vec<String> {
-        candidates
-            .iter()
-            .map(|candidate| candidate.get_value().to_string_lossy().into_owned())
-            .collect()
-    }
-
-    #[test]
-    fn channel_completion_offers_only_lanes_a_launch_accepts() {
-        let (agents, worktrees) = lane_fixture();
-
-        assert_eq!(values(&launch_channels(&agents, &worktrees)), ["design"]);
-    }
-
-    #[test]
-    fn scope_completion_names_each_lane_once_and_keeps_worktree_branches() {
-        let (agents, worktrees) = lane_fixture();
-
-        let candidates = scope_candidates(&agents, &worktrees);
-
-        assert_eq!(
-            values(&candidates),
-            [
-                "feat",
-                "owned",
-                "design",
-                "#design",
-                "forge/cell",
-                "#forge/cell",
-                "topic/owned",
-                "#topic/owned",
-            ]
-        );
-        assert_eq!(
-            candidates[1].get_help().map(ToString::to_string).as_deref(),
-            Some("topic/owned")
-        );
-    }
-
-    #[test]
-    fn mini_completion_does_not_synthesize_suffixes() {
-        let config = MachineConfig::default();
-        let names: Vec<_> = agent_specs_from(&config)
-            .into_iter()
-            .map(|candidate| candidate.get_value().to_string_lossy().into_owned())
-            .collect();
-        assert!(names.iter().any(|name| name == "opencode-mini"));
-        assert!(!names.iter().any(|name| name.starts_with("opencode-mini-")));
-    }
-
-    #[test]
-    fn agent_specs_include_configured_names_and_hide_permission_variants() {
-        let mut config = MachineConfig::default();
-        config.agents.profiles.0.insert(
-            "writer".to_owned(),
-            toml::from_str(r#"agent = "claude""#).expect("profile fixture"),
-        );
-        config.agents.teams.0.insert(
-            "forge".to_owned(),
-            toml::from_str(r#"roles = [{ role = "planner", profile = "writer" }]"#)
-                .expect("team fixture"),
-        );
-        let candidates = agent_specs_from(&config);
-        assert!(
-            candidates
-                .iter()
-                .any(|candidate| candidate.get_value() == "writer")
-        );
-        assert!(
-            candidates
-                .iter()
-                .any(|candidate| candidate.get_value() == "forge.planner")
-        );
-        assert!(candidates.iter().any(|candidate| {
-            candidate.get_value() == "writer-yolo" && candidate.is_hide_set()
-        }));
-        assert!(candidates.iter().any(|candidate| {
-            candidate.get_value() == "writer-auto-approve" && candidate.is_hide_set()
-        }));
-        assert!(candidates.iter().any(|candidate| {
-            candidate.get_value() == "claude-auto-approve" && candidate.is_hide_set()
-        }));
-        assert_eq!(
-            team_names_from(&config)[0].get_value().to_string_lossy(),
-            "forge"
-        );
-    }
-
-    #[test]
-    fn subagent_profiles_resolve_in_the_subagent_namespace() {
-        let mut config = MachineConfig::default();
-        config.agents.profiles.0.insert(
-            "writer".to_owned(),
-            toml::from_str(r#"agent = "claude""#).expect("profile fixture"),
-        );
-        config.subagents.profiles.0.insert(
-            "reviewer".to_owned(),
-            toml::from_str(r#"agent = "codex""#).expect("profile fixture"),
-        );
-        config.subagents.profiles.0.insert(
-            "land~helper".to_owned(),
-            toml::from_str(r#"agent = "codex""#).expect("profile fixture"),
-        );
-        let candidates = subagent_profiles_from(&config);
-        assert!(
-            !candidates
-                .iter()
-                .any(|candidate| candidate.get_value().to_string_lossy().contains('~'))
-        );
-
-        assert!(
-            candidates
-                .iter()
-                .any(|candidate| candidate.get_value() == "reviewer")
-        );
-        assert!(
-            !candidates
-                .iter()
-                .any(|candidate| candidate.get_value() == "writer")
-        );
-    }
-
-    #[test]
-    fn subagent_profiles_exclude_commands_while_agent_specs_include_them() {
-        let mut config = MachineConfig::default();
-        config
-            .agents
-            .commands
-            .0
-            .insert("reflect-notes".to_owned(), "rimz notes".to_owned());
-        config.subagents.profiles.0.insert(
-            "reviewer".to_owned(),
-            toml::from_str(r#"agent = "codex""#).expect("profile fixture"),
-        );
-
-        let agent_values = values(&agent_specs_from(&config));
-        assert!(
-            agent_values.iter().any(|name| name == "reflect-notes"),
-            "agent specs must include configured commands: {agent_values:?}"
-        );
-
-        let subagent_values = values(&subagent_profiles_from(&config));
-        assert!(
-            subagent_values.iter().any(|name| name == "reviewer"),
-            "subagent profiles must include configured subagents: {subagent_values:?}"
-        );
-        assert!(
-            !subagent_values.iter().any(|name| name == "reflect-notes"),
-            "subagent profiles must omit [agents.commands]: {subagent_values:?}"
-        );
-    }
-
-    #[test]
-    fn missing_store_has_no_room_candidates() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let workspace = ResolvedWorkspace {
-            workspace_id: rimz::WorkspaceId::from_project_root(dir.path()),
-            project_root: dir.path().to_path_buf(),
-            cwd_project_root: None,
-            root_class: rimz::workspace::RootClass::Directory,
-            worktree_root: dir.path().to_path_buf(),
-            worktree_branch: None,
-            session_name: "rimz-test".to_owned(),
-            mux_hint: None,
-        };
-        let paths =
-            StatePaths::under(workspace.workspace_id.clone(), dir.path()).expect("state paths");
-        let runtime =
-            RuntimePaths::under(workspace.workspace_id.clone(), dir.path()).expect("runtime paths");
-        assert!(room_context_from(workspace, paths, runtime).is_none());
-    }
-
-    #[test]
-    fn config_leaf_walk_emits_dotted_keys() {
-        let value: toml::Value =
-            toml::from_str("[theme.display]\nmax_cols = 3\n").expect("config fixture");
-        let mut leaves = Vec::new();
-        collect_config_leaves(&value, "", &mut leaves);
-        assert_eq!(
-            leaves,
-            [("theme.display.max_cols".to_owned(), "3".to_owned())]
-        );
-
-        let default_value =
-            toml::Value::try_from(MachineConfig::default()).expect("serialize default config");
-        let mut default_leaves = Vec::new();
-        collect_config_leaves(&default_value, "", &mut default_leaves);
-        assert!(
-            default_leaves
-                .iter()
-                .any(|(key, val)| key == "palette.prompt_history" && val == "true"),
-            "{default_leaves:?}"
-        );
-    }
-
-    #[test]
-    fn filter_terms_offer_fields_then_enum_values() {
-        let values = |current: &str| {
-            filter_terms(std::ffi::OsStr::new(current))
-                .iter()
-                .map(|candidate| candidate.get_value().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-        };
-        let fields = values("");
-        for field in rimz::address::selector::Field::ALL {
-            assert!(fields.contains(&field.name().to_owned()), "{fields:?}");
-        }
-        assert_eq!(values("st"), ["status"]);
-        assert_eq!(values("kind=codex er"), ["kind=codex error"]);
-        assert_eq!(values("status=idle,ru"), ["status=idle,running"]);
-        assert_eq!(values("live!="), ["live!=yes", "live!=no"]);
-        assert_eq!(values("error=rate"), ["error=rate-limit"]);
-        assert_eq!(values("status=idle\u{a0}st"), ["status=idle\u{a0}status"]);
-        assert!(values("ctx>").is_empty());
-        assert!(values("bogus=").is_empty());
-    }
+fn mark_name_candidates() -> Vec<Candidate> {
+    crate::cli::agents_cmd::mark_values()
+        .into_iter()
+        .map(|value| Candidate::new(value, None))
+        .collect()
 }
