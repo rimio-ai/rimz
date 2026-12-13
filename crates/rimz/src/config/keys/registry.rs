@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::sync::LazyLock;
 
 use super::sidebar::{self, SidebarAction, SidebarChord, SidebarKeymap};
 use super::{
@@ -99,338 +100,182 @@ pub const MODE_ORDER: [KeyMode; 6] = [
     KeyMode::Tab,
 ];
 
-const fn room_action(
+struct RoomActionMeta {
     id: &'static str,
     label: &'static str,
     order: u16,
     family: Option<ActionFamily>,
-    runs: ActionRuns,
-) -> ActionInfo {
-    ActionInfo {
+}
+
+const fn room_meta(
+    id: &'static str,
+    label: &'static str,
+    order: u16,
+    family: Option<ActionFamily>,
+) -> RoomActionMeta {
+    RoomActionMeta {
         id,
         label,
         order,
         family,
-        runs,
     }
 }
 
-const MUX: ActionRuns = ActionRuns::Mux { on_sidebar: None };
-
-static ROOM_ACTIONS: &[ActionInfo] = &[
-    room_action(
-        "palette.cards",
-        "Agents palette",
-        10,
-        None,
-        ActionRuns::PaletteTab(KeyPaletteMode::Cards),
-    ),
-    room_action(
-        "palette.commands",
-        "Commands palette",
-        11,
-        None,
-        ActionRuns::PaletteTab(KeyPaletteMode::Commands),
-    ),
-    room_action(
-        "palette.new_agent",
-        "New agent",
-        12,
-        None,
-        ActionRuns::PaletteTab(KeyPaletteMode::NewAgent),
-    ),
-    room_action("keys.help", "Keys", 13, None, ActionRuns::KeysHelp),
-    room_action(
-        "card.next",
-        "Next card",
-        20,
-        None,
-        ActionRuns::Rimz(&["sidebar", "walk", "next"]),
-    ),
-    room_action(
-        "card.prev",
-        "Previous card",
-        21,
-        None,
-        ActionRuns::Rimz(&["sidebar", "walk", "prev"]),
-    ),
-    room_action(
-        "card.last",
-        "Last card",
-        22,
-        None,
-        ActionRuns::Rimz(&["sidebar", "last"]),
-    ),
-    room_action(
-        "card.slot.1",
-        "Card 1",
-        23,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "1"]),
-    ),
-    room_action(
-        "card.slot.2",
-        "Card 2",
-        24,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "2"]),
-    ),
-    room_action(
-        "card.slot.3",
-        "Card 3",
-        25,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "3"]),
-    ),
-    room_action(
-        "card.slot.4",
-        "Card 4",
-        26,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "4"]),
-    ),
-    room_action(
-        "card.slot.5",
-        "Card 5",
-        27,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "5"]),
-    ),
-    room_action(
-        "card.slot.6",
-        "Card 6",
-        28,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "6"]),
-    ),
-    room_action(
-        "card.slot.7",
-        "Card 7",
-        29,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "7"]),
-    ),
-    room_action(
-        "card.slot.8",
-        "Card 8",
-        30,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "8"]),
-    ),
-    room_action(
-        "card.slot.9",
-        "Card 9",
-        31,
-        Some(ActionFamily::CardSlot),
-        ActionRuns::Rimz(&["sidebar", "slot", "9"]),
-    ),
-    room_action(
-        "worktree.next",
-        "Next worktree",
-        40,
-        None,
-        ActionRuns::Rimz(&["sidebar", "walk", "next", "--worktree"]),
-    ),
-    room_action(
-        "worktree.prev",
-        "Previous worktree",
-        41,
-        None,
-        ActionRuns::Rimz(&["sidebar", "walk", "prev", "--worktree"]),
-    ),
-    room_action(
-        "filter.needs_you",
-        "Needs-you filter",
-        50,
-        None,
-        ActionRuns::Rimz(&["sidebar", "filter", "needs-you", "--toggle"]),
-    ),
-    room_action(
-        "card.close",
-        "Close card",
-        51,
-        None,
-        ActionRuns::Rimz(&["sidebar", "close"]),
-    ),
-    room_action(
-        "card.reopen",
-        "Reopen closed card",
-        52,
-        None,
-        ActionRuns::Rimz(&["sidebar", "reopen"]),
-    ),
-    room_action(
-        "sidebar.focus",
-        "Sidebar focus",
-        53,
-        None,
-        ActionRuns::Rimz(&["sidebar", "focus", "--toggle"]),
-    ),
-    room_action("pane.focus.left", "Focus pane left", 60, None, MUX),
-    room_action("pane.focus.down", "Focus pane down", 61, None, MUX),
-    room_action("pane.focus.up", "Focus pane up", 62, None, MUX),
-    room_action("pane.focus.right", "Focus pane right", 63, None, MUX),
-    room_action("pane.focus.next", "Focus next pane", 64, None, MUX),
-    room_action(
-        "pane.split.down",
-        "Split pane down",
-        65,
-        None,
-        ActionRuns::Mux {
-            on_sidebar: Some(&["sidebar", "split", "down"]),
-        },
-    ),
-    room_action(
-        "pane.split.right",
-        "Split pane right",
-        66,
-        None,
-        ActionRuns::Mux {
-            on_sidebar: Some(&["sidebar", "split", "right"]),
-        },
-    ),
-    room_action(
-        "pane.zoom",
-        "Zoom pane",
-        67,
-        None,
-        ActionRuns::Rimz(&["pane", "zoom"]),
-    ),
-    room_action("pane.swap.left", "Swap pane left", 68, None, MUX),
-    room_action("pane.swap.down", "Swap pane down", 69, None, MUX),
-    room_action("pane.swap.up", "Swap pane up", 70, None, MUX),
-    room_action("pane.swap.right", "Swap pane right", 71, None, MUX),
-    room_action("pane.resize.left", "Resize pane left", 72, None, MUX),
-    room_action("pane.resize.down", "Resize pane down", 73, None, MUX),
-    room_action("pane.resize.up", "Resize pane up", 74, None, MUX),
-    room_action("pane.resize.right", "Resize pane right", 75, None, MUX),
-    room_action("pane.close", "Close pane", 76, None, MUX),
-    room_action("pane.send_prefix", "Send prefix to pane", 77, None, MUX),
-    room_action("tab.new", "New tab", 80, None, MUX),
-    room_action(
-        "tab.close",
-        "Close tab",
-        81,
-        None,
-        ActionRuns::Rimz(&["sidebar", "close", "--tab"]),
-    ),
-    room_action("tab.prev", "Previous tab", 82, None, MUX),
-    room_action("tab.next", "Next tab", 83, None, MUX),
-    room_action(
-        "tab.dashboard",
-        "Dashboard tab",
-        84,
-        None,
-        ActionRuns::Rimz(&["tab", "dashboard"]),
-    ),
-    room_action(
+const ROOM_ACTION_META: &[RoomActionMeta] = &[
+    room_meta("palette.cards", "Agents palette", 10, None),
+    room_meta("palette.commands", "Commands palette", 11, None),
+    room_meta("palette.new_agent", "New agent", 12, None),
+    room_meta("keys.help", "Keys", 13, None),
+    room_meta("card.next", "Next card", 20, None),
+    room_meta("card.prev", "Previous card", 21, None),
+    room_meta("card.last", "Last card", 22, None),
+    room_meta("card.slot.1", "Card 1", 23, Some(ActionFamily::CardSlot)),
+    room_meta("card.slot.2", "Card 2", 24, Some(ActionFamily::CardSlot)),
+    room_meta("card.slot.3", "Card 3", 25, Some(ActionFamily::CardSlot)),
+    room_meta("card.slot.4", "Card 4", 26, Some(ActionFamily::CardSlot)),
+    room_meta("card.slot.5", "Card 5", 27, Some(ActionFamily::CardSlot)),
+    room_meta("card.slot.6", "Card 6", 28, Some(ActionFamily::CardSlot)),
+    room_meta("card.slot.7", "Card 7", 29, Some(ActionFamily::CardSlot)),
+    room_meta("card.slot.8", "Card 8", 30, Some(ActionFamily::CardSlot)),
+    room_meta("card.slot.9", "Card 9", 31, Some(ActionFamily::CardSlot)),
+    room_meta("worktree.next", "Next worktree", 40, None),
+    room_meta("worktree.prev", "Previous worktree", 41, None),
+    room_meta("filter.needs_you", "Needs-you filter", 50, None),
+    room_meta("card.close", "Close card", 51, None),
+    room_meta("card.reopen", "Reopen closed card", 52, None),
+    room_meta("sidebar.focus", "Sidebar focus", 53, None),
+    room_meta("pane.focus.left", "Focus pane left", 60, None),
+    room_meta("pane.focus.down", "Focus pane down", 61, None),
+    room_meta("pane.focus.up", "Focus pane up", 62, None),
+    room_meta("pane.focus.right", "Focus pane right", 63, None),
+    room_meta("pane.focus.next", "Focus next pane", 64, None),
+    room_meta("pane.split.down", "Split pane down", 65, None),
+    room_meta("pane.split.right", "Split pane right", 66, None),
+    room_meta("pane.zoom", "Zoom pane", 67, None),
+    room_meta("pane.swap.left", "Swap pane left", 68, None),
+    room_meta("pane.swap.down", "Swap pane down", 69, None),
+    room_meta("pane.swap.up", "Swap pane up", 70, None),
+    room_meta("pane.swap.right", "Swap pane right", 71, None),
+    room_meta("pane.resize.left", "Resize pane left", 72, None),
+    room_meta("pane.resize.down", "Resize pane down", 73, None),
+    room_meta("pane.resize.up", "Resize pane up", 74, None),
+    room_meta("pane.resize.right", "Resize pane right", 75, None),
+    room_meta("pane.close", "Close pane", 76, None),
+    room_meta("pane.send_prefix", "Send prefix to pane", 77, None),
+    room_meta("tab.new", "New tab", 80, None),
+    room_meta("tab.close", "Close tab", 81, None),
+    room_meta("tab.prev", "Previous tab", 82, None),
+    room_meta("tab.next", "Next tab", 83, None),
+    room_meta("tab.dashboard", "Dashboard tab", 84, None),
+    room_meta(
         "tab.terminal.1",
         "Terminal tab 1",
         85,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "1"]),
     ),
-    room_action(
+    room_meta(
         "tab.terminal.2",
         "Terminal tab 2",
         86,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "2"]),
     ),
-    room_action(
+    room_meta(
         "tab.terminal.3",
         "Terminal tab 3",
         87,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "3"]),
     ),
-    room_action(
+    room_meta(
         "tab.terminal.4",
         "Terminal tab 4",
         88,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "4"]),
     ),
-    room_action(
+    room_meta(
         "tab.terminal.5",
         "Terminal tab 5",
         89,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "5"]),
     ),
-    room_action(
+    room_meta(
         "tab.terminal.6",
         "Terminal tab 6",
         90,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "6"]),
     ),
-    room_action(
+    room_meta(
         "tab.terminal.7",
         "Terminal tab 7",
         91,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "7"]),
     ),
-    room_action(
+    room_meta(
         "tab.terminal.8",
         "Terminal tab 8",
         92,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "8"]),
     ),
-    room_action(
+    room_meta(
         "tab.terminal.9",
         "Terminal tab 9",
         93,
         Some(ActionFamily::TerminalTab),
-        ActionRuns::Rimz(&["tab", "terminal", "9"]),
     ),
-    room_action(
-        "mode.prefix",
-        "Prefix mode",
-        100,
-        None,
-        ActionRuns::Mode(KeyMode::Prefix),
-    ),
-    room_action(
-        "mode.resize",
-        "Resize mode",
-        101,
-        None,
-        ActionRuns::Mode(KeyMode::Resize),
-    ),
-    room_action(
-        "mode.move",
-        "Move mode",
-        102,
-        None,
-        ActionRuns::Mode(KeyMode::Move),
-    ),
-    room_action(
-        "mode.pane",
-        "Pane mode",
-        103,
-        None,
-        ActionRuns::Mode(KeyMode::Pane),
-    ),
-    room_action(
-        "mode.tab",
-        "Tab mode",
-        104,
-        None,
-        ActionRuns::Mode(KeyMode::Tab),
-    ),
-    room_action("mode.scrollback", "Scrollback", 105, None, MUX),
-    room_action(
-        "mode.exit",
-        "Exit mode",
-        106,
-        None,
-        ActionRuns::Mode(KeyMode::Normal),
-    ),
-    room_action("session.detach", "Detach session", 110, None, MUX),
+    room_meta("mode.prefix", "Prefix mode", 100, None),
+    room_meta("mode.resize", "Resize mode", 101, None),
+    room_meta("mode.move", "Move mode", 102, None),
+    room_meta("mode.pane", "Pane mode", 103, None),
+    room_meta("mode.tab", "Tab mode", 104, None),
+    room_meta("mode.scrollback", "Scrollback", 105, None),
+    room_meta("mode.exit", "Exit mode", 106, None),
+    room_meta("session.detach", "Detach session", 110, None),
 ];
+
+fn named_action_runs(name: KeyActionName) -> ActionRuns {
+    match name {
+        KeyActionName::Command { args, .. } => ActionRuns::Rimz(args),
+        KeyActionName::Palette(mode) => ActionRuns::PaletteTab(mode),
+        KeyActionName::KeysHelp => ActionRuns::KeysHelp,
+        KeyActionName::Mode(mode) => ActionRuns::Mode(mode),
+        KeyActionName::CardClose => ActionRuns::Rimz(&["sidebar", "close"]),
+        KeyActionName::TabClose => ActionRuns::Rimz(&["sidebar", "close", "--tab"]),
+        KeyActionName::PaneSplit(KeySplitDirection::Down) => ActionRuns::Mux {
+            on_sidebar: Some(&["sidebar", "split", "down"]),
+        },
+        KeyActionName::PaneSplit(KeySplitDirection::Right) => ActionRuns::Mux {
+            on_sidebar: Some(&["sidebar", "split", "right"]),
+        },
+        KeyActionName::PaneFocus(_)
+        | KeyActionName::PaneFocusNext
+        | KeyActionName::PaneSwap(_)
+        | KeyActionName::PaneResize(_)
+        | KeyActionName::PaneClose
+        | KeyActionName::PaneSendPrefix
+        | KeyActionName::TabNew
+        | KeyActionName::TabNext
+        | KeyActionName::TabPrev
+        | KeyActionName::Scrollback
+        | KeyActionName::SessionDetach => ActionRuns::Mux { on_sidebar: None },
+    }
+}
+
+static ROOM_ACTIONS: LazyLock<Vec<ActionInfo>> = LazyLock::new(|| {
+    ROOM_ACTION_META
+        .iter()
+        .map(|meta| {
+            // ROOM_ACTION_META ids are pinned against KeyActionName by registry coverage tests.
+            let name = KeyActionName::parse(meta.id)
+                .expect("every ROOM_ACTION_META id parses as a KeyActionName");
+            ActionInfo {
+                id: meta.id,
+                label: meta.label,
+                order: meta.order,
+                family: meta.family,
+                runs: named_action_runs(name),
+            }
+        })
+        .collect()
+});
 
 struct SidebarActionMeta {
     id: &'static str,
@@ -520,11 +365,11 @@ const SIDEBAR_ACTIONS: &[SidebarActionMeta] = &[
 ];
 
 pub fn actions() -> &'static [ActionInfo] {
-    ROOM_ACTIONS
+    ROOM_ACTIONS.as_slice()
 }
 
 pub fn action_info(id: &str) -> Option<&'static ActionInfo> {
-    ROOM_ACTIONS.iter().find(|entry| entry.id == id)
+    actions().iter().find(|entry| entry.id == id)
 }
 
 pub fn mode_entry_path(keymap: &RoomKeymap, mode: KeyMode) -> Option<Vec<KeyChord>> {
@@ -559,23 +404,7 @@ pub fn mode_entry_path(keymap: &RoomKeymap, mode: KeyMode) -> Option<Vec<KeyChor
 fn action_runs(action: &KeyAction) -> ActionRuns {
     match action {
         KeyAction::Run { args } => ActionRuns::Custom(args.clone()),
-        KeyAction::Named(name) => action_info(&name.to_string())
-            .map(|info| info.runs.clone())
-            .unwrap_or_else(|| match *name {
-                KeyActionName::Palette(mode) => ActionRuns::PaletteTab(mode),
-                KeyActionName::KeysHelp => ActionRuns::KeysHelp,
-                KeyActionName::Mode(mode) => ActionRuns::Mode(mode),
-                KeyActionName::Command { args, .. } => ActionRuns::Rimz(args),
-                KeyActionName::CardClose => ActionRuns::Rimz(&["sidebar", "close"]),
-                KeyActionName::TabClose => ActionRuns::Rimz(&["sidebar", "close", "--tab"]),
-                KeyActionName::PaneSplit(KeySplitDirection::Down) => ActionRuns::Mux {
-                    on_sidebar: Some(&["sidebar", "split", "down"]),
-                },
-                KeyActionName::PaneSplit(KeySplitDirection::Right) => ActionRuns::Mux {
-                    on_sidebar: Some(&["sidebar", "split", "right"]),
-                },
-                _ => ActionRuns::Mux { on_sidebar: None },
-            }),
+        KeyAction::Named(name) => named_action_runs(*name),
     }
 }
 
