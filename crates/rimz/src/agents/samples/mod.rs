@@ -1380,6 +1380,28 @@ pub(crate) fn corpus() -> Result<Vec<LoadedSample>, SampleErr> {
 pub(crate) fn corpus_from(root: &Path) -> Result<Vec<LoadedSample>, SampleErr> {
     let mut files = Vec::new();
     collect_files(root, &mut files)?;
+    load_checked_files(root, files)
+}
+
+pub(crate) fn corpus_adapter_from(
+    root: &Path,
+    adapter: &str,
+) -> Result<Vec<LoadedSample>, SampleErr> {
+    let adapter_dir = root.join(adapter);
+    match fs::metadata(&adapter_dir) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(file_err(&adapter_dir, err)),
+    }
+    let mut files = Vec::new();
+    collect_files(&adapter_dir, &mut files)?;
+    load_checked_files(root, files)
+}
+
+fn load_checked_files(
+    root: &Path,
+    mut files: Vec<PathBuf>,
+) -> Result<Vec<LoadedSample>, SampleErr> {
     files.sort();
 
     let mut loaded = Vec::with_capacity(files.len());

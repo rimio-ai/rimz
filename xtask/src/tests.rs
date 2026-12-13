@@ -312,6 +312,31 @@ fn sample_trim_is_registered_with_check_and_selector_arguments() {
 }
 
 #[test]
+fn support_diff_is_registered_with_from_and_to_arguments() {
+    assert!(task_info("support-diff").is_some());
+    assert!(task_accepts_args("support-diff"));
+    let argv = args(&[
+        "support-diff",
+        "antigravity",
+        "--from",
+        "1.5.25",
+        "--to",
+        "1.5.29",
+    ]);
+    assert_eq!(
+        parse_args(&argv).unwrap(),
+        Action::Run {
+            task: "support-diff",
+            args: &argv[1..],
+        },
+    );
+    assert_eq!(
+        parse_args(&args(&["support-diff", "--help"])).unwrap(),
+        Action::Help(Some("support-diff")),
+    );
+}
+
+#[test]
 fn fmt_accepts_whole_tree_fix_and_staged_modes() {
     assert!(task_info("fmt").is_some());
     assert_eq!(
@@ -392,6 +417,17 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["sample-trim"], true),
         (&["sample-trim", "--check"], true),
         (&["sample-trim", "codex/0.163.0"], true),
+        (
+            &[
+                "support-diff",
+                "antigravity",
+                "--from",
+                "1.5.25",
+                "--to",
+                "1.5.29",
+            ],
+            true,
+        ),
         // Help requests never re-enter.
         (&["-h"], false),
         (&["--help"], false),
@@ -403,6 +439,7 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["stress", "--help"], false),
         (&["support-report", "--help"], false),
         (&["sample-trim", "--help"], false),
+        (&["support-diff", "--help"], false),
         (&["cross-check", "--help"], false),
         // Non-test tasks never re-enter.
         (&["check"], false),

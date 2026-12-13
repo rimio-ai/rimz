@@ -818,6 +818,250 @@ fn sample_trim_args_accept_mode_and_existing_adapter_or_version_selectors() {
 }
 
 #[test]
+fn support_diff_args_resolve_corpus_versions_and_external_dirs() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    fs::create_dir_all(
+        root.path()
+            .join("crates/rimz/tests/samples/antigravity/1.5.25"),
+    )
+    .unwrap();
+    fs::create_dir_all(
+        root.path()
+            .join("crates/rimz/tests/samples/antigravity/1.5.29"),
+    )
+    .unwrap();
+
+    let rel_capture = cwd.path().join("captures/run1");
+    fs::create_dir_all(&rel_capture).unwrap();
+    let abs_capture = fs::canonicalize(&rel_capture)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    let as_vec = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| (*item).to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        parse_support_diff_args(
+            root.path(),
+            cwd.path(),
+            &as_vec(&["antigravity", "--from", "1.5.25", "--to", "1.5.29"]),
+        )
+        .unwrap(),
+        SupportDiffArgs {
+            adapter: "antigravity".to_owned(),
+            from: "1.5.25".to_owned(),
+            to: SupportDiffTo::Version {
+                version: "1.5.29".to_owned(),
+            },
+        }
+    );
+    assert_eq!(
+        parse_support_diff_args(
+            root.path(),
+            cwd.path(),
+            &as_vec(&["--from", "1.5.25", "--to", "1.5.25", "antigravity"]),
+        )
+        .unwrap(),
+        SupportDiffArgs {
+            adapter: "antigravity".to_owned(),
+            from: "1.5.25".to_owned(),
+            to: SupportDiffTo::Version {
+                version: "1.5.25".to_owned(),
+            },
+        }
+    );
+    assert_eq!(
+        parse_support_diff_args(
+            root.path(),
+            cwd.path(),
+            &as_vec(&["antigravity", "--from", "1.5.25", "--to", "captures/run1"]),
+        )
+        .unwrap(),
+        SupportDiffArgs {
+            adapter: "antigravity".to_owned(),
+            from: "1.5.25".to_owned(),
+            to: SupportDiffTo::Dir {
+                path: abs_capture.clone(),
+            },
+        }
+    );
+    assert_eq!(
+        parse_support_diff_args(
+            root.path(),
+            cwd.path(),
+            &as_vec(&[
+                "antigravity",
+                "--from",
+                "1.5.25",
+                "--to",
+                abs_capture.as_str(),
+            ]),
+        )
+        .unwrap(),
+        SupportDiffArgs {
+            adapter: "antigravity".to_owned(),
+            from: "1.5.25".to_owned(),
+            to: SupportDiffTo::Dir { path: abs_capture },
+        }
+    );
+
+    let neither_err = parse_support_diff_args(
+        root.path(),
+        cwd.path(),
+        &as_vec(&["antigravity", "--from", "1.5.25", "--to", "1.5.99"]),
+    )
+    .unwrap_err()
+    .to_string();
+    let missing_dir = std::path::absolute(cwd.path().join("1.5.99")).unwrap();
+    assert_eq!(
+        neither_err,
+        format!(
+            "invalid --to `1.5.99` for adapter `antigravity`: neither a checked-in corpus \
+             version at crates/rimz/tests/samples/antigravity/1.5.99 nor an existing directory \
+             at {}",
+            missing_dir.display()
+        )
+    );
+
+    let not_a_dir = cwd.path().join("plain-file");
+    fs::write(&not_a_dir, "x").unwrap();
+    let not_a_dir_err = parse_support_diff_args(
+        root.path(),
+        cwd.path(),
+        &as_vec(&["antigravity", "--from", "1.5.25", "--to", "plain-file"]),
+    )
+    .unwrap_err()
+    .to_string();
+    let abs_plain = std::path::absolute(&not_a_dir).unwrap();
+    assert_eq!(
+        not_a_dir_err,
+        format!(
+            "invalid --to `plain-file` for adapter `antigravity`: not a checked-in corpus \
+             version at crates/rimz/tests/samples/antigravity/plain-file, and {} is not a \
+             directory",
+            abs_plain.display()
+        )
+    );
+
+    for (invalid, expected) in [
+        (
+            as_vec(&[]),
+            format!("missing <adapter>; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["antigravity"]),
+            format!("missing `--from <version>`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["antigravity", "--from", "1.5.25"]),
+            format!("missing `--to <version|dir>`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["antigravity", "--to", "1.5.29"]),
+            format!("missing `--from <version>`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["--from", "1.5.25", "--to", "1.5.29"]),
+            format!("missing <adapter>; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["", "--from", "1.5.25", "--to", "1.5.29"]),
+            format!("adapter cannot be empty; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["antigravity", "extra", "--from", "1.5.25", "--to", "1.5.29"]),
+            format!("unexpected extra argument `extra`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&[
+                "antigravity",
+                "--from",
+                "1.5.25",
+                "--from",
+                "1.5.29",
+                "--to",
+                "1.5.29",
+            ]),
+            format!("duplicate `--from`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&[
+                "antigravity",
+                "--from",
+                "1.5.25",
+                "--to",
+                "1.5.29",
+                "--to",
+                "1.5.25",
+            ]),
+            format!("duplicate `--to`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["antigravity", "--from=1.5.25", "--to", "1.5.29"]),
+            format!("unknown flag `--from=1.5.25`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["antigravity", "--from", "1.5.25", "--to=1.5.29"]),
+            format!("unknown flag `--to=1.5.29`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&[
+                "antigravity",
+                "--from",
+                "1.5.25",
+                "--to",
+                "1.5.29",
+                "--bogus",
+            ]),
+            format!("unknown flag `--bogus`; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["unknown", "--from", "1.5.25", "--to", "1.5.29"]),
+            "unknown adapter `unknown`: no directory at crates/rimz/tests/samples/unknown"
+                .to_owned(),
+        ),
+        (
+            as_vec(&["../antigravity", "--from", "1.5.25", "--to", "1.5.29"]),
+            "invalid adapter `../antigravity`; expected a directory name under \
+             crates/rimz/tests/samples"
+                .to_owned(),
+        ),
+        (
+            as_vec(&["antigravity", "--from", "9.9.9", "--to", "1.5.29"]),
+            "unknown --from version `9.9.9` for adapter `antigravity`: no directory at \
+             crates/rimz/tests/samples/antigravity/9.9.9"
+                .to_owned(),
+        ),
+        (
+            as_vec(&["antigravity", "--from", "../1.5.25", "--to", "1.5.29"]),
+            "invalid --from version `../1.5.25`; expected a checked-in version under \
+             crates/rimz/tests/samples/antigravity"
+                .to_owned(),
+        ),
+        (
+            as_vec(&["antigravity", "--from"]),
+            format!("`--from` requires a value; {SUPPORT_DIFF_USAGE}"),
+        ),
+        (
+            as_vec(&["antigravity", "--from", "1.5.25", "--to"]),
+            format!("`--to` requires a value; {SUPPORT_DIFF_USAGE}"),
+        ),
+    ] {
+        let err = parse_support_diff_args(root.path(), cwd.path(), &invalid)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, expected, "unexpected error for {invalid:?}");
+    }
+}
+
+#[test]
 fn no_capture_is_recognized_in_both_spellings_and_after_the_separator() {
     assert!(requests_no_capture(&["--no-capture".to_owned()]));
     assert!(requests_no_capture(&[

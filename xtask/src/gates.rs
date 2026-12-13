@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::atlas::conform_ratchet;
 use crate::build::{build_plugin, verify_vendored_plugin};
@@ -1440,6 +1440,7 @@ pub(crate) fn test(root: &Path, args: &[String]) -> Result<()> {
 
 const SUPPORT_REPORT_TEST: &str = "checked_in_support_report_matches_replay";
 const SAMPLE_TRIM_TEST: &str = "checked_in_samples_are_minimal";
+const SUPPORT_DIFF_TEST: &str = "run_support_diff_from_env";
 
 pub(crate) fn support_report(root: &Path) -> Result<()> {
     let sandbox =
@@ -1523,6 +1524,158 @@ pub(crate) fn sample_trim(root: &Path, args: &[String]) -> Result<()> {
     } else {
         format!("cargo xtask sample-trim {}", args.join(" "))
     };
+    run_named_tests(root, command, &sandbox, &|| None, &invocation)
+}
+
+const SUPPORT_DIFF_USAGE: &str =
+    "usage: cargo xtask support-diff <adapter> --from <version> --to <version|dir>";
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SupportDiffTo {
+    Version { version: String },
+    Dir { path: String },
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct SupportDiffArgs {
+    adapter: String,
+    from: String,
+    to: SupportDiffTo,
+}
+
+fn is_safe_path_segment(value: &str) -> bool {
+    !value.is_empty()
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !matches!(value, "." | "..")
+}
+
+fn parse_support_diff_args(root: &Path, cwd: &Path, args: &[String]) -> Result<SupportDiffArgs> {
+    let mut adapter: Option<String> = None;
+    let mut from: Option<String> = None;
+    let mut to_raw: Option<String> = None;
+    let mut iter = args.iter();
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--from" | "--to" => {
+                let slot = if arg == "--from" {
+                    &mut from
+                } else {
+                    &mut to_raw
+                };
+                if slot.is_some() {
+                    bail!("duplicate `{arg}`; {SUPPORT_DIFF_USAGE}");
+                }
+                let Some(value) = iter.next().filter(|val| !val.is_empty()) else {
+                    bail!("`{arg}` requires a value; {SUPPORT_DIFF_USAGE}");
+                };
+                *slot = Some(value.clone());
+            }
+            _ if arg.starts_with('-') => {
+                bail!("unknown flag `{arg}`; {SUPPORT_DIFF_USAGE}");
+            }
+            "" => bail!("adapter cannot be empty; {SUPPORT_DIFF_USAGE}"),
+            _ => {
+                if adapter.is_some() {
+                    bail!("unexpected extra argument `{arg}`; {SUPPORT_DIFF_USAGE}");
+                }
+                adapter = Some(arg.clone());
+            }
+        }
+    }
+
+    let Some(adapter) = adapter else {
+        bail!("missing <adapter>; {SUPPORT_DIFF_USAGE}");
+    };
+    let Some(from) = from else {
+        bail!("missing `--from <version>`; {SUPPORT_DIFF_USAGE}");
+    };
+    let Some(to_raw) = to_raw else {
+        bail!("missing `--to <version|dir>`; {SUPPORT_DIFF_USAGE}");
+    };
+
+    if !is_safe_path_segment(&adapter) {
+        bail!(
+            "invalid adapter `{adapter}`; expected a directory name under crates/rimz/tests/samples"
+        );
+    }
+    let adapter_dir = root.join("crates/rimz/tests/samples").join(&adapter);
+    if !adapter_dir.is_dir() {
+        bail!("unknown adapter `{adapter}`: no directory at crates/rimz/tests/samples/{adapter}");
+    }
+
+    if !is_safe_path_segment(&from) {
+        bail!(
+            "invalid --from version `{from}`; expected a checked-in version under \
+             crates/rimz/tests/samples/{adapter}"
+        );
+    }
+    let from_dir = adapter_dir.join(&from);
+    if !from_dir.is_dir() {
+        bail!(
+            "unknown --from version `{from}` for adapter `{adapter}`: no directory at \
+             crates/rimz/tests/samples/{adapter}/{from}"
+        );
+    }
+
+    let to = if is_safe_path_segment(&to_raw) && adapter_dir.join(&to_raw).is_dir() {
+        SupportDiffTo::Version { version: to_raw }
+    } else {
+        let raw_path = Path::new(&to_raw);
+        let joined = if raw_path.is_absolute() {
+            raw_path.to_path_buf()
+        } else {
+            cwd.join(raw_path)
+        };
+        let display_path = std::path::absolute(&joined).unwrap_or_else(|_| joined.clone());
+        if !joined.exists() {
+            bail!(
+                "invalid --to `{to_raw}` for adapter `{adapter}`: neither a checked-in corpus \
+                 version at crates/rimz/tests/samples/{adapter}/{to_raw} nor an existing directory \
+                 at {}",
+                display_path.display()
+            );
+        }
+        if !joined.is_dir() {
+            bail!(
+                "invalid --to `{to_raw}` for adapter `{adapter}`: not a checked-in corpus version \
+                 at crates/rimz/tests/samples/{adapter}/{to_raw}, and {} is not a directory",
+                display_path.display()
+            );
+        }
+        let abs = fs::canonicalize(&joined)
+            .with_context(|| format!("resolving --to directory {}", joined.display()))?;
+        let path = abs
+            .to_str()
+            .ok_or_else(|| {
+                anyhow::anyhow!("--to directory path is not valid UTF-8: {}", abs.display())
+            })?
+            .to_owned();
+        SupportDiffTo::Dir { path }
+    };
+
+    Ok(SupportDiffArgs { adapter, from, to })
+}
+
+pub(crate) fn support_diff(root: &Path, args: &[String]) -> Result<()> {
+    let cwd = std::env::current_dir().context("reading current working directory")?;
+    let parsed = parse_support_diff_args(root, &cwd, args)?;
+    let env_value = serde_json::to_string(&parsed).context("encoding support-diff arguments")?;
+    let sandbox =
+        HostSandbox::for_tests_with_env(root, crate::sandbox::SUPPORT_DIFF_ENV, &env_value)?;
+    let command = TestCommand {
+        names: vec![SUPPORT_DIFF_TEST.to_owned()],
+        forwarded: vec![
+            "--run-ignored".to_owned(),
+            "all".to_owned(),
+            "--no-capture".to_owned(),
+        ],
+        list: false,
+        deny_skips: false,
+    };
+    let invocation = format!("cargo xtask support-diff {}", args.join(" "));
     run_named_tests(root, command, &sandbox, &|| None, &invocation)
 }
 

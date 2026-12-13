@@ -305,6 +305,7 @@ const PRESSURE_ROOT_ENV: &str = "RIMZ_TEST_PRESSURE_ROOT";
 /// sandbox env; plain `test` and `gate` sandboxes scrub any ambient value.
 pub(crate) const SUPPORT_REPORT_ENV: &str = "RIMZ_SUPPORT_REPORT";
 pub(crate) const SAMPLE_TRIM_ENV: &str = "RIMZ_SAMPLE_TRIM";
+pub(crate) const SUPPORT_DIFF_ENV: &str = "RIMZ_SUPPORT_DIFF";
 
 const SKIP_NAMES_SHOWN: usize = 5;
 
