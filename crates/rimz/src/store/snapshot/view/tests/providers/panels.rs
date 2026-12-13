@@ -106,6 +106,35 @@ fn live_provider_outranks_heavier_history_and_cap_keeps_usage_leaders() {
 }
 
 #[test]
+fn pets_enabled_keeps_all_provider_panels_past_max_provider_blocks() {
+    let claude = agent("claude", "c1", AgentStatus::Idle, 10);
+    let accounts = provider_accounts([("codex", 10), ("pi", 20), ("opencode", 30)]);
+    let by_provider = provider_sessions([
+        ("claude", 0, 0, 0),
+        ("codex", 100, 100, 100),
+        ("pi", 50, 50, 50),
+        ("opencode", 25, 25, 25),
+    ]);
+
+    let mut snapshot = room(vec![claude]);
+    snapshot.theme.pets.enabled = true;
+    snapshot.theme.display.provider_tabs = crate::config::ProviderTabsMode::Never;
+    snapshot.theme.display.max_provider_blocks = 2;
+    let snapshot = snapshot.with_provider_aggregates(
+        &Default::default(),
+        &accounts,
+        &BTreeMap::new(),
+        &by_provider,
+        &shown(&["claude", "codex", "pi", "opencode"]),
+    );
+
+    assert_eq!(
+        provider_kinds(&snapshot),
+        vec!["claude", "codex", "pi", "opencode"]
+    );
+}
+
+#[test]
 fn session_windows_rank_lexicographically() {
     let accounts = provider_accounts([("claude", 1), ("codex", 2), ("pi", 3)]);
     let spending = provider_sessions([
