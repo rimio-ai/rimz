@@ -148,6 +148,18 @@ fn old_toml_row_err(config_path: &Path, section: &str, dir: &str, name: &str) ->
     )
 }
 
+fn unreadable_claimed_name(
+    path: &Path,
+    item_id: Option<&ItemId>,
+    stem: &str,
+    unreadable_granted_texts: &BTreeMap<ItemId, String>,
+) -> String {
+    item_id
+        .and_then(|id| unreadable_granted_texts.get(id))
+        .and_then(|text| frontmatter::probe_name_in_text(path, text))
+        .unwrap_or_else(|| stem.to_owned())
+}
+
 pub(in crate::config) struct RepoDefinitionsInput<'a> {
     pub project_root: &'a Path,
     pub config_root: &'a Path,
@@ -159,6 +171,7 @@ pub(in crate::config) struct RepoDefinitionsInput<'a> {
     pub old_toml_subagents: &'a BTreeSet<String>,
     pub old_toml_teams: &'a BTreeSet<String>,
     pub repo_items: &'a BTreeMap<ItemId, RepoItemStatus>,
+    pub unreadable_granted_texts: &'a BTreeMap<ItemId, String>,
 }
 
 pub(in crate::config) struct RepoDefinitionsOutput {
@@ -563,8 +576,13 @@ pub(in crate::config) fn resolve_repo_definitions(
                             ItemType::Subagents => RepoClaimKind::Subagent,
                             _ => RepoClaimKind::Team,
                         };
-                        let Some(name) = stem
-                            .and_then(|stem| repo_claim(kind, Some(stem), stem, input.commands))
+                        let claimed_name = unreadable_claimed_name(
+                            &path,
+                            item_id.as_ref(),
+                            stem.unwrap_or_default(),
+                            input.unreadable_granted_texts,
+                        );
+                        let Some(name) = repo_claim(kind, stem, &claimed_name, input.commands)
                         else {
                             errors.push(plain_err);
                             continue;
@@ -661,11 +679,19 @@ pub(in crate::config) fn resolve_repo_definitions(
                             }
                         }
                         ItemType::Teams => {
-                            let stem_owned = stem.unwrap_or_default().to_owned();
                             let name = if is_unreadable {
-                                stem_owned
+                                unreadable_claimed_name(
+                                    &path,
+                                    item_id.as_ref(),
+                                    stem.unwrap_or_default(),
+                                    input.unreadable_granted_texts,
+                                )
                             } else {
-                                frontmatter::probe_name(&path, read_repo_text, stem_owned)
+                                frontmatter::probe_name(
+                                    &path,
+                                    read_repo_text,
+                                    stem.unwrap_or_default().to_owned(),
+                                )
                             };
                             if let Some(claimed_name) =
                                 repo_claim(ItemType::Teams, stem, &name, input.commands)
@@ -706,11 +732,19 @@ pub(in crate::config) fn resolve_repo_definitions(
                             } else {
                                 RepoClaimKind::Subagent
                             };
-                            let stem_owned = stem.unwrap_or_default().to_owned();
                             let bare_name = if is_unreadable {
-                                stem_owned
+                                unreadable_claimed_name(
+                                    &path,
+                                    item_id.as_ref(),
+                                    stem.unwrap_or_default(),
+                                    input.unreadable_granted_texts,
+                                )
                             } else {
-                                frontmatter::probe_name(&path, read_repo_text, stem_owned)
+                                frontmatter::probe_name(
+                                    &path,
+                                    read_repo_text,
+                                    stem.unwrap_or_default().to_owned(),
+                                )
                             };
                             if repo_claim(kind, stem, &bare_name, input.commands).is_some() {
                                 let stored_key = super::super::repo_profile_key(&bare_name);
@@ -917,56 +951,98 @@ pub(in crate::config) fn resolve_repo_definitions(
                     .or_insert_with(|| refusal.clone());
             }
             ItemKind::Team => {
-                if !claimed_teams.contains(&id.name) {
-                    claimed_teams.insert(id.name.clone());
-                    team_item_ids.insert(id.name.clone(), id.clone());
+                let path = input
+                    .project_root
+                    .join(".rimz/teams")
+                    .join(format!("{}.md", id.name));
+                let claimed_name = unreadable_claimed_name(
+                    &path,
+                    Some(id),
+                    &id.name,
+                    input.unreadable_granted_texts,
+                );
+                let Some(name) = repo_claim(
+                    ItemType::Teams,
+                    Some(&id.name),
+                    &claimed_name,
+                    input.commands,
+                ) else {
+                    continue;
+                };
+                if !claimed_teams.contains(&name) {
+                    claimed_teams.insert(name.clone());
+                    team_item_ids.insert(name.clone(), id.clone());
                     held_items
                         .entry(id.clone())
                         .or_insert_with(|| refusal.clone());
-                    let path = input
-                        .project_root
-                        .join(".rimz/teams")
-                        .join(format!("{}.md", id.name));
                     let err = DefinitionErr::new(&path, refusal.to_string())
                         .with_cause(DefinitionCause::HeldItem(refusal.clone()));
-                    fail_repo_claim!(RepoClaimKind::Team, &id.name, err);
+                    fail_repo_claim!(RepoClaimKind::Team, &name, err);
                 }
             }
             ItemKind::Agent => {
-                let key = super::super::repo_profile_key(&id.name);
+                let path = input
+                    .project_root
+                    .join(".rimz/agents")
+                    .join(format!("{}.md", id.name));
+                let claimed_name = unreadable_claimed_name(
+                    &path,
+                    Some(id),
+                    &id.name,
+                    input.unreadable_granted_texts,
+                );
+                let Some(name) = repo_claim(
+                    ItemType::Agents,
+                    Some(&id.name),
+                    &claimed_name,
+                    input.commands,
+                ) else {
+                    continue;
+                };
+                let key = super::super::repo_profile_key(&name);
                 if let std::collections::btree_map::Entry::Vacant(entry) = agent_item_ids.entry(key)
                 {
-                    claimed_agents.insert(id.name.clone());
+                    claimed_agents.insert(name.clone());
                     entry.insert(id.clone());
                     held_items
                         .entry(id.clone())
                         .or_insert_with(|| refusal.clone());
-                    let path = input
-                        .project_root
-                        .join(".rimz/agents")
-                        .join(format!("{}.md", id.name));
                     let err = DefinitionErr::new(&path, refusal.to_string())
                         .with_cause(DefinitionCause::HeldItem(refusal.clone()));
-                    fail_repo_claim!(RepoClaimKind::Agent, &id.name, err);
+                    fail_repo_claim!(RepoClaimKind::Agent, &name, err);
                 }
             }
             ItemKind::Subagent => {
-                let key = super::super::repo_profile_key(&id.name);
+                let path = input
+                    .project_root
+                    .join(".rimz/subagents")
+                    .join(format!("{}.md", id.name));
+                let claimed_name = unreadable_claimed_name(
+                    &path,
+                    Some(id),
+                    &id.name,
+                    input.unreadable_granted_texts,
+                );
+                let Some(name) = repo_claim(
+                    ItemType::Subagents,
+                    Some(&id.name),
+                    &claimed_name,
+                    input.commands,
+                ) else {
+                    continue;
+                };
+                let key = super::super::repo_profile_key(&name);
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     subagent_item_ids.entry(key)
                 {
-                    claimed_subagents.insert(id.name.clone());
+                    claimed_subagents.insert(name.clone());
                     entry.insert(id.clone());
                     held_items
                         .entry(id.clone())
                         .or_insert_with(|| refusal.clone());
-                    let path = input
-                        .project_root
-                        .join(".rimz/subagents")
-                        .join(format!("{}.md", id.name));
                     let err = DefinitionErr::new(&path, refusal.to_string())
                         .with_cause(DefinitionCause::HeldItem(refusal.clone()));
-                    fail_repo_claim!(RepoClaimKind::Subagent, &id.name, err);
+                    fail_repo_claim!(RepoClaimKind::Subagent, &name, err);
                 }
             }
             ItemKind::Workflow

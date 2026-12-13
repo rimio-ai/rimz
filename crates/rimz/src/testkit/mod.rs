@@ -2,6 +2,7 @@ pub mod host_pass;
 pub mod opencode;
 pub mod sandbox;
 
+pub use crate::config::trust_review::task_tail_value_flags;
 pub use crate::disk::atomic::testkit::fsync_count;
 pub use crate::disk::parse_cache::testkit::{
     lane_read_counts as lane_cache_read_counts, read_counts as parse_cache_read_counts,

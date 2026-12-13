@@ -1209,7 +1209,7 @@ fn write_project_trust_offer_to(
 ) -> std::io::Result<()> {
     writeln!(out, "{}", project_trust_copy(offer).header)?;
     writeln!(out, "until you trust them on this machine:")?;
-    crate::cli::trust::render_items(out, &offer.items, render::terminal_columns(100))
+    crate::cli::trust::render_items(out, "items", &offer.items, render::terminal_columns(100))
 }
 
 fn project_trust_grant_notices(

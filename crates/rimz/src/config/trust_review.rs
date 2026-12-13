@@ -46,6 +46,7 @@ struct ReviewContext {
     workflow_folders: BTreeMap<String, PathBuf>,
     installed_workflows: Option<InstalledWorkflows>,
     repo_env_keys: BTreeMap<String, BTreeSet<String>>,
+    repo_claimed_profiles: BTreeSet<String>,
 }
 
 pub(crate) fn attach_item_privileges(
@@ -192,7 +193,13 @@ fn build_review_context(
     let installed_workflows = InstalledWorkflows::load(&agents_home).ok();
 
     let mut provisional_items: BTreeMap<ItemId, RepoItemStatus> = BTreeMap::new();
+    let mut repo_claimed_profiles: BTreeSet<String> = BTreeSet::new();
     for item in items {
+        if item.state != ItemState::Removed
+            && matches!(item.id.kind, ItemKind::Agent | ItemKind::Subagent)
+        {
+            repo_claimed_profiles.insert(item.id.name.clone());
+        }
         if !matches!(item.state, ItemState::Removed | ItemState::Unreadable) {
             provisional_items.insert(item.id.clone(), RepoItemStatus::Granted);
         }
@@ -223,6 +230,7 @@ fn build_review_context(
         .unwrap_or_default();
     let old_toml_teams = config_doc.map(old_toml_team_names).unwrap_or_default();
 
+    let empty_unreadable_texts = BTreeMap::new();
     let resolved = super::definitions::resolve_repo_definitions(
         super::definitions::RepoDefinitionsInput {
             project_root,
@@ -235,6 +243,7 @@ fn build_review_context(
             old_toml_subagents: &old_toml_subagents,
             old_toml_teams: &old_toml_teams,
             repo_items: &provisional_items,
+            unreadable_granted_texts: &empty_unreadable_texts,
         },
         |name| failed_definitions.get(name).cloned(),
     );
@@ -372,6 +381,7 @@ fn build_review_context(
         workflow_folders: workflow_folders.clone(),
         installed_workflows,
         repo_env_keys,
+        repo_claimed_profiles,
     }
 }
 
@@ -505,10 +515,10 @@ fn compile_repo_task(
     else {
         return Err(format!("missing [tasks.{name}] row"));
     };
-    let entry: TaskEntry = row
-        .clone()
-        .try_into()
-        .map_err(|err: toml::de::Error| err.message().to_owned())?;
+    let entry = super::effective::deserialize_project_task_entry(row)?;
+    if let Some(refused) = &entry.refused {
+        return Err(refused.detail.clone());
+    }
     let shape = TaskShape::compile(name, &entry);
     let action = shape.action().cloned().map_err(|err| err.to_string())?;
     Ok((entry, action))
@@ -606,12 +616,12 @@ fn compute_profile_privilege(
     }
 
     let machine_profiles = machine_profiles_for_profile(
+        ctx,
         key,
         scope,
         profile,
         direct_relation,
         seat_target_relation,
-        &ctx.machine_sources,
     );
 
     Ok(profile_privilege_from_grants(
@@ -640,12 +650,12 @@ fn profile_privilege_from_grants(
 }
 
 fn machine_profiles_for_profile(
+    ctx: &ReviewContext,
     key: &str,
     scope: ProfileScope,
     profile: &Profile,
     direct_relation: Option<MachineProfileRelation>,
     seat_target_relation: Option<MachineProfileRelation>,
-    machine_sources: &AgentSpecSources,
 ) -> Vec<MachineProfileRef> {
     let mut refs: Vec<MachineProfileRef> = Vec::new();
     let chain: Vec<&str> = profile
@@ -671,20 +681,50 @@ fn machine_profiles_for_profile(
             }
             _ => MachineProfileRelation::Parent,
         };
-        if let Some(mref) = classify_machine_profile(member, scope, machine_sources, relation)
+        if let Some(mref) = classify_machine_profile(ctx, member, scope, relation)
             && !refs.contains(&mref)
         {
             refs.push(mref);
         }
     }
 
-    if let Some(subagents) = &profile.subagents {
+    let (subagents, from_written) = match profile.subagents.as_deref() {
+        Some(list) => (Some(list), false),
+        None => (
+            profile
+                .definition
+                .as_ref()
+                .and_then(|def| def.written_subagents()),
+            true,
+        ),
+    };
+    if let Some(subagents) = subagents {
+        let embedded_workflow = match split_profile_key(key) {
+            ProfileKey::Workflow { workflow, .. } => Some(workflow),
+            _ => None,
+        };
         for subagent in subagents {
-            let trimmed = subagent.trim_start_matches('+');
+            let trimmed = subagent.trim().trim_start_matches('+').trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if from_written {
+                if ctx.repo_claimed_profiles.contains(trimmed) {
+                    continue;
+                }
+                if let Some(workflow) = embedded_workflow {
+                    let embedded_key = format!("{workflow}~{trimmed}");
+                    if ctx.subagent_profiles.0.contains_key(&embedded_key)
+                        || ctx.profiles.0.contains_key(&embedded_key)
+                    {
+                        continue;
+                    }
+                }
+            }
             if let Some(mref) = classify_machine_profile(
+                ctx,
                 trimmed,
                 ProfileScope::Subagents,
-                machine_sources,
                 MachineProfileRelation::Subagent,
             ) && !refs.contains(&mref)
             {
@@ -697,9 +737,9 @@ fn machine_profiles_for_profile(
 }
 
 fn classify_machine_profile(
+    ctx: &ReviewContext,
     key: &str,
     scope: ProfileScope,
-    machine_sources: &AgentSpecSources,
     relation: MachineProfileRelation,
 ) -> Option<MachineProfileRef> {
     if matches!(
@@ -708,22 +748,39 @@ fn classify_machine_profile(
     ) {
         return None;
     }
-    if let Some((pack, name)) = key.split_once(':') {
-        return Some(MachineProfileRef {
-            name: name.to_owned(),
-            origin: MachineProfileOrigin::Pack,
-            pack: Some(pack.to_owned()),
-            relation,
-            runs_with_profile_powers_and_env: true,
-        });
-    }
     let other_scope = match scope {
         ProfileScope::Agents => ProfileScope::Subagents,
         ProfileScope::Subagents => ProfileScope::Agents,
     };
-    let origin = machine_sources
+    if let Some((_, name)) = key.split_once(':') {
+        let pack = match ctx
+            .machine_sources
+            .profile_origin(scope, key)
+            .or_else(|| ctx.machine_sources.profile_origin(other_scope, key))
+        {
+            Some(DefinitionOrigin::Pack { pack, .. }) => Some(pack.to_string()),
+            _ => ctx
+                .machine
+                .definition_contexts
+                .pack_definition_pack(scope, key)
+                .or_else(|| {
+                    ctx.machine
+                        .definition_contexts
+                        .pack_definition_pack(other_scope, key)
+                }),
+        }?;
+        return Some(MachineProfileRef {
+            name: name.to_owned(),
+            origin: MachineProfileOrigin::Pack,
+            pack: Some(pack),
+            relation,
+            runs_with_profile_powers_and_env: true,
+        });
+    }
+    let origin = ctx
+        .machine_sources
         .profile_origin(scope, key)
-        .or_else(|| machine_sources.profile_origin(other_scope, key))?;
+        .or_else(|| ctx.machine_sources.profile_origin(other_scope, key))?;
     match origin {
         DefinitionOrigin::Mine { .. } => Some(MachineProfileRef {
             name: key.to_owned(),
@@ -836,12 +893,12 @@ fn extract_layout_seats(
                         .and_then(|key| own.0.get(own.key(key)).map(|row| (key, row)))
                         .map(|(key, row)| {
                             machine_profiles_for_profile(
+                                ctx,
                                 key,
                                 scope,
                                 row,
                                 Some(direct_relation),
                                 seat_target_relation,
-                                &ctx.machine_sources,
                             )
                         })
                         .unwrap_or_default();
@@ -956,13 +1013,22 @@ fn extract_task_launch(
 ) -> ItemPrivilege {
     match launch.kind {
         LaunchKind::Workflow => {
+            let mut parsed = match parse_task_tail(&launch.args, LaunchKind::Workflow, false) {
+                Ok(parsed) => parsed,
+                Err(reason) => return ItemPrivilege::Uncomputed { reason },
+            };
+            if parsed.flags.account.is_none()
+                && let Some(account) = &entry.account
+            {
+                parsed.flags.account = Some(account.as_str().to_owned());
+            }
             let workflow_origin = Some(resolve_workflow_origin(ctx, &launch.target));
             ItemPrivilege::Task(TaskPrivilege {
                 launch_kind: "workflow".to_owned(),
                 target: Some(launch.target.clone()),
                 command: Vec::new(),
                 commands: Vec::new(),
-                tail_flags: TaskTailFlags::default(),
+                tail_flags: parsed.flags,
                 seats: Vec::new(),
                 workflow_origin,
             })
@@ -993,13 +1059,139 @@ fn resolve_workflow_origin(ctx: &ReviewContext, target: &str) -> String {
     }
 }
 
+const AGENTS_LAUNCH_REQUIRED_VALUE_FLAGS: &[&str] = &[
+    "--isolation",
+    "--account",
+    "--harness",
+    "--model",
+    "--tier",
+    "--verify",
+    "--cwd",
+    "--prompt",
+    "--description",
+    "--channel",
+    "--budget",
+    "-n",
+    "--name",
+    "--system-prompt-file",
+    "--append-system-prompt-file",
+    "--effort",
+    "--timeout",
+    "--stay",
+    "--schema",
+    "--output-format",
+    "--input-format",
+    "--max-turns",
+    "--retries",
+    "--max-attempts",
+    "--mux",
+    "--root",
+    "--color",
+];
+
+const AGENTS_LAUNCH_OPTIONAL_VALUE_FLAGS: &[&str] = &[
+    "--resume",
+    "-w",
+    "--worktree",
+    "--from-pr",
+    "--fresh",
+    "--detach",
+    "--agent",
+];
+
+const AGENTS_RESUME_REQUIRED_VALUE_FLAGS: &[&str] = &[
+    "--isolation",
+    "--account",
+    "--harness",
+    "--model",
+    "--tier",
+    "-w",
+    "--worktree",
+    "--effort",
+    "--mux",
+    "--root",
+    "--color",
+];
+
+const AGENTS_RESUME_OPTIONAL_VALUE_FLAGS: &[&str] = &["--agent"];
+
+const TEAMS_LAUNCH_REQUIRED_VALUE_FLAGS: &[&str] = &[
+    "--isolation",
+    "--description",
+    "--channel",
+    "--budget",
+    "--timeout",
+    "--mux",
+    "--root",
+    "--color",
+];
+
+const TEAMS_LAUNCH_OPTIONAL_VALUE_FLAGS: &[&str] = &[
+    "-w",
+    "--worktree",
+    "--from-pr",
+    "--fresh",
+    "--detach",
+    "--resume",
+];
+
+const WORKFLOW_RUN_REQUIRED_VALUE_FLAGS: &[&str] = &[
+    "-w",
+    "--worktree",
+    "--args",
+    "--timeout",
+    "--max-launches",
+    "--give-up",
+    "--loop-fire-json",
+    "--mux",
+    "--root",
+    "--color",
+];
+
+fn task_tail_flag_tables(
+    kind: LaunchKind,
+    resume_subcommand: bool,
+) -> (&'static [&'static str], &'static [&'static str]) {
+    match (kind, resume_subcommand) {
+        (LaunchKind::Agent, false) => (
+            AGENTS_LAUNCH_REQUIRED_VALUE_FLAGS,
+            AGENTS_LAUNCH_OPTIONAL_VALUE_FLAGS,
+        ),
+        (LaunchKind::Agent, true) => (
+            AGENTS_RESUME_REQUIRED_VALUE_FLAGS,
+            AGENTS_RESUME_OPTIONAL_VALUE_FLAGS,
+        ),
+        (LaunchKind::Team, _) => (
+            TEAMS_LAUNCH_REQUIRED_VALUE_FLAGS,
+            TEAMS_LAUNCH_OPTIONAL_VALUE_FLAGS,
+        ),
+        (LaunchKind::Workflow, _) => (WORKFLOW_RUN_REQUIRED_VALUE_FLAGS, &[]),
+        (LaunchKind::Shell, _) => (&[], &[]),
+    }
+}
+
+#[cfg(feature = "testkit")]
+pub fn task_tail_value_flags(
+    kind: LaunchKind,
+    resume_subcommand: bool,
+) -> (&'static [&'static str], &'static [&'static str]) {
+    task_tail_flag_tables(kind, resume_subcommand)
+}
+
 struct ParsedTail {
     flags: TaskTailFlags,
     mode_override: Option<PermissionMode>,
     isolation_override: Option<Isolation>,
 }
 
-fn parse_task_tail(args: &[String], allow_agent_flags: bool) -> Result<ParsedTail, String> {
+fn parse_task_tail(
+    args: &[String],
+    kind: LaunchKind,
+    resume_subcommand: bool,
+) -> Result<ParsedTail, String> {
+    let allow_agent_flags = kind == LaunchKind::Agent;
+    let (required_value_flags, optional_value_flags) =
+        task_tail_flag_tables(kind, resume_subcommand);
     let mut flags = TaskTailFlags::default();
     let mut mode_override: Option<PermissionMode> = None;
     let mut isolation_override: Option<Isolation> = None;
@@ -1044,7 +1236,7 @@ fn parse_task_tail(args: &[String], allow_agent_flags: bool) -> Result<ParsedTai
                     i += 1;
                     continue;
                 }
-                "--subagent-profile" => {
+                "--subagent-profile" if !resume_subcommand => {
                     flags.subagent_profile = true;
                     i += 1;
                     continue;
@@ -1077,45 +1269,19 @@ fn parse_task_tail(args: &[String], allow_agent_flags: bool) -> Result<ParsedTai
             flags.tier = Some(value);
             continue;
         }
-        if allow_agent_flags && let Some((_, value)) = split_flag_value(args, &mut i, "--verify")? {
+        if allow_agent_flags
+            && !resume_subcommand
+            && let Some((_, value)) = split_flag_value(args, &mut i, "--verify")?
+        {
             flags.verify = Some(value);
             continue;
         }
 
-        if matches!(
-            arg,
-            "-p" | "--prompt"
-                | "--cwd"
-                | "-n"
-                | "--name"
-                | "--description"
-                | "--channel"
-                | "--budget"
-                | "--timeout"
-                | "--stay"
-                | "--schema"
-                | "--output-format"
-                | "--input-format"
-                | "--max-turns"
-                | "--retries"
-                | "--max-attempts"
-                | "--system-prompt-file"
-                | "--append-system-prompt-file"
-                | "--effort"
-                | "--agent"
-                | "--add-dir"
-                | "--fast"
-                | "--code-mode"
-                | "--auto-compact"
-                | "--idle-compact"
-        ) {
+        if required_value_flags.contains(&arg) {
             i = (i + 2).min(args.len());
             continue;
         }
-        if matches!(
-            arg,
-            "-w" | "--worktree" | "--resume" | "--from-pr" | "--fresh" | "--detach"
-        ) {
+        if optional_value_flags.contains(&arg) {
             if args.get(i + 1).is_some_and(|next| !next.starts_with('-')) {
                 i += 2;
             } else {
@@ -1174,7 +1340,8 @@ fn extract_agent_task(
     entry: &TaskEntry,
     launch: &TaskLaunch,
 ) -> ItemPrivilege {
-    let mut parsed = match parse_task_tail(&launch.args, true) {
+    let resume_subcommand = launch.target == "resume";
+    let mut parsed = match parse_task_tail(&launch.args, LaunchKind::Agent, resume_subcommand) {
         Ok(parsed) => parsed,
         Err(reason) => return ItemPrivilege::Uncomputed { reason },
     };
@@ -1260,7 +1427,7 @@ fn extract_agent_task(
         parsed.mode_override,
         parsed.isolation_override,
         MachineProfileRelation::TaskTarget,
-        None,
+        Some(MachineProfileRelation::TeamSeat),
     );
     ItemPrivilege::Task(TaskPrivilege {
         launch_kind: "agent".to_owned(),
@@ -1274,7 +1441,7 @@ fn extract_agent_task(
 }
 
 fn extract_team_task(ctx: &ReviewContext, entry: &TaskEntry, launch: &TaskLaunch) -> ItemPrivilege {
-    let mut parsed = match parse_task_tail(&launch.args, false) {
+    let mut parsed = match parse_task_tail(&launch.args, LaunchKind::Team, false) {
         Ok(parsed) => parsed,
         Err(reason) => return ItemPrivilege::Uncomputed { reason },
     };
@@ -1332,4 +1499,278 @@ fn extract_team_task(ctx: &ReviewContext, entry: &TaskEntry, launch: &TaskLaunch
         seats,
         workflow_origin: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_machine_profile_rejects_uninstalled_pack_name() {
+        let project = tempfile::tempdir().expect("project");
+        let home = tempfile::tempdir().expect("home");
+        let source = tempfile::tempdir().expect("pack source");
+        std::fs::write(
+            source.path().join("rimz-packs.toml"),
+            "[[pack]]\nname = 'crew'\ndescription = 'Test pack'\npath = 'crew'\n",
+        )
+        .expect("manifest");
+        let agent_dir = source.path().join("crew/agents");
+        std::fs::create_dir_all(&agent_dir).expect("mkdir");
+        std::fs::write(
+            agent_dir.join("auditor.md"),
+            "---\ndescription: Pack auditor\nharness: claude\n---\nAudit.\n",
+        )
+        .expect("write pack agent");
+        crate::packs::install(home.path(), source.path()).expect("install pack");
+
+        let ctx = build_review_context(
+            project.path(),
+            home.path(),
+            None,
+            &BTreeMap::new(),
+            &[],
+            BTreeMap::new(),
+        );
+        assert_eq!(
+            classify_machine_profile(
+                &ctx,
+                "bogus:missing",
+                ProfileScope::Subagents,
+                MachineProfileRelation::Subagent,
+            ),
+            None
+        );
+        assert_eq!(
+            classify_machine_profile(
+                &ctx,
+                "crew:auditor",
+                ProfileScope::Agents,
+                MachineProfileRelation::Parent,
+            ),
+            Some(MachineProfileRef {
+                name: "auditor".to_owned(),
+                origin: MachineProfileOrigin::Pack,
+                pack: Some("crew".to_owned()),
+                relation: MachineProfileRelation::Parent,
+                runs_with_profile_powers_and_env: true,
+            })
+        );
+    }
+
+    #[test]
+    fn additive_subagents_and_kindless_profile_report_machine_subagents() {
+        let project = tempfile::tempdir().expect("project");
+        let home = tempfile::tempdir().expect("home");
+        let source = tempfile::tempdir().expect("pack source");
+        std::fs::write(
+            source.path().join("rimz-packs.toml"),
+            "[[pack]]\nname = 'crew'\ndescription = 'Test pack'\npath = 'crew'\n",
+        )
+        .expect("manifest");
+        let pack_subagents = source.path().join("crew/subagents");
+        std::fs::create_dir_all(&pack_subagents).expect("mkdir pack subagents");
+        std::fs::write(
+            pack_subagents.join("scout.md"),
+            "---\ndescription: Pack scout\nharness: codex\n---\nScout.\n",
+        )
+        .expect("write pack subagent");
+        crate::packs::install(home.path(), source.path()).expect("install pack");
+
+        let home_subagents = home.path().join("subagents");
+        std::fs::create_dir_all(&home_subagents).expect("mkdir home subagents");
+        std::fs::write(
+            home_subagents.join("helper.md"),
+            "---\ndescription: Home helper\nharness: codex\n---\nHelp.\n",
+        )
+        .expect("write home subagent");
+        std::fs::write(
+            home_subagents.join("local_sub.md"),
+            "---\ndescription: Home namesake shadowed by repo\nharness: codex\n---\nShadowed.\n",
+        )
+        .expect("write shadowed home subagent");
+
+        let repo_subagents = project.path().join(".rimz/subagents");
+        std::fs::create_dir_all(&repo_subagents).expect("mkdir repo subagents");
+        std::fs::write(
+            repo_subagents.join("local_sub.md"),
+            "---\ndescription: Repo subagent\nharness: codex\n---\nLocal.\n",
+        )
+        .expect("write repo subagent");
+
+        let repo_agents = project.path().join(".rimz/agents");
+        std::fs::create_dir_all(&repo_agents).expect("mkdir repo agents");
+        let additive_path = repo_agents.join("additive.md");
+        std::fs::write(
+            &additive_path,
+            "---\ndescription: Repo additive\nharness: codex\nsubagents: ['+helper', '+scout', '+local_sub']\n---\nWork.\n",
+        )
+        .expect("write repo agent");
+
+        let mut items = vec![
+            ItemReport {
+                id: ItemId::new(ItemKind::Subagent, "local_sub"),
+                state: ItemState::New,
+                current_digest: Some("sha256:sub".to_owned()),
+                granted_digest: None,
+                granted_at: None,
+                diff: None,
+                reason: None,
+                privilege: None,
+                source_path: Some(repo_subagents.join("local_sub.md")),
+            },
+            ItemReport {
+                id: ItemId::new(ItemKind::Agent, "additive"),
+                state: ItemState::New,
+                current_digest: Some("sha256:add".to_owned()),
+                granted_digest: None,
+                granted_at: None,
+                diff: None,
+                reason: None,
+                privilege: None,
+                source_path: Some(additive_path.clone()),
+            },
+        ];
+
+        attach_item_privileges(
+            project.path(),
+            home.path(),
+            None,
+            &BTreeMap::new(),
+            &mut items,
+        );
+
+        let additive_priv = match items[1].privilege.as_ref() {
+            Some(ItemPrivilege::Profile(profile)) => profile,
+            other => panic!("expected profile privilege for additive agent, got {other:?}"),
+        };
+        assert_eq!(
+            additive_priv.machine_profiles,
+            vec![
+                MachineProfileRef {
+                    name: "helper".to_owned(),
+                    origin: MachineProfileOrigin::Home,
+                    pack: None,
+                    relation: MachineProfileRelation::Subagent,
+                    runs_with_profile_powers_and_env: true,
+                },
+                MachineProfileRef {
+                    name: "scout".to_owned(),
+                    origin: MachineProfileOrigin::Pack,
+                    pack: Some("crew".to_owned()),
+                    relation: MachineProfileRelation::Subagent,
+                    runs_with_profile_powers_and_env: true,
+                },
+            ],
+            "additive +subagents list must report home and pack subagents and skip repo subagents"
+        );
+
+        let ctx = build_review_context(
+            project.path(),
+            home.path(),
+            None,
+            &BTreeMap::new(),
+            &items,
+            BTreeMap::new(),
+        );
+        let mut kindless_like = ctx
+            .profiles
+            .0
+            .get("~additive")
+            .expect("loaded ~additive profile")
+            .clone();
+        kindless_like.agent.clear();
+        kindless_like.inherit_model = true;
+        kindless_like.subagents = None;
+        let kindless_refs = machine_profiles_for_profile(
+            &ctx,
+            "~additive",
+            ProfileScope::Agents,
+            &kindless_like,
+            None,
+            None,
+        );
+        assert_eq!(
+            kindless_refs, additive_priv.machine_profiles,
+            "kindless profile with profile.subagents == None must still report written machine subagents"
+        );
+    }
+
+    #[test]
+    fn agent_task_targeting_team_seat_labels_machine_profile_as_team_seat() {
+        let project = tempfile::tempdir().expect("project");
+        let home = tempfile::tempdir().expect("home");
+
+        let home_agents = home.path().join("agents");
+        std::fs::create_dir_all(&home_agents).expect("mkdir home agents");
+        std::fs::write(
+            home_agents.join("home_base.md"),
+            "---\ndescription: Home base\nharness: claude\n---\nBase.\n",
+        )
+        .expect("write home base");
+
+        let repo_teams = project.path().join(".rimz/teams");
+        std::fs::create_dir_all(&repo_teams).expect("mkdir repo teams");
+        let team_path = repo_teams.join("review.md");
+        std::fs::write(
+            &team_path,
+            "---\nleader: lead\nstages: [Review]\nroles:\n  - role: lead\n    profile: home_base\n    owns: [Review]\n---\nTeam.\n",
+        )
+        .expect("write repo team");
+
+        let config_doc: toml::Value = toml::from_str(
+            "[tasks.lead_check]\ncron = '0 * * * *'\nkind = 'agent'\ntarget = 'review.lead'\n",
+        )
+        .expect("parse config");
+
+        let mut items = vec![
+            ItemReport {
+                id: ItemId::new(ItemKind::Team, "review"),
+                state: ItemState::New,
+                current_digest: Some("sha256:team".to_owned()),
+                granted_digest: None,
+                granted_at: None,
+                diff: None,
+                reason: None,
+                privilege: None,
+                source_path: Some(team_path),
+            },
+            ItemReport {
+                id: ItemId::new(ItemKind::Task, "lead_check"),
+                state: ItemState::New,
+                current_digest: Some("sha256:task".to_owned()),
+                granted_digest: None,
+                granted_at: None,
+                diff: None,
+                reason: None,
+                privilege: None,
+                source_path: None,
+            },
+        ];
+
+        attach_item_privileges(
+            project.path(),
+            home.path(),
+            Some(&config_doc),
+            &BTreeMap::new(),
+            &mut items,
+        );
+
+        let task_priv = match items[1].privilege.as_ref() {
+            Some(ItemPrivilege::Task(task)) => task,
+            other => panic!("expected task privilege for lead_check, got {other:?}"),
+        };
+        assert_eq!(task_priv.seats.len(), 1, "{task_priv:?}");
+        assert_eq!(
+            task_priv.seats[0].privilege.machine_profiles,
+            vec![MachineProfileRef {
+                name: "home_base".to_owned(),
+                origin: MachineProfileOrigin::Home,
+                pack: None,
+                relation: MachineProfileRelation::TeamSeat,
+                runs_with_profile_powers_and_env: true,
+            }],
+            "agent task targeting a repo team seat must report team_seat relation"
+        );
+    }
 }

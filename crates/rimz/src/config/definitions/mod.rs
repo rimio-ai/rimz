@@ -932,6 +932,23 @@ pub struct LoadContexts {
     traits: Arc<BTreeMap<String, ClaimResolution>>,
 }
 
+impl LoadContexts {
+    pub(in crate::config) fn pack_definition_pack(
+        &self,
+        scope: ProfileScope,
+        key: &str,
+    ) -> Option<String> {
+        let ns = match scope {
+            ProfileScope::Agents => &self.agents_ns,
+            ProfileScope::Subagents => &self.subagents_ns,
+        };
+        ns.definitions
+            .get(key)
+            .and_then(|def| def.pack.as_ref())
+            .map(ToString::to_string)
+    }
+}
+
 impl Default for LoadContexts {
     fn default() -> Self {
         static DEFAULT: std::sync::OnceLock<LoadContexts> = std::sync::OnceLock::new();

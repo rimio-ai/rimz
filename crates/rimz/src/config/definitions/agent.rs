@@ -153,6 +153,10 @@ impl DefinitionSource {
         self.inner.frontmatter.model.as_deref()
     }
 
+    pub(in crate::config) fn written_subagents(&self) -> Option<&[String]> {
+        self.inner.frontmatter.subagents.as_deref()
+    }
+
     pub(crate) fn inherits_model(&self) -> bool {
         self.inner.frontmatter.inherit_model
     }

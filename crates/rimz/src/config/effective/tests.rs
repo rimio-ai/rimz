@@ -9040,6 +9040,7 @@ fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
     ]);
     let config_path = project.path().join(".rimz/config.toml");
     let empty_toml = std::collections::BTreeSet::new();
+    let empty_unreadable_texts = std::collections::BTreeMap::new();
     let resolved = crate::config::definitions::resolve_repo_definitions(
         crate::config::definitions::RepoDefinitionsInput {
             project_root: project.path(),
@@ -9052,6 +9053,7 @@ fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
             old_toml_subagents: &empty_toml,
             old_toml_teams: &empty_toml,
             repo_items: &repo_items,
+            unreadable_granted_texts: &empty_unreadable_texts,
         },
         |_| None,
     );
@@ -9553,6 +9555,7 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
         crate::trust::ItemId::new(crate::trust::ItemKind::Agent, "worker"),
         crate::trust::RepoItemStatus::Granted,
     );
+    let empty_unreadable_texts = BTreeMap::new();
     let resolved = crate::config::definitions::resolve_repo_definitions(
         crate::config::definitions::RepoDefinitionsInput {
             project_root: project.path(),
@@ -9565,6 +9568,7 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
             old_toml_subagents: &empty_toml,
             old_toml_teams: &empty_toml,
             repo_items: &repo_items,
+            unreadable_granted_texts: &empty_unreadable_texts,
         },
         |_| None,
     );
