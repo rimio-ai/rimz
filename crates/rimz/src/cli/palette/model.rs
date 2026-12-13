@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-use rimz::address::closed::{ClosedAgent, ClosedBlock, ClosedClock};
+use rimz::address::closed::{ClosedAgent, ClosedBlock, ClosedClock, Reopen};
 use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
@@ -1021,15 +1021,18 @@ fn card_matches_seat(card: &Candidate, team: &str, role: &str, lane: &str) -> bo
     if card.pane.is_none() {
         return false;
     }
-    let Some(cohort) = card.cohort.as_ref() else {
-        return false;
-    };
-    if cohort.team != team {
+    let card_team = card
+        .cohort
+        .as_ref()
+        .map(|cohort| cohort.team.as_str())
+        .or(card.team.as_deref());
+    if card_team != Some(team) {
         return false;
     }
-    let lane_matches = cohort.lane.as_deref() == Some(lane)
-        || cohort.worktree_lane(&card.place) == Some(lane)
-        || card.worktree == lane;
+    let lane_matches = card.cohort.as_ref().is_some_and(|cohort| {
+        cohort.lane.as_deref() == Some(lane) || cohort.worktree_lane(&card.place) == Some(lane)
+    }) || card.worktree == lane
+        || matches!(&card.place, CardPlace::Worktree { name, .. } if name == lane);
     if !lane_matches {
         return false;
     }
@@ -4118,17 +4121,36 @@ impl PaletteState {
         cards_changed || closed_changed
     }
 
-    pub(super) fn visible_closed_rows(&self) -> Vec<&ClosedRow> {
+    fn closed_row_raw(&self, session: &str) -> Option<&ClosedRow> {
         match &self.closed_state {
-            ClosedState::Ready(rows) => {
-                rows.iter()
-                    .filter(|row| {
-                        !self.cards.iter().any(|card| {
-                            card.pane.is_some() && card.id == row.agent.session.as_str()
-                        })
-                    })
-                    .collect()
-            }
+            ClosedState::Ready(rows) => rows
+                .iter()
+                .find(|row| row.agent.session.as_str() == session),
+            ClosedState::NotLoaded | ClosedState::Loading | ClosedState::Failed(_) => None,
+        }
+    }
+
+    fn live_card_for_closed_row(&self, row: &ClosedRow) -> Option<&Candidate> {
+        self.cards.iter().find(|card| {
+            card.pane.is_some()
+                && (card.id == row.agent.session.as_str()
+                    || matches!(
+                        &row.agent.reopen,
+                        Reopen::TeamSeat { team, role, worktree }
+                            if card_matches_seat(card, team, role, worktree)
+                    ))
+        })
+    }
+
+    pub(super) fn visible_closed_rows(&self) -> Vec<&ClosedRow> {
+        if !matches!(self.room_state, RoomState::Published) {
+            return Vec::new();
+        }
+        match &self.closed_state {
+            ClosedState::Ready(rows) => rows
+                .iter()
+                .filter(|row| self.live_card_for_closed_row(row).is_none())
+                .collect(),
             ClosedState::NotLoaded | ClosedState::Loading | ClosedState::Failed(_) => Vec::new(),
         }
     }
@@ -7796,7 +7818,12 @@ impl PaletteState {
         let read_error = matches!(self.room_state, RoomState::ReadError(_));
         self.card_target = self.card_target.take().and_then(|id| {
             if let Some(session) = id.strip_prefix("closed:") {
-                if self.cards.iter().any(|card| card.id == session) {
+                if let Some(live) = self
+                    .closed_row_raw(session)
+                    .and_then(|row| self.live_card_for_closed_row(row))
+                {
+                    Some(live.id.clone())
+                } else if self.cards.iter().any(|card| card.id == session) {
                     Some(session.to_owned())
                 } else if read_error || self.closed_by_session(session).is_some() {
                     Some(id)
@@ -7826,7 +7853,7 @@ impl PaletteState {
             Some(actions) => match &actions.target {
                 ActionTarget::Closed { row, .. } => {
                     let session = row.agent.session.as_str();
-                    if let Some(live) = self.cards.iter().find(|c| c.id == session).cloned() {
+                    if let Some(live) = self.live_card_for_closed_row(row).cloned() {
                         Some(Ok(ActionTarget::LiveCard(Box::new(live))))
                     } else if let Some(updated) = self.closed_by_session(session).cloned() {
                         Some(Ok(self.closed_action_target(updated)))
@@ -7894,10 +7921,15 @@ impl PaletteState {
             .unwrap_or(&self.query)
             .trim();
         match mode {
-            Mode::Cards => match self.worktree_scope_query() {
-                Some(scope) => self.worktree_scope_entries(scope),
-                None => self.card_entries(query),
-            },
+            Mode::Cards => {
+                if !matches!(self.room_state, RoomState::Published) {
+                    return Vec::new();
+                }
+                match self.worktree_scope_query() {
+                    Some(scope) => self.worktree_scope_entries(scope),
+                    None => self.card_entries(query),
+                }
+            }
             Mode::Commands => {
                 let target = self.command_target();
                 let team_load = target

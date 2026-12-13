@@ -27427,6 +27427,46 @@ fn closed_section_sits_last_caps_at_ten_and_omits_when_empty() {
 }
 
 #[test]
+fn visible_closed_rows_drops_team_seat_when_seat_returns_with_new_session() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let mut live_scout =
+        closed_test_live_card("sess-new", 4, "@scout", "claude", "running", "fresh scout");
+    live_scout.worktree = "palette-seams".to_owned();
+    live_scout.group_key = "palette-seams".to_owned();
+    live_scout.team = Some("forge".to_owned());
+    live_scout.role = Some("scout".to_owned());
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![live_scout]), true, now);
+
+    let closed_seat = ClosedRowBuilder::new(
+        "sess-old",
+        "@scout",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(1800)),
+    )
+    .description("old scout")
+    .worktree("palette-seams")
+    .branch("palette-seams")
+    .team_role("forge", "scout")
+    .reopen(Reopen::TeamSeat {
+        team: "forge".to_owned(),
+        role: "scout".to_owned(),
+        worktree: "palette-seams".to_owned(),
+    })
+    .build();
+    state.set_closed_state(ClosedState::Ready(vec![closed_seat]));
+
+    let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert!(
+        ids.iter().all(|id| id != "closed:sess-old"),
+        "CLOSED TeamSeat row must disappear once the same seat is live under a new session: {ids:?}"
+    );
+}
+
+#[test]
 fn closed_search_matches_all_rows_and_fields_and_hash_scope_excludes_closed() {
     use rimz::address::closed::ClosedClock;
 
@@ -27594,6 +27634,51 @@ fn closed_loading_failed_empty_roster_and_no_match_loading_states() {
 }
 
 #[test]
+fn closed_read_error_hides_closed_rows_from_entries_enter_and_actions() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let live = closed_test_live_card("live-1", 1, "@coder", "codex", "idle", "working");
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![live]), true, now);
+
+    let closed = vec![
+        ClosedRowBuilder::new(
+            "solo-1",
+            "@round-brook",
+            "codex",
+            ClosedClock::Ended(now - Duration::from_secs(3 * 3600)),
+        )
+        .description("ralph coverage")
+        .branch("main")
+        .build(),
+    ];
+    assert!(state.set_closed_state(ClosedState::Ready(closed)));
+    assert!(state.set_read_error("reading the room: unexpected EOF".to_owned()));
+
+    assert!(
+        state.entries().is_empty(),
+        "ReadError must return no Agents entries while the error message replaces the list"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Enter during ReadError must not reopen a hidden closed agent"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        state.card_actions().is_none(),
+        "Tab during ReadError must not open ACTIONS on a hidden closed agent"
+    );
+    assert!(state.selected_action().is_none());
+    assert_eq!(state.footer_display().text, "nothing to run");
+    assert!(state.is_direct_esc_close());
+}
+
+#[test]
 fn closed_loader_transitions_loading_ready_failed_and_disconnect() {
     use rimz::address::closed::ClosedClock;
 
@@ -27651,6 +27736,68 @@ fn closed_loader_transitions_loading_ready_failed_and_disconnect() {
     let mut drop_loader = ClosedLoader::Pending { rx };
     assert!(drop_loader.poll(&mut state));
     assert!(matches!(state.closed_state(), ClosedState::Failed(_)));
+}
+
+#[test]
+fn closed_loader_starts_immediately_after_first_frame_and_shortens_poll_timeout() {
+    use ratatui::backend::TestBackend;
+
+    let now = closed_test_now();
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    let mut driver = LoopDriver::new(false, std::time::Instant::now());
+    let mut closed_loader = ClosedLoader::new();
+    let launch_loader = LaunchLoader::new();
+    let snapshot = Some(());
+
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |l, (), s| l.start_with(s, || Ok(Vec::new())),
+    );
+    assert!(
+        !closed_loader.is_pending(),
+        "closed loader must stay off the first-frame path before the first draw"
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+    let (drew, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(drew);
+
+    let (gate_tx, gate_rx) = mpsc::sync_channel::<()>(0);
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |l, (), s| {
+            l.start_with(s, move || {
+                let _ = gate_rx.recv();
+                Ok(Vec::new())
+            })
+        },
+    );
+    assert!(
+        closed_loader.is_pending(),
+        "closed loader must start immediately after the first draw without waiting for EVENT_POLL"
+    );
+    assert_eq!(*state.closed_state(), ClosedState::Loading);
+    assert_eq!(
+        loop_poll_timeout(&launch_loader, false, closed_loader.is_pending()),
+        LAUNCH_POLL_INTERVAL
+    );
+    drop(gate_tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while closed_loader.is_pending() && std::time::Instant::now() < deadline {
+        if closed_loader.poll(&mut state) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(*state.closed_state(), ClosedState::Ready(Vec::new()));
 }
 
 #[test]
