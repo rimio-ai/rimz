@@ -1188,19 +1188,13 @@ impl BaseLoad<'_> {
         if !built_in && body.trim().is_empty() {
             return Err(DefinitionErr::new(path, empty_kind_base(name)));
         }
-        let tree = Namespace {
-            definitions: BTreeMap::from([(
-                name.to_owned(),
-                Definition {
-                    path: path.to_owned(),
-                    pack: pack.cloned(),
-                    workflow: None,
-                    body: body.trim().to_owned(),
-                    traits: traits::scoped(fm.traits.as_deref(), traits::TraitScope::Machine),
-                    frontmatter: fm.clone(),
-                },
-            )]),
-            ..Namespace::default()
+        let definition = Definition {
+            path: path.to_owned(),
+            pack: pack.cloned(),
+            workflow: None,
+            body: body.trim().to_owned(),
+            traits: traits::scoped(fm.traits.as_deref(), traits::TraitScope::Machine),
+            frontmatter: fm.clone(),
         };
         let context = Arc::new(LoadContext {
             shared: Arc::new(SharedLoadState {
@@ -1220,7 +1214,7 @@ impl BaseLoad<'_> {
             traits: self.traits,
         };
         let row = |namespace: &'static str| {
-            agent::Resolver::new(scope, namespace, [&tree, &tree]).kind_base(name, built_in)
+            agent::kind_base(scope, namespace, name, &definition, built_in)
         };
         let rows = (row("agents")?, row("subagents")?);
         Ok((fm, rows))
