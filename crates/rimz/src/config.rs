@@ -43,6 +43,7 @@ mod notifications;
 mod palette;
 mod pets;
 mod project_file;
+pub mod quick;
 mod remote;
 mod remote_control;
 mod resume;

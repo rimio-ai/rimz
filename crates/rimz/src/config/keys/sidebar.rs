@@ -315,6 +315,10 @@ fn deserialize_card_slot<'de, D: serde::Deserializer<'de>>(
     }
 }
 
+pub(super) fn action_table() -> &'static [(&'static str, SidebarAction, &'static str)] {
+    ACTIONS
+}
+
 impl SidebarAction {
     fn parse(name: &str) -> Option<Self> {
         ACTIONS
@@ -443,6 +447,10 @@ impl SidebarKeymap {
         let map = Self::resolve(&Value::Object(table), &mut notices);
         assert!(notices.is_empty(), "{notices:?}");
         map
+    }
+
+    pub(super) fn bindings(&self) -> &[(Vec<SidebarChord>, SidebarAction)] {
+        &self.bindings
     }
 
     pub fn lookup(&self, sequence: &[SidebarChord]) -> SequenceMatch {

@@ -460,6 +460,12 @@ fn rimz_actions_carry_commands_and_typed_palette_modes() {
         );
         assert_eq!(mode.command(), ["palette", "--popup", "--mode", word]);
     }
+    assert_eq!(KeyPaletteMode::Keys.as_str(), "keys");
+    assert_eq!(
+        KeyPaletteMode::Keys.command(),
+        ["palette", "--popup", "--mode", "keys"]
+    );
+    assert_eq!(KeyActionName::parse("palette.keys"), None);
     assert_eq!(
         KeyActionName::parse("pane.focus.left"),
         Some(KeyActionName::PaneFocus(KeyDirection::Left))
