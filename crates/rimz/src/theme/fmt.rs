@@ -67,7 +67,7 @@ pub fn command_preview(command: &str) -> std::borrow::Cow<'_, str> {
 
 /// A reset-credit expiry floored to one unit: days from a day out, hours from
 /// an hour out, minutes below.
-pub fn expiry_label(remaining: jiff::SignedDuration) -> String {
+pub(crate) fn expiry_label(remaining: jiff::SignedDuration) -> String {
     let seconds = remaining.as_secs().max(0);
     if seconds >= 86_400 {
         format!("{}d", seconds / 86_400)
@@ -113,7 +113,7 @@ pub fn window_label(window: &RateLimitWindow) -> String {
 }
 
 /// A time-window label: `mo` for 28–31 days, exact duration units otherwise.
-pub fn window_duration_label(mins: u32) -> String {
+pub(crate) fn window_duration_label(mins: u32) -> String {
     if (40_320..=44_640).contains(&mins) {
         "mo".to_owned()
     } else {
@@ -401,7 +401,7 @@ pub fn format_compact_duration(mut seconds: u64) -> String {
 /// The wait until `at` and its local clock: `3h05m (at 21:00 +01:00)`. Minutes
 /// round up and drop from 24 hours on; a later local day adds ` tomorrow` or
 /// its date.
-pub fn refill_in(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone) -> String {
+pub(crate) fn refill_in(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone) -> String {
     let minutes = u64::try_from(at.duration_since(now).as_secs())
         .unwrap_or(0)
         .div_ceil(60);
