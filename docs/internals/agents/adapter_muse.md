@@ -137,7 +137,7 @@ Registration is lazy (`registers_lazily`). Muse 1.4.9 fires no `SessionStart` on
 
 ## Context, account, and cost
 
-Muse has no context, account, or cost source:
+Muse has no context, account, or cost source (see the `muse` row in [adapter.md](./adapter.md#context-reading-decision-table)):
 
 | Surface | State |
 | --- | --- |

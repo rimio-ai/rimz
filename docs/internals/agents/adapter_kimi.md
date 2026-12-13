@@ -149,9 +149,9 @@ The log also carries approval, interaction, compaction-bracket, retry, and task 
 
 The model is the effective alias: the latest `config.update` or `llm.request` `modelAlias`, else the latest `llm.request` model, else the agent's model hint, else `default_model` from `config.toml`. `wire::normalize_model_alias` strips one leading `kimi-code/` wrapper and nothing else. The thinking effort is the latest non-empty `thinkingEffort` from either record.
 
-Kimi's stock pane does not persist its live `agent.status.updated` ratio, so `wire::latest_context_state` derives the context reading from boundaries in tail order:
+Kimi's stock pane does not persist its live `agent.status.updated` ratio, so `wire::latest_context_state` derives the context reading from boundaries in tail order following the `kimi` row in [adapter.md](./adapter.md#context-reading-decision-table) and the shared [author rules](./adapter.md#context-reading-author-rules):
 
-- A `step.end` with nonzero input usage (`inputOther`, `inputCacheRead`, `inputCacheCreation`) builds a `Call` reading from that step's own split (excluding `output` from occupancy). An empty or zero-input step keeps the earlier state.
+- A `step.end` with nonzero input usage (`inputOther`, `inputCacheRead`, `inputCacheCreation`) builds a `Call` reading from that step's own split. An empty or zero-input step keeps the earlier state.
 - `context.clear` builds an occupancy-only reading of 0 tokens with no call split.
 - `context.apply_compaction` with `tokensAfter` builds an occupancy-only reading of `tokensAfter` tokens with no call split; when `tokensAfter` is absent it emits an explicit clear so any prior count and split are dropped rather than retained.
 
