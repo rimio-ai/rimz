@@ -11,8 +11,7 @@ use super::{GlobalFlags, render};
 
 #[derive(Debug, Args)]
 pub(super) struct KeysArgs {
-    /// Keep the key list open until a keypress.
-    #[arg(long)]
+    #[arg(long, hide = true)]
     wait: bool,
 }
 
@@ -100,5 +99,26 @@ mod tests {
         super::super::write_config_notices(&machine, &mut bytes).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!(text.matches(message).count(), 1, "{text}");
+    }
+
+    #[test]
+    fn wait_flag_is_hidden_from_help_and_still_parses() {
+        use clap::{CommandFactory, Parser};
+
+        let mut root = super::super::Cli::command();
+        let keys_cmd = root.find_subcommand_mut("keys").unwrap();
+        let help = keys_cmd.render_help().to_string();
+        assert!(!help.contains("--wait"), "help must hide --wait:\n{help}");
+
+        let with_wait = super::super::Cli::try_parse_from(["rimz", "keys", "--wait"]).unwrap();
+        assert!(matches!(
+            with_wait.subcommand,
+            Some(super::super::Subcmd::Keys(KeysArgs { wait: true }))
+        ));
+        let plain = super::super::Cli::try_parse_from(["rimz", "keys"]).unwrap();
+        assert!(matches!(
+            plain.subcommand,
+            Some(super::super::Subcmd::Keys(KeysArgs { wait: false }))
+        ));
     }
 }

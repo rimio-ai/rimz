@@ -1941,7 +1941,7 @@ rimz keys
     --mux <MUX>  [action=set takes=1..=1 global]
     --root <ROOT>  [action=set takes=1..=1 global]
     --tmux  [action=set-true takes=0..=0 global]
-    --wait  [action=set-true takes=0..=0]
+    --wait  [action=set-true takes=0..=0 hidden]
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz list (aliases: ls)
