@@ -63,7 +63,10 @@ fn unmetered_alternate_preserves_a_metered_siblings_kind_wide_unknown_episode() 
         refresh.is_empty(),
         "an unchanged unknown episode is not a new refresh"
     );
-    assert_eq!(second.unwrap().entries[&key].unknown_since_ms, since);
+    assert!(
+        second.is_none(),
+        "an unchanged unknown episode must neither republish nor drop the metered key"
+    );
 }
 
 #[test]
@@ -353,8 +356,23 @@ fn account_reset_stamp_survives_identity_change_repeated_read_and_projection() {
             cache.entries[&key.clone().into()].reset_spotted_at_ms,
             stamp
         );
-        let mut frame =
-            snapshot_with_panels(workspace, vec![provider_panel("claude", incoming.windows)]);
+        let mut frame = snapshot_with_panels(
+            workspace.clone(),
+            vec![provider_panel("claude", incoming.windows.clone())],
+        );
+        frame.now = now;
+        let (next, _) = project_rate_limits(
+            &mut frame,
+            &cache,
+            &BTreeMap::new(),
+            &RoomLoginSet::native(),
+            true,
+            None,
+        );
+        assert!(next.is_none());
+        let mut updated = incoming.windows;
+        updated[0].used_percentage = Some(80);
+        let mut frame = snapshot_with_panels(workspace, vec![provider_panel("claude", updated)]);
         frame.now = now;
         let (next, _) = project_rate_limits(
             &mut frame,
@@ -2469,7 +2487,7 @@ fn parked_refill_requests_refresh_once_then_authoritative_read_corrects_display(
                 vec![]
             }
         );
-        if producer {
+        if expected_refresh {
             cache = next.unwrap();
             assert_eq!(cache.entries[&login_key("claude").into()].pending.len(), 1);
         } else {
@@ -2544,10 +2562,10 @@ fn parked_refill_refresh_transition_is_per_window() {
         )]),
     );
     let workspace = WorkspaceId::from_project_root(Path::new("/refill"));
-    for (windows, should_refresh) in [
-        (vec![be(2, reset, now)], true),
-        (vec![], false),
-        (vec![be(3, reset, now)], false),
+    for (windows, should_refresh, should_publish) in [
+        (vec![be(2, reset, now)], true, true),
+        (vec![], false, false),
+        (vec![be(3, reset, now)], false, true),
     ] {
         let mut frame =
             snapshot_with_panels(workspace.clone(), vec![provider_panel("claude", windows)]);
@@ -2568,7 +2586,10 @@ fn parked_refill_refresh_transition_is_per_window() {
                 vec![]
             }
         );
-        cache = next.unwrap();
+        assert_eq!(next.is_some(), should_publish);
+        if let Some(next) = next {
+            cache = next;
+        }
         assert_eq!(cache.entries[&login_key("claude").into()].pending.len(), 2);
         assert_eq!(
             cache.entries[&login_key("claude").into()].pending[0].duration_mins,
@@ -3043,4 +3064,90 @@ fn a_display_read_drops_cached_windows_from_before_the_identity_floor() {
         .map(|window| window.duration_mins)
         .collect();
     assert_eq!(shown, [Some(10_080)]);
+}
+
+#[test]
+fn unchanged_populated_producer_pass_leaves_cache_file_and_mtime_untouched() {
+    let (_dir, workspace, runtime) = runtime();
+    let now = fuse_now();
+    let reset = now + SignedDuration::from_hours(4);
+    let live = auth(42, reset, now);
+    let path = RateLimitsCache::shared_path(&runtime);
+    let counters = crate::testkit::host_pass::thread_counters();
+
+    let mut first = snapshot_with_panels(
+        workspace.clone(),
+        vec![provider_panel("claude", vec![live.clone()])],
+    );
+    first.now = now;
+    let before_seed = counters.get(crate::testkit::host_pass::Counter::RateLimitPublish);
+    refresh_rate_limits(&mut first, &runtime, &RoomLoginSet::native());
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::RateLimitPublish) - before_seed,
+        1
+    );
+
+    let prior_mtime = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(prior_mtime)
+        .unwrap();
+    let expected_bytes = std::fs::read(&path).unwrap();
+    let expected_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+    let mut second = snapshot_with_panels(workspace, vec![provider_panel("claude", vec![live])]);
+    second.now = now;
+    let before_warm = counters.get(crate::testkit::host_pass::Counter::RateLimitPublish);
+    refresh_rate_limits(&mut second, &runtime, &RoomLoginSet::native());
+
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::RateLimitPublish) - before_warm,
+        0
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), expected_bytes);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        expected_mtime
+    );
+    assert_eq!(second.providers[0].windows[0].used_percentage, Some(42));
+}
+
+#[test]
+fn changed_entry_publishes_rate_limits_cache_once() {
+    let (_dir, workspace, runtime) = runtime();
+    let now = fuse_now();
+    let reset = now + SignedDuration::from_hours(4);
+    let path = RateLimitsCache::shared_path(&runtime);
+    let counters = crate::testkit::host_pass::thread_counters();
+
+    let mut seed = snapshot_with_panels(
+        workspace.clone(),
+        vec![provider_panel("claude", vec![auth(42, reset, now)])],
+    );
+    seed.now = now;
+    refresh_rate_limits(&mut seed, &runtime, &RoomLoginSet::native());
+
+    let mut changed = snapshot_with_panels(
+        workspace,
+        vec![provider_panel("claude", vec![auth(55, reset, now)])],
+    );
+    changed.now = now;
+    let before = counters.get(crate::testkit::host_pass::Counter::RateLimitPublish);
+    refresh_rate_limits(&mut changed, &runtime, &RoomLoginSet::native());
+
+    assert_eq!(
+        counters.get(crate::testkit::host_pass::Counter::RateLimitPublish) - before,
+        1
+    );
+    let persisted = read_rate_limits_cache(&path);
+    assert!(persisted.refreshed_at_ms > 0);
+    assert_eq!(
+        persisted.entries[&login_key("claude").into()]
+            .limits
+            .windows[0]
+            .used_percentage,
+        Some(55)
+    );
 }

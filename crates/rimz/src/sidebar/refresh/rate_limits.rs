@@ -522,13 +522,14 @@ fn project_rate_limits_panels(
     producer: bool,
     trace: Option<&Path>,
 ) -> (Option<RateLimitsCache>, Vec<AccountUsageKey>) {
-    let mut next = RateLimitsCache {
-        refreshed_at_ms: unix_now_ms(),
-        ..cached.clone()
-    };
-    let in_use = logins.keys_in_use();
-    next.entries.retain(|key, _| {
-        !in_use.contains(&key.login) || providers.iter().any(|panel| panel.login_key() == key.login)
+    let mut entries = producer.then(|| {
+        let mut entries = cached.entries.clone();
+        let in_use = logins.keys_in_use();
+        entries.retain(|key, _| {
+            !in_use.contains(&key.login)
+                || providers.iter().any(|panel| panel.login_key() == key.login)
+        });
+        entries
     });
     let mut refresh_logins = BTreeSet::new();
 
@@ -548,10 +549,11 @@ fn project_rate_limits_panels(
                 login_key.map(|key| AccountUsageKey::new(key, panel.account_scope.clone()));
             if !panel.metered {
                 panel.windows.clear();
-                if let Some(key) = &usage_key
+                if let Some(entries) = &mut entries
+                    && let Some(key) = &usage_key
                     && !metered_keys.contains(key)
                 {
-                    next.entries.remove(key);
+                    entries.remove(key);
                 }
                 return;
             }
@@ -613,7 +615,7 @@ fn project_rate_limits_panels(
             crate::store::snapshot::sort_windows(&mut display);
             panel.windows = display;
 
-            let Some(usage_key) = usage_key.filter(|_| producer) else {
+            let (Some(entries), Some(usage_key)) = (&mut entries, usage_key) else {
                 return;
             };
             // Verify a newly suspected refill without forcing another read
@@ -681,15 +683,18 @@ fn project_rate_limits_panels(
                 pending,
                 unknown_since_ms,
             };
-            next.entries.insert(usage_key, entry);
+            entries.insert(usage_key, entry);
         });
     }
 
-    (
-        (producer && (!providers.is_empty() || next.entries.len() != cached.entries.len()))
-            .then_some(next),
-        refresh_logins.into_iter().collect(),
-    )
+    let next = entries
+        .filter(|entries| *entries != cached.entries)
+        .map(|entries| RateLimitsCache {
+            version: cached.version,
+            refreshed_at_ms: unix_now_ms(),
+            entries,
+        });
+    (next, refresh_logins.into_iter().collect())
 }
 
 /// Fuse one stable window identity's prior truth with this frame's live reading
