@@ -370,15 +370,40 @@ impl SidebarKeymap {
             );
             return map;
         };
-        let mut bindings = Vec::new();
+        let mut parsed = Vec::new();
         for (raw, value) in entries {
             let path = format!("keys.sidebar.{raw:?}");
             match entry(raw, value) {
-                Ok((sequence, None)) => map.bindings.retain(|(bound, _)| *bound != sequence),
-                Ok((sequence, Some(action))) => bindings.push((path, sequence, action)),
+                Ok((sequence, action)) => parsed.push((raw, path, sequence, action)),
                 Err(reason) => {
                     notices.insert(path.clone(), format!("{path}: {reason}; binding ignored"));
                 }
+            }
+        }
+        let mut bindings = Vec::new();
+        for (index, (_, path, sequence, action)) in parsed.iter().enumerate() {
+            let others: Vec<_> = parsed
+                .iter()
+                .enumerate()
+                .filter(|(other_index, (_, _, other_seq, _))| {
+                    *other_index != index && other_seq == sequence
+                })
+                .map(|(_, (other_raw, _, _, _))| format!("{other_raw:?}"))
+                .collect();
+            if !others.is_empty() {
+                notices.insert(
+                    path.clone(),
+                    format!(
+                        "{path}: \"{}\" duplicates {}; keep one spelling; binding ignored",
+                        Sequence(sequence),
+                        others.join(", "),
+                    ),
+                );
+                continue;
+            }
+            match *action {
+                None => map.bindings.retain(|(bound, _)| *bound != *sequence),
+                Some(action) => bindings.push((path.clone(), sequence.clone(), action)),
             }
         }
         for (path, sequence, action) in bindings {
