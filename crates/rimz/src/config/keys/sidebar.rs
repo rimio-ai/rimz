@@ -77,8 +77,9 @@ impl SidebarChord {
             }
             let (modifier, tail) = rest.split_once(['+', '-']).ok_or_else(invalid)?;
             match Modifier::parse(modifier).ok_or_else(invalid)? {
-                Modifier::Alt => chord.alt = true,
-                Modifier::Ctrl => chord.ctrl = true,
+                Modifier::Ctrl if !chord.ctrl && !chord.alt => chord.ctrl = true,
+                Modifier::Alt if !chord.alt => chord.alt = true,
+                _ => return Err(invalid()),
             }
             rest = tail.trim();
         }
