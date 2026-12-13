@@ -9005,3 +9005,288 @@ fn definition_source_equality_compares_failed_subagents() {
     assert_eq!(second_worker.definition, third_worker.definition);
     assert_eq!(second_worker, third_worker);
 }
+
+#[test]
+fn profile_scope_for_launch_prefers_recorded_doorway_over_child_default() {
+    let cases = [
+        (Some(ProfileScope::Agents), false, ProfileScope::Agents),
+        (Some(ProfileScope::Agents), true, ProfileScope::Agents),
+        (
+            Some(ProfileScope::Subagents),
+            false,
+            ProfileScope::Subagents,
+        ),
+        (Some(ProfileScope::Subagents), true, ProfileScope::Subagents),
+        (None, false, ProfileScope::Agents),
+        (None, true, ProfileScope::Subagents),
+    ];
+    for (recorded, child, expected) in cases {
+        assert_eq!(
+            ProfileScope::for_launch(recorded, child),
+            expected,
+            "recorded={recorded:?}, child={child}: recorded doorway must beat child default"
+        );
+    }
+}
+
+#[test]
+fn profile_scope_resolve_launch_keeps_failed_subagent_from_falling_back_to_agents() {
+    let mut profiles = ProfilesConfig::default();
+    profiles.0.insert(
+        "shared".into(),
+        Profile {
+            agent: "claude".into(),
+            ..Default::default()
+        },
+    );
+    profiles.0.insert(
+        "agents_only".into(),
+        Profile {
+            agent: "claude".into(),
+            ..Default::default()
+        },
+    );
+    let mut subagent_profiles = ProfilesConfig::default();
+    subagent_profiles.0.insert(
+        "sub_ok".into(),
+        Profile {
+            agent: "codex".into(),
+            ..Default::default()
+        },
+    );
+    subagent_profiles.set_failed_rows(BTreeMap::from([(
+        "shared".into(),
+        "/subagents/shared.md: invalid frontmatter".into(),
+    )]));
+
+    let (shared_scope, shared_table) =
+        ProfileScope::Subagents.resolve_launch(Some("shared"), &profiles, &subagent_profiles);
+    assert_eq!(
+        shared_scope,
+        ProfileScope::Subagents,
+        "failed subagent definition must not fall through to a same-named agents profile"
+    );
+    assert!(
+        std::ptr::eq(shared_table, &subagent_profiles),
+        "failed subagent definition must stay on subagent_profiles"
+    );
+
+    let (agents_only_scope, agents_only_table) =
+        ProfileScope::Subagents.resolve_launch(Some("agents_only"), &profiles, &subagent_profiles);
+    assert_eq!(
+        agents_only_scope,
+        ProfileScope::Agents,
+        "agents-only profile must resolve on the agents table"
+    );
+    assert!(
+        std::ptr::eq(agents_only_table, &profiles),
+        "agents-only profile must return the agents table"
+    );
+
+    let (sub_ok_scope, sub_ok_table) =
+        ProfileScope::Subagents.resolve_launch(Some("sub_ok"), &profiles, &subagent_profiles);
+    assert_eq!(sub_ok_scope, ProfileScope::Subagents);
+    assert!(std::ptr::eq(sub_ok_table, &subagent_profiles));
+
+    let (agents_scope, agents_table) =
+        ProfileScope::Agents.resolve_launch(Some("sub_ok"), &profiles, &subagent_profiles);
+    assert_eq!(agents_scope, ProfileScope::Agents);
+    assert!(std::ptr::eq(agents_table, &profiles));
+
+    let (none_scope, none_table) =
+        ProfileScope::Subagents.resolve_launch(None, &profiles, &subagent_profiles);
+    assert_eq!(none_scope, ProfileScope::Subagents);
+    assert!(std::ptr::eq(none_table, &subagent_profiles));
+}
+
+#[test]
+fn load_with_roots_reports_malformed_project_config_through_trust_before_reading_repo() {
+    let malformed = "[profiles.planner]\nharness = \"claude\"\nharness = \"codex\"\n";
+
+    let untrusted_project = tempdir().expect("untrusted project");
+    let untrusted_home = tempdir().expect("untrusted home");
+    write_project_config(&untrusted_project, malformed);
+    let untrusted_err = load_with_roots(
+        &MachineConfig::default(),
+        untrusted_project.path(),
+        untrusted_home.path(),
+    )
+    .err()
+    .expect("malformed untrusted project config must fail");
+    assert!(
+        matches!(
+            untrusted_err,
+            EffectiveConfigErr::Trust(trust::TrustErr::Parse { .. })
+        ),
+        "untrusted malformed project config must fail through trust before repo parse, got {untrusted_err:?}"
+    );
+
+    let trusted_project = tempdir().expect("trusted project");
+    let trusted_home = tempdir().expect("trusted home");
+    write_project_config(&trusted_project, "[tasks]\n");
+    trust::grant_with_roots(trusted_project.path(), trusted_home.path())
+        .expect("grant initial project trust");
+    write_project_config(&trusted_project, malformed);
+    let trusted_err = load_with_roots(
+        &MachineConfig::default(),
+        trusted_project.path(),
+        trusted_home.path(),
+    )
+    .err()
+    .expect("malformed previously-trusted project config must fail");
+    assert!(
+        matches!(
+            trusted_err,
+            EffectiveConfigErr::Trust(trust::TrustErr::Parse { .. })
+        ),
+        "previously-trusted malformed project config must still fail through trust before repo parse, got {trusted_err:?}"
+    );
+}
+
+#[test]
+fn block_failed_row_orders_scope_table_ahead_of_machine_failure_and_wrong_doorway() {
+    let project = tempdir().expect("project");
+    let mut launch = load_with_roots(
+        &MachineConfig::default(),
+        project.path(),
+        &project.path().join("empty-home"),
+    )
+    .expect("empty launch");
+
+    let profile = || Profile {
+        agent: "claude".into(),
+        ..Default::default()
+    };
+
+    launch.profiles.0.insert("shadowed".into(), profile());
+    launch
+        .failed_definitions
+        .insert("shadowed".into(), "machine-shadowed".into());
+    launch
+        .failed_definitions
+        .insert("scope_fail".into(), "machine-scope-fail".into());
+    launch
+        .failed_definitions
+        .insert("machine_beats_other".into(), "machine-agents-fail".into());
+    launch
+        .failed_trees
+        .insert("machine_beats_other".into(), ProfileScope::Agents);
+    launch
+        .failed_definitions
+        .insert("other_row_wins".into(), "other-machine-fail".into());
+    launch
+        .failed_trees
+        .insert("other_row_wins".into(), ProfileScope::Subagents);
+    launch.failed_definitions.insert(
+        "other_machine_only".into(),
+        "other-tree-machine-fail".into(),
+    );
+    launch
+        .failed_trees
+        .insert("other_machine_only".into(), ProfileScope::Subagents);
+    launch
+        .failed_definitions
+        .insert("other_healthy".into(), "other-machine-shadowed".into());
+    launch
+        .failed_trees
+        .insert("other_healthy".into(), ProfileScope::Subagents);
+
+    launch.profiles.0.insert("~repo_first".into(), profile());
+    launch
+        .profiles
+        .0
+        .insert("repo_fail_first".into(), profile());
+    launch.profiles.set_failed_rows(BTreeMap::from([
+        ("scope_fail".into(), "scope-row-fail".into()),
+        ("repo_first".into(), "machine-row-fail".into()),
+        ("~repo_fail_first".into(), "repo-row-fail".into()),
+    ]));
+
+    launch
+        .subagent_profiles
+        .0
+        .insert("other_healthy".into(), profile());
+    launch.subagent_profiles.set_failed_rows(BTreeMap::from([
+        ("shadowed".into(), "sub-shadowed".into()),
+        ("scope_fail".into(), "other-row-fail".into()),
+        ("machine_beats_other".into(), "other-subagent-fail".into()),
+        ("other_row_wins".into(), "other-row-detail".into()),
+        ("team_takes_name".into(), "sub-masked-by-team".into()),
+    ]));
+
+    launch.teams.0.insert(
+        "team_takes_name".into(),
+        Team {
+            roles: vec![role("worker", "claude")],
+            ..Team::default()
+        },
+    );
+
+    let check = |scope, name, include_repo| {
+        launch
+            .block_failed_reference_with_repo(scope, Some(name), include_repo)
+            .err()
+            .map(|error| error.to_string())
+    };
+
+    assert_eq!(
+        check(ProfileScope::Agents, "shadowed", true),
+        None,
+        "healthy row in the launch scope must end lookup before machine_failure and wrong_doorway"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "scope_fail", true),
+        Some("scope-row-fail".to_owned()),
+        "failed row in the launch scope must win ahead of machine_failure and wrong_doorway"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "machine_beats_other", true),
+        Some("machine-agents-fail".to_owned()),
+        "scope machine_failure must win ahead of wrong_doorway"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "other_row_wins", true),
+        Some("other-row-detail".to_owned()),
+        "wrong_doorway failed row must win ahead of the other scope's machine_failure"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "other_machine_only", true),
+        Some("other-tree-machine-fail".to_owned()),
+        "wrong_doorway must fall back to the other scope's machine_failure when its table lacks the name"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "other_healthy", true),
+        None,
+        "healthy row in the other scope must shadow its machine_failure"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "team_takes_name", true),
+        None,
+        "team taking the name must suppress wrong_doorway when repo teams are included"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "team_takes_name", false),
+        Some("sub-masked-by-team".to_owned()),
+        "wrong_doorway must surface when include_repo=false excludes the repo team"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "repo_first", true),
+        None,
+        "healthy repo key must shadow a failed machine row when include_repo=true"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "repo_first", false),
+        Some("machine-row-fail".to_owned()),
+        "machine failed row must surface when include_repo=false skips the repo key"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "repo_fail_first", true),
+        Some("repo-row-fail".to_owned()),
+        "failed repo key must win ahead of a healthy machine row when include_repo=true"
+    );
+    assert_eq!(
+        check(ProfileScope::Agents, "repo_fail_first", false),
+        None,
+        "healthy machine row must pass when include_repo=false skips the failed repo key"
+    );
+}
