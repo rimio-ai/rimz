@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
@@ -66,64 +65,6 @@ where
         }
     }
     Ok(raw)
-}
-
-/// How long an automated agent start may wait for capacity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub enum CapacityWait {
-    Forever,
-    Duration(Duration),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum CapacityWaitErr {
-    #[error(transparent)]
-    Duration(#[from] crate::utils::time::TimeInputErr),
-    #[error("capacity-wait must be greater than zero, or forever")]
-    Zero,
-}
-
-impl std::str::FromStr for CapacityWait {
-    type Err = CapacityWaitErr;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        if raw == "forever" {
-            return Ok(Self::Forever);
-        }
-        let duration = parse_duration_units(raw, DEFAULT_TIMEOUT_UNITS)?;
-        if duration.is_zero() {
-            return Err(CapacityWaitErr::Zero);
-        }
-        Ok(Self::Duration(duration))
-    }
-}
-
-impl TryFrom<String> for CapacityWait {
-    type Error = CapacityWaitErr;
-
-    fn try_from(raw: String) -> Result<Self, Self::Error> {
-        raw.parse()
-    }
-}
-
-impl From<CapacityWait> for String {
-    fn from(wait: CapacityWait) -> Self {
-        match wait {
-            CapacityWait::Forever => "forever".to_owned(),
-            CapacityWait::Duration(duration) => {
-                crate::utils::time::format_duration_compact(duration)
-            }
-        }
-    }
-}
-
-/// A workflow agent step's `throttle` key; absent means on.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ThrottleSwitch {
-    On,
-    Off,
 }
 
 /// What a trigger does when its task is busy: it holds the run lock, or an earlier fire's
