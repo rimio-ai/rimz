@@ -14,10 +14,6 @@ Local contract for `crates/rimz/src/sidebar/`, the view-model the renderer draws
 - **Only [`produce/`](./produce/mod.rs) writes the published pane frame.** A realtime event never patches it.
 - **No spending walker is constructed here.** Spend comes from the elected spending service. A unit test may construct a walker only in a module's sibling `tests.rs`.
 
-## Store reads
-
-- **Locked reads bypass parse caches.** A read made while holding a lock for read-modify-write (a `single_flight::coalesce` `Produce` guard or a `*.lock`) uses uncached `disk::atomic::read_json_cache`, never a parse cache ([store.md → Truth and cache](../../../../docs/internals/store.md#truth-and-cache)).
-
 ## Tests
 
 Fold, fusion, cadence, and launch-orchestration tests stay in-module beside the file they cover. As a scoped exception to the repository unit-test default, launch tests may use isolated tempdirs for heartbeat files, but they spawn no process and contact no live mux.
