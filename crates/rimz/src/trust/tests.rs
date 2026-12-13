@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use tempfile::tempdir;
 
-use super::diff::{executable_surface_diff, parse_unbounded_json};
+use super::diff::{config_value_diff, parse_unbounded_json};
 use super::item::{item_record_filename, toml_to_canonical_json};
 use super::scan::read_repo_config_value;
 use super::store::{
@@ -871,7 +871,7 @@ fn project_accounts_gate_per_provider_and_ignore_machine_only_tables() {
 #[test]
 fn surface_diff_reports_added_removed_changed_and_equal() {
     assert_eq!(
-        executable_surface_diff(
+        config_value_diff(
             &serde_json::json!({"env": {}}),
             &serde_json::json!({"env": {"FOO": "1"}}),
         ),
@@ -883,7 +883,7 @@ fn surface_diff_reports_added_removed_changed_and_equal() {
         }]
     );
     assert_eq!(
-        executable_surface_diff(
+        config_value_diff(
             &serde_json::json!({"env": {"FOO": "1"}}),
             &serde_json::json!({"env": {}}),
         ),
@@ -895,7 +895,7 @@ fn surface_diff_reports_added_removed_changed_and_equal() {
         }]
     );
     assert_eq!(
-        executable_surface_diff(
+        config_value_diff(
             &serde_json::json!({"args": ["a"]}),
             &serde_json::json!({"args": ["b"]}),
         ),
@@ -907,7 +907,7 @@ fn surface_diff_reports_added_removed_changed_and_equal() {
         }]
     );
     let same = serde_json::json!({"args": ["a"]});
-    assert!(executable_surface_diff(&same, &same).is_empty());
+    assert!(config_value_diff(&same, &same).is_empty());
 }
 
 #[test]

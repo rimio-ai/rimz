@@ -1242,7 +1242,7 @@ enum Subcmd {
     Config(config::ConfigArgs),
     /// Adapter support levels, area progress, and coverage grids.
     Coverage(coverage::CoverageArgs),
-    /// Manage the project's executable-surface trust grant.
+    /// Manage per-item project trust grants.
     Trust(trust::TrustArgs),
     /// Inspect agent or channel conversation transcripts.
     Transcript(transcript::TranscriptArgs),

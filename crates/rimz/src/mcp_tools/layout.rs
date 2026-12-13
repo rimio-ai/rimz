@@ -948,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn require_team_refuses_held_repo_team_with_trust_error_and_steps_aside_for_home() {
+    fn require_team_refuses_held_repo_team_and_keeps_unrelated_home_team() {
         let home = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let write = |root: &std::path::Path, rel: &str, content: &str| {

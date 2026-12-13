@@ -363,7 +363,7 @@ fn trust_status_grant_revoke_lifecycle() {
 }
 
 #[test]
-fn trust_auto_revokes_when_executable_surface_drifts() {
+fn trust_marks_item_changed_when_content_drifts() {
     let env = Env::new();
     env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
 
@@ -391,8 +391,7 @@ fn trust_ignores_non_command_field_edits() {
 
     env.rimz().args(["trust", "grant"]).assert().success();
 
-    // Edit a non-command field — `display_name` and `sidebar` are not in the
-    // executable surface.
+    // Edit a non-item field — `display_name` and `sidebar` are not trust items.
     env.write_config(
         &env.project_root,
         "display_name = \"Query Engine dev\"\nsidebar = true\n\n[[agents]]\nname = \"claude\"\nenv = { RIMZ_TEST = \"1\" }\n",

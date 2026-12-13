@@ -3676,7 +3676,7 @@ fn workflow_run_worktree_unattended_refusals_exit_3() {
 
 #[cfg(unix)]
 #[test]
-fn repo_workflow_escaping_symlink_steps_aside_when_held_and_refuses_when_trusted() {
+fn repo_workflow_escaping_symlink_refuses_before_and_after_grant() {
     use std::os::unix::fs::symlink;
 
     let env = room();

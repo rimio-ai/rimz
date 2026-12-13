@@ -72,7 +72,7 @@ pub(super) fn diff_item_content(
             // Live config content is produced by `toml_to_canonical_json`, so it always parses.
             let c_val = parse_unbounded_json(c_json).expect("live canonical config JSON parses");
             Ok(ItemDiff::Config {
-                entries: executable_surface_diff(&g_val, &c_val),
+                entries: config_value_diff(&g_val, &c_val),
             })
         }
         (
@@ -210,7 +210,7 @@ fn is_file_mode(mode: &str) -> bool {
     matches!(mode, "file" | "file+x" | "symlink-file" | "symlink-file+x")
 }
 
-pub(super) fn executable_surface_diff(granted: &Value, current: &Value) -> Vec<SurfaceDiffEntry> {
+pub(super) fn config_value_diff(granted: &Value, current: &Value) -> Vec<SurfaceDiffEntry> {
     let mut entries = Vec::new();
     diff_value(&mut Vec::new(), Some(granted), Some(current), &mut entries);
     entries
