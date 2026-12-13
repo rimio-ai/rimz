@@ -921,3 +921,363 @@ fn palette_unmanaged_worktree_ask_declines_on_no_and_enters_on_yes() {
         "user scratch\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn palette_output_view_honors_columns_in_child_pipe() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let session = workspace.session_name.clone();
+    let launch = rimz::agents::LaunchParams {
+        lane: Some(rimz::worktree::own_lane(
+            &env.project_root,
+            &env.project_root,
+        )),
+        ..Default::default()
+    };
+    let description = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma";
+    env.store()
+        .append_event(&rimz::store::event::EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &session,
+            &rimz::ids::AgentKind::new_unchecked("claude"),
+            rimz::store::event::AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: rimz::ids::AgentSessionId::from("k3-session-1"),
+                launch_id: Some(rimz::ids::AgentSessionId::from("k3-launch-1")),
+                agent_name: "planner".to_owned(),
+                agent_name_explicit: true,
+                launch: launch.clone(),
+                state: rimz::store::event::AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: Some("planner".to_owned()),
+                prompt: None,
+                description: Some(description.to_owned()),
+            },
+        ))
+        .unwrap();
+    let mut observation = rimz::agents::AgentLifecycleObservation::new(
+        Some("k3-session-1".into()),
+        rimz::agents::LifecycleSignal::Registered,
+    );
+    observation.agent_name = Some("planner".to_owned());
+    observation.launch_id = Some("k3-launch-1".into());
+    observation.launch = launch;
+    observation.pane_id = Some(rimz::ids::PaneId::parse("zellij:terminal_3").unwrap());
+    env.store()
+        .append_event(&rimz::store::event::EventEnvelope::agent_lifecycle(
+            workspace.workspace_id,
+            &session,
+            "claude",
+            "SessionStart",
+            &observation,
+        ))
+        .unwrap();
+    let mut pane =
+        rimz::pane::PaneRef::from_id(rimz::ids::PaneId::parse("zellij:terminal_3").unwrap());
+    pane.session_name = session.clone();
+    pane.title = Some("claude".to_owned());
+    pane.command = Some("claude".to_owned());
+    pane.cwd = Some(env.project_root.display().to_string());
+    let frame = rimz::sidebar::frame::assemble_frame(
+        vec![pane],
+        rimz::utils::time::unix_now_ms(),
+        &session,
+    );
+    std::fs::write(
+        env.runtime_paths().pane_frame_path(),
+        serde_json::to_vec(&frame).unwrap(),
+    )
+    .unwrap();
+
+    let capture_at = |cols: u16, rows: u16| -> String {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(env.rimz_bin());
+        env.pin_pty_command(&mut command);
+        command.cwd(&env.project_root);
+        command.env("ZELLIJ_SESSION_NAME", &session);
+        command.env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim());
+        command.env("RIMZ_TEST_ZELLIJ_LOG", env.home_root.join("mux.log"));
+        command.env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1");
+        command.env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{session} [Created 1s ago]\n"),
+        );
+        command.env(
+            "RIMZ_TEST_ZELLIJ_LIST_PANES",
+            r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"sh"},{"id":3,"is_plugin":false,"tab_id":2,"title":"claude","pane_command":"claude"}]"#,
+        );
+        command.args([
+            "palette",
+            "--mode",
+            "commands",
+            "--session-name",
+            &session,
+            "--mux",
+            "zellij",
+        ]);
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+        let wait = |label: &str, pred: &dyn Fn(&str) -> bool| -> String {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let mut parser = vt100::Parser::new(
+                    NonZeroU16::new(rows).unwrap(),
+                    NonZeroU16::new(cols).unwrap(),
+                    0,
+                );
+                parser.process(&terminal.output());
+                let screen = parser.screen().contents();
+                if pred(&screen) {
+                    return screen;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{label} ({cols}x{rows}) timed out:\n{screen}"
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+
+        wait("commands ready", &|screen| screen.contains("[> Commands]"));
+        terminal.write(b"agents list");
+        wait("agents list selected", &|screen| {
+            screen.contains("> agents list") && screen.contains("$ rimz agents list")
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        terminal.write(b"\r");
+        let output_screen = wait("agents list output done", &|screen| {
+            screen.contains("agents list › output") && screen.contains("exit 0")
+        });
+        terminal.write(b"\x03");
+        assert!(child.wait().unwrap().success());
+        terminal.finish();
+        output_screen
+    };
+
+    let narrow = capture_at(80, 24);
+    let wide = capture_at(120, 24);
+    let narrow_desc = narrow
+        .lines()
+        .find(|line| line.contains("alpha beta gamma"))
+        .unwrap_or_else(|| panic!("80-col output missing description line:\n{narrow}"));
+    let wide_desc = wide
+        .lines()
+        .find(|line| line.contains("alpha beta gamma"))
+        .unwrap_or_else(|| panic!("120-col output missing description line:\n{wide}"));
+    assert!(
+        !narrow.contains('↪'),
+        "K3: 80-col agents list should honor COLUMNS=78 with word wrap and no hard wrap marker:\n{narrow}"
+    );
+    assert!(
+        !narrow_desc.contains("rho sigma"),
+        "K3: at 80 cols (COLUMNS=78) the 93-char description should word-wrap across lines:\n{narrow}"
+    );
+    assert!(
+        narrow.contains("rho sigma"),
+        "K3: wrapped continuation of description must still appear in 80-col output:\n{narrow}"
+    );
+    assert!(
+        wide_desc.contains("rho sigma"),
+        "K3: at 120 cols (COLUMNS=118) the 93-char description should stay on one line:\n{wide}"
+    );
+    assert!(
+        wide_desc.trim_end().chars().count() > narrow_desc.trim_end().chars().count(),
+        "K3: 120-col description line must render wider than 80-col line:\nwide:   {wide_desc:?}\nnarrow: {narrow_desc:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn palette_output_view_cancels_events_follow_on_esc_and_returns() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.env("RIMZ_EVENTS_POLL_MS", "50");
+    command.args([
+        "palette",
+        "--mode",
+        "commands",
+        "--session-name",
+        &session,
+        "--mux",
+        "tmux",
+    ]);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+    let wait = |label: &str, pred: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&terminal.output());
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "{label} timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    wait("commands ready", &|screen| screen.contains("[> Commands]"));
+    terminal.write(b"events follow");
+    wait("events follow selected", &|screen| {
+        screen.contains("> events follow") && screen.contains("$ rimz events follow")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+    wait("events follow running", &|screen| {
+        screen.contains("events follow › output") && screen.contains("following")
+    });
+
+    let cancel_started = Instant::now();
+    terminal.write(b"\x1b");
+    let canceled = wait("events follow canceled", &|screen| {
+        screen.contains("■ canceled")
+    });
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(2),
+        "K4: SIGINT should stop rimz events follow cleanly before 2s SIGTERM escalation"
+    );
+    assert!(
+        !canceled.contains("■ killed"),
+        "K4: clean SIGINT exit must report canceled, not killed:\n{canceled}"
+    );
+    assert!(
+        canceled.contains("events follow › output"),
+        "first Esc while running must stay in output view:\n{canceled}"
+    );
+
+    terminal.write(b"\x1b");
+    let back = wait("second Esc returns to commands", &|screen| {
+        !screen.contains("events follow › output") && screen.contains("> events follow")
+    });
+    assert!(
+        back.contains("[> Commands]"),
+        "must stay on Commands tab:\n{back}"
+    );
+
+    terminal.write(b"\x03");
+    assert!(child.wait().unwrap().success());
+    terminal.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn palette_terminal_handoff_runs_command_and_returns_preserving_state() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.args([
+        "palette",
+        "--mode",
+        "commands",
+        "--session-name",
+        &session,
+        "--mux",
+        "tmux",
+    ]);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+    let wait_screen = |label: &str, pred: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&terminal.output());
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "{label} timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let wait_raw = |label: &str, needle: &str| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let raw = String::from_utf8_lossy(&terminal.output()).into_owned();
+            if raw.contains(needle) {
+                return raw;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label} timed out waiting for {needle:?}:\n{raw}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    wait_screen("commands ready", &|screen| screen.contains("[> Commands]"));
+    terminal.write(b"notes add handoff handoff-check");
+    wait_screen("notes add selected", &|screen| {
+        screen.contains("> notes add handoff handoff-check")
+            && screen.contains("$ rimz notes add handoff handoff-check")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+
+    wait_raw("handoff header", "$ rimz notes add handoff handoff-check");
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"handoff note body\n\x04");
+
+    wait_raw("handoff exit banner", "any key returns to the palette");
+    let raw = String::from_utf8_lossy(&terminal.output()).into_owned();
+    assert!(
+        raw.contains("exited 0"),
+        "terminal handoff must show exited 0 in banner:\n{raw}"
+    );
+
+    terminal.write(b" ");
+    let returned = wait_screen("returned to palette", &|screen| {
+        screen.contains("[> Commands]") && screen.contains("> notes add handoff handoff-check")
+    });
+    assert!(
+        returned.contains("$ rimz notes add handoff handoff-check"),
+        "returned palette must preserve selection and footer command:\n{returned}"
+    );
+
+    terminal.write(b"\x03");
+    assert!(child.wait().unwrap().success());
+    terminal.finish();
+}
