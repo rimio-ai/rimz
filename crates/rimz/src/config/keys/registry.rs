@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -377,13 +377,22 @@ pub fn action_info(id: &str) -> Option<&'static ActionInfo> {
     actions().iter().find(|entry| entry.id == id)
 }
 
-pub fn mode_entry_path(keymap: &RoomKeymap, mode: KeyMode) -> Option<Vec<KeyChord>> {
-    if mode == KeyMode::Normal {
-        return Some(Vec::new());
+fn mode_index(mode: KeyMode) -> usize {
+    match mode {
+        KeyMode::Normal => 0,
+        KeyMode::Prefix => 1,
+        KeyMode::Resize => 2,
+        KeyMode::Move => 3,
+        KeyMode::Pane => 4,
+        KeyMode::Tab => 5,
     }
-    let mut visited = BTreeSet::from([KeyMode::Normal]);
-    let mut queue = VecDeque::from([(KeyMode::Normal, Vec::new())]);
-    while let Some((current, path)) = queue.pop_front() {
+}
+
+fn all_mode_entry_paths(keymap: &RoomKeymap) -> [Option<Vec<KeyChord>>; MODE_ORDER.len()] {
+    let mut paths: [Option<Vec<KeyChord>>; MODE_ORDER.len()] = Default::default();
+    paths[mode_index(KeyMode::Normal)] = Some(Vec::new());
+    let mut queue = VecDeque::from([KeyMode::Normal]);
+    while let Some(current) = queue.pop_front() {
         let Some(bindings) = keymap.modes.get(&current) else {
             continue;
         };
@@ -391,19 +400,26 @@ pub fn mode_entry_path(keymap: &RoomKeymap, mode: KeyMode) -> Option<Vec<KeyChor
             let KeyAction::Named(KeyActionName::Mode(next)) = action else {
                 continue;
             };
-            if !visited.insert(*next) {
+            let next_idx = mode_index(*next);
+            if paths[next_idx].is_some() {
                 continue;
             }
-            let mut next_path = Vec::with_capacity(path.len() + 1);
-            next_path.extend_from_slice(&path);
+            let prefix = paths[mode_index(current)].as_deref().unwrap_or(&[]);
+            let mut next_path = Vec::with_capacity(prefix.len() + 1);
+            next_path.extend_from_slice(prefix);
             next_path.push(chord);
-            if *next == mode {
-                return Some(next_path);
-            }
-            queue.push_back((*next, next_path));
+            paths[next_idx] = Some(next_path);
+            queue.push_back(*next);
         }
     }
-    None
+    paths
+}
+
+pub fn mode_entry_path(keymap: &RoomKeymap, mode: KeyMode) -> Option<Vec<KeyChord>> {
+    if mode == KeyMode::Normal {
+        return Some(Vec::new());
+    }
+    all_mode_entry_paths(keymap)[mode_index(mode)].take()
 }
 
 fn action_runs(action: &KeyAction) -> ActionRuns {
@@ -446,14 +462,15 @@ fn resolved_binding(
 }
 
 pub fn bindings_by_action(keymap: &RoomKeymap) -> BTreeMap<String, Vec<KeyBinding>> {
+    let entry_paths = all_mode_entry_paths(keymap);
     let mut out: BTreeMap<String, Vec<KeyBinding>> = BTreeMap::new();
     for mode in MODE_ORDER {
         let Some(bindings) = keymap.modes.get(&mode) else {
             continue;
         };
-        let entry = mode_entry_path(keymap, mode);
+        let entry = entry_paths[mode_index(mode)].as_deref();
         for (&chord, action) in bindings {
-            let binding = resolved_binding(keymap, mode, entry.as_deref(), chord, action);
+            let binding = resolved_binding(keymap, mode, entry, chord, action);
             out.entry(action.to_string()).or_default().push(binding);
         }
     }
@@ -501,30 +518,33 @@ fn strip_room_flags<'a>(argv: impl IntoIterator<Item = &'a str>) -> Vec<&'a str>
     out
 }
 
+fn action_matches_argv(action: &KeyAction, target: &[&str]) -> bool {
+    match action {
+        KeyAction::Run { args } => args.iter().map(String::as_str).eq(target.iter().copied()),
+        KeyAction::Named(name) => match named_action_runs(*name) {
+            ActionRuns::Rimz(cmd) => strip_room_flags(cmd.iter().copied()) == target,
+            _ => false,
+        },
+    }
+}
+
 pub fn bindings_for_argv(keymap: &RoomKeymap, argv: &[&str]) -> Vec<KeyBinding> {
     let target = strip_room_flags(argv.iter().copied());
     if target.is_empty() {
         return Vec::new();
     }
+    let entry_paths = all_mode_entry_paths(keymap);
     let mut matches = Vec::new();
     for mode in MODE_ORDER {
         let Some(bindings) = keymap.modes.get(&mode) else {
             continue;
         };
-        let Some(entry) = mode_entry_path(keymap, mode) else {
+        let Some(entry) = entry_paths[mode_index(mode)].as_deref() else {
             continue;
         };
         for (&chord, action) in bindings {
-            let binding = resolved_binding(keymap, mode, Some(entry.as_slice()), chord, action);
-            let matched = match &binding.runs {
-                ActionRuns::Rimz(cmd) => strip_room_flags(cmd.iter().copied()) == target,
-                ActionRuns::Custom(args) => {
-                    args.iter().map(String::as_str).eq(target.iter().copied())
-                }
-                _ => false,
-            };
-            if matched {
-                matches.push(binding);
+            if action_matches_argv(action, &target) {
+                matches.push(resolved_binding(keymap, mode, Some(entry), chord, action));
             }
         }
     }

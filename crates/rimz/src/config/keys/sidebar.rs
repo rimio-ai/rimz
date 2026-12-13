@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -350,18 +351,22 @@ pub struct SidebarKeymap {
     user_bindings: Vec<Vec<SidebarChord>>,
 }
 
+static DEFAULT_BINDINGS: LazyLock<Vec<(Vec<SidebarChord>, SidebarAction)>> = LazyLock::new(|| {
+    DEFAULTS
+        .iter()
+        .map(|(sequence, action)| {
+            (
+                parse_sequence(sequence).expect("default sequences are pinned by tests"),
+                SidebarAction::parse(action).expect("default actions are pinned by tests"),
+            )
+        })
+        .collect()
+});
+
 impl Default for SidebarKeymap {
     fn default() -> Self {
         Self {
-            bindings: DEFAULTS
-                .iter()
-                .map(|(sequence, action)| {
-                    (
-                        parse_sequence(sequence).expect("default sequences are pinned by tests"),
-                        SidebarAction::parse(action).expect("default actions are pinned by tests"),
-                    )
-                })
-                .collect(),
+            bindings: DEFAULT_BINDINGS.clone(),
             user_bindings: Vec::new(),
         }
     }
