@@ -19704,6 +19704,193 @@ fn continue_mid_run_refusal_after_earlier_fresh_seat_preserves_outcomes_and_uses
 }
 
 #[test]
+fn continue_mid_run_refusal_resume_and_retry_fresh_keep_report_and_remaining_seats() {
+    use rimz::launcher::answer_channel::{ChildMessage, LaunchRefusal};
+    use std::process::Command;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    for pick_retry_fresh in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let last_launch = tmp.path().join("last-launch.json");
+        let refusal_json =
+            serde_json::to_string(&ChildMessage::Refused(LaunchRefusal::WorkInProgress {
+                name: "palette-seams".to_owned(),
+                facts: vec!["1 uncommitted file(s)".to_owned()],
+                existing: vec![
+                    "agents".to_owned(),
+                    "forge.reviewer".to_owned(),
+                    "-w".to_owned(),
+                    "palette-seams".to_owned(),
+                    "--existing".to_owned(),
+                    "--bg".to_owned(),
+                ],
+                resume: Some(vec![
+                    "agents".to_owned(),
+                    "forge.reviewer".to_owned(),
+                    "--continue".to_owned(),
+                    "-w".to_owned(),
+                    "palette-seams".to_owned(),
+                    "--existing".to_owned(),
+                    "--bg".to_owned(),
+                ]),
+            }))
+            .unwrap();
+        let coder = actions_test_card(
+            "c2",
+            2,
+            "@coder",
+            "palette-seams",
+            CardPlace::Worktree {
+                name: "palette-seams".to_owned(),
+                path: PathBuf::from("/workspace/worktrees/palette-seams"),
+            },
+            Some(CardCohort {
+                team: "forge".to_owned(),
+                lane: Some("palette-seams".to_owned()),
+                live_roles: vec!["coder".to_owned()],
+                live_ordinals: vec![0],
+                live_count: 1,
+            }),
+        );
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        state.refresh(vec![coder], true);
+        state.begin_launch(
+            crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+                "forge".to_owned(),
+                "palette-seams".to_owned(),
+            ),
+        );
+        let mut running = Some(
+            RunningLaunch::spawn_plan_with_builder(
+                LaunchPlan::continue_seats(ContinuePlan::from_steps(vec![
+                    ContinueSeatStep::new("forge", "scout", "palette-seams"),
+                    ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+                    ContinueSeatStep::new("forge", "tester", "palette-seams"),
+                ])),
+                false,
+                move |args| {
+                    let mut cmd = Command::new("/bin/bash");
+                    let joined = args.join(" ");
+                    cmd.env("REFUSAL_JSON", &refusal_json);
+                    if joined.contains("forge.scout") && args.iter().any(|a| a == "--continue") {
+                        cmd.args([
+                            "-c",
+                            "printf 'error: nothing to resume for `forge.scout`\\n' >&2; exit 1",
+                        ]);
+                    } else if joined.contains("forge.scout") {
+                        cmd.args(["-c", "printf 'launched 1 agent in #palette-seams\\n'; exit 0"]);
+                    } else {
+                        cmd.args([
+                            "-c",
+                            "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$REFUSAL_JSON\" >&\"$fd\"; exit 1",
+                        ]);
+                    }
+                    cmd
+                },
+            )
+            .expect("spawn refusal with remaining seat"),
+        );
+        let mut driver = LoopDriver::new(false, Instant::now());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while running.is_some() {
+            assert!(Instant::now() < deadline, "initial refusal run timed out");
+            driver.poll_launch(&mut running, &last_launch, &mut state);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(state.launch_refused().is_some());
+
+        let downs = if pick_retry_fresh { 2 } else { 1 };
+        for _ in 0..downs {
+            assert_eq!(
+                state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10),
+                KeyOutcome::Continue
+            );
+        }
+        let KeyOutcome::ResumeLaunch(next) =
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+        else {
+            panic!("choosing refusal option must return ResumeLaunch");
+        };
+        let steps = next
+            .continue_steps()
+            .expect("refusal choice mid-Continue must stay inside Continue runner");
+        assert_eq!(
+            steps.iter().map(|s| s.seat.as_str()).collect::<Vec<_>>(),
+            vec!["forge.reviewer", "forge.tester"],
+            "runner must run refused seat then remaining seats (retry_fresh={pick_retry_fresh})"
+        );
+        state.begin_launch(next.summary);
+        let seen_argvs: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_argvs);
+        let mut resumed = Some(
+            RunningLaunch::spawn_plan_with_builder(next.plan, false, move |args| {
+                seen_clone.lock().unwrap().push(args.to_vec());
+                let mut cmd = Command::new("/bin/bash");
+                if args.iter().any(|a| a == "--continue") {
+                    cmd.args(["-c", "printf 'resumed claude:seat (sess-ok)\\n'; exit 0"]);
+                } else {
+                    cmd.args([
+                        "-c",
+                        "printf 'launched 1 agent in #palette-seams\\n'; exit 0",
+                    ]);
+                }
+                cmd
+            })
+            .expect("spawn resumed continue run"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while resumed.is_some() {
+            assert!(Instant::now() < deadline, "resumed continue run timed out");
+            driver.poll_launch(&mut resumed, &last_launch, &mut state);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let spawned = seen_argvs.lock().unwrap();
+        assert_eq!(
+            spawned.len(),
+            2,
+            "both refused seat and remaining seat must run (retry_fresh={pick_retry_fresh}): {spawned:?}"
+        );
+        assert!(
+            spawned[0].iter().any(|a| a == "forge.reviewer")
+                && spawned[1].iter().any(|a| a == "forge.tester"),
+            "unexpected argv order: {spawned:?}"
+        );
+        let outcome = state
+            .continue_outcome()
+            .expect("earlier fresh start must open Continue outcome view");
+        let seats: Vec<&str> = outcome
+            .report
+            .seats
+            .iter()
+            .map(|s| s.seat.as_str())
+            .collect();
+        assert_eq!(
+            seats,
+            vec!["forge.scout", "forge.reviewer", "forge.tester"],
+            "outcome view must keep prior seat, refused seat, and remaining seats"
+        );
+        if pick_retry_fresh {
+            assert!(
+                matches!(
+                    outcome.report.seats[1].kind,
+                    SeatOutcomeKind::StartedFresh { .. }
+                ),
+                "retry-fresh refusal seat must record StartedFresh: {:?}",
+                outcome.report.seats[1].kind
+            );
+        } else {
+            assert_eq!(
+                outcome.report.seats[1].kind,
+                SeatOutcomeKind::Resumed,
+                "resume refusal seat must record Resumed"
+            );
+        }
+        assert_eq!(outcome.report.seats[2].kind, SeatOutcomeKind::Resumed);
+    }
+}
+
+#[test]
 fn continue_clean_waits_for_published_pane_then_focuses_and_opens_outcome_on_timeout() {
     use std::process::Command;
     use std::time::{Duration, Instant};
