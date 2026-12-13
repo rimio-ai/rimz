@@ -1150,7 +1150,6 @@ fn block_failed_team_prompt(
         &binding.profile,
         None,
         crate::config::effective::ProfileScope::Agents,
-        &launch.profiles,
     )?;
     Ok(())
 }
@@ -1201,7 +1200,7 @@ fn block_failed_kind_bases(
     for name in spec.into_iter().flat_map(spec_words).filter(|name| {
         crate::agents::find_runtime(name).is_some() || profiles.0.contains_key(*name)
     }) {
-        launch.block_failed_profile(name, None, scope, profiles)?;
+        launch.block_failed_profile(name, None, scope)?;
     }
     if let Some(harness) = harness {
         launch.block_failed_harness_base(scope, harness)?;
@@ -1225,7 +1224,7 @@ fn block_failed_kind_bases(
             None if table.failed_base(kind).is_some() => kind,
             None => continue,
         };
-        launch.block_failed_profile(name, Some(kind), cell_scope, table)?;
+        launch.block_failed_profile(name, Some(kind), cell_scope)?;
     }
     Ok(())
 }

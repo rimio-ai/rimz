@@ -827,7 +827,7 @@ fn smart_compact_resolves_role_profile_scope_and_explicit_off() {
 }
 
 #[test]
-fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_errors() {
+fn failed_profile_gate_follows_the_scope_table_without_replacing_resolution_errors() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -852,6 +852,7 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
         &project.path().join("empty-home"),
     )
     .unwrap();
+    launch.profiles = profiles;
     let detail = "/definitions/agents/claude.md: invalid frontmatter";
     launch
         .failed_definitions
@@ -860,7 +861,7 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
     let actual: Vec<_> = names
         .map(|name| {
             launch
-                .block_failed_profile(name, None, ProfileScope::Agents, &profiles)
+                .block_failed_profile(name, None, ProfileScope::Agents)
                 .err()
                 .map(|error| error.to_string())
         })
