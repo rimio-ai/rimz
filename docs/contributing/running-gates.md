@@ -72,6 +72,7 @@ A test that returns early because the host lacks a capability records the skip t
 - A filter and `--name` intersect. When a run that passes both reports "0 tests run", the intersection is empty: run the two as separate calls.
 - A raw nextest filter that matches nothing fails and names the `--list` command as its next action.
 - Integration tests live in their own binary, so a module filter names it with `binary(integration)`. A bare `'integration::message'` matches nothing.
+- Unit tests under `crates/rimz/src/cli/` run in the binary target `rimz::bin/rimz` (`mod cli` is declared in `crates/rimz/src/main.rs`, not `crates/rimz/src/lib.rs`), so `--lib` silently excludes every `cli::` test, even one a filter names: drop `--lib`, or pass `--bin rimz`, to select them.
 - Anchor the module as `test(/^<module>::/)`, since `test()` matches a substring: `test(wait::)` also runs `teams_wait::`, and `test(stats::)` also runs `performance::sidebar_diff_stats::`.
 - xtask's own unit tests run in binary `xtask::bin/xtask`, and the `rimz` library has modules of the same names (`sandbox::`). A filter for them names the package with `package(xtask)`.
 - The default nextest profile stops at the first failure, and a test's profile comes from the filters in `.config/nextest.toml` ([test profiles](./gates.md#test-profiles)).
