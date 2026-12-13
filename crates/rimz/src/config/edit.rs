@@ -376,7 +376,7 @@ impl ConfigEditor {
         label: Option<&str>,
     ) -> Result<String> {
         let file = self.files.file(MachineConfigFileKind::Core);
-        let text = read_config_or_template(file.path(), file.template())?;
+        let text = read_existing(file.path())?.unwrap_or_else(|| file.template().to_owned());
         let mut doc = parse_document(file.path(), &text)?;
         let key = vec!["accounts".to_owned(), kind.to_string(), name.to_string()];
         let fields = [
@@ -480,10 +480,10 @@ impl ConfigEditor {
 
     /// Append `key` to `[[palette.pins]]` in `config.toml` if not already present.
     /// Reports whether the file was changed.
-    pub fn append_pin(&self, key: &super::CombinationKey) -> Result<bool> {
+    pub(crate) fn append_pin(&self, key: &super::CombinationKey) -> Result<bool> {
         let file = self.files.file(MachineConfigFileKind::Core);
         with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
-            let text = read_config_or_template(file.path(), file.template())?;
+            let text = read_existing(file.path())?.unwrap_or_else(|| file.template().to_owned());
             let mut doc = parse_document(file.path(), &text)?;
             let palette_path = ["palette".to_owned()];
             let pins_path = ["palette".to_owned(), "pins".to_owned()];
@@ -567,7 +567,7 @@ impl ConfigEditor {
 
     /// Remove `key` from `[[palette.pins]]` in `config.toml` if present.
     /// Reports whether the file was changed.
-    pub fn remove_pin(&self, key: &super::CombinationKey) -> Result<bool> {
+    pub(crate) fn remove_pin(&self, key: &super::CombinationKey) -> Result<bool> {
         let file = self.files.file(MachineConfigFileKind::Core);
         with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
             let Some(existing) = read_existing(file.path())? else {
@@ -1221,7 +1221,7 @@ fn template_table_header(line: &str) -> Option<&str> {
 fn walk_table(
     kind: MachineConfigFileKind,
     doc_prefix: &[String],
-    table: &Table,
+    table: &dyn TableLike,
     out: &mut Vec<PendingKey>,
 ) {
     for (key, item) in table.iter() {
@@ -1234,42 +1234,10 @@ fn walk_table(
             if let Some(value) = item_to_value(item) {
                 out.push(PendingKey { logical, value });
             }
-        } else if let Some(value) = item.as_value()
-            && let Some(inline) = value.as_inline_table()
-        {
-            walk_inline_table(kind, &doc_path, inline, out);
-        } else if let Some(child) = item.as_table() {
+        } else if let Some(child) = item.as_table_like() {
             walk_table(kind, &doc_path, child, out);
         } else if let Some(value) = item_to_value(item) {
             out.push(PendingKey { logical, value });
-        }
-    }
-}
-
-fn walk_inline_table(
-    kind: MachineConfigFileKind,
-    doc_prefix: &[String],
-    table: &InlineTable,
-    out: &mut Vec<PendingKey>,
-) {
-    for (key, value) in table.iter() {
-        let mut doc_path = doc_prefix.to_vec();
-        doc_path.push(key.to_string());
-        let logical = to_logical(kind, &doc_path);
-        let segments = path_segments(&logical);
-        let empty = value.as_inline_table().is_some_and(InlineTable::is_empty);
-        if is_whole_struct_table(&segments) || is_empty_named_account(&segments, empty) {
-            out.push(PendingKey {
-                logical,
-                value: value.clone(),
-            });
-        } else if let Some(inline) = value.as_inline_table() {
-            walk_inline_table(kind, &doc_path, inline, out);
-        } else {
-            out.push(PendingKey {
-                logical,
-                value: value.clone(),
-            });
         }
     }
 }
@@ -1511,21 +1479,11 @@ fn placed_table_at_mut<'a>(
 }
 
 fn last_table_position(table: &Table) -> isize {
-    table
-        .iter()
-        .flat_map(|(_, item)| {
-            item.as_table()
-                .into_iter()
-                .chain(item.as_array_of_tables().into_iter().flatten())
-        })
-        .map(|child| {
-            child
-                .position()
-                .unwrap_or(0)
-                .max(last_table_position(child))
-        })
-        .max()
-        .unwrap_or(0)
+    let mut last = 0;
+    for_each_table(table, &mut |child| {
+        last = last.max(child.position().unwrap_or(0));
+    });
+    last
 }
 
 /// Where a new table under `path` is rendered, and the comments above its header.
@@ -1852,17 +1810,6 @@ fn document_key_for_set(path: &[String]) -> Vec<String> {
         path[1..].to_vec()
     } else {
         path.to_vec()
-    }
-}
-
-fn read_config_or_template(path: &Path, template: &str) -> Result<String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(template.to_owned()),
-        Err(source) => Err(ConfigEditErr::Read {
-            path: path.to_path_buf(),
-            source,
-        }),
     }
 }
 
