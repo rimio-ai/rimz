@@ -155,7 +155,7 @@ fn a_strict_listing_fails_on_a_record_the_best_effort_one_skips() {
     created(&state, &paths);
     std::fs::write(&paths.record, br#"{"version": 2}"#).unwrap();
     assert!(list(&state).unwrap().is_empty());
-    let error = list_with(&state, true).unwrap_err();
+    let error = list_strict(&state).unwrap_err();
     assert!(
         matches!(error, WorkflowRunStoreErr::Version { version: 2, .. }),
         "{error}"
@@ -1677,4 +1677,223 @@ fn timeout_agent_turn_lifecycle_pins_every_builtin_and_unknown_kind() {
             "plugin {kind}"
         );
     }
+}
+
+fn set_mtime(path: &Path, modified: std::time::SystemTime) {
+    std::fs::File::open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+}
+
+#[test]
+fn workflow_listing_aged_directory_skips_enumeration_and_reuses_records() {
+    let (_dir, state, paths) = home();
+    let (_first, _guard) = created(&state, &paths);
+    set_mtime(
+        &state.workflow_runs_dir(),
+        std::time::SystemTime::UNIX_EPOCH,
+    );
+    let cold = listing(&state).unwrap();
+    let reads_before = testkit::record_reads();
+    let counts_before = super::super::sidecar::testkit::read_counts();
+    let warm = listing(&state).unwrap();
+    let counts_after = super::super::sidecar::testkit::read_counts();
+    assert_eq!(testkit::record_reads() - reads_before, 0);
+    assert_eq!(counts_after.0 - counts_before.0, 1);
+    assert_eq!(counts_after.1 - counts_before.1, 0);
+    assert_eq!(counts_after.2 - counts_before.2, 0);
+    assert!(Arc::ptr_eq(&cold, &warm));
+}
+
+#[test]
+fn workflow_listing_reuses_unchanged_records_per_directory() {
+    let (_first_dir, first_state, first_paths) = home();
+    let (_second_dir, second_state, _second_paths) = home();
+    let (_first, _guard) = created(&first_state, &first_paths);
+    let cold = listing(&first_state).unwrap();
+    assert!(listing(&second_state).unwrap().is_empty());
+    let reads_before = testkit::record_reads();
+    let warm = listing(&first_state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before, 0);
+    assert!(Arc::ptr_eq(&cold, &warm));
+}
+
+#[test]
+fn workflow_listing_sees_commit_after_aged_reuse_and_inside_same_tick() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let runs_dir = state.workflow_runs_dir();
+    set_mtime(&runs_dir, std::time::SystemTime::UNIX_EPOCH);
+    let cold = listing(&state).unwrap();
+    assert!(Arc::ptr_eq(&listing(&state).unwrap(), &cold));
+    let dir_stamp_before = FileStamp::from_metadata(&std::fs::metadata(&runs_dir).unwrap());
+    let mut updated = first.clone();
+    updated.covered = Some(1);
+    let committed = commit(&paths, &first, updated, &[], &[], &[], &guard).unwrap();
+    assert_eq!(
+        FileStamp::from_metadata(&std::fs::metadata(&runs_dir).unwrap()),
+        dir_stamp_before
+    );
+    let reads_before = testkit::record_reads();
+    let after_aged = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before, 1);
+    assert!(!Arc::ptr_eq(&after_aged, &cold));
+    assert_eq!(after_aged[0].covered, Some(1));
+
+    let same_tick = std::time::SystemTime::now();
+    set_mtime(&runs_dir, same_tick);
+    let before_same_tick = listing(&state).unwrap();
+    let mut again = committed.clone();
+    again.covered = Some(2);
+    commit(&paths, &committed, again, &[], &[], &[], &guard).unwrap();
+    set_mtime(&runs_dir, same_tick);
+    let after_same_tick = listing(&state).unwrap();
+    assert!(!Arc::ptr_eq(&after_same_tick, &before_same_tick));
+    assert_eq!(after_same_tick[0].covered, Some(2));
+}
+
+#[test]
+fn workflow_listing_detects_equal_length_and_timestamp_replacement() {
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let cold = listing(&state).unwrap();
+    let held = std::fs::File::open(&paths.record).unwrap();
+    let old_meta = held.metadata().unwrap();
+    let mut next = first.clone();
+    next.origin = Origin::Script("return 2".to_owned());
+    commit(&paths, &first, next, &[], &[], &[], &guard).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&paths.record)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(old_meta.modified().unwrap()))
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(&paths.record).unwrap().len(),
+        old_meta.len()
+    );
+    let changed = listing(&state).unwrap();
+    drop(held);
+    assert!(!Arc::ptr_eq(&changed, &cold));
+    assert_eq!(changed[0].origin, Origin::Script("return 2".to_owned()));
+}
+
+#[test]
+fn workflow_listing_tracks_creates_removals_and_ignores_staging_and_non_ids() {
+    let (_dir, state, first_paths) = home();
+    let (first, guard) = created(&state, &first_paths);
+    let runs_dir = state.workflow_runs_dir();
+    let cold = listing(&state).unwrap();
+    assert_eq!(cold.len(), 1);
+
+    std::fs::create_dir_all(runs_dir.join(".wfr_stage.staging")).unwrap();
+    std::fs::create_dir_all(runs_dir.join("not-a-run-id")).unwrap();
+    std::fs::write(runs_dir.join("stray.json"), "{").unwrap();
+    let reads_before = testkit::record_reads();
+    let with_noise = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before, 0);
+    assert!(Arc::ptr_eq(&with_noise, &cold));
+    assert_eq!(with_noise.len(), 1);
+
+    let second_id = WorkflowRunId::new();
+    let second_paths = state.workflow_run(&second_id);
+    let staged = second_paths.home.with_extension("staged");
+    std::fs::create_dir_all(&staged).unwrap();
+    let mut second = record(second_id.clone());
+    second.created_at = first.created_at + jiff::SignedDuration::from_secs(10);
+    create(&staged, &second_paths, &second, &guard).unwrap();
+    let reads_before = testkit::record_reads();
+    let two = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before, 1);
+    assert!(!Arc::ptr_eq(&two, &cold));
+    assert_eq!(
+        two.iter().map(|run| &run.id).collect::<Vec<_>>(),
+        vec![&second_id, &first.id]
+    );
+
+    std::fs::remove_dir_all(&first_paths.home).unwrap();
+    let reads_before = testkit::record_reads();
+    let one = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before, 0);
+    assert!(!Arc::ptr_eq(&one, &two));
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].id, second_id);
+}
+
+#[test]
+fn workflow_listing_drops_unreadable_records_recovers_and_never_caches_strict_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let resolved =
+        crate::workspace::WorkspaceResolver::resolve_under(&project, None, dir.path()).unwrap();
+    let state =
+        crate::disk::paths::StatePaths::for_project_root_under(&project, dir.path()).unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::for_state_under(&state, &dir.path().join("rt"));
+    let store = crate::Store::open(state.clone(), runtime).unwrap();
+    store.record_workspace(&resolved).unwrap();
+
+    let first_paths = state.workflow_run(&WorkflowRunId::new());
+    let (first, guard) = created(&state, &first_paths);
+    let second_id = WorkflowRunId::new();
+    let second_paths = state.workflow_run(&second_id);
+    let staged = second_paths.home.with_extension("staged");
+    std::fs::create_dir_all(&staged).unwrap();
+    let second = record(second_id.clone());
+    create(&staged, &second_paths, &second, &guard).unwrap();
+
+    set_mtime(
+        &state.workflow_runs_dir(),
+        std::time::SystemTime::UNIX_EPOCH,
+    );
+    let initial = listing(&state).unwrap();
+    assert_eq!(initial.len(), 2);
+
+    crate::disk::atomic::write_bytes_atomically(&first_paths.record, b"{\"version\":99}").unwrap();
+    let reads_before_bad_version = testkit::record_reads();
+    let bad_version = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before_bad_version, 1);
+    assert!(!Arc::ptr_eq(&bad_version, &initial));
+    assert_eq!(bad_version.len(), 1);
+    assert_eq!(bad_version[0].id, second_id);
+
+    let reads_before_bad_version_warm = testkit::record_reads();
+    let bad_version_warm = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before_bad_version_warm, 0);
+    assert!(Arc::ptr_eq(&bad_version_warm, &bad_version));
+
+    assert!(matches!(
+        unended_under(dir.path(), true),
+        Err(WorkflowRunStoreErr::Version { version: 99, .. })
+    ));
+    assert!(matches!(
+        unended_under(dir.path(), true),
+        Err(WorkflowRunStoreErr::Version { version: 99, .. })
+    ));
+
+    crate::disk::atomic::write_bytes_atomically(&first_paths.record, b"{corrupt").unwrap();
+    let reads_before_corrupt = testkit::record_reads();
+    let corrupt = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before_corrupt, 1);
+    assert_eq!(corrupt.len(), 1);
+    assert_eq!(corrupt[0].id, second_id);
+
+    let reads_before_corrupt_warm = testkit::record_reads();
+    let corrupt_warm = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before_corrupt_warm, 0);
+    assert!(Arc::ptr_eq(&corrupt_warm, &corrupt));
+
+    assert!(matches!(
+        unended_under(dir.path(), true),
+        Err(WorkflowRunStoreErr::Json { .. })
+    ));
+
+    let restored = commit(&first_paths, &first, first.clone(), &[], &[], &[], &guard).unwrap();
+    let reads_before_recovered = testkit::record_reads();
+    let recovered = listing(&state).unwrap();
+    assert_eq!(testkit::record_reads() - reads_before_recovered, 1);
+    assert_eq!(recovered.len(), 2);
+    assert!(recovered.iter().any(|run| run.id == restored.id));
+    assert_eq!(unended_under(dir.path(), true).unwrap().len(), 2);
 }

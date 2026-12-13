@@ -11,15 +11,19 @@
 //! from `harness`: a block is stored by its name, and a call's object, a result, and a failure as
 //! the JSON the harness types serialize to. Transitions belong to the harness.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::disk::lock::WorkspaceLock;
+use crate::disk::parse_cache::FileStamp;
 use crate::disk::paths::WorkflowRunPaths;
 use crate::ids::WorkflowRunId;
 
@@ -1109,24 +1113,272 @@ pub fn copy_dir(dir: &Path) -> PathBuf {
     dir.join("workflow")
 }
 
-/// The record at `paths`, if the run has one.
-pub fn load(paths: &WorkflowRunPaths) -> Result<Option<Record>> {
-    let bytes = match std::fs::read(&paths.record) {
-        Ok(bytes) => bytes,
+#[derive(Default)]
+struct WorkflowRunListingCache {
+    homes: Vec<(WorkflowRunId, PathBuf)>,
+    files: HashMap<WorkflowRunId, CachedHome>,
+    listing: Option<Arc<[Record]>>,
+    directory: Option<(FileStamp, SystemTime)>,
+}
+
+#[derive(Clone, Copy)]
+struct CachedHome {
+    stamp: FileStamp,
+    index: Option<usize>,
+}
+
+impl CachedHome {
+    fn listed(self) -> ListedHome {
+        match self.index {
+            Some(index) => ListedHome::Cached(index),
+            None => ListedHome::Unreadable,
+        }
+    }
+}
+
+enum ListedHome {
+    Cached(usize),
+    Parsed(Box<Record>),
+    Unreadable,
+}
+
+thread_local! {
+    static WORKFLOW_RUN_LISTINGS: RefCell<HashMap<PathBuf, WorkflowRunListingCache>> =
+        RefCell::new(HashMap::new());
+}
+
+fn directory_stamp(dir: &Path) -> Result<Option<FileStamp>> {
+    match std::fs::metadata(dir) {
+        Ok(metadata) => Ok(Some(FileStamp::from_metadata(&metadata))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(io_err(dir)(source)),
+    }
+}
+
+fn enumerate_homes(dir: &Path) -> Result<Option<Vec<(WorkflowRunId, PathBuf)>>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(io_err(&paths.record)(source)),
+        Err(source) => return Err(io_err(dir)(source)),
     };
-    let value: Value = serde_json::from_slice(&bytes).map_err(json_err(&paths.record))?;
+    let mut homes = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_err(dir))?;
+        if let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| WorkflowRunId::parse(name).ok())
+        {
+            homes.push((id, entry.path().join("record.json")));
+        }
+    }
+    Ok(Some(homes))
+}
+
+fn materialize_cached_homes(
+    prefix: &[(WorkflowRunId, PathBuf)],
+    files: &HashMap<WorkflowRunId, CachedHome>,
+    capacity: usize,
+) -> Vec<(WorkflowRunId, FileStamp, ListedHome)> {
+    let mut found = Vec::with_capacity(capacity);
+    for (id, _) in prefix {
+        if let Some(cached) = files.get(id) {
+            found.push((id.clone(), cached.stamp, cached.listed()));
+        }
+    }
+    found
+}
+
+fn read_home_record(id: &WorkflowRunId, record_path: &Path) -> Option<(FileStamp, ListedHome)> {
+    let (read_stamp, bytes) = match super::run::read_stamped(record_path) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(source) => {
+            tracing::warn!(
+                run = %id,
+                error = %io_err(record_path)(source),
+                "skipping an unreadable workflow run"
+            );
+            return None;
+        }
+    };
+    let listed = match decode_record(record_path, &bytes) {
+        Ok(record) => ListedHome::Parsed(Box::new(record)),
+        Err(error) => {
+            tracing::warn!(run = %id, %error, "skipping an unreadable workflow run");
+            ListedHome::Unreadable
+        }
+    };
+    Some((read_stamp, listed))
+}
+
+impl WorkflowRunListingCache {
+    fn refresh(&mut self, dir: &Path) -> Result<Arc<[Record]>> {
+        let scan_started = SystemTime::now();
+        let directory = directory_stamp(dir)?;
+        if directory.is_none() {
+            self.homes.clear();
+            self.directory = None;
+        } else if !super::run::directory_unchanged(self.directory, directory) {
+            #[cfg(test)]
+            super::sidecar::testkit::record_enumeration();
+            match enumerate_homes(dir)? {
+                Some(homes) => {
+                    self.homes = homes;
+                    self.directory = directory.map(|stamp| (stamp, scan_started));
+                }
+                None => {
+                    self.homes.clear();
+                    self.directory = None;
+                }
+            }
+        }
+        let mut found: Option<Vec<(WorkflowRunId, FileStamp, ListedHome)>> = None;
+        let mut matched_files = 0usize;
+        for (pos, (id, record_path)) in self.homes.iter().enumerate() {
+            #[cfg(test)]
+            super::sidecar::testkit::record_stat();
+            let stamp = match std::fs::metadata(record_path) {
+                Ok(metadata) => FileStamp::from_metadata(&metadata),
+                Err(error) => {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        tracing::warn!(
+                            run = %id,
+                            error = %io_err(record_path)(error),
+                            "skipping an unreadable workflow run"
+                        );
+                    }
+                    if self.files.contains_key(id) {
+                        found.get_or_insert_with(|| {
+                            materialize_cached_homes(
+                                &self.homes[..pos],
+                                &self.files,
+                                self.homes.len(),
+                            )
+                        });
+                    }
+                    continue;
+                }
+            };
+            if let Some(cached) = self.files.get(id)
+                && cached.stamp == stamp
+            {
+                matched_files += 1;
+                if let Some(found) = &mut found {
+                    found.push((id.clone(), stamp, cached.listed()));
+                }
+                continue;
+            }
+            match read_home_record(id, record_path) {
+                Some((read_stamp, listed)) => {
+                    found
+                        .get_or_insert_with(|| {
+                            materialize_cached_homes(
+                                &self.homes[..pos],
+                                &self.files,
+                                self.homes.len(),
+                            )
+                        })
+                        .push((id.clone(), read_stamp, listed));
+                }
+                None => {
+                    if self.files.contains_key(id) {
+                        found.get_or_insert_with(|| {
+                            materialize_cached_homes(
+                                &self.homes[..pos],
+                                &self.files,
+                                self.homes.len(),
+                            )
+                        });
+                    }
+                }
+            }
+        }
+        if found.is_none()
+            && matched_files == self.files.len()
+            && let Some(listing) = &self.listing
+        {
+            return Ok(listing.clone());
+        }
+        let found = found.unwrap_or_else(|| {
+            materialize_cached_homes(&self.homes, &self.files, self.homes.len())
+        });
+        let previous = self.listing.as_deref().unwrap_or_default();
+        let mut files = HashMap::with_capacity(found.len());
+        let mut rows = Vec::with_capacity(found.len());
+        for (id, stamp, listed) in found {
+            match listed {
+                ListedHome::Cached(index) => rows.push((id, stamp, previous[index].clone())),
+                ListedHome::Parsed(record) => rows.push((id, stamp, *record)),
+                ListedHome::Unreadable => {
+                    files.insert(id, CachedHome { stamp, index: None });
+                }
+            }
+        }
+        rows.sort_by_key(|(_, _, record)| std::cmp::Reverse(record.created_at));
+        let records: Vec<_> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, stamp, record))| {
+                files.insert(
+                    id,
+                    CachedHome {
+                        stamp,
+                        index: Some(index),
+                    },
+                );
+                record
+            })
+            .collect();
+        let listing: Arc<[Record]> = records.into();
+        self.files = files;
+        self.listing = Some(listing.clone());
+        Ok(listing)
+    }
+}
+
+pub(crate) fn listing(state: &crate::StatePaths) -> Result<Arc<[Record]>> {
+    let dir = state.workflow_runs_dir();
+    WORKFLOW_RUN_LISTINGS.with(|caches| {
+        let mut caches = caches.borrow_mut();
+        if let Some(cache) = caches.get_mut(&dir) {
+            return cache.refresh(&dir);
+        }
+        let mut cache = WorkflowRunListingCache::default();
+        let listing = cache.refresh(&dir)?;
+        caches.insert(dir, cache);
+        Ok(listing)
+    })
+}
+
+fn decode_record(path: &Path, bytes: &[u8]) -> Result<Record> {
+    #[cfg(test)]
+    super::sidecar::testkit::record_parse_read();
+    #[cfg(any(test, feature = "testkit"))]
+    testkit::record_read();
+    let value: Value = serde_json::from_slice(bytes).map_err(json_err(path))?;
     let version = value.get("version").and_then(Value::as_u64).unwrap_or(0);
     if version != u64::from(VERSION) {
         return Err(WorkflowRunStoreErr::Version {
-            path: paths.record.clone(),
+            path: path.to_path_buf(),
             version,
         });
     }
-    serde_json::from_value(value)
-        .map(Some)
-        .map_err(json_err(&paths.record))
+    serde_json::from_value(value).map_err(json_err(path))
+}
+
+/// The record at `paths`, if the run has one.
+pub fn load(paths: &WorkflowRunPaths) -> Result<Option<Record>> {
+    load_record(&paths.record)
+}
+
+fn load_record(path: &Path) -> Result<Option<Record>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_err(path)(source)),
+    };
+    decode_record(path, &bytes).map(Some)
 }
 
 /// The runs not yet ended in every recorded room under `home`, each with its room. Strict fails on
@@ -1136,13 +1388,21 @@ pub fn unended_under(home: &Path, strict: bool) -> Result<Vec<(crate::StatePaths
     let rooms = crate::disk::paths::recorded_rooms_under(home)?;
     let mut records = Vec::new();
     for state in rooms {
-        match list_with(&state, strict) {
+        if strict {
+            for run in list_strict(&state)? {
+                if run.ended.is_none() {
+                    records.push((state.clone(), run));
+                }
+            }
+            continue;
+        }
+        match listing(&state) {
             Ok(runs) => records.extend(
-                runs.into_iter()
+                runs.iter()
                     .filter(|run| run.ended.is_none())
+                    .cloned()
                     .map(|run| (state.clone(), run)),
             ),
-            Err(error) if strict => return Err(error),
             Err(error) => tracing::debug!(room = %state.root.display(), %error,
                 "skipping room whose workflow runs cannot be listed"),
         }
@@ -1153,33 +1413,20 @@ pub fn unended_under(home: &Path, strict: bool) -> Result<Vec<(crate::StatePaths
 /// Every run record of the room `state`, the newest first. A record this RimZ cannot read is
 /// skipped with a warning, so one broken home hides no other run.
 pub fn list(state: &crate::StatePaths) -> Result<Vec<Record>> {
-    list_with(state, false)
+    Ok(listing(state)?.to_vec())
 }
 
-/// Every run record of the room `state`, the newest first; strict fails on a record this RimZ
-/// cannot read, and best effort skips it with a warning.
-fn list_with(state: &crate::StatePaths, strict: bool) -> Result<Vec<Record>> {
+fn list_strict(state: &crate::StatePaths) -> Result<Vec<Record>> {
     let dir = state.workflow_runs_dir();
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => return Err(io_err(&dir)(source)),
+    let Some(homes) = enumerate_homes(&dir)? else {
+        return Ok(Vec::new());
     };
     let mut records = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(io_err(&dir))?;
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| WorkflowRunId::parse(name).ok())
-        else {
-            continue;
-        };
-        match load(&state.workflow_run(&id)) {
+    for (_, record_path) in homes {
+        match load_record(&record_path) {
             Ok(Some(record)) => records.push(record),
             Ok(None) => {}
-            Err(error) if strict => return Err(error),
-            Err(error) => tracing::warn!(run = %id, %error, "skipping an unreadable workflow run"),
+            Err(error) => return Err(error),
         }
     }
     records.sort_by_key(|record| std::cmp::Reverse(record.created_at));
@@ -1791,6 +2038,23 @@ impl Record {
             },
         );
         self
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) mod testkit {
+    use std::cell::Cell;
+
+    thread_local! {
+        static RECORD_READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_read() {
+        RECORD_READS.set(RECORD_READS.get() + 1);
+    }
+
+    pub fn record_reads() -> usize {
+        RECORD_READS.get()
     }
 }
 

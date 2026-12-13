@@ -14,6 +14,7 @@ pub use crate::store::sidecar::testkit::read_counts as sidecar_read_counts;
 pub use crate::store::snapshot::fold_testkit::{
     carryover_bytes_parsed, fold_row_copies, rollup_rows_materialized,
 };
+pub use crate::store::workflow_run::testkit::record_reads as workflow_run_record_reads;
 
 pub fn read_cached_json(
     path: &std::path::Path,
