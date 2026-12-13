@@ -118,7 +118,7 @@ The ramps reach callers through five methods on `Palette`, and nothing outside `
 
 | method | input | colors |
 | --- | --- | --- |
-| `Palette::budget_tone` | a remaining percent and the `[theme.display.budget_bar]` zones | the sidebar's provider budget bar and its window label, and the window percentages of `rimz accounts` |
+| `Palette::budget_tone` | a remaining percent and the `[theme.display.budget_bar]` zones (0% always holds `alarm`) | the sidebar's provider budget bar and its window label, and the window percentages of `rimz accounts` |
 | `Palette::pace_tone` | a `PaceReading` and the `[theme.display.budget_bar.burn_rate]` bands | the sidebar reset marker and the CLI pace reading: the heat ramp's warm tail for overburn, the calm ramp for underspend once elapsed share clears `COOL_PACE_MIN_ELAPSED`, and no tone at rest |
 | `Palette::heat_tone` (via `Theme::heat_tone`) | an amount from 0 to 1 | the context meter, the remote link badge, and a reset-credit expiry within a week where redeeming is the user's (`▬`) |
 | `Palette::warm_heat_tone` (via `Theme::warm_heat_tone`) | an amount from 0 to 1, mapped into the warm tail | the child quiet clock, and the card age clock's `warn → caution → alarm` cache warning band ([band width](./sidebar/sidebar.md#the-line-template)). An assumed clock stays muted until its ceiling (then takes `Component::CacheExpired` with no warning band), a card without a clock stays muted, and a no-cache card has no pin and keeps its stale-line digits muted. |

@@ -172,7 +172,7 @@ impl Palette {
         let yellow = u64::from(zones.yellow);
         let amber = u64::from(zones.amber);
         let red = u64::from(zones.red);
-        let amount = if remaining < red {
+        let amount = if remaining == 0 || remaining < red {
             1.0
         } else if remaining < amber {
             interpolate_heat(remaining, red, amber, 1.0, 2.0 / 3.0)
@@ -883,6 +883,24 @@ mod tests {
                 (tuned, 80, 1.0 / 3.0),
                 (tuned, 40, 2.0 / 3.0),
                 (tuned, 19, 1.0),
+                (
+                    BudgetBarConfig {
+                        yellow: 0,
+                        amber: 0,
+                        red: 0,
+                        ..BudgetBarConfig::default()
+                    },
+                    0,
+                    1.0,
+                ),
+                (
+                    BudgetBarConfig {
+                        red: 0,
+                        ..BudgetBarConfig::default()
+                    },
+                    0,
+                    1.0,
+                ),
             ] {
                 assert_eq!(
                     palette.budget_tone(remaining, &zones),
