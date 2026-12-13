@@ -78,8 +78,7 @@ fn screenshot_prerequisites_and_bootstrap_match_doc() {
         "printed bootstrap must install fonts-noto-core for symbol fallback: {printed}"
     );
     assert!(
-        printed.contains("fc-list ':charset=2442' family")
-            && printed.contains("fc-list ':charset=29c9' family"),
+        printed.contains("fc-list ':charset=29c9' family"),
         "printed bootstrap must check symbol glyph coverage with fc-list: {printed}"
     );
     assert!(
@@ -101,8 +100,6 @@ fn screenshot_prerequisites_and_bootstrap_match_doc() {
 
 #[test]
 fn symbol_glyph_prerequisite_is_scoped_to_parsed_cells() {
-    // Palette frame glyphs (plus U+2442/U+29C9 hidden inside an OSC 8 URL) never probe
-    // Noto symbol coverage and pass even when those fonts are absent.
     let palette_ansi = concat!(
         "\x1b]8;;https://example.test/\u{2442}/\u{29c9}\x1b\\",
         "▶ ↑ ↓ ⏎ ⌫ ✗ ⚠ › … │ ─ ┬ ┴ ↳ █ ·",
@@ -120,30 +117,18 @@ fn symbol_glyph_prerequisite_is_scoped_to_parsed_cells() {
         "palette frame must not probe sidebar symbol fonts: {probed:?}"
     );
 
-    // Sidebar frame with U+2442 alone probes only U+2442 and fails when absent.
     let branch_grid = ansi::parse_ansi("⑂ main\n".as_bytes());
     let mut branch_probed = Vec::new();
-    let err = check_grid_symbol_glyphs_with(&branch_grid, |glyph| {
+    check_grid_symbol_glyphs_with(&branch_grid, |glyph| {
         branch_probed.push(glyph);
         Ok(false)
     })
-    .expect_err("sidebar frame with U+2442 must fail when its font is missing")
-    .to_string();
-    assert_eq!(branch_probed, vec!['\u{2442}']);
+    .expect("frame with geometric U+2442 alone must pass without probing fonts");
     assert!(
-        err.contains('⑂')
-            && err.contains("U+2442")
-            && !err.contains("U+29C9")
-            && err.contains("Install screenshot prerequisites:")
-            && err.contains("fonts-noto-core")
-            && !err.contains("rsvg-convert is not installed")
-            && !err.contains("Cascadia Code NF is not installed"),
-        "missing branch glyph error mismatch: {err}"
+        branch_probed.is_empty(),
+        "geometric U+2442 must not probe sidebar symbol fonts: {branch_probed:?}"
     );
-    check_grid_symbol_glyphs_with(&branch_grid, |_| Ok(true))
-        .expect("branch frame passes when glyph font exists");
 
-    // Sidebar frame with U+29C9 alone probes only U+29C9 and fails when absent.
     let subagent_grid = ansi::parse_ansi("⧉ 2 subagents\n".as_bytes());
     let mut subagent_probed = Vec::new();
     let err = check_grid_symbol_glyphs_with(&subagent_grid, |glyph| {
@@ -158,36 +143,37 @@ fn symbol_glyph_prerequisite_is_scoped_to_parsed_cells() {
             && err.contains("U+29C9")
             && !err.contains("U+2442")
             && err.contains("Install screenshot prerequisites:")
-            && err.contains("fonts-noto-core"),
+            && err.contains("fonts-noto-core")
+            && !err.contains("rsvg-convert is not installed")
+            && !err.contains("Cascadia Code NF is not installed"),
         "missing subagents glyph error mismatch: {err}"
     );
+    check_grid_symbol_glyphs_with(&subagent_grid, |_| Ok(true))
+        .expect("subagents frame passes when glyph font exists");
 
-    // Sidebar frame with both glyphs probes both and reports whichever are missing.
     let both_grid = ansi::parse_ansi("⑂ main  ⧉ 2\n".as_bytes());
     let mut both_probed = Vec::new();
     check_grid_symbol_glyphs_with(&both_grid, |glyph| {
         both_probed.push(glyph);
         Ok(true)
     })
-    .expect("sidebar frame passes when both glyph fonts exist");
-    assert_eq!(both_probed, vec!['\u{2442}', '\u{29c9}']);
+    .expect("sidebar frame passes when required glyph font exists");
+    assert_eq!(both_probed, vec!['\u{29c9}']);
 
     let err = check_grid_symbol_glyphs_with(&both_grid, |_| Ok(false))
-        .expect_err("sidebar frame with both glyphs must fail when both fonts are missing")
+        .expect_err("sidebar frame with U+29C9 must fail when its font is missing")
         .to_string();
     assert!(
-        err.contains('⑂')
-            && err.contains("U+2442")
+        !err.contains("U+2442")
             && err.contains('⧉')
             && err.contains("U+29C9")
             && err.contains("fonts-noto-core"),
-        "missing both glyphs error mismatch: {err}"
+        "missing glyph error mismatch: {err}"
     );
 
-    // Cache probes each distinct required glyph at most once across multiple frames.
     let mut cache = GlyphPrerequisiteCache::default();
     let mut cached_probes = Vec::new();
-    for grid in [&palette_grid, &branch_grid, &both_grid, &branch_grid] {
+    for grid in [&palette_grid, &branch_grid, &both_grid, &subagent_grid] {
         cache
             .ensure_for_grid_with(grid, |glyph| {
                 cached_probes.push(glyph);
@@ -195,7 +181,7 @@ fn symbol_glyph_prerequisite_is_scoped_to_parsed_cells() {
             })
             .expect("cached glyph checks pass when fonts exist");
     }
-    assert_eq!(cached_probes, vec!['\u{2442}', '\u{29c9}']);
+    assert_eq!(cached_probes, vec!['\u{29c9}']);
 }
 
 #[test]

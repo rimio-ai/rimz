@@ -52,7 +52,10 @@ impl CellPaint {
 pub(super) fn is_geometric(ch: char) -> bool {
     matches!(
         ch,
-        '\u{2500}'..='\u{257F}'
+        '\u{23F8}'
+            | '\u{2442}'
+            | '\u{2443}'
+            | '\u{2500}'..='\u{257F}'
             | '\u{2580}'..='\u{259F}'
             | '\u{2800}'..='\u{28FF}'
             | '\u{1FB70}'..='\u{1FB8B}'
@@ -66,6 +69,9 @@ pub(super) fn write_geometric_glyph(out: &mut String, ch: char, cell: CellPaint)
     }
     let body_start = out.len();
     match ch {
+        '\u{23F8}' => draw_pause(out, cell),
+        '\u{2442}' => draw_ocr_fork(out, cell, false),
+        '\u{2443}' => draw_ocr_fork(out, cell, true),
         '\u{2500}'..='\u{257F}' => draw_box_drawing(out, ch, cell),
         '\u{2580}'..='\u{259F}' => draw_block_element(out, ch, cell),
         '\u{2800}'..='\u{28FF}' => draw_braille(out, ch, cell),
@@ -753,6 +759,45 @@ fn draw_legacy_eighth(out: &mut String, ch: char, cell: CellPaint) {
     }
 }
 
+fn draw_pause(out: &mut String, cell: CellPaint) {
+    let bar_w = (cell.w / 5).max(2);
+    let gap = bar_w;
+    let left = cell.w.saturating_sub(2 * bar_w + gap) / 2;
+    let top = eighth_y(cell.h, 2);
+    let bot = eighth_y(cell.h, 6);
+    let height = bot.saturating_sub(top);
+    cell.fill_rect(out, left, top, bar_w, height);
+    cell.fill_rect(out, left + bar_w + gap, top, bar_w, height);
+}
+
+fn draw_ocr_fork(out: &mut String, cell: CellPaint, inverted: bool) {
+    let stem_x = (cell.w / 2).saturating_sub(LIGHT / 2);
+    let offset = ((cell.w.saturating_sub(3 * LIGHT)) / 2)
+        .min(cell.w / 3)
+        .max(LIGHT + 1);
+    let left_x = stem_x.saturating_sub(offset);
+    let right_x = (stem_x + offset).min(cell.w.saturating_sub(LIGHT));
+    let top = eighth_y(cell.h, 2);
+    let bot = eighth_y(cell.h, 6);
+    let mid_y = (top + bot).saturating_sub(LIGHT) / 2;
+    let upper_h = mid_y.saturating_sub(top);
+    let lower_y = mid_y + LIGHT;
+    let lower_h = bot.saturating_sub(lower_y);
+    let bar_w = right_x + LIGHT - left_x;
+
+    if inverted {
+        cell.fill_rect(out, stem_x, top, LIGHT, upper_h);
+        cell.fill_rect(out, left_x, mid_y, bar_w, LIGHT);
+        cell.fill_rect(out, left_x, lower_y, LIGHT, lower_h);
+        cell.fill_rect(out, right_x, lower_y, LIGHT, lower_h);
+    } else {
+        cell.fill_rect(out, left_x, top, LIGHT, upper_h);
+        cell.fill_rect(out, right_x, top, LIGHT, upper_h);
+        cell.fill_rect(out, left_x, mid_y, bar_w, LIGHT);
+        cell.fill_rect(out, stem_x, lower_y, LIGHT, lower_h);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::svg::{PADDING_PX, render_ansi_to_svg};
@@ -986,5 +1031,49 @@ mod tests {
             Vec::<(char, u32, u32)>::new(),
             "double-through T-junctions must not fill the channel between their double rails"
         );
+    }
+
+    #[test]
+    fn svg_draws_palette_symbol_fallbacks_without_text_elements() {
+        for (name, input, base) in [
+            ("paused", "⏸\n", '\u{23F8}'),
+            ("paused-vs15", "⏸\u{FE0E}\n", '\u{23F8}'),
+            ("branch-fork", "⑂\n", '\u{2442}'),
+            ("pr-inverted-fork", "⑃\n", '\u{2443}'),
+        ] {
+            assert!(is_geometric(base), "{name} must be marked geometric");
+            let svg = render_ansi_to_svg(input.as_bytes())
+                .unwrap_or_else(|err| panic!("render {name}: {err:#}"))
+                .svg;
+            assert!(
+                !svg.contains("<text") && !svg.contains("<tspan"),
+                "{name} must not emit font text elements: {svg}"
+            );
+            let primitive_count = svg.matches("<rect ").count() + svg.matches("<path ").count();
+            assert!(
+                primitive_count > 1,
+                "{name} must emit geometric primitives beyond canvas background: {svg}"
+            );
+        }
+
+        for (name, input) in [
+            ("dim-paused-vs15", "\x1b[2m⏸\u{FE0E}\x1b[0m\n"),
+            ("dim-branch-fork", "\x1b[2m⑂\x1b[0m\n"),
+            ("dim-pr-inverted-fork", "\x1b[2m⑃\x1b[0m\n"),
+        ] {
+            let svg = render_ansi_to_svg(input.as_bytes())
+                .unwrap_or_else(|err| panic!("render {name}: {err:#}"))
+                .svg;
+            assert_eq!(
+                svg.matches(r#"<g opacity="0.5">"#).count(),
+                1,
+                "{name} must wrap the cell in one group opacity: {svg}"
+            );
+            assert_eq!(
+                svg.matches("opacity=").count(),
+                1,
+                "{name} must carry 0.5 opacity exactly once for the cell: {svg}"
+            );
+        }
     }
 }

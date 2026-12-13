@@ -33,8 +33,8 @@ pub(super) enum PngDensity {
 const SCREENSHOT_DIR: &str = "target/screenshots";
 const CASCADIA_CODE_VERSION: &str = "2407.24";
 const NERD_FONTS_VERSION: &str = "3.4.0";
-// Sidebar branch (`⑂`) and subagents (`⧉`) icons absent from Cascadia Code NF.
-const REQUIRED_SYMBOL_GLYPHS: [char; 2] = ['\u{2442}', '\u{29c9}'];
+// Sidebar subagents (`⧉`) icon absent from Cascadia Code NF.
+const REQUIRED_SYMBOL_GLYPHS: [char; 1] = ['\u{29c9}'];
 
 #[derive(Debug, Default)]
 struct CaptureScreenshotOptions {
@@ -669,7 +669,7 @@ fn cascadia_font_available() -> Result<bool> {
 
 fn screenshot_bootstrap_message(reason: &str) -> String {
     format!(
-        "{reason}\n\nInstall screenshot prerequisites:\n  mkdir -p ~/.local/share/fonts\n  sudo apt-get install -y librsvg2-bin unzip fonts-noto-core\n  tmp=\"$(mktemp -d)\"\n  curl -fsSL -o \"$tmp/cascadia.zip\" https://github.com/microsoft/cascadia-code/releases/download/v{CASCADIA_CODE_VERSION}/CascadiaCode-{CASCADIA_CODE_VERSION}.zip\n  unzip -j -o \"$tmp/cascadia.zip\" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts\n  curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v{NERD_FONTS_VERSION}/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts\n  fc-cache -f\n  rsvg-convert --version\n  fc-match \"Cascadia Code NF\"\n  fc-list ':charset=2442' family\n  fc-list ':charset=29c9' family\n  # Optional, for `cargo xtask screenshot clip` (MP4 and GIF export):\n  sudo apt-get install -y ffmpeg"
+        "{reason}\n\nInstall screenshot prerequisites:\n  mkdir -p ~/.local/share/fonts\n  sudo apt-get install -y librsvg2-bin unzip fonts-noto-core\n  tmp=\"$(mktemp -d)\"\n  curl -fsSL -o \"$tmp/cascadia.zip\" https://github.com/microsoft/cascadia-code/releases/download/v{CASCADIA_CODE_VERSION}/CascadiaCode-{CASCADIA_CODE_VERSION}.zip\n  unzip -j -o \"$tmp/cascadia.zip\" 'ttf/static/CascadiaCodeNF-*.ttf' -d ~/.local/share/fonts\n  curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/download/v{NERD_FONTS_VERSION}/JetBrainsMono.tar.xz | tar -xJ -C ~/.local/share/fonts\n  fc-cache -f\n  rsvg-convert --version\n  fc-match \"Cascadia Code NF\"\n  fc-list ':charset=29c9' family\n  # Optional, for `cargo xtask screenshot clip` (MP4 and GIF export):\n  sudo apt-get install -y ffmpeg"
     )
 }
 
