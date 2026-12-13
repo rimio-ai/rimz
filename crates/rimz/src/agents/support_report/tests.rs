@@ -14252,6 +14252,23 @@ fn deepseek_0_20_2_subagent_end_aborted_proves_interrupted_child_stops() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExpectedOccupancy {
+    None,
+    Tokens(u64),
+    Percent(u8),
+}
+
+impl ExpectedOccupancy {
+    const fn is_zero(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Tokens(tokens) => tokens == 0,
+            Self::Percent(pct) => pct == 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ExpectedCallSplit {
     fresh_input: u64,
@@ -14273,6 +14290,8 @@ enum ContextReadingSource {
         checkpoint: usize,
     },
     Fixture {
+        workspace: Option<&'static str>,
+        clock_epoch: Option<&'static str>,
         files: &'static [(&'static str, &'static str)],
         hooks: &'static [(&'static str, &'static str)],
         statusline: Option<&'static str>,
@@ -14286,8 +14305,8 @@ struct ContextReadingCase {
     channel: ReadingChannel,
     expected_shape: ChannelReadingShape,
     source: ContextReadingSource,
-    expected_occupancy: u64,
-    expected_split: ExpectedCallSplit,
+    expected_occupancy: ExpectedOccupancy,
+    expected_split: Option<ExpectedCallSplit>,
 }
 
 const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
@@ -14302,13 +14321,32 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
             path: "antigravity/1.5.25/context_fill.json",
             checkpoint: 1,
         },
-        expected_occupancy: 14_383,
-        expected_split: ExpectedCallSplit {
+        expected_occupancy: ExpectedOccupancy::Tokens(14_383),
+        expected_split: Some(ExpectedCallSplit {
             fresh_input: 2_052,
             cache_write: 0,
             cache_read: 8_075,
             output: 14,
+        }),
+    },
+    ContextReadingCase {
+        name: "antigravity 1.5.29 statusline @19414",
+        kind: "antigravity",
+        channel: ReadingChannel::Push,
+        expected_shape: ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::ProviderFigure,
         },
+        source: ContextReadingSource::Sample {
+            path: "antigravity/1.5.29/context_fill.json",
+            checkpoint: 3,
+        },
+        expected_occupancy: ExpectedOccupancy::Tokens(16_196),
+        expected_split: Some(ExpectedCallSplit {
+            fresh_input: 2_137,
+            cache_write: 0,
+            cache_read: 9_400,
+            output: 9,
+        }),
     },
     ContextReadingCase {
         name: "copilot statusline-modern fixture",
@@ -14318,6 +14356,8 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
             occupancy_only_measure: OccupancyMeasure::ProviderFigure,
         },
         source: ContextReadingSource::Fixture {
+            workspace: None,
+            clock_epoch: None,
             files: &[],
             hooks: &[(
                 "sessionStart",
@@ -14327,13 +14367,39 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
                 "../adapters/copilot/tests/fixtures/statusline-modern.json"
             )),
         },
-        expected_occupancy: 48_600,
-        expected_split: ExpectedCallSplit {
+        expected_occupancy: ExpectedOccupancy::Tokens(48_600),
+        expected_split: Some(ExpectedCallSplit {
             fresh_input: 6_000,
             cache_write: 2_000,
             cache_read: 40_000,
             output: 900,
+        }),
+    },
+    ContextReadingCase {
+        name: "copilot otel fallback fixture",
+        kind: "copilot",
+        channel: ReadingChannel::Local,
+        expected_shape: ChannelReadingShape::Call,
+        source: ContextReadingSource::Fixture {
+            workspace: None,
+            clock_epoch: None,
+            files: &[(
+                "otel/otel.jsonl",
+                include_str!("../adapters/copilot/tests/fixtures/otel.jsonl"),
+            )],
+            hooks: &[(
+                "sessionStart",
+                r#"{"sessionId":"session-fixture","source":"startup"}"#,
+            )],
+            statusline: None,
         },
+        expected_occupancy: ExpectedOccupancy::Tokens(12_260),
+        expected_split: Some(ExpectedCallSplit {
+            fresh_input: 10_596,
+            cache_write: 0,
+            cache_read: 1_664,
+            output: 140,
+        }),
     },
     ContextReadingCase {
         name: "claude 2.1.345 statusline @13031",
@@ -14344,13 +14410,13 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
             path: "claude/2.1.345/context_fill.json",
             checkpoint: 1,
         },
-        expected_occupancy: 31_705,
-        expected_split: ExpectedCallSplit {
+        expected_occupancy: ExpectedOccupancy::Tokens(31_705),
+        expected_split: Some(ExpectedCallSplit {
             fresh_input: 2,
             cache_write: 9_190,
             cache_read: 22_513,
             output: 105,
-        },
+        }),
     },
     ContextReadingCase {
         name: "codex 0.163.0 rollout refresh",
@@ -14361,13 +14427,69 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
             path: "codex/0.163.0/context_fill.json",
             checkpoint: 1,
         },
-        expected_occupancy: 20_000,
-        expected_split: ExpectedCallSplit {
+        expected_occupancy: ExpectedOccupancy::Tokens(20_000),
+        expected_split: Some(ExpectedCallSplit {
             fresh_input: 15_000,
             cache_write: 0,
             cache_read: 5_000,
             output: 1_000,
+        }),
+    },
+    ContextReadingCase {
+        name: "deepseek 0.20.2 session refresh",
+        kind: "deepseek",
+        channel: ReadingChannel::Local,
+        expected_shape: ChannelReadingShape::Call,
+        source: ContextReadingSource::Sample {
+            path: "deepseek/0.20.2/context_fill.json",
+            checkpoint: 1,
         },
+        expected_occupancy: ExpectedOccupancy::Tokens(17_399),
+        expected_split: Some(ExpectedCallSplit {
+            fresh_input: 247,
+            cache_write: 0,
+            cache_read: 17_152,
+            output: 5,
+        }),
+    },
+    ContextReadingCase {
+        name: "grok 2.0.15 statusline @14451",
+        kind: "grok",
+        channel: ReadingChannel::Push,
+        expected_shape: ChannelReadingShape::OccupancyOnly(OccupancyMeasure::ProviderFigure),
+        source: ContextReadingSource::Sample {
+            path: "grok/2.0.15/context_fill.json",
+            checkpoint: 1,
+        },
+        expected_occupancy: ExpectedOccupancy::Tokens(15_448),
+        expected_split: None,
+    },
+    ContextReadingCase {
+        name: "kiro stock_ping local session fixture",
+        kind: "kiro",
+        channel: ReadingChannel::Local,
+        expected_shape: ChannelReadingShape::OccupancyOnly(OccupancyMeasure::ProviderFigure),
+        source: ContextReadingSource::Fixture {
+            workspace: Some("/workspace/project"),
+            clock_epoch: Some("2025-01-01T00:00:00Z"),
+            files: &[
+                (
+                    "sessions/e3af8a7251583e76/sess_11111111-1111-4111-8111-111111111111/session.json",
+                    include_str!("../adapters/kiro/tests/fixtures/stock_ping/session.json"),
+                ),
+                (
+                    "sessions/e3af8a7251583e76/sess_11111111-1111-4111-8111-111111111111/messages.jsonl",
+                    include_str!("../adapters/kiro/tests/fixtures/stock_ping/messages.jsonl"),
+                ),
+            ],
+            hooks: &[(
+                "SessionStart",
+                r#"{"session_id":"sess_11111111-1111-4111-8111-111111111111","hook_event_name":"SessionStart"}"#,
+            )],
+            statusline: None,
+        },
+        expected_occupancy: ExpectedOccupancy::Percent(12),
+        expected_split: None,
     },
     ContextReadingCase {
         name: "opencode 2.5.1 tool_after @6639",
@@ -14378,13 +14500,25 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
             path: "opencode/2.5.1/context_fill.json",
             checkpoint: 0,
         },
-        expected_occupancy: 4_994,
-        expected_split: ExpectedCallSplit {
+        expected_occupancy: ExpectedOccupancy::Tokens(4_994),
+        expected_split: Some(ExpectedCallSplit {
             fresh_input: 130,
             cache_write: 0,
             cache_read: 4_864,
             output: 11,
+        }),
+    },
+    ContextReadingCase {
+        name: "pi 1.9.1 resume_session bare total_tokens does not become a measured call",
+        kind: "pi",
+        channel: ReadingChannel::Lifecycle,
+        expected_shape: ChannelReadingShape::Call,
+        source: ContextReadingSource::Sample {
+            path: "pi/1.9.1/resume_session.json",
+            checkpoint: 1,
         },
+        expected_occupancy: ExpectedOccupancy::None,
+        expected_split: None,
     },
     ContextReadingCase {
         name: "qwen rewound-session stop fixture",
@@ -14392,6 +14526,8 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
         channel: ReadingChannel::Lifecycle,
         expected_shape: ChannelReadingShape::Call,
         source: ContextReadingSource::Fixture {
+            workspace: None,
+            clock_epoch: None,
             files: &[(
                 "rewound-session.jsonl",
                 include_str!("../adapters/qwen/tests/fixtures/rewound-session.jsonl"),
@@ -14408,13 +14544,33 @@ const CONTEXT_READING_CONFORMANCE_CASES: &[ContextReadingCase] = &[
             ],
             statusline: None,
         },
-        expected_occupancy: 450,
-        expected_split: ExpectedCallSplit {
+        expected_occupancy: ExpectedOccupancy::Tokens(450),
+        expected_split: Some(ExpectedCallSplit {
             fresh_input: 400,
             cache_write: 0,
             cache_read: 50,
             output: 105,
+        }),
+    },
+    ContextReadingCase {
+        name: "qwen statusline occupancy fixture",
+        kind: "qwen",
+        channel: ReadingChannel::Push,
+        expected_shape: ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput),
+        source: ContextReadingSource::Fixture {
+            workspace: None,
+            clock_epoch: None,
+            files: &[],
+            hooks: &[(
+                "SessionStart",
+                r#"{"hook_event_name":"SessionStart","session_id":"sess-statusline","source":"startup"}"#,
+            )],
+            statusline: Some(
+                r#"{"session_id":"sess-statusline","context_window":{"context_window_size":200000,"current_usage":450,"used_percentage":0.225}}"#,
+            ),
         },
+        expected_occupancy: ExpectedOccupancy::Tokens(450),
+        expected_split: None,
     },
 ];
 
@@ -14449,6 +14605,8 @@ fn replay_context_reading_case(case: &ContextReadingCase) -> super::collector::C
                 })
         }
         ContextReadingSource::Fixture {
+            workspace,
+            clock_epoch,
             files,
             hooks,
             statusline,
@@ -14492,10 +14650,11 @@ fn replay_context_reading_case(case: &ContextReadingCase) -> super::collector::C
                 scenario: "context_fill".to_owned(),
                 provenance: Provenance::Synthetic,
                 citation: "conformance fixture".to_owned(),
-                clock_epoch: "2026-06-02T10:05:00Z"
+                clock_epoch: clock_epoch
+                    .unwrap_or("2026-06-02T10:05:00Z")
                     .parse()
                     .expect("fixture clock epoch is valid RFC 3339"),
-                workspace: "/workspace/sample".to_owned(),
+                workspace: workspace.unwrap_or("/workspace/sample").to_owned(),
                 permission_mode: None,
                 trim_stamp: None,
                 steps,
@@ -14516,9 +14675,9 @@ fn check_context_reading_projection(
     declared: ChannelReadingShape,
     projected: &super::collector::CheckpointProjected,
 ) -> Result<(), String> {
-    if case.expected_occupancy == 0 || case.expected_split.input_tokens() == 0 {
+    if case.expected_occupancy.is_zero() {
         return Err(format!(
-            "{}: conformance cases require nonzero occupancy and call input split",
+            "{}: conformance cases require nonzero occupancy",
             case.name
         ));
     }
@@ -14528,14 +14687,9 @@ fn check_context_reading_projection(
             case.name, case.kind, case.channel, case.expected_shape
         ));
     }
-    if !matches!(
-        declared,
-        ChannelReadingShape::Call
-            | ChannelReadingShape::ProviderAndCall { .. }
-            | ChannelReadingShape::PluginWire
-    ) {
+    if matches!(declared, ChannelReadingShape::None) {
         return Err(format!(
-            "{}: declared shape {declared:?} on {:?} is not a paired-call shape",
+            "{}: declared shape None on {:?} cannot produce a conformance reading",
             case.name, case.channel
         ));
     }
@@ -14547,6 +14701,36 @@ fn check_context_reading_projection(
             "{}: expected unretired card (compacted_unmeasured = Some(false)), got {:?}",
             case.name, projected.compacted_unmeasured
         ));
+    }
+    let actual_split = (
+        projected.latest_fresh_input_tokens,
+        projected.latest_cache_write_tokens,
+        projected.latest_cache_read_tokens,
+        projected.latest_output_tokens,
+    );
+    if case.expected_occupancy == ExpectedOccupancy::None {
+        if case.expected_split.is_some() {
+            return Err(format!(
+                "{}: ExpectedOccupancy::None must not declare an expected call split",
+                case.name
+            ));
+        }
+        if projected.context_fill_is_measured.is_some()
+            || projected.reading_shape.is_some()
+            || projected.context_fill_tokens.is_some()
+            || projected.context_fill_pct.is_some()
+            || actual_split != (None, None, None, None)
+        {
+            return Err(format!(
+                "{}: expected no context reading, got shape={:?} measured={:?} tokens={:?} pct={:?} split={actual_split:?}",
+                case.name,
+                projected.reading_shape,
+                projected.context_fill_is_measured,
+                projected.context_fill_tokens,
+                projected.context_fill_pct,
+            ));
+        }
+        return Ok(());
     }
     if projected.context_fill_is_measured != Some(true) {
         return Err(format!(
@@ -14562,8 +14746,21 @@ fn check_context_reading_projection(
                 Some(ReadingShapeMarker::ProviderAndCall),
             )
             | (
+                ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput),
+                Some(ReadingShapeMarker::OccupancyCallInput),
+            )
+            | (
+                ChannelReadingShape::OccupancyOnly(OccupancyMeasure::ProviderFigure),
+                Some(ReadingShapeMarker::OccupancyProviderFigure),
+            )
+            | (
                 ChannelReadingShape::PluginWire,
-                Some(ReadingShapeMarker::Call | ReadingShapeMarker::ProviderAndCall),
+                Some(
+                    ReadingShapeMarker::Call
+                        | ReadingShapeMarker::ProviderAndCall
+                        | ReadingShapeMarker::OccupancyCallInput
+                        | ReadingShapeMarker::OccupancyProviderFigure
+                ),
             )
     );
     if !shape_matches {
@@ -14572,39 +14769,79 @@ fn check_context_reading_projection(
             case.name, case.channel, projected.reading_shape
         ));
     }
-    if matches!(declared, ChannelReadingShape::Call)
-        && case.expected_occupancy != case.expected_split.input_tokens()
-    {
-        return Err(format!(
-            "{}: Call shape requires occupancy {} to equal call input sum {}",
-            case.name,
-            case.expected_occupancy,
-            case.expected_split.input_tokens()
-        ));
+    match case.expected_occupancy {
+        ExpectedOccupancy::None => unreachable!("handled above"),
+        ExpectedOccupancy::Tokens(tokens) => {
+            if projected.context_fill_tokens != Some(tokens) {
+                return Err(format!(
+                    "{}: occupancy headline mismatch: got {:?}, expected {tokens}",
+                    case.name, projected.context_fill_tokens
+                ));
+            }
+        }
+        ExpectedOccupancy::Percent(pct) => {
+            if projected.context_fill_tokens.is_some() || projected.context_fill_pct != Some(pct) {
+                return Err(format!(
+                    "{}: percent occupancy headline mismatch: got tokens={:?} pct={:?}, expected pct={pct}",
+                    case.name, projected.context_fill_tokens, projected.context_fill_pct
+                ));
+            }
+        }
     }
-    if projected.context_fill_tokens != Some(case.expected_occupancy) {
-        return Err(format!(
-            "{}: occupancy headline mismatch: got {:?}, expected {}",
-            case.name, projected.context_fill_tokens, case.expected_occupancy
-        ));
-    }
-    let actual_split = (
-        projected.latest_fresh_input_tokens,
-        projected.latest_cache_write_tokens,
-        projected.latest_cache_read_tokens,
-        projected.latest_output_tokens,
-    );
-    let expected_split = (
-        Some(case.expected_split.fresh_input),
-        Some(case.expected_split.cache_write),
-        Some(case.expected_split.cache_read),
-        Some(case.expected_split.output),
-    );
-    if actual_split != expected_split {
-        return Err(format!(
-            "{}: call split mismatch: got {actual_split:?}, expected {expected_split:?}",
-            case.name
-        ));
+    match declared {
+        ChannelReadingShape::OccupancyOnly(_) => {
+            if case.expected_split.is_some() {
+                return Err(format!(
+                    "{}: OccupancyOnly shape must not declare an expected call split",
+                    case.name
+                ));
+            }
+            if actual_split != (None, None, None, None) {
+                return Err(format!(
+                    "{}: OccupancyOnly shape unexpectedly emitted call split {actual_split:?}",
+                    case.name
+                ));
+            }
+        }
+        ChannelReadingShape::Call
+        | ChannelReadingShape::ProviderAndCall { .. }
+        | ChannelReadingShape::PluginWire => {
+            let Some(split) = case.expected_split else {
+                return Err(format!(
+                    "{}: paired shape {declared:?} requires an expected call split",
+                    case.name
+                ));
+            };
+            if split.input_tokens() == 0 {
+                return Err(format!(
+                    "{}: conformance cases require nonzero call input split",
+                    case.name
+                ));
+            }
+            if matches!(declared, ChannelReadingShape::Call)
+                && case.expected_occupancy != ExpectedOccupancy::Tokens(split.input_tokens())
+            {
+                return Err(format!(
+                    "{}: Call shape requires occupancy {:?} to equal call input sum {}",
+                    case.name,
+                    case.expected_occupancy,
+                    split.input_tokens()
+                ));
+            }
+            let expected_split = (
+                Some(split.fresh_input),
+                Some(split.cache_write),
+                Some(split.cache_read),
+                Some(split.output),
+            );
+            if actual_split != expected_split {
+                return Err(format!(
+                    "{}: call split mismatch: got {actual_split:?}, expected {expected_split:?}",
+                    case.name
+                ));
+            }
+        }
+        ChannelReadingShape::None => unreachable!("checked above"),
     }
     Ok(())
 }
@@ -14630,6 +14867,51 @@ fn context_reading_conformance_replays_occupancy_and_call_split() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn context_reading_conformance_opencode_manual_compact_retires_stale_call() {
+    use crate::agents::samples::{corpus_dir, load_sample};
+
+    let sample = load_sample(&corpus_dir().join("opencode/2.5.1/manual_compact.json"))
+        .expect("loading opencode manual_compact sample");
+    let replayed = super::collector::replay_sample_with_prices_json(&sample, None)
+        .expect("replaying opencode manual_compact sample");
+    assert!(
+        replayed.unmet.is_empty(),
+        "opencode manual_compact had unmet checkpoints: {:#?}",
+        replayed.unmet
+    );
+
+    let pre = &replayed.checkpoints[0];
+    assert_eq!(pre.compacting, Some(true));
+    assert_eq!(pre.context_fill_tokens, Some(5_004));
+    assert_eq!(
+        (
+            pre.latest_fresh_input_tokens,
+            pre.latest_cache_write_tokens,
+            pre.latest_cache_read_tokens,
+            pre.latest_output_tokens,
+        ),
+        (Some(140), Some(0), Some(4_864), Some(36))
+    );
+
+    let post = &replayed.checkpoints[1];
+    assert_eq!(post.compacting, Some(false));
+    assert_eq!(post.compaction_count, Some(1));
+    assert_eq!(post.compacted_unmeasured, Some(true));
+    assert_eq!(post.context_fill_tokens, None);
+    assert_eq!(post.context_fill_is_measured, None);
+    assert_eq!(post.reading_shape, None);
+    assert_eq!(
+        (
+            post.latest_fresh_input_tokens,
+            post.latest_cache_write_tokens,
+            post.latest_cache_read_tokens,
+            post.latest_output_tokens,
+        ),
+        (None, None, None, None)
+    );
 }
 
 #[test]
@@ -14687,10 +14969,40 @@ fn context_reading_conformance_rejects_declaration_and_replay_mismatch() {
         ..*agy
     };
     let err = check_context_reading_projection(&agy_as_occ_only, occ_only, &agy_projected)
-        .expect_err("OccupancyOnly declaration cannot satisfy a paired-call case");
+        .expect_err("OccupancyOnly declaration cannot match ProviderAndCall replay");
     assert!(
-        err.contains("OccupancyOnly") && err.contains("paired"),
+        err.contains("replayed") && err.contains("ProviderAndCall"),
         "unexpected occupancy-only error: {err}"
+    );
+
+    let grok = CONTEXT_READING_CONFORMANCE_CASES
+        .iter()
+        .find(|case| case.kind == "grok")
+        .expect("grok case present");
+    let grok_projected = replay_context_reading_case(grok);
+    let grok_wrong_measure = ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput);
+    let grok_as_call_input = ContextReadingCase {
+        expected_shape: grok_wrong_measure,
+        ..*grok
+    };
+    let err =
+        check_context_reading_projection(&grok_as_call_input, grok_wrong_measure, &grok_projected)
+            .expect_err("OccupancyOnly(CallInput) must reject OccupancyProviderFigure replay");
+    assert!(
+        err.contains("replayed") && err.contains("OccupancyProviderFigure"),
+        "unexpected measure-mismatch error: {err}"
+    );
+
+    let grok_with_split = ContextReadingCase {
+        expected_split: agy.expected_split,
+        ..*grok
+    };
+    let err =
+        check_context_reading_projection(&grok_with_split, grok.expected_shape, &grok_projected)
+            .expect_err("OccupancyOnly case declaring an expected call split must fail");
+    assert!(
+        err.contains("OccupancyOnly") && err.contains("call split"),
+        "unexpected occupancy-only split error: {err}"
     );
 }
 
