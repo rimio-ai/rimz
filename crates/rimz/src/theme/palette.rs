@@ -1,9 +1,10 @@
 use crate::agents::context::PaceReading;
 use crate::config::{
-    AnimationColor, BudgetBarConfig, BudgetBurnRateConfig, ColorDepth, PaletteRole, ThemeColor,
-    ThemeConfig, xterm_rgb,
+    AnimationColor, AnimationRole, BudgetBarConfig, BudgetBurnRateConfig, ColorDepth, GlyphRole,
+    PaletteRole, ThemeColor, ThemeConfig, xterm_rgb,
 };
 
+use super::glyphs::{status_head_color, status_head_glyph};
 use super::raw::RawPalette;
 use super::{BrandColor, Identity, Tone, oklab};
 
@@ -134,6 +135,13 @@ impl Palette {
 
     pub fn identity(&self, id: Identity) -> Tone {
         self.rgb_tone(id.base_rgb())
+    }
+
+    pub fn status_head_appearance(&self, head: AnimationRole) -> (GlyphRole, Option<Tone>) {
+        (
+            status_head_glyph(head),
+            status_head_color(head).map(|color| self.animation_color(color)),
+        )
     }
 
     pub(crate) fn role_tone(&self, role: PaletteRole) -> Tone {

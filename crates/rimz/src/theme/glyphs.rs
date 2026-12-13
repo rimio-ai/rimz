@@ -236,7 +236,7 @@ pub fn theme_glyphs(theme: &ThemeConfig) -> impl Fn(GlyphRole) -> String {
     move |role| glyphs.glyph(role).to_owned()
 }
 
-pub(crate) fn agent_status_head(status: AgentStatus) -> AnimationRole {
+pub fn agent_status_head(status: AgentStatus) -> AnimationRole {
     match status {
         AgentStatus::Waiting => AnimationRole::Waiting,
         AgentStatus::Failed => AnimationRole::Failed,

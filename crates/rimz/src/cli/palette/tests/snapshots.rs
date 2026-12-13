@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
-use rimz::config::{AnimationRole, ThemeConfig};
+use rimz::config::ThemeConfig;
 use rimz::store::snapshot::{WorktreeCi, WorktreeMarker};
-use rimz::theme::{Palette, resolve_provider_brand, status_head_tone};
+use rimz::theme::{Identity, Palette, resolve_provider_brand};
 
 use super::fixtures::{
     FIXTURES, FixtureSize, PaletteFixture, buffer_text, export_fixture_ansi_frames,
@@ -1160,13 +1160,10 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         }
     }
 
-    let body = tui_color(palette.body());
-    let wait_fg = tui_color(status_head_tone(AnimationRole::Waiting, &palette).unwrap());
-    let fail_fg = tui_color(status_head_tone(AnimationRole::Failed, &palette).unwrap());
-    let done_fg = tui_color(status_head_tone(AnimationRole::Success, &palette).unwrap());
-    let paused_fg = tui_color(status_head_tone(AnimationRole::Paused, &palette).unwrap());
-    let work_fg = tui_color(status_head_tone(AnimationRole::Working, &palette).unwrap());
-    let sleep_fg = tui_color(status_head_tone(AnimationRole::Sleeping, &palette).unwrap());
+    let body = tui_color(palette.body);
+    let good = tui_color(palette.good);
+    let cool = tui_color(palette.cool);
+    let clay = tui_color(palette.identity(Identity::Claude));
     let ci_pass_fg = tui_color(WorktreeCi::Passing.tone(&palette));
     let pr_conflict_fg = tui_color(WorktreeMarker::PrConflict.tone(&palette));
 
@@ -1224,15 +1221,15 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let count_x = find_substring_x(&inbox, needs_y, " 3 ");
             assert_eq!(inbox[(count_x + 1, needs_y)].fg, faint);
 
-            assert_eq!(inbox[(1, tidy_y)].fg, wait_fg);
+            assert_eq!(inbox[(1, tidy_y)].fg, warn);
             assert_eq!(inbox[(1, tidy_y)].bg, selection_bg);
-            assert_eq!(inbox[(1, level_y)].fg, wait_fg);
-            assert_eq!(inbox[(1, witty_y)].fg, fail_fg);
-            assert_eq!(inbox[(1, sure_y)].fg, done_fg);
-            assert_eq!(inbox[(1, kind_y)].fg, paused_fg);
-            assert_eq!(inbox[(1, ux_y)].fg, work_fg);
+            assert_eq!(inbox[(1, level_y)].fg, warn);
+            assert_eq!(inbox[(1, witty_y)].fg, alarm);
+            assert_eq!(inbox[(1, sure_y)].fg, good);
+            assert_eq!(inbox[(1, kind_y)].fg, cool);
+            assert_eq!(inbox[(1, ux_y)].fg, clay);
             assert_eq!(inbox[(1, open_y)].fg, body);
-            assert_eq!(inbox[(1, sleep_y)].fg, sleep_fg);
+            assert_eq!(inbox[(1, sleep_y)].fg, cool);
 
             let fallback_x = find_substring_x(&inbox, tidy_y, "~11m");
             assert_eq!(inbox[(fallback_x, tidy_y)].fg, muted);
