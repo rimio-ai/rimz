@@ -3,10 +3,10 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]
- > █                         26
-  agents show                  ↑
-  agents logs -n 40
-  agents compact
-▶ agents restart               ↓
+ > █                        202
+  agents show          Show o… ↑
+  pane capture         Print …
+  agents compact       Compac…
+▶ agents restart       Stop a… ↓
  @level-kernel · closes the pal…
- $ rimz agents restart @…  ⏎ run
+ $ rimz agents restart @level-k…

@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]                    rimz-7552
+ > loop logs › name: █
+ NAME for loop logs
+   ✗ tasks: loop.toml: parse error at line 4
+
+
+
+
+
+
+
+
+
+
+ ⇥ [name] · 10
+ $ rimz loop logs                  ⏎ done  ⇥ next  esc done

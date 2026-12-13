@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -15,8 +16,9 @@ use rimz::agents::{
     AgentState, AgentStatus, CompactRequest, ModelCatalog, ParkDemotion, find_definition,
     single_line_description,
 };
+use rimz::config::keys::RoomKeymap;
 use rimz::config::tiers::ModelTier;
-use rimz::config::{AnimationRole, CombinationKey};
+use rimz::config::{AnimationRole, CombinationKey, MachineConfig};
 use rimz::ids::PaneId;
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
@@ -30,14 +32,30 @@ use rimz::worktree::WorktreeClass;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::cli::agents_cmd::draft::{
-    DraftParse, LaunchDraft, Slot, TeamDraft, TeamDraftParse, TeamSlot, lex_spanned, quote_word,
-    set_flag, set_team_flag,
+    DraftParse, LaunchDraft, Slot, TeamDraft, TeamDraftParse, TeamSlot, quote_word, set_flag,
+    set_team_flag,
 };
+use crate::cli::catalog::{CatalogEntry, RunKind};
+use crate::cli::complete::CompleterId;
 
 use super::Mode;
 use super::actions::{
     ActionTarget, CardActionInvoke, CardActionsState, CardCohort, CardPlace, TeamSeatLoadOutcome,
-    TeamSeatLoadState, classify_card_place, extract_card_cohort, target_actions,
+    TeamSeatLoadState, classify_card_place, extract_card_cohort,
+};
+use super::command_form::{
+    COMPLETER_SLOW_THRESHOLD, CommandArgEdit, CommandCompleterResult, CommandFieldState,
+    CommandFormFieldId, CommandFormView, CommandParseStatus, CommandPickerKind, CommandPickerView,
+    CompleterLoadState, ParsedCommandLine, build_command_form, build_command_picker_view,
+    format_command_query, missing_required_via_clap, parse_command_argv, parse_command_line,
+    preview_args_for_field, rewrite_command_argv, text_edit_for_field,
+};
+pub(super) use super::commands::CommandGroup;
+use super::commands::{
+    CommandCatalogCache, CommandExec, CommandHistoryState, CommandRowData, build_command_entries,
+    command_args_with_session, effective_run_for_args, initial_command_selection,
+    is_teams_launch_args, record_palette_command, seed_new_query_for_args,
+    target_address_for_history,
 };
 use super::launch::{
     ContinueFocusTarget, ContinuePlan, ContinueReason, ContinueReport, ContinueRunKind,
@@ -67,8 +85,8 @@ use super::prompt_editor::{
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
-    CardField, ClosedField, ProfileField, RecentField, TeamField, fuzzy_match, score_card,
-    score_closed, score_profile, score_recent, score_team, score_worktree_scope,
+    CardField, ClosedField, ProfileField, RecentField, TeamField, score_card, score_closed,
+    score_profile, score_recent, score_team, score_worktree_scope,
 };
 use super::ui::ScrollState;
 
@@ -675,14 +693,6 @@ impl FooterCommand {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum CommandGroup {
-    Target,
-    Room,
-    Sidebar,
-    EveryLiveRoom,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MatchField {
     Card(CardField),
@@ -749,7 +759,7 @@ pub(super) struct MatchHighlight {
 }
 
 impl MatchHighlight {
-    fn from_indices(field: MatchField, indices: Vec<usize>) -> Option<Self> {
+    pub(super) fn from_indices(field: MatchField, indices: Vec<usize>) -> Option<Self> {
         (!indices.is_empty()).then_some(Self { field, indices })
     }
 }
@@ -779,6 +789,7 @@ pub(super) struct Entry {
     pub(super) continue_launch: Option<Box<PendingLaunch>>,
     pub(super) highlight: Option<MatchHighlight>,
     pub(super) action: Option<Action>,
+    pub(super) command_row: Option<Box<CommandRowData>>,
 }
 
 pub(super) const REPEAT_NONE_NOTICE: &str =
@@ -1960,144 +1971,22 @@ fn child_card(
     }
 }
 
-fn command(
-    label: impl Into<String>,
-    group: CommandGroup,
-    args: Vec<String>,
-    effect: Effect,
-) -> Entry {
-    let action = Action { args, effect };
-    let id = action.command_line();
-    Entry {
-        id,
-        label: label.into(),
-        #[cfg(test)]
-        meta: String::new(),
-        #[cfg(test)]
-        detail: String::new(),
-        group: Some(group),
-        new_row: None,
-        new_section: None,
-        recent_display: None,
-        rowless_group: None,
-        closed_session: None,
-        command_muted_suffix: None,
-        continue_launch: None,
-        highlight: None,
-        action: Some(action),
-    }
+fn default_commands_cache() -> &'static Arc<CommandCatalogCache> {
+    static CACHE: OnceLock<Arc<CommandCatalogCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Arc::new(CommandCatalogCache::build(RoomKeymap::default())))
 }
 
 #[cfg(test)]
 pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<Entry> {
     let wrapped = target.map(|card| ActionTarget::LiveCard(Box::new(card.clone())));
-    command_entries_with_team_load(wrapped.as_ref(), &TeamSeatLoadState::NotNeeded, session)
-}
-
-fn command_entries_with_team_load(
-    target: Option<&ActionTarget>,
-    team_load: &TeamSeatLoadState,
-    session: &str,
-) -> Vec<Entry> {
-    let mut entries = Vec::new();
-    if let Some(action_target) = target {
-        for item in target_actions(action_target, team_load) {
-            let Some(for_label) = item.for_label else {
-                continue;
-            };
-            match item.invoke {
-                CardActionInvoke::RunAction(action) => {
-                    entries.push(command(
-                        for_label,
-                        CommandGroup::Target,
-                        action.args,
-                        action.effect,
-                    ));
-                }
-                CardActionInvoke::ContinueTeam(pending) => {
-                    let prefix = if pending.continue_plan().is_some_and(ContinuePlan::is_reopen) {
-                        "reopen"
-                    } else {
-                        "continue"
-                    };
-                    entries.push(Entry {
-                        id: format!("{prefix}:{for_label}"),
-                        label: for_label,
-                        #[cfg(test)]
-                        meta: String::new(),
-                        #[cfg(test)]
-                        detail: String::new(),
-                        group: Some(CommandGroup::Target),
-                        new_row: None,
-                        new_section: None,
-                        recent_display: None,
-                        rowless_group: None,
-                        closed_session: None,
-                        command_muted_suffix: item.for_muted_suffix,
-                        continue_launch: Some(Box::new(pending)),
-                        highlight: None,
-                        action: None,
-                    });
-                }
-                CardActionInvoke::SeedNew(_) | CardActionInvoke::Muted(_) => {}
-            }
-        }
-    }
-    for args in [
-        vec!["agents", "list"],
-        vec!["asks"],
-        vec!["teams", "list"],
-        vec!["worktree", "list"],
-        vec!["doctor"],
-        vec!["stats"],
-    ] {
-        let display = args.join(" ");
-        entries.push(command(
-            display,
-            CommandGroup::Room,
-            args.into_iter().map(str::to_owned).collect(),
-            Effect::Show,
-        ));
-    }
-    for mut args in [
-        vec!["walk".into(), "next".into()],
-        vec!["walk".into(), "prev".into()],
-    ]
-    .into_iter()
-    .chain((1..=9).map(|n| vec!["slot".into(), n.to_string()]))
-    .chain([vec!["last".into()]])
-    {
-        args.insert(0, "sidebar".into());
-        let display = args.join(" ");
-        args.extend(["--session-name".into(), session.to_owned()]);
-        entries.push(command(display, CommandGroup::Sidebar, args, Effect::Act));
-    }
-    entries.push(command(
-        "sidebar repair",
-        CommandGroup::EveryLiveRoom,
-        vec!["sidebar".into(), "repair".into()],
-        Effect::Act,
-    ));
-    entries
-}
-
-/// Commands matching `query` over their displayed text only, keeping group order and ranking by
-/// match class then score within each group (ties in insertion order).
-fn ranked_commands(query: &str, entries: Vec<Entry>) -> Vec<Entry> {
-    if query.is_empty() {
-        return entries;
-    }
-    let mut ranked = entries
-        .into_iter()
-        .filter_map(|mut entry| {
-            let group = entry.group?;
-            let matched = fuzzy_match(query, &entry.label)?;
-            entry.highlight = MatchHighlight::from_indices(MatchField::Command, matched.indices);
-            Some((group, matched.class, matched.score, entry))
-        })
-        .collect::<Vec<_>>();
-    ranked.sort_by_key(|(group, class, score, _)| (*group, Reverse((*class, *score))));
-    ranked.into_iter().map(|(_, _, _, entry)| entry).collect()
+    build_command_entries(
+        "",
+        default_commands_cache(),
+        wrapped.as_ref(),
+        &TeamSeatLoadState::NotNeeded,
+        &[],
+        session,
+    )
 }
 
 fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
@@ -2142,6 +2031,7 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
             ],
             effect: Effect::Act,
         }),
+        command_row: None,
     }
 }
 
@@ -2163,6 +2053,7 @@ fn rowless_group_entry(group: &RoomGroup) -> Entry {
         continue_launch: None,
         highlight: None,
         action: None,
+        command_row: None,
     }
 }
 
@@ -2198,6 +2089,7 @@ fn closed_entry(row: &ClosedRow, highlight: Option<MatchHighlight>) -> Entry {
         continue_launch: None,
         highlight,
         action: None,
+        command_row: None,
     }
 }
 
@@ -2506,64 +2398,16 @@ impl BodyTakeover {
     }
 }
 
-pub(super) fn strip_existing_flag(raw: &str) -> String {
-    let lexed = lex_spanned(raw);
-    let words = &lexed.words;
-    let mut drop_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut idx = 0;
-    while idx < words.len() {
-        let tok = &words[idx];
-        let unquoted = raw.get(tok.start..tok.end) == Some(tok.word.as_str());
-        if tok.word == "--" && unquoted {
-            break;
-        }
-        if unquoted
-            && matches!(
-                tok.word.as_str(),
-                "--prompt" | "-n" | "--name" | "--description"
-            )
-            && idx + 1 < words.len()
-        {
-            idx += 2;
-            continue;
-        }
-        if unquoted && tok.word == "--existing" {
-            drop_ranges.push((tok.start, tok.end));
-        }
-        idx += 1;
-    }
-    if drop_ranges.is_empty() {
-        return raw.to_owned();
-    }
-    let mut out = String::with_capacity(raw.len());
-    let mut cursor = 0;
-    for (start, end) in drop_ranges {
-        let mut cut_start = start;
-        let mut cut_end = end;
-        if cut_start > cursor && raw.as_bytes()[cut_start - 1] == b' ' {
-            cut_start -= 1;
-        } else if cut_end < raw.len() && raw.as_bytes()[cut_end] == b' ' {
-            cut_end += 1;
-        }
-        out.push_str(&raw[cursor..cut_start]);
-        cursor = cut_end;
-    }
-    out.push_str(&raw[cursor..]);
-    out
-}
-
 pub(super) fn add_existing_to_query(raw: &str, name: &str) -> String {
-    let cleaned = strip_existing_flag(raw);
     let place_flag = worktree_flag_text(name);
-    let combined = format!("{place_flag} --existing");
-    set_flag(&cleaned, Slot::Place, Some(&combined))
+    let with_place = set_flag(raw, Slot::Place, Some(&place_flag));
+    set_flag(&with_place, Slot::Existing, Some("--existing"))
 }
 
 pub(super) fn add_existing_to_team_query(raw: &str, name: &str) -> String {
-    let cleaned = strip_existing_flag(raw);
     let place_flag = worktree_flag_text(name);
-    let combined = format!("{place_flag} --existing");
-    set_team_flag(&cleaned, TeamSlot::Place, Some(&combined))
+    let with_place = set_team_flag(raw, TeamSlot::Place, Some(&place_flag));
+    set_team_flag(&with_place, TeamSlot::Existing, Some("--existing"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2651,6 +2495,11 @@ pub(super) struct PaletteState {
     prompt_history_notice: Option<Notice>,
     pub(super) closed: bool,
     pub(super) field: Option<ActiveField>,
+    pub(super) command_field: Option<CommandFieldState>,
+    commands_cache: Option<Arc<CommandCatalogCache>>,
+    command_history: CommandHistoryState,
+    command_completer_seq: u64,
+    command_completer_pending: Option<(u64, CompleterId)>,
     takeover: Option<BodyTakeover>,
     commands_team_load: Option<(String, TeamSeatLoadState)>,
     cards: Vec<Candidate>,
@@ -2666,6 +2515,7 @@ pub(super) struct PaletteState {
     skip_next_revalidation: bool,
     new_warning_ack: Option<NewWarningAck>,
     repeat_args: Option<Vec<String>>,
+    prefer_team_on_new: bool,
     seeded_room_checkout: bool,
     draft_parser: Option<DraftParser>,
     preview: PreviewState,
@@ -2696,6 +2546,11 @@ impl PaletteState {
             prompt_history_notice: None,
             closed: false,
             field: None,
+            command_field: None,
+            commands_cache: None,
+            command_history: CommandHistoryState::Unloaded,
+            command_completer_seq: 0,
+            command_completer_pending: None,
             takeover: None,
             commands_team_load: None,
             cards: Vec::new(),
@@ -2711,6 +2566,7 @@ impl PaletteState {
             skip_next_revalidation: false,
             new_warning_ack: None,
             repeat_args: None,
+            prefer_team_on_new: false,
             seeded_room_checkout: false,
             draft_parser: None,
             preview: PreviewState::default(),
@@ -2722,7 +2578,7 @@ impl PaletteState {
             burst_anchor: None,
             burst_capture: None,
             now: Timestamp::now(),
-            initial_selection_pending: mode == Mode::Cards,
+            initial_selection_pending: matches!(mode, Mode::Cards | Mode::Commands),
         }
     }
 
@@ -3737,6 +3593,9 @@ impl PaletteState {
 
     fn clear_transient_notice(&mut self, in_new: bool) {
         self.new_warning_ack = None;
+        if self.mode() == Mode::Commands {
+            self.command_history.mark_unreadable_noticed();
+        }
         if self.notice.take().is_none() {
             if in_new && self.history_load_notice.take().is_some() {
                 return;
@@ -4166,6 +4025,7 @@ impl PaletteState {
             } else {
                 0
             };
+            self.select_first_team_if_preferred();
             self.scroll = 0;
             if !matches!(self.launch, LaunchDataState::Ready(_)) {
                 self.field = None;
@@ -4619,11 +4479,20 @@ impl PaletteState {
         {
             self.selected = self.initial_card_selection(&entries);
             self.initial_selection_pending = false;
+        } else if self.initial_selection_pending && self.is_commands_empty_query() {
+            self.selected = initial_command_selection(&entries);
+            self.initial_selection_pending = false;
         } else {
             self.selected = entries
                 .iter()
                 .position(|entry| Some(&entry.id) == selected.as_ref())
-                .unwrap_or(0);
+                .unwrap_or_else(|| {
+                    if self.is_commands_empty_query() {
+                        initial_command_selection(&entries)
+                    } else {
+                        0
+                    }
+                });
         }
         let closed_refresh = match self.card_actions() {
             Some(actions) => match &actions.target {
@@ -5044,6 +4913,22 @@ impl PaletteState {
             }
             return;
         }
+        if let Some(active) = self.command_field.as_mut() {
+            let flat = flatten_single_line_paste(raw);
+            if flat.is_empty() {
+                return;
+            }
+            let is_text = active.is_text_editor();
+            active.text.push_str(&flat);
+            active.touched = true;
+            if !is_text {
+                active.selected = 0;
+                active.scroll = 0;
+            }
+            self.input_mode = InputMode::Typing;
+            self.clear_transient_notice(false);
+            return;
+        }
         if let Some(active) = self.field.as_mut() {
             let flat = flatten_single_line_paste(raw);
             if flat.is_empty() {
@@ -5200,6 +5085,23 @@ impl PaletteState {
             }
             return self.handle_prompt_history_key(code, modifiers, page_size);
         }
+        if self.command_field.is_some() {
+            if is_bare_enter && in_burst {
+                if let Some(active) = self.command_field.as_mut() {
+                    let is_text = active.is_text_editor();
+                    active.text.push(' ');
+                    active.touched = true;
+                    if !is_text {
+                        active.selected = 0;
+                        active.scroll = 0;
+                    }
+                    self.input_mode = InputMode::Typing;
+                    self.clear_transient_notice(false);
+                }
+                return KeyOutcome::Continue;
+            }
+            return self.handle_command_field_key(code, modifiers, page_size, now);
+        }
         if self.field.is_some() {
             if is_bare_enter && in_burst {
                 if let Some(active) = self.field.as_mut() {
@@ -5237,12 +5139,16 @@ impl PaletteState {
                     }
                 } else if self.mode() == Mode::Cards {
                     self.open_card_actions();
+                } else if self.mode() == Mode::Commands {
+                    self.open_command_field_from_list(true, now);
                 }
                 KeyOutcome::Continue
             }
             (KeyCode::BackTab, _) => {
                 if self.mode() == Mode::New {
                     self.open_field(FormField::Prompt, self.input_mode, InputMode::Typing);
+                } else if self.mode() == Mode::Commands {
+                    self.open_command_field_from_list(false, now);
                 }
                 KeyOutcome::Continue
             }
@@ -5294,6 +5200,8 @@ impl PaletteState {
             (KeyCode::Char('x'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 if self.mode() == Mode::New {
                     self.forget_selected_recent();
+                } else if self.mode() == Mode::Commands {
+                    self.forget_selected_command_recent();
                 }
                 KeyOutcome::Continue
             }
@@ -5327,13 +5235,69 @@ impl PaletteState {
                 }
                 if self.mode() == Mode::Commands {
                     let entries = self.entries();
-                    if let Some(pending) = entries
-                        .get(self.selected)
-                        .and_then(|entry| entry.continue_launch.as_ref())
-                    {
-                        self.notice = None;
-                        return KeyOutcome::ResumeLaunch(pending.clone());
+                    if let Some(entry) = entries.get(self.selected) {
+                        if let Some(pending) = entry.continue_launch.as_ref() {
+                            self.notice = None;
+                            return KeyOutcome::ResumeLaunch(pending.clone());
+                        }
+                        let (parsed, _, _) = self.resolve_command_view(&entries);
+                        if let Some(parsed) = parsed.as_ref() {
+                            match &parsed.status {
+                                CommandParseStatus::Pending { .. }
+                                | CommandParseStatus::Error { .. } => {
+                                    return KeyOutcome::Continue;
+                                }
+                                CommandParseStatus::MissingRequired { arg_id, .. } => {
+                                    self.open_command_missing_required(
+                                        parsed.entry,
+                                        parsed.display_args.clone(),
+                                        arg_id,
+                                        now,
+                                    );
+                                    return KeyOutcome::Continue;
+                                }
+                                CommandParseStatus::Ready => {
+                                    if parsed.effective_run == RunKind::OpenNew {
+                                        let seed = seed_new_query_for_args(&parsed.display_args);
+                                        self.open_new_from_commands(
+                                            seed,
+                                            is_teams_launch_args(&parsed.display_args),
+                                        );
+                                        return KeyOutcome::Continue;
+                                    }
+                                    return KeyOutcome::Activate;
+                                }
+                            }
+                        }
+                        if let Some(row) = entry.command_row.as_deref() {
+                            if row.run == RunKind::OpenNew {
+                                let seed = seed_new_query_for_args(&row.base_args);
+                                self.open_new_from_commands(
+                                    seed,
+                                    is_teams_launch_args(&row.base_args),
+                                );
+                                return KeyOutcome::Continue;
+                            }
+                            if let Some(cat_entry) = row.entry
+                                && row.missing_required.is_some()
+                                && let Some((arg_id, _)) =
+                                    missing_required_via_clap(cat_entry, &row.base_args)
+                            {
+                                self.open_command_missing_required(
+                                    cat_entry,
+                                    row.base_args.clone(),
+                                    &arg_id,
+                                    now,
+                                );
+                                return KeyOutcome::Continue;
+                            }
+                        }
                     }
+                    return if self.selected_command_exec().is_some() {
+                        KeyOutcome::Activate
+                    } else {
+                        KeyOutcome::Continue
+                    };
                 }
                 if self.selected_action().is_some() {
                     KeyOutcome::Activate
@@ -7209,6 +7173,886 @@ impl PaletteState {
         });
     }
 
+    fn commands_cache(&self) -> &CommandCatalogCache {
+        self.commands_cache
+            .as_deref()
+            .unwrap_or_else(|| default_commands_cache().as_ref())
+    }
+
+    pub(super) fn ensure_commands_loaded(&mut self, now: Timestamp) -> bool {
+        let mut changed = false;
+        if self.commands_cache.is_none() {
+            let keymap = MachineConfig::load_settings_lenient().room_keymap();
+            self.commands_cache = Some(Arc::new(CommandCatalogCache::build(keymap)));
+            changed = true;
+        }
+        if matches!(self.command_history, CommandHistoryState::Unloaded) {
+            self.command_history = CommandHistoryState::load_from_disk(now);
+            changed = true;
+        }
+        if changed && self.initial_selection_pending && self.is_commands_empty_query() {
+            let entries = self.entries();
+            self.selected = initial_command_selection(&entries);
+            self.initial_selection_pending = false;
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_command_keymap(&mut self, keymap: RoomKeymap) {
+        self.commands_cache = Some(Arc::new(CommandCatalogCache::build(keymap)));
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_command_history(&mut self, uses: Vec<rimz::command_history::CommandUse>) {
+        self.command_history = CommandHistoryState::Loaded {
+            uses,
+            in_memory_only: true,
+        };
+        if self.is_commands_empty_query() {
+            let entries = self.entries();
+            self.selected = initial_command_selection(&entries);
+            self.initial_selection_pending = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_command_history_error(&mut self, path: PathBuf) {
+        self.command_history = CommandHistoryState::Unreadable {
+            path,
+            noticed: false,
+        };
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_command_completer_state(&mut self, state: CompleterLoadState) {
+        if let Some(field) = self.command_field.as_mut() {
+            if matches!(state, CompleterLoadState::Failed(_)) {
+                field.force_text_fallback = true;
+                self.input_mode = InputMode::Typing;
+            }
+            field.completer_state = state;
+        }
+    }
+
+    pub(super) fn command_field(&self) -> Option<&CommandFieldState> {
+        self.command_field.as_ref()
+    }
+
+    pub(super) fn command_field_mut(&mut self) -> Option<&mut CommandFieldState> {
+        self.command_field.as_mut()
+    }
+
+    pub(super) fn take_pending_command_completer(&mut self) -> Option<(u64, CompleterId)> {
+        self.command_completer_pending.take()
+    }
+
+    pub(super) fn apply_command_completer_result(
+        &mut self,
+        result: CommandCompleterResult,
+    ) -> bool {
+        let Some(field) = self.command_field.as_mut() else {
+            return false;
+        };
+        if field.request_id != result.request_id {
+            return false;
+        }
+        match result.outcome {
+            Ok(candidates) => {
+                field.completer_state = CompleterLoadState::Ready(candidates);
+                field.selected = 0;
+                field.scroll = 0;
+            }
+            Err(err) => {
+                field.completer_state = CompleterLoadState::Failed(err);
+                field.force_text_fallback = true;
+                self.input_mode = InputMode::Typing;
+            }
+        }
+        if let Some(checked_idx) = self.checked_command_picker_index()
+            && let Some(field) = self.command_field.as_mut()
+        {
+            field.selected = checked_idx;
+        }
+        true
+    }
+
+    pub(super) fn tick_command_completer(&mut self, now: Instant) -> bool {
+        self.command_field
+            .as_mut()
+            .is_some_and(|field| field.tick_slow(now))
+    }
+
+    pub(super) fn command_completer_deadline(&self, now: Instant) -> Option<Duration> {
+        let field = self.command_field.as_ref()?;
+        if let CompleterLoadState::Loading {
+            started,
+            slow: false,
+        } = field.completer_state
+        {
+            let show_at = started.checked_add(COMPLETER_SLOW_THRESHOLD).unwrap_or(now);
+            return Some(show_at.saturating_duration_since(now));
+        }
+        None
+    }
+
+    pub(super) fn is_commands_typed_query(&self) -> bool {
+        self.mode() == Mode::Commands
+            && !self.query.strip_prefix('>').unwrap_or("").trim().is_empty()
+    }
+
+    pub(super) fn is_commands_empty_query(&self) -> bool {
+        self.mode() == Mode::Commands && !self.is_commands_typed_query()
+    }
+
+    pub(super) fn resolve_command_view(
+        &self,
+        entries: &[Entry],
+    ) -> (
+        Option<ParsedCommandLine>,
+        Option<CommandFormView>,
+        Option<CommandPickerView>,
+    ) {
+        if self.mode() != Mode::Commands {
+            return (None, None, None);
+        }
+        let target_id = self
+            .command_target()
+            .and_then(|target| target.card().map(|c| c.id.clone()));
+        if let Some(field) = self.command_field.as_ref() {
+            let base_form =
+                build_command_form(field.entry, &field.base_args, Some(&field.field_id), 4);
+            let picker = build_command_picker_view(
+                field,
+                &self.cards,
+                &self.groups,
+                target_id.as_deref(),
+                &base_form.hidden_options,
+            );
+            let preview_args = preview_args_for_field(field, &picker);
+            let parsed = parse_command_argv(field.entry, &preview_args, &self.session, true, false);
+            let form = build_command_form(field.entry, &preview_args, Some(&field.field_id), 4);
+            return (Some(parsed), Some(form), Some(picker));
+        }
+        let Some(entry) = entries.get(self.selected) else {
+            return (None, None, None);
+        };
+        if entry.continue_launch.is_some() {
+            return (None, None, None);
+        }
+        let Some(row) = entry.command_row.as_deref() else {
+            return (None, None, None);
+        };
+        let Some(cat_entry) = row.entry else {
+            return (None, None, None);
+        };
+        let include_session = row.group != CommandGroup::Target;
+        let parsed = if row.command_line_mode {
+            let raw = self.query.strip_prefix('>').unwrap_or("");
+            parse_command_line(raw, &self.session).unwrap_or_else(|| {
+                parse_command_argv(cat_entry, &row.base_args, &self.session, true, false)
+            })
+        } else {
+            parse_command_argv(
+                cat_entry,
+                &row.base_args,
+                &self.session,
+                include_session,
+                false,
+            )
+        };
+        let form = row
+            .has_visible_args()
+            .then(|| build_command_form(cat_entry, &parsed.display_args, None, 4));
+        (Some(parsed), form, None)
+    }
+
+    pub(super) fn selected_command_exec(&self) -> Option<CommandExec> {
+        if self.mode() != Mode::Commands || self.takeover.is_some() {
+            return None;
+        }
+        let entries = self.entries();
+        let entry = entries.get(self.selected)?;
+        if entry.continue_launch.is_some() {
+            return None;
+        }
+        let (parsed, _, _) = self.resolve_command_view(&entries);
+        if let Some(parsed) = parsed {
+            let args = parsed.runnable_args()?;
+            if parsed.effective_run == RunKind::OpenNew {
+                return Some(CommandExec::OpenNew {
+                    seed_query: seed_new_query_for_args(&parsed.display_args),
+                    prefer_team: is_teams_launch_args(&parsed.display_args),
+                });
+            }
+            return Some(CommandExec::from_run_kind(parsed.effective_run, args));
+        }
+        let row = entry.command_row.as_deref()?;
+        if row.run == RunKind::OpenNew {
+            return Some(CommandExec::OpenNew {
+                seed_query: seed_new_query_for_args(&row.base_args),
+                prefer_team: is_teams_launch_args(&row.base_args),
+            });
+        }
+        if row.missing_required.is_some() {
+            return None;
+        }
+        let args = if row.group == CommandGroup::Target {
+            row.base_args.clone()
+        } else {
+            command_args_with_session(row.entry, &row.base_args, &self.session)
+        };
+        let run = row
+            .entry
+            .map_or(row.run, |cat| effective_run_for_args(cat, &row.base_args));
+        Some(CommandExec::from_run_kind(run, args))
+    }
+
+    pub(super) fn open_new_from_commands(&mut self, seed_query: String, prefer_team: bool) {
+        self.set_query(seed_query);
+        self.prefer_team_on_new = prefer_team;
+        self.select_first_team_if_preferred();
+    }
+
+    fn select_first_team_if_preferred(&mut self) {
+        if !self.prefer_team_on_new
+            || self.mode() != Mode::New
+            || !matches!(self.launch, LaunchDataState::Ready(_))
+        {
+            return;
+        }
+        let entries = self.entries();
+        if let Some(pos) = entries
+            .iter()
+            .position(|entry| matches!(entry.new_row, Some(NewRowRef::Team(_))))
+        {
+            self.selected = pos;
+        }
+    }
+
+    pub(super) fn selected_is_continue_launch(&self) -> bool {
+        self.entries()
+            .get(self.selected)
+            .is_some_and(|entry| entry.continue_launch.is_some())
+    }
+
+    pub(super) fn record_command_run(&mut self, args: &[String], now: Timestamp) {
+        let target = self.command_target();
+        let target_addr = target.as_ref().and_then(target_address_for_history);
+        let skip_disk = matches!(
+            self.command_history,
+            CommandHistoryState::Loaded {
+                in_memory_only: true,
+                ..
+            } | CommandHistoryState::Unreadable { .. }
+        );
+        if skip_disk {
+            return;
+        }
+        let prev = (self.mode() == Mode::Commands).then(|| {
+            let entries = self.entries();
+            entries.get(self.selected).map(|entry| {
+                let base_args = entry
+                    .command_row
+                    .as_deref()
+                    .map(|row| row.base_args.clone());
+                (entry.id.clone(), base_args)
+            })
+        });
+        let _ = record_palette_command(args, target_addr.as_deref(), now);
+        self.command_history = CommandHistoryState::load_from_disk(now);
+        if let Some(Some((prev_id, prev_base_args))) = prev {
+            let entries = self.entries();
+            let restored = entries
+                .iter()
+                .position(|entry| entry.id == prev_id)
+                .or_else(|| {
+                    let prev_base = prev_base_args.as_deref()?;
+                    entries.iter().position(|entry| {
+                        entry
+                            .command_row
+                            .as_deref()
+                            .is_some_and(|row| row.base_args.as_slice() == prev_base)
+                    })
+                });
+            if let Some(pos) = restored {
+                self.selected = pos;
+            } else {
+                self.selected = self.selected.min(entries.len().saturating_sub(1));
+            }
+            self.scroll = self.scroll.min(entries.len().saturating_sub(1));
+        }
+    }
+
+    fn checked_command_picker_index(&self) -> Option<usize> {
+        let field = self.command_field.as_ref()?;
+        let base_form = build_command_form(field.entry, &field.base_args, Some(&field.field_id), 4);
+        let target_id = self
+            .command_target()
+            .and_then(|target| target.card().map(|c| c.id.clone()));
+        let picker = build_command_picker_view(
+            field,
+            &self.cards,
+            &self.groups,
+            target_id.as_deref(),
+            &base_form.hidden_options,
+        );
+        picker.rows.iter().position(|opt| opt.checked)
+    }
+
+    fn open_command_field_from_list(&mut self, forward: bool, now: Option<Instant>) {
+        let entries = self.entries();
+        let Some(entry) = entries.get(self.selected) else {
+            return;
+        };
+        if entry.continue_launch.is_some() {
+            return;
+        }
+        let Some(row) = entry.command_row.as_deref() else {
+            return;
+        };
+        let Some(cat_entry) = row.entry else {
+            return;
+        };
+        if !row.has_visible_args() {
+            return;
+        }
+        let base_args = if row.command_line_mode {
+            let raw = self.query.strip_prefix('>').unwrap_or("");
+            parse_command_line(raw, &self.session)
+                .map(|parsed| parsed.display_args)
+                .unwrap_or_else(|| row.base_args.clone())
+        } else {
+            row.base_args.clone()
+        };
+        let form = build_command_form(cat_entry, &base_args, None, 4);
+        let ids = form.field_ids();
+        let chosen = if forward {
+            ids.first().cloned()
+        } else {
+            ids.last().cloned()
+        };
+        let Some(field_id) = chosen else {
+            return;
+        };
+        self.open_command_field_by_id(
+            cat_entry,
+            field_id,
+            base_args,
+            self.query.clone(),
+            self.input_mode,
+            self.input_mode,
+            now,
+        );
+    }
+
+    fn open_command_missing_required(
+        &mut self,
+        entry: &'static crate::cli::catalog::CatalogEntry,
+        base_args: Vec<String>,
+        arg_id: &str,
+        now: Option<Instant>,
+    ) {
+        self.open_command_field_by_id(
+            entry,
+            CommandFormFieldId::Arg(arg_id.to_owned()),
+            base_args,
+            self.query.clone(),
+            self.input_mode,
+            InputMode::Typing,
+            now,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "opens a command argument field with its catalog entry, argv, query, and return mode"
+    )]
+    fn open_command_field_by_id(
+        &mut self,
+        entry: &'static crate::cli::catalog::CatalogEntry,
+        field_id: CommandFormFieldId,
+        base_args: Vec<String>,
+        original_query: String,
+        return_input_mode: InputMode,
+        target_input_mode: InputMode,
+        now: Option<Instant>,
+    ) {
+        let mut field = CommandFieldState::open(
+            entry,
+            field_id,
+            base_args,
+            original_query,
+            return_input_mode,
+        );
+        if let Some(completer) = field.completer_id() {
+            self.command_completer_seq = self.command_completer_seq.wrapping_add(1).max(1);
+            let req_id = self.command_completer_seq;
+            field.request_id = req_id;
+            field.completer_state = CompleterLoadState::Loading {
+                started: now.unwrap_or_else(Instant::now),
+                slow: false,
+            };
+            self.command_completer_pending = Some((req_id, completer));
+        } else {
+            self.command_completer_pending = None;
+        }
+        let is_text = field.is_text_editor();
+        self.command_field = Some(field);
+        if !is_text
+            && let Some(checked_idx) = self.checked_command_picker_index()
+            && let Some(active) = self.command_field.as_mut()
+        {
+            active.selected = checked_idx;
+        }
+        self.input_mode = if is_text {
+            InputMode::Typing
+        } else {
+            target_input_mode
+        };
+        self.clear_transient_notice(false);
+    }
+
+    fn commit_command_args_to_query(&mut self, entry: &CatalogEntry, args: &[String]) {
+        let new_query = format_command_query(entry, args);
+        if new_query == self.query {
+            return;
+        }
+        self.cursor = new_query.len();
+        self.query = new_query;
+        self.selected = 0;
+        self.scroll = 0;
+        self.input_scroll = 0;
+        self.initial_selection_pending = false;
+        self.clear_transient_notice(false);
+    }
+
+    fn move_command_picker_selection(&mut self, delta: isize) {
+        let Some(field) = self.command_field.as_ref() else {
+            return;
+        };
+        let base_form = build_command_form(field.entry, &field.base_args, Some(&field.field_id), 4);
+        let target_id = self
+            .command_target()
+            .and_then(|target| target.card().map(|c| c.id.clone()));
+        let picker = build_command_picker_view(
+            field,
+            &self.cards,
+            &self.groups,
+            target_id.as_deref(),
+            &base_form.hidden_options,
+        );
+        let count = picker.rows.len();
+        if count == 0 {
+            return;
+        }
+        if let Some(active) = self.command_field.as_mut() {
+            let next = active.selected.saturating_add_signed(delta).min(count - 1);
+            if next != active.selected {
+                active.selected = next;
+                active.touched = true;
+                self.clear_transient_notice(false);
+            }
+        }
+    }
+
+    fn cycle_command_field(&mut self, forward: bool, now: Option<Instant>) {
+        let Some(active) = self.command_field.clone() else {
+            return;
+        };
+        let next_args = if active.is_text_editor() {
+            if active.touched {
+                let updated = match text_edit_for_field(&active) {
+                    Some(edit) => rewrite_command_argv(active.entry, &active.base_args, &edit),
+                    None => active.base_args.clone(),
+                };
+                self.commit_command_args_to_query(active.entry, &updated);
+                updated
+            } else {
+                active.base_args.clone()
+            }
+        } else if matches!(active.kind, CommandPickerKind::Flags) {
+            if active.touched {
+                self.commit_command_args_to_query(active.entry, &active.base_args);
+            }
+            active.base_args.clone()
+        } else if matches!(active.kind, CommandPickerKind::MoreOptions) {
+            active.base_args.clone()
+        } else if active.touched {
+            let base_form =
+                build_command_form(active.entry, &active.base_args, Some(&active.field_id), 4);
+            let target_id = self
+                .command_target()
+                .and_then(|target| target.card().map(|c| c.id.clone()));
+            let picker = build_command_picker_view(
+                &active,
+                &self.cards,
+                &self.groups,
+                target_id.as_deref(),
+                &base_form.hidden_options,
+            );
+            let updated = preview_args_for_field(&active, &picker);
+            self.commit_command_args_to_query(active.entry, &updated);
+            updated
+        } else {
+            active.base_args.clone()
+        };
+
+        let form = build_command_form(active.entry, &next_args, None, 4);
+        let ids = form.field_ids();
+        if ids.is_empty() {
+            self.command_field = None;
+            self.command_completer_pending = None;
+            self.input_mode = active.return_input_mode;
+            return;
+        }
+        let current_pos = ids
+            .iter()
+            .position(|id| *id == active.field_id)
+            .unwrap_or(0);
+        let next_pos = if forward {
+            (current_pos + 1) % ids.len()
+        } else {
+            (current_pos + ids.len() - 1) % ids.len()
+        };
+        let next_id = ids[next_pos].clone();
+        let next_mode = if active.is_text_editor() {
+            active.return_input_mode
+        } else {
+            self.input_mode
+        };
+        self.open_command_field_by_id(
+            active.entry,
+            next_id,
+            next_args,
+            active.original_query,
+            active.return_input_mode,
+            next_mode,
+            now,
+        );
+    }
+
+    fn handle_command_field_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+        now: Option<Instant>,
+    ) -> KeyOutcome {
+        let Some(active) = self.command_field.clone() else {
+            return KeyOutcome::Continue;
+        };
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            return KeyOutcome::Close;
+        }
+
+        if active.is_text_editor() {
+            return match (code, modifiers) {
+                (KeyCode::Esc, _) => {
+                    if active.editing_new_worktree {
+                        if let Some(field) = self.command_field.as_mut() {
+                            field.editing_new_worktree = false;
+                            field.text.clear();
+                            field.selected = 0;
+                            field.scroll = 0;
+                            field.touched = false;
+                        }
+                        self.input_mode = InputMode::Typing;
+                        return KeyOutcome::Continue;
+                    }
+                    if active.touched
+                        && let Some(edit) = text_edit_for_field(&active)
+                    {
+                        let updated = rewrite_command_argv(active.entry, &active.base_args, &edit);
+                        self.commit_command_args_to_query(active.entry, &updated);
+                    }
+                    self.command_field = None;
+                    self.command_completer_pending = None;
+                    self.input_mode = InputMode::Navigating;
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Tab, _) => {
+                    self.cycle_command_field(true, now);
+                    KeyOutcome::Continue
+                }
+                (KeyCode::BackTab, _) => {
+                    self.cycle_command_field(false, now);
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Enter, _) => {
+                    if active.touched
+                        && let Some(edit) = text_edit_for_field(&active)
+                    {
+                        let updated = rewrite_command_argv(active.entry, &active.base_args, &edit);
+                        self.commit_command_args_to_query(active.entry, &updated);
+                    }
+                    self.command_field = None;
+                    self.command_completer_pending = None;
+                    self.input_mode = active.return_input_mode;
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Backspace, _) => {
+                    if let Some(field) = self.command_field.as_mut()
+                        && field.text.pop().is_some()
+                    {
+                        field.touched = true;
+                    }
+                    self.clear_transient_notice(false);
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                    if let Some(field) = self.command_field.as_mut()
+                        && !field.text.is_empty()
+                    {
+                        field.text.clear();
+                        field.touched = true;
+                    }
+                    self.clear_transient_notice(false);
+                    KeyOutcome::Continue
+                }
+                (KeyCode::Char(ch), mods)
+                    if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    if let Some(field) = self.command_field.as_mut() {
+                        field.text.push(ch);
+                        field.touched = true;
+                    }
+                    self.clear_transient_notice(false);
+                    KeyOutcome::Continue
+                }
+                _ => KeyOutcome::Continue,
+            };
+        }
+
+        if matches!(active.kind, CommandPickerKind::Flags)
+            && code == KeyCode::Char(' ')
+            && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            let base_form =
+                build_command_form(active.entry, &active.base_args, Some(&active.field_id), 4);
+            let target_id = self
+                .command_target()
+                .and_then(|target| target.card().map(|c| c.id.clone()));
+            let picker = build_command_picker_view(
+                &active,
+                &self.cards,
+                &self.groups,
+                target_id.as_deref(),
+                &base_form.hidden_options,
+            );
+            if let Some(opt) = picker.rows.get(active.selected) {
+                let updated = rewrite_command_argv(
+                    active.entry,
+                    &active.base_args,
+                    &CommandArgEdit::ToggleFlag {
+                        arg_id: opt.value.clone(),
+                    },
+                );
+                if let Some(field) = self.command_field.as_mut() {
+                    field.base_args = updated.clone();
+                    field.touched = true;
+                }
+                self.commit_command_args_to_query(active.entry, &updated);
+            }
+            return KeyOutcome::Continue;
+        }
+
+        match (code, modifiers) {
+            (KeyCode::Up, _) => {
+                self.move_command_picker_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) => {
+                self.move_command_picker_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_command_picker_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_command_picker_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageUp, _) => {
+                self.move_command_picker_selection(-(page_size.max(1) as isize));
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageDown, _) => {
+                self.move_command_picker_selection(page_size.max(1) as isize);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Esc, _) => {
+                match self.input_mode {
+                    InputMode::Typing => self.input_mode = InputMode::Navigating,
+                    InputMode::Navigating => {
+                        self.command_field = None;
+                        self.command_completer_pending = None;
+                        self.input_mode = InputMode::Navigating;
+                        self.clear_transient_notice(false);
+                    }
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Backspace, _) => {
+                if active.text.is_empty() {
+                    self.command_field = None;
+                    self.command_completer_pending = None;
+                    self.input_mode = active.return_input_mode;
+                    self.clear_transient_notice(false);
+                } else {
+                    self.input_mode = InputMode::Typing;
+                    if let Some(field) = self.command_field.as_mut() {
+                        field.text.pop();
+                        field.selected = 0;
+                        field.scroll = 0;
+                    }
+                    self.clear_transient_notice(false);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.input_mode = InputMode::Typing;
+                if let Some(field) = self.command_field.as_mut() {
+                    field.text.clear();
+                    field.selected = 0;
+                    field.scroll = 0;
+                }
+                self.clear_transient_notice(false);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Tab, _) => {
+                self.cycle_command_field(true, now);
+                KeyOutcome::Continue
+            }
+            (KeyCode::BackTab, _) => {
+                self.cycle_command_field(false, now);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                if matches!(active.kind, CommandPickerKind::Flags) {
+                    self.command_field = None;
+                    self.command_completer_pending = None;
+                    self.input_mode = active.return_input_mode;
+                    return KeyOutcome::Continue;
+                }
+                let base_form =
+                    build_command_form(active.entry, &active.base_args, Some(&active.field_id), 4);
+                let target_id = self
+                    .command_target()
+                    .and_then(|target| target.card().map(|c| c.id.clone()));
+                let picker = build_command_picker_view(
+                    &active,
+                    &self.cards,
+                    &self.groups,
+                    target_id.as_deref(),
+                    &base_form.hidden_options,
+                );
+                let Some(opt) = picker.rows.get(active.selected) else {
+                    return KeyOutcome::Continue;
+                };
+                if matches!(active.kind, CommandPickerKind::MoreOptions) {
+                    let arg_id = opt.value.clone();
+                    self.open_command_field_by_id(
+                        active.entry,
+                        CommandFormFieldId::Arg(arg_id),
+                        active.base_args,
+                        active.original_query,
+                        active.return_input_mode,
+                        InputMode::Typing,
+                        now,
+                    );
+                    return KeyOutcome::Continue;
+                }
+                if opt.is_new_worktree {
+                    if let Some(field) = self.command_field.as_mut() {
+                        field.editing_new_worktree = true;
+                        field.text.clear();
+                        field.touched = false;
+                    }
+                    self.input_mode = InputMode::Typing;
+                    return KeyOutcome::Continue;
+                }
+                let updated = preview_args_for_field(&active, &picker);
+                self.commit_command_args_to_query(active.entry, &updated);
+                self.command_field = None;
+                self.command_completer_pending = None;
+                self.input_mode = active.return_input_mode;
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char(ch), mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if self.input_mode == InputMode::Navigating {
+                    match ch {
+                        'j' => self.move_command_picker_selection(1),
+                        'k' => self.move_command_picker_selection(-1),
+                        '/' => self.input_mode = InputMode::Typing,
+                        other => {
+                            self.input_mode = InputMode::Typing;
+                            if let Some(field) = self.command_field.as_mut() {
+                                field.text.push(other);
+                                field.selected = 0;
+                                field.scroll = 0;
+                                field.touched = true;
+                            }
+                            self.clear_transient_notice(false);
+                        }
+                    }
+                } else {
+                    if let Some(field) = self.command_field.as_mut() {
+                        field.text.push(ch);
+                        field.selected = 0;
+                        field.scroll = 0;
+                        field.touched = true;
+                    }
+                    self.clear_transient_notice(false);
+                }
+                KeyOutcome::Continue
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    fn forget_selected_command_recent(&mut self) {
+        let entries = self.entries();
+        let Some(entry) = entries.get(self.selected) else {
+            return;
+        };
+        let Some(row) = entry.command_row.as_deref() else {
+            return;
+        };
+        let Some(history_argv) = row.recent_history_argv() else {
+            return;
+        };
+        let argv = history_argv.to_vec();
+        let display = row.path_display.clone();
+        match self.command_history.forget(&argv) {
+            Ok(true) => {
+                let updated = self.entries();
+                if updated.is_empty() {
+                    self.selected = 0;
+                } else {
+                    self.selected = self.selected.min(updated.len() - 1);
+                }
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Muted,
+                    text: format!("forgot {display}"),
+                });
+            }
+            Ok(false) => {}
+            Err(err) => {
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Alarm,
+                    text: format!("could not forget command: {err}"),
+                });
+            }
+        }
+    }
+
     fn handle_esc(&mut self) -> KeyOutcome {
         if self.is_direct_esc_close() {
             return KeyOutcome::Close;
@@ -7234,6 +8078,7 @@ impl PaletteState {
         &self,
         draft: Option<&NewDraftView>,
         picker: Option<&PickerView>,
+        command_parsed: Option<&ParsedCommandLine>,
     ) -> Option<Notice> {
         if let Some(ask) = self.launch_ask() {
             return Some(ask.notice());
@@ -7246,6 +8091,14 @@ impl PaletteState {
         }
         if let Some(notice) = picker.and_then(|view| view.notice.as_ref()) {
             return Some(notice.clone());
+        }
+        if self.mode() == Mode::Commands
+            && let Some(err) = command_parsed.and_then(|parsed| parsed.status.error_notice())
+        {
+            return Some(Notice {
+                tone: NoticeTone::Warn,
+                text: err,
+            });
         }
         if self.mode() == Mode::New
             && let Some(block) = draft.and_then(|view| view.block.as_ref())
@@ -7280,6 +8133,14 @@ impl PaletteState {
             && let Some(notice) = continue_report_notice(report)
         {
             return Some(notice);
+        }
+        if self.mode() == Mode::Commands
+            && let Some(text) = self.command_history.unreadable_notice()
+        {
+            return Some(Notice {
+                tone: NoticeTone::Warn,
+                text,
+            });
         }
         if self.mode() == Mode::New
             && matches!(self.launch_exec, LaunchExecState::Idle)
@@ -7316,12 +8177,23 @@ impl PaletteState {
 
     #[cfg(test)]
     pub(super) fn active_notice(&self) -> Option<Notice> {
-        let entries = (self.mode() == Mode::New).then(|| self.entries());
-        let (draft, picker) = match entries.as_deref() {
-            Some(list) => self.resolve_new_draft_and_picker(list),
-            None => (None, None),
+        let entries = match self.mode() {
+            Mode::New | Mode::Commands => Some(self.entries()),
+            Mode::Cards => None,
         };
-        self.active_notice_with_draft_and_picker(draft.as_ref(), picker.as_ref())
+        let (draft, picker) = match (self.mode(), entries.as_deref()) {
+            (Mode::New, Some(list)) => self.resolve_new_draft_and_picker(list),
+            _ => (None, None),
+        };
+        let command_parsed = match (self.mode(), entries.as_deref()) {
+            (Mode::Commands, Some(list)) => self.resolve_command_view(list).0,
+            _ => None,
+        };
+        self.active_notice_with_draft_and_picker(
+            draft.as_ref(),
+            picker.as_ref(),
+            command_parsed.as_ref(),
+        )
     }
 
     pub(super) fn list_message_for(
@@ -7329,6 +8201,9 @@ impl PaletteState {
         entries_empty: bool,
         picker: Option<&PickerView>,
     ) -> Option<ListMessage> {
+        if self.command_field.is_some() {
+            return None;
+        }
         if let Some(picker) = picker {
             return picker.empty_message.map(|text| ListMessage {
                 tone: ListMessageTone::Muted,
@@ -7551,6 +8426,7 @@ impl PaletteState {
         &self,
         entries: &[Entry],
         draft: Option<&NewDraftView>,
+        command_parsed: Option<&ParsedCommandLine>,
     ) -> FooterCommand {
         if let Some(ask) = self.launch_ask() {
             return ask.footer.clone();
@@ -7632,6 +8508,58 @@ impl PaletteState {
                 }
             }
         }
+        if self.mode() == Mode::Commands {
+            if let Some(parsed) = command_parsed {
+                return parsed.footer_command();
+            }
+            if let Some(entry) = entries.get(self.selected) {
+                if let Some(pending) = entry.continue_launch.as_deref() {
+                    let text = pending
+                        .continue_plan()
+                        .and_then(|plan| plan.steps.first())
+                        .map(|step| format!("$ {}", command_line(&step.resume_args)))
+                        .unwrap_or_else(|| format!("$ rimz {}", entry.label));
+                    return FooterCommand {
+                        text,
+                        prompt: None,
+                        muted_suffix: entry.command_muted_suffix.clone(),
+                        enabled: true,
+                    };
+                }
+                if let Some(row) = entry.command_row.as_deref() {
+                    if row.run == RunKind::OpenNew {
+                        return FooterCommand {
+                            text: "opens New with this launch".to_owned(),
+                            prompt: None,
+                            muted_suffix: None,
+                            enabled: false,
+                        };
+                    }
+                    if row.run == RunKind::OpenKeys {
+                        return FooterCommand {
+                            text: "opens the Keys tab".to_owned(),
+                            prompt: None,
+                            muted_suffix: None,
+                            enabled: false,
+                        };
+                    }
+                    let full_args =
+                        command_args_with_session(row.entry, &row.base_args, &self.session);
+                    return FooterCommand {
+                        text: format!("$ {}", command_line(&full_args)),
+                        prompt: None,
+                        muted_suffix: entry.command_muted_suffix.clone(),
+                        enabled: row.missing_required.is_none(),
+                    };
+                }
+            }
+            return FooterCommand {
+                text: "nothing to run".to_owned(),
+                prompt: None,
+                muted_suffix: None,
+                enabled: false,
+            };
+        }
         if self.mode() == Mode::Cards
             && let Some(entry) = entries.get(self.selected)
             && let Some(row) = self.closed_entry_row(entry)
@@ -7683,7 +8611,10 @@ impl PaletteState {
         let draft = (self.mode() == Mode::New)
             .then(|| self.resolve_new_draft(&entries))
             .flatten();
-        self.footer_display_with_draft(&entries, draft.as_ref())
+        let command_parsed = (self.mode() == Mode::Commands)
+            .then(|| self.resolve_command_view(&entries).0)
+            .flatten();
+        self.footer_display_with_draft(&entries, draft.as_ref(), command_parsed.as_ref())
     }
 
     #[cfg(test)]
@@ -7790,11 +8721,18 @@ impl PaletteState {
             && old_filter.as_deref() == new_raw.as_deref().map(|raw| split_new_query(raw).0);
         self.query = query;
         self.cursor = cursor.min(self.query.len());
+        self.command_field = None;
+        self.command_completer_pending = None;
         self.initial_selection_pending = false;
         if !same_new_filter {
-            self.selected = 0;
+            self.selected = if self.is_commands_empty_query() {
+                initial_command_selection(&self.entries())
+            } else {
+                0
+            };
             self.scroll = 0;
         }
+        self.prefer_team_on_new = false;
         if let QueryEditSource::Typed(edit) = source
             && let Some(raw) = new_raw.as_deref()
         {
@@ -7874,6 +8812,7 @@ impl PaletteState {
             continue_launch: None,
             highlight,
             action: None,
+            command_row: None,
         };
         let profile_entry = |idx: usize,
                              section: NewSection,
@@ -7895,6 +8834,7 @@ impl PaletteState {
             continue_launch: None,
             highlight,
             action: None,
+            command_row: None,
         };
 
         let team_entry = |idx: usize,
@@ -7917,6 +8857,7 @@ impl PaletteState {
             continue_launch: None,
             highlight,
             action: None,
+            command_row: None,
         };
 
         let mut entries = Vec::new();
@@ -8061,18 +9002,25 @@ impl PaletteState {
         let old_mode = self.mode();
         let prev_result_row = self.has_launch_result().then(|| self.selected_entry_id());
         self.field = None;
+        self.command_field = None;
+        self.command_completer_pending = None;
         if self.prompt_editor().is_some() || self.prompt_history().is_some() {
             self.takeover = None;
         }
         self.cursor = query.len();
         self.query = query;
         self.initial_selection_pending = false;
-        self.selected = 0;
+        self.selected = if self.is_commands_empty_query() {
+            initial_command_selection(&self.entries())
+        } else {
+            0
+        };
         self.scroll = 0;
         self.input_scroll = 0;
         self.preview_trigger = PreviewTrigger::QueryIdle;
         self.clear_transient_notice(old_mode == Mode::New);
         self.repeat_args = None;
+        self.prefer_team_on_new = false;
         self.seeded_room_checkout = false;
         self.clear_launch_result_if_row_changed(prev_result_row);
     }
@@ -8162,11 +9110,20 @@ impl PaletteState {
         {
             self.selected = self.initial_card_selection(&entries);
             self.initial_selection_pending = false;
+        } else if self.initial_selection_pending && self.is_commands_empty_query() {
+            self.selected = initial_command_selection(&entries);
+            self.initial_selection_pending = false;
         } else {
             self.selected = entries
                 .iter()
                 .position(|entry| Some(&entry.id) == selected.as_ref())
-                .unwrap_or(0);
+                .unwrap_or_else(|| {
+                    if self.is_commands_empty_query() {
+                        initial_command_selection(&entries)
+                    } else {
+                        0
+                    }
+                });
         }
         let closed_refresh = match self.card_actions() {
             Some(actions) => match &actions.target {
@@ -8235,11 +9192,11 @@ impl PaletteState {
 
     pub(super) fn entries(&self) -> Vec<Entry> {
         let mode = self.mode();
-        let query = self
+        let raw_query = self
             .query
             .strip_prefix(mode.prefix())
-            .unwrap_or(&self.query)
-            .trim();
+            .unwrap_or(&self.query);
+        let query = raw_query.trim();
         match mode {
             Mode::Cards => {
                 if !matches!(self.room_state, RoomState::Published) {
@@ -8261,13 +9218,13 @@ impl PaletteState {
                             .filter(|(team, _)| team == &cohort.team)
                             .map(|(_, state)| state)
                     });
-                ranked_commands(
-                    query,
-                    command_entries_with_team_load(
-                        target.as_ref(),
-                        team_load.unwrap_or(&TeamSeatLoadState::NotNeeded),
-                        &self.session,
-                    ),
+                build_command_entries(
+                    raw_query,
+                    self.commands_cache(),
+                    target.as_ref(),
+                    team_load.unwrap_or(&TeamSeatLoadState::NotNeeded),
+                    self.command_history.uses(),
+                    &self.session,
                 )
             }
             Mode::New => self.launch_entries(query),
@@ -8539,6 +9496,7 @@ impl PaletteState {
             self.preview_trigger = PreviewTrigger::ListSelection;
             self.clear_transient_notice(self.mode() == Mode::New);
             self.repeat_args = None;
+            self.prefer_team_on_new = false;
             if self.has_launch_result() {
                 self.launch_exec = LaunchExecState::Idle;
             }
@@ -8579,6 +9537,13 @@ impl PaletteState {
             return self
                 .resolve_new_draft(&entries)
                 .and_then(|draft| draft.action);
+        }
+        if self.mode() == Mode::Commands {
+            return self.selected_command_exec().and_then(|exec| {
+                let effect = exec.legacy_effect()?;
+                let args = exec.argv()?.to_vec();
+                Some(Action { args, effect })
+            });
         }
         entries
             .get(self.selected)

@@ -3,32 +3,32 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]                                                            rimz-7552
- > █                                                                                             26
+ > █                                                                                            199
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- FOR @level-kernel · claude                               │ agents compact
-  pane focus                                              │ ───────────────────────────────────────
-  agents show                                             │   target  @level-kernel · claude
-  agents logs -n 40                                       │           running
-▶ agents compact                                          │   then    closes the palette when it
-  agents restart                                          │           succeeds; a failure stays
-  agents stop                                             │           open and shows why
-  pane capture                                            │
- ROOM                                                     │
-  agents list                                             │
-  asks                                                    │
-  teams list                                              │
-  worktree list                                           │
-  doctor                                                  │
-  stats                                                   │
- SIDEBAR                                                  │
-  sidebar walk next                                       │
-  sidebar walk prev                                       │
-  sidebar slot 1                                          │
-  sidebar slot 2                                          │
-  sidebar slot 3                                          │
-  sidebar slot 4                                          │
-  sidebar slot 5                                          │
-  sidebar slot 6                                          │
-  sidebar slot 7                                         ↓│
+ FOR @level-kernel · claude  ⢿ working                    │ agents compact
+  pane focus           Jump to a pane                     │ Compact an agent's context at its next
+  agents logs -n 40    Show the messages to and from on…  │ turn boundary, or now with `--hard`
+  agents show          Show one agent card                │ ───────────────────────────────────────
+  pane capture         Print what a pane shows right now  │   refere… @level-kernel#root
+▶ agents compact       Compact an agent's context at it…  │   instru… default
+  agents restart       Stop an agent and relaunch it in…  │   flags   none set               2 more
+  agents stop          Stop a supervised run or close a…  │ ───────────────────────────────────────
+ OPEN AND CONNECT ROOMS                                   │   target  @level-kernel · claude
+  sessions             Full-screen picker: live rooms, …  │           ⢿ working
+  remote ports         Show automatic port forwards for…  │   then    Condenses @level-kernel's
+  remote add …         Save a named remote target         │           context window now.
+  remote update …      Change a saved remote target or …  │   key     none bound
+  remote setup …       Install rimz on a remote alias, …  │
+  remote rm …          Delete a saved remote alias        │
+  remote rename …      Rename a saved remote alias        │
+  remote list          List saved remote aliases          │
+  web open             Open the current workspace's web…  │
+  web url              Print the current workspace's we…  │
+  web share            Share one live room as an unauth…  │
+  web unshare          Stop sharing one room or every r…  │
+  web status           Show whether the browser daemons…  │
+  web start            Start the writable browser daemon  │
+  web restart          Restart the browser daemons and …  │
+  web stop             Stop both browser daemons (the s… ↓│
  ✗ exit status: 1: agent pane did not accept compact
- $ rimz agents compact @level-kernel#root                                        ⏎ run  esc for j/k
+ $ rimz agents compact @level-kernel#root                       ⏎ compact  ⇥ arguments  esc for j/k

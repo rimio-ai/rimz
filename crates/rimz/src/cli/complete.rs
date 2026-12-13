@@ -43,7 +43,6 @@ pub(crate) enum CompleterId {
 }
 
 impl CompleterId {
-    #[expect(dead_code, reason = "palette-commands consumes this")]
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Handles | Self::MessageTargets | Self::AgentRefs => "agents",
@@ -127,10 +126,6 @@ pub(crate) struct CompletionCtx {
 }
 
 impl CompletionCtx {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "palette-commands consumes this")
-    )]
     pub(crate) fn for_room(
         workspace: ResolvedWorkspace,
         paths: StatePaths,
@@ -155,7 +150,6 @@ impl CompletionCtx {
         self
     }
 
-    #[expect(dead_code, reason = "palette-commands consumes this")]
     pub(crate) fn with_project_root(mut self, project_root: PathBuf) -> Self {
         self.project_root = Some(project_root);
         self
@@ -305,10 +299,6 @@ const ARG_COMPLETERS: &[(&[&str], &str, CompleterId)] = &[
     (&["config", "unset"], "key", CompleterId::ConfigKeys),
 ];
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "palette-commands consumes this")
-)]
 pub(crate) fn completer_for_arg(command_path: &[&str], arg_id: &str) -> Option<CompleterId> {
     ARG_COMPLETERS
         .iter()
@@ -316,10 +306,6 @@ pub(crate) fn completer_for_arg(command_path: &[&str], arg_id: &str) -> Option<C
         .map(|&(_, _, completer)| completer)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "palette-commands consumes this")
-)]
 pub(crate) fn candidates(
     id: CompleterId,
     ctx: &CompletionCtx,

@@ -18,15 +18,19 @@ use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{
     ActionTarget, CardActionsState, CardPlace, ContinueStatus, TargetActionKind, TeamSeatLoadState,
 };
+use crate::cli::palette::command_form::{CommandFormRow, CommandFormView, ParsedCommandLine};
+use crate::cli::palette::commands::{CommandRowKind, run_kind_details_then, run_kind_strip_then};
 use crate::cli::palette::launch::{
     ContinuePlan, ContinueSeatOutcome, PendingLaunch, SeatOutcomeKind, root_checkout_name,
 };
 use crate::cli::palette::model::{
-    Candidate, ClosedMute, ClosedRow, CommandGroup, ContinueOutcomeState, Effect, Entry,
-    LaunchFailure, PaletteState, RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow,
-    format_closed_age, format_closed_details_ago, format_details_ago, format_row_age,
+    Candidate, ClosedMute, ClosedRow, ContinueOutcomeState, Entry, LaunchFailure, PaletteState,
+    RoomGroup, RowAgeClock, RowStatusHead, SelectedNewRow, format_closed_age,
+    format_closed_details_ago, format_details_ago, format_row_age,
 };
-use crate::cli::palette::new_draft::{FormRow, FormTone, NewDraftView, PreviewWarningsView};
+use crate::cli::palette::new_draft::{
+    FormRow, FormSegment, FormTone, NewDraftView, PreviewWarningsView,
+};
 use crate::cli::palette::picker::PickerView;
 
 struct PaneCursor {
@@ -178,7 +182,7 @@ impl PaneCursor {
         if active {
             put_str(buf, self.x, self.y, self.x + 2, "› ", theme.accent());
         }
-        put_truncated(buf, self.x + 2, self.y, 8, label, theme.muted());
+        put_truncated(buf, self.x + 2, self.y, 7, label, theme.muted());
     }
 
     fn kv_single(
@@ -219,41 +223,100 @@ impl PaneCursor {
     }
 
     fn kv_form_row(&mut self, buf: &mut Buffer, row: &FormRow, active: bool, theme: &PaletteTheme) {
+        self.kv_styled_form_row(
+            buf,
+            row.label(),
+            &row.segments,
+            row.mark.as_deref(),
+            row.mark_faint,
+            active,
+            theme,
+        );
+    }
+
+    fn kv_command_form_row(
+        &mut self,
+        buf: &mut Buffer,
+        row: &CommandFormRow,
+        active: bool,
+        theme: &PaletteTheme,
+    ) {
+        self.kv_styled_form_row(
+            buf,
+            &row.label,
+            &row.segments,
+            row.mark.as_deref(),
+            row.mark_faint,
+            active,
+            theme,
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "renders one key-value form row with styled segments and optional right mark"
+    )]
+    fn kv_styled_form_row(
+        &mut self,
+        buf: &mut Buffer,
+        label: &str,
+        raw_segments: &[FormSegment],
+        mark: Option<&str>,
+        mark_faint: bool,
+        active: bool,
+        theme: &PaletteTheme,
+    ) {
         const MAX_FORM_VALUE_LINES: usize = 3;
 
         if !self.has_space() {
             return;
         }
-        let segments: Vec<StyledSeg<'_>> = row
-            .segments
+        let segments: Vec<StyledSeg<'_>> = raw_segments
             .iter()
             .map(|seg| StyledSeg::plain(&seg.text, form_tone_style(&seg.tone, theme)))
             .collect();
-        let mark_style = if row.mark_faint {
+        let mark_style = if mark_faint {
             theme.faint()
         } else {
             theme.muted()
         };
-        let label = row.label();
-        let val_w = self.val_width();
+        let (val_x, val_w) = if label == "+ option" {
+            let shift = 2u16;
+            (
+                self.x + 10 + shift,
+                self.val_width().saturating_sub(usize::from(shift)),
+            )
+        } else {
+            (self.x + 10, self.val_width())
+        };
+        let write_prefix = |cursor: &PaneCursor, buf: &mut Buffer| {
+            if label == "+ option" {
+                if active {
+                    put_str(buf, cursor.x, cursor.y, cursor.x + 2, "› ", theme.accent());
+                }
+                put_truncated(buf, cursor.x + 2, cursor.y, 8, label, theme.muted());
+            } else {
+                cursor.write_kv_prefix(buf, active, label, theme);
+            }
+        };
         let left_w: usize = segments
             .iter()
             .map(|seg| UnicodeWidthStr::width(seg.text))
             .sum();
 
         if left_w <= val_w {
-            self.write_kv_prefix(buf, active, label, theme);
-            if let Some(mark) = row.mark.as_deref() {
+            write_prefix(self, buf);
+            if let Some(mark) = mark {
                 let mark_w = UnicodeWidthStr::width(mark);
                 if left_w + 2 + mark_w <= val_w {
-                    put_styled_segments(buf, self.x + 10, self.y, left_w, &segments, mark_style);
-                    let mx = self.x + 10 + (val_w - mark_w) as u16;
+                    put_styled_segments(buf, val_x, self.y, left_w, &segments, mark_style);
+                    let mx = val_x + (val_w - mark_w) as u16;
                     put_str(buf, mx, self.y, mx + mark_w as u16, mark, mark_style);
                     self.y += 1;
                     return;
                 }
             }
-            put_styled_segments(buf, self.x + 10, self.y, val_w, &segments, mark_style);
+            put_styled_segments(buf, val_x, self.y, val_w, &segments, mark_style);
             self.y += 1;
             return;
         }
@@ -265,13 +328,13 @@ impl PaneCursor {
                 break;
             }
             if idx == 0 {
-                self.write_kv_prefix(buf, active, label, theme);
+                write_prefix(self, buf);
             }
             let segs: Vec<StyledSeg<'_>> = line
                 .iter()
                 .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
                 .collect();
-            put_styled_segments(buf, self.x + 10, self.y, val_w, &segs, mark_style);
+            put_styled_segments(buf, val_x, self.y, val_w, &segs, mark_style);
             self.y += 1;
         }
     }
@@ -366,6 +429,7 @@ pub(super) fn render_details_pane(
         return;
     }
     if view.picker_view.is_none()
+        && view.command_picker.is_none()
         && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
@@ -373,7 +437,15 @@ pub(super) fn render_details_pane(
     }
     match state.mode() {
         Mode::Cards => render_agent_details(buf, &mut cur, state, view.entries, theme),
-        Mode::Commands => render_command_details(buf, &mut cur, state, view.entries, theme),
+        Mode::Commands => render_command_details(
+            buf,
+            &mut cur,
+            state,
+            view.entries,
+            view.command_parsed,
+            view.command_form,
+            theme,
+        ),
         Mode::New => render_new_details(
             buf,
             &mut cur,
@@ -753,7 +825,7 @@ fn render_prompt_history_details(
     cur.wrapped_head_lines(buf, &visual_lines, theme.body(), theme.muted());
 }
 
-fn status_word(head: RowStatusHead) -> &'static str {
+pub(super) fn status_word(head: RowStatusHead) -> &'static str {
     match head {
         RowStatusHead::Agent(AnimationRole::Waiting) => "waiting",
         RowStatusHead::Agent(AnimationRole::Failed) => "failed",
@@ -1393,21 +1465,43 @@ fn render_command_details(
     cur: &mut PaneCursor,
     state: &PaletteState,
     entries: &[Entry],
+    command_parsed: Option<&ParsedCommandLine>,
+    command_form: Option<&CommandFormView>,
     theme: &PaletteTheme,
 ) {
     let Some(entry) = entries.get(state.selected) else {
         return;
     };
-    if entry.action.is_none() && entry.continue_launch.is_none() {
+    let Some(row) = entry.command_row.as_deref() else {
         return;
-    }
+    };
+
+    let title = row
+        .entry
+        .map(|spec| spec.path.join(" "))
+        .unwrap_or_else(|| entry.label.clone());
     let suffix_sec = entry
         .command_muted_suffix
         .as_deref()
         .map(|suffix| (suffix, theme.muted()));
-    cur.title(buf, &entry.label, suffix_sec, theme);
+    cur.title(buf, &title, suffix_sec, theme);
+    if entry.continue_launch.is_none() && !row.about.is_empty() {
+        cur.wrapped(buf, &row.about, theme.body(), Some(4));
+    }
     cur.rule(buf, theme);
-    if entry.group == Some(CommandGroup::Target)
+
+    if let Some(form) = command_form
+        && !form.rows.is_empty()
+    {
+        let active_id = state.command_field().map(|field| &field.field_id);
+        for form_row in &form.rows {
+            let active = active_id == Some(&form_row.id);
+            cur.kv_command_form_row(buf, form_row, active, theme);
+        }
+        cur.rule(buf, theme);
+    }
+
+    if matches!(row.kind, CommandRowKind::Target { .. })
         && let Some(target) = state.command_target()
     {
         match &target {
@@ -1418,11 +1512,29 @@ fn render_command_details(
                     segments.push(StyledSeg::plain(&card.kind, theme.brand(&card.kind, false)));
                 }
                 cur.kv_segments(buf, false, Some("target"), &segments, theme);
-                cur.kv_continuation(buf, &card.status, theme.body());
+                let status_owned = card_status_segments(card, state.now(), theme);
+                let status_segs: Vec<StyledSeg<'_>> = status_owned
+                    .iter()
+                    .map(|(text, style)| StyledSeg::plain(text.as_str(), *style))
+                    .collect();
+                cur.kv_segments(buf, false, None, &status_segs, theme);
+                match card.status_head {
+                    RowStatusHead::Agent(AnimationRole::Failed | AnimationRole::Paused) => {
+                        if let Some(reason) = card.error_or_pause_reason.as_deref() {
+                            cur.kv_continuation(buf, reason, theme.body());
+                        }
+                    }
+                    RowStatusHead::Agent(AnimationRole::Waiting) => {
+                        if let Some(ask) = card.ask_detail.as_deref() {
+                            cur.kv_continuation(buf, ask, theme.body());
+                        }
+                    }
+                    _ => {}
+                }
             }
-            ActionTarget::Closed { row, .. } => {
-                let label = row.display_handle();
-                let kind_text = row.agent.kind.as_str();
+            ActionTarget::Closed { row: closed, .. } => {
+                let label = closed.display_handle();
+                let kind_text = closed.agent.kind.as_str();
                 let mut segments = vec![StyledSeg::plain(&label, theme.body())];
                 if !kind_text.is_empty() {
                     segments.push(StyledSeg::plain(" · ", theme.muted()));
@@ -1431,15 +1543,27 @@ fn render_command_details(
                 cur.kv_segments(buf, false, Some("target"), &segments, theme);
                 let closed_line = format!(
                     "closed {}",
-                    format_closed_details_ago(row.agent.closed, state.now())
+                    format_closed_details_ago(closed.agent.closed, state.now())
                 );
                 cur.kv_continuation(buf, &closed_line, theme.muted());
             }
             ActionTarget::RowlessGroup(_) => {}
         }
     }
-    let then_text = if let Some(pending) = entry.continue_launch.as_deref() {
-        if pending
+
+    if let CommandRowKind::Target {
+        details_body,
+        details_warn,
+        ..
+    } = &row.kind
+        && !details_body.is_empty()
+    {
+        cur.kv_wrapped(buf, false, "then", details_body, theme.body(), theme);
+        if let Some(warn) = details_warn {
+            cur.warning_item(buf, warn, theme.warn());
+        }
+    } else if let Some(pending) = entry.continue_launch.as_deref() {
+        let then_text = if pending
             .continue_plan()
             .is_some_and(ContinuePlan::is_reopen_child)
         {
@@ -1448,21 +1572,42 @@ fn render_command_details(
             "reopens its saved session in a new tab and takes you there"
         } else {
             "resumes closed seats in background tabs, focuses the first reopened pane and closes"
-        }
-    } else if let Some(action) = entry.action.as_ref() {
-        match action.effect {
-            Effect::Act => {
-                "closes the palette when it succeeds; a failure stays open and shows why"
-            }
-            Effect::Show => {
-                "leaves the palette and prints its output in this terminal; a key closes it"
-            }
-            Effect::Launch => return,
-        }
+        };
+        cur.kv_wrapped(buf, false, "then", then_text, theme.body(), theme);
     } else {
-        return;
-    };
-    cur.kv_wrapped(buf, false, "then", then_text, theme.body(), theme);
+        let run = command_parsed.map_or(row.run, |parsed| parsed.effective_run);
+        cur.kv_wrapped(
+            buf,
+            false,
+            "then",
+            run_kind_details_then(run),
+            theme.body(),
+            theme,
+        );
+    }
+
+    if let Some(hist) = &row.history_use {
+        let noun = if hist.count == 1 { "time" } else { "times" };
+        let used = format!(
+            "{} {noun} · last {}",
+            hist.count,
+            format_details_ago(hist.last_used, state.now())
+        );
+        cur.kv_single(buf, false, "used", &used, theme.body(), theme);
+    }
+
+    if row.entry.is_some() {
+        if let Some(primary) = row.chord.primary.as_deref() {
+            cur.kv_single(buf, false, "key", primary, theme.body(), theme);
+            if row.chord.all.len() > 1 {
+                let also = row.chord.all[1..].join(", ");
+                cur.kv_single(buf, false, "also", &also, theme.muted(), theme);
+            }
+        } else {
+            cur.kv_single(buf, false, "key", "none bound", theme.muted(), theme);
+        }
+    }
+
     if let Some(failure) = state.launch_failure() {
         let heading = if entry
             .continue_launch
@@ -2003,6 +2148,7 @@ pub(super) fn render_strip(
         return;
     }
     if view.picker_view.is_none()
+        && view.command_picker.is_none()
         && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
@@ -2053,7 +2199,7 @@ pub(super) fn render_strip(
         }
         return;
     }
-    let Some(text) = strip_text(state, view.entries, view.new_draft, theme) else {
+    let Some(text) = strip_text(state, view, theme) else {
         return;
     };
     put_truncated(
@@ -2180,12 +2326,8 @@ fn card_strip_text(
     parts.join(" · ")
 }
 
-fn strip_text(
-    state: &PaletteState,
-    entries: &[Entry],
-    new_draft: Option<&NewDraftView>,
-    theme: &PaletteTheme,
-) -> Option<String> {
+fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) -> Option<String> {
+    let entries = view.entries;
     match state.mode() {
         Mode::Cards => {
             let entry = entries.get(state.selected)?;
@@ -2205,33 +2347,85 @@ fn strip_text(
             ))
         }
         Mode::Commands => {
-            let entry = entries.get(state.selected)?;
-            let suffix = if let Some(pending) = entry.continue_launch.as_deref() {
-                if pending
-                    .continue_plan()
-                    .is_some_and(ContinuePlan::is_reopen_child)
-                {
-                    "reopens in its parent's subagent zone"
-                } else if pending.continue_plan().is_some_and(ContinuePlan::is_reopen) {
-                    "reopens and takes you there"
-                } else {
-                    "resumes closed seats in background tabs"
-                }
-            } else {
-                match entry.action.as_ref()?.effect {
-                    Effect::Act => "closes the palette when it succeeds",
-                    Effect::Show => "prints its output in this terminal",
-                    Effect::Launch => return None,
-                }
-            };
-            if entry.group == Some(CommandGroup::Target)
-                && let Some(target) = state.command_target()
-            {
-                Some(format!("{} · {suffix}", target.input_label()))
-            } else {
-                Some(suffix.to_owned())
+            if view.command_picker.is_some() {
+                return view
+                    .command_form
+                    .and_then(|form| form.strip_summary.as_deref())
+                    .map(|summary| format!("⇥ {summary}"));
             }
+            let entry = entries.get(state.selected)?;
+            let row = entry.command_row.as_deref()?;
+            let run = view
+                .command_parsed
+                .map_or(row.run, |parsed| parsed.effective_run);
+            if row.command_line_mode
+                && let Some(summary) = view
+                    .command_form
+                    .and_then(|form| form.strip_summary.as_deref())
+            {
+                return Some(format!("⇥ {summary} · {}", run_kind_strip_then(run)));
+            }
+            if let CommandRowKind::Target {
+                action_kind,
+                target_handle,
+                details_warn,
+                resumable,
+                ..
+            } = &row.kind
+            {
+                if let Some(warn) = details_warn {
+                    let short_warn = warn.trim_end_matches('.');
+                    let mut chars = short_warn.chars();
+                    let lowered = match chars.next() {
+                        Some(first) => format!("{}{}", first.to_lowercase(), chars.as_str()),
+                        None => String::new(),
+                    };
+                    return Some(format!("{target_handle} · {lowered}"));
+                }
+                if *action_kind == TargetActionKind::Reopen {
+                    if let Some(clause) = state
+                        .command_target()
+                        .and_then(|target| target.closed_row().and_then(ClosedRow::solo_clause))
+                    {
+                        return Some(format!(
+                            "{target_handle} · reopens as a solo agent · {clause}"
+                        ));
+                    }
+                    if let Some(pending) = entry.continue_launch.as_deref() {
+                        let msg = if pending
+                            .continue_plan()
+                            .is_some_and(ContinuePlan::is_reopen_child)
+                        {
+                            "reopens in its parent's subagent zone"
+                        } else {
+                            "reopens and takes you there"
+                        };
+                        return Some(format!("{target_handle} · {msg}"));
+                    }
+                }
+                if *action_kind == TargetActionKind::Stop && *resumable {
+                    return Some(format!(
+                        "{target_handle} · closes pane & children; stays resumable"
+                    ));
+                }
+                if entry.continue_launch.is_some() {
+                    return Some(format!(
+                        "{target_handle} · resumes closed seats in background tabs"
+                    ));
+                }
+                return Some(format!("{target_handle} · {}", run_kind_strip_then(run)));
+            }
+            let base = run_kind_strip_then(run).to_owned();
+            if let Some(hist) = &row.history_use {
+                let noun = if hist.count == 1 { "time" } else { "times" };
+                return Some(format!(
+                    "{base} · used {} {noun}, last {}",
+                    hist.count,
+                    format_details_ago(hist.last_used, state.now())
+                ));
+            }
+            Some(base)
         }
-        Mode::New => new_draft.map(|draft| draft.strip.clone()),
+        Mode::New => view.new_draft.map(|draft| draft.strip.clone()),
     }
 }

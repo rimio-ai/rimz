@@ -497,7 +497,12 @@ fn a_wired_pane_before_its_session_is_a_pane_only_card() {
     assert_eq!(source[0].target, "tmux:%1");
     assert_eq!(source[0].label, "codex");
     assert!(!source[0].agent);
-    assert_eq!(command_entries(Some(&source[0]), "room").len(), 21);
+    let for_labels: Vec<String> = command_entries(Some(&source[0]), "room")
+        .into_iter()
+        .filter(|entry| entry.group == Some(CommandGroup::Target))
+        .map(|entry| entry.label)
+        .collect();
+    assert_eq!(for_labels, vec!["pane focus", "pane capture"]);
 }
 
 #[test]
@@ -679,6 +684,7 @@ fn compact_is_offered_only_to_kinds_it_can_compact() {
     assert!(
         !command_entries(Some(&source[0]), "room")
             .iter()
+            .filter(|entry| entry.group == Some(CommandGroup::Target))
             .any(|entry| entry.label.contains("compact"))
     );
     let result = candidates(&snapshot(
@@ -702,33 +708,50 @@ fn commands_parse_through_real_clap_and_respect_target_class() {
     process_card.target = process_card.pane.as_ref().unwrap().to_string();
     let process = command_entries(Some(&process_card), "room");
     let room = command_entries(None, "room");
-    assert_eq!((agent.len(), process.len(), room.len()), (26, 21, 19));
+    let agent_for: Vec<&Entry> = agent
+        .iter()
+        .filter(|e| e.group == Some(CommandGroup::Target))
+        .collect();
+    let process_for: Vec<&Entry> = process
+        .iter()
+        .filter(|e| e.group == Some(CommandGroup::Target))
+        .collect();
+    let room_for: Vec<&Entry> = room
+        .iter()
+        .filter(|e| e.group == Some(CommandGroup::Target))
+        .collect();
+    assert_eq!(
+        (agent_for.len(), process_for.len(), room_for.len()),
+        (7, 2, 0)
+    );
     for entry in agent.iter().chain(&process).chain(&room) {
-        let action = entry.action.as_ref().unwrap();
+        let Some(action) = entry.action.as_ref() else {
+            continue;
+        };
         let parsed = crate::cli::Cli::try_parse_from(
             std::iter::once("rimz").chain(action.args.iter().map(String::as_str)),
         );
         assert!(parsed.is_ok(), "{}: {parsed:?}", action.command_line());
     }
-    assert!(!process.iter().any(|e| e.label.contains("restart")));
+    assert!(!process_for.iter().any(|e| e.label.contains("restart")));
     assert!(
-        !room
+        !room_for
             .iter()
             .any(|e| e.label.contains("capture") || e.label.contains("focus"))
     );
     assert_eq!(
-        agent
+        agent_for
             .iter()
-            .filter(|e| e.action.as_ref().unwrap().effect == Effect::Act)
+            .filter(|e| e.action.as_ref().is_some_and(|a| a.effect == Effect::Act))
             .count(),
-        17
+        4
     );
     assert_eq!(
-        process
+        process_for
             .iter()
-            .filter(|e| e.action.as_ref().unwrap().effect == Effect::Act)
+            .filter(|e| e.action.as_ref().is_some_and(|a| a.effect == Effect::Act))
             .count(),
-        14
+        1
     );
 }
 
@@ -737,40 +760,48 @@ fn sidebar_navigation_is_a_room_action_independent_of_the_palette_target() {
     let source = cards();
     let mut process = source[0].clone();
     process.agent = false;
-    let mut expected = vec![
+    let expected = vec![
         (
             "sidebar walk next".to_owned(),
-            "rimz sidebar walk next --session-name room".to_owned(),
+            Some("rimz sidebar walk next --session-name room".to_owned()),
+            Some(Effect::Act),
         ),
         (
             "sidebar walk prev".to_owned(),
-            "rimz sidebar walk prev --session-name room".to_owned(),
+            Some("rimz sidebar walk prev --session-name room".to_owned()),
+            Some(Effect::Act),
+        ),
+        (
+            "sidebar walk next --worktree".to_owned(),
+            Some("rimz sidebar walk next --worktree --session-name room".to_owned()),
+            Some(Effect::Act),
+        ),
+        (
+            "sidebar walk prev --worktree".to_owned(),
+            Some("rimz sidebar walk prev --worktree --session-name room".to_owned()),
+            Some(Effect::Act),
+        ),
+        ("sidebar slot N".to_owned(), None, None),
+        (
+            "sidebar last".to_owned(),
+            Some("rimz sidebar last --session-name room".to_owned()),
+            Some(Effect::Act),
         ),
     ];
-    expected.extend((1..=9).map(|n| {
-        (
-            format!("sidebar slot {n}"),
-            format!("rimz sidebar slot {n} --session-name room"),
-        )
-    }));
-    expected.push((
-        "sidebar last".to_owned(),
-        "rimz sidebar last --session-name room".to_owned(),
-    ));
-    let expected = expected
-        .into_iter()
-        .map(|(label, cmd)| (label, cmd, Effect::Act))
-        .collect::<Vec<_>>();
     let actual = [Some(&source[0]), Some(&process), None].map(|target| {
         command_entries(target, "room")
             .into_iter()
             .filter_map(|entry| {
-                let action = entry.action.unwrap();
-                (action.args[0] == "sidebar" && action.args[1] != "repair").then_some((
-                    entry.label,
-                    action.command_line(),
-                    action.effect,
-                ))
+                let is_nav = entry.label.starts_with("sidebar walk ")
+                    || entry.label == "sidebar slot N"
+                    || entry.label == "sidebar last";
+                is_nav.then(|| {
+                    (
+                        entry.label,
+                        entry.action.as_ref().map(Action::command_line),
+                        entry.action.as_ref().map(|a| a.effect),
+                    )
+                })
             })
             .collect::<Vec<_>>()
     });
@@ -836,7 +867,13 @@ fn command_target_is_moved_card_then_opener_else_none() {
     let mut absent = PaletteState::new(Mode::Commands, Some(pane(99)), "room");
     absent.refresh(cards(), true);
     assert!(absent.target().is_none());
-    assert_eq!(absent.entries().len(), 19);
+    assert!(
+        !absent
+            .entries()
+            .iter()
+            .any(|entry| entry.group == Some(CommandGroup::Target))
+    );
+    assert!(!absent.entries().is_empty());
     assert!(
         PaletteState::new(Mode::Commands, None, "room")
             .target()
@@ -1626,8 +1663,8 @@ fn command_target_renders_without_inventing_an_action() {
         .unwrap();
     let text = fixtures::buffer_text(terminal.backend().buffer());
     assert!(!text.contains("FOR "), "{text}");
-    assert!(text.contains("ROOM"), "{text}");
-    assert!(text.contains("$ rimz agents list"), "{text}");
+    assert!(text.contains("OPEN AND CONNECT ROOMS"), "{text}");
+    assert!(text.contains("$ rimz sessions"), "{text}");
 }
 
 #[test]
@@ -1808,7 +1845,7 @@ fn commands_match_displayed_text_without_rimz_room_pin_or_target() {
     let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
     state.refresh(cards(), true);
 
-    for hidden in [">session", ">rimz", ">@coder", ">7552"] {
+    for hidden in [">@coder", ">7552", ">--session-name"] {
         state.set_query(hidden.to_owned());
         assert!(
             state.entries().is_empty(),
@@ -1820,6 +1857,15 @@ fn commands_match_displayed_text_without_rimz_room_pin_or_target() {
     state.set_query(">sidebar walk next".to_owned());
     let entries = state.entries();
     assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].label, "sidebar walk");
+    assert_eq!(
+        state.footer(),
+        "$ rimz sidebar walk next --session-name rimz-7552"
+    );
+
+    state.set_query(">walk next".to_owned());
+    let entries = state.entries();
+    assert!(!entries.is_empty());
     assert_eq!(entries[0].label, "sidebar walk next");
     assert_eq!(
         state.footer(),
@@ -1828,7 +1874,7 @@ fn commands_match_displayed_text_without_rimz_room_pin_or_target() {
 
     state.set_query(">restart".to_owned());
     let entries = state.entries();
-    assert_eq!(entries.len(), 1);
+    assert!(!entries.is_empty());
     assert_eq!(entries[0].label, "agents restart");
     assert_eq!(state.footer(), "$ rimz agents restart @coder#feature");
 }
@@ -2450,33 +2496,30 @@ fn commands_keep_group_order_and_rank_by_class_then_score_inside_each_group() {
     state.set_query(">st".to_owned());
     let got = labels(&state);
     assert_eq!(
-        got,
-        vec![
-            // FOR group: WordHit (`agents stop`), Contiguous (`agents restart`), Scattered
-            // (`agents compact`)
-            "agents stop",
-            "agents restart",
-            "agents compact",
-            // ROOM group: WordHit (`stats`), Contiguous (`teams list`, `agents list`, `worktree
-            // list`)
-            "stats",
-            "teams list",
-            "agents list",
-            "worktree list",
-            // SIDEBAR group: Contiguous (`sidebar last`), Scattered (`sidebar slot 1..9`, `sidebar
-            // walk next`)
-            "sidebar last",
-            "sidebar slot 1",
-            "sidebar slot 2",
-            "sidebar slot 3",
-            "sidebar slot 4",
-            "sidebar slot 5",
-            "sidebar slot 6",
-            "sidebar slot 7",
-            "sidebar slot 8",
-            "sidebar slot 9",
-            "sidebar walk next",
-        ]
+        got.first().map(String::as_str),
+        Some("stats"),
+        "short query >st must put safe stats first: {got:?}"
+    );
+    let stats_idx = got.iter().position(|l| l == "stats").expect("stats");
+    let stop_idx = got
+        .iter()
+        .position(|l| l == "agents stop")
+        .expect("agents stop");
+    let web_status_idx = got
+        .iter()
+        .position(|l| l == "web status")
+        .expect("web status");
+    assert!(
+        stats_idx < web_status_idx && web_status_idx < stop_idx,
+        "destructive agents stop must sink below safe word hits on <3 char query: {got:?}"
+    );
+
+    state.set_query(">sto".to_owned());
+    let sto = labels(&state);
+    assert_eq!(
+        sto.first().map(String::as_str),
+        Some("agents stop"),
+        "3-char query >sto must select target agents stop: {sto:?}"
     );
 }
 
@@ -2529,8 +2572,8 @@ fn navigating_footer_puts_esc_consequence_first_across_populated_and_empty_state
     cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     let mid_cmd = footer_row(&mut cmd_state, 60, 16);
     assert!(
-        mid_cmd.ends_with("  esc close  ⏎ run  / type "),
-        "60-col Commands navigating drops rightmost `j k move` first: {mid_cmd:?}"
+        mid_cmd.ends_with("  esc close  ⏎ run "),
+        "60-col Commands navigating drops rightmost hints first while keeping esc close and enter: {mid_cmd:?}"
     );
     let narrow_cmd = footer_row(&mut cmd_state, 48, 16);
     assert!(
@@ -2609,7 +2652,7 @@ fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting
 
     let mut narrow_cmd = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
     narrow_cmd.refresh(cards(), true);
-    narrow_cmd.set_query(">restart".to_owned());
+    narrow_cmd.set_query(">pane focus".to_owned());
     let narrow_cmd_footer = footer_row(&mut narrow_cmd, 32, 8);
     assert!(
         narrow_cmd_footer.ends_with("  ⏎ run"),
@@ -2844,8 +2887,8 @@ fn commands_read_error_keeps_sidebar_selection_and_shows_alarm_notice() {
     let slot_idx = state
         .entries()
         .iter()
-        .position(|entry| entry.label == "sidebar slot 4")
-        .expect("sidebar slot 4 should be present");
+        .position(|entry| entry.label == "sidebar walk next")
+        .expect("sidebar walk next should be present");
     state.selected = slot_idx;
     let expected_args = state.selected_action().expect("action").args;
 
@@ -15033,7 +15076,7 @@ fn work_in_progress_refusal_vs_plain_exit_one_and_actions() {
     );
     assert_eq!(
         add_existing_to_query("brain -w stage-file --from-trunk --bg", "stage-file"),
-        "brain -w stage-file --existing --bg"
+        "brain -w stage-file --bg --existing"
     );
     assert_eq!(
         add_existing_to_query("brain --model opus", "stage-file"),
@@ -27513,14 +27556,14 @@ fn commands_for_rows_share_actions_builder_and_dispatch_continue_runner() {
         vec![
             "pane focus",
             "agents forge.scout --continue -w palette-seams --bg",
-            "agents show",
             "agents logs -n 40",
+            "agents show",
+            "pane capture",
             "agents compact",
             "agents restart",
             "agents stop",
-            "pane capture",
         ],
-        "> FOR rows must mirror the shared ACTIONS verb order and include Continue"
+        "> FOR rows must follow working fit order and include Continue after pane focus"
     );
 
     let mut actions_state = PaletteState::new(Mode::Cards, Some(pane(2)), "rimz-7552");
@@ -27554,8 +27597,12 @@ fn commands_for_rows_share_actions_builder_and_dispatch_continue_runner() {
             (action.args.clone(), action.effect)
         })
         .collect();
+    let mut action_sorted = action_argvs;
+    action_sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut for_sorted = for_non_continue_argvs;
+    for_sorted.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
-        for_non_continue_argvs, action_argvs,
+        for_sorted, action_sorted,
         "> FOR rows and ACTIONS must produce identical argv and Effect from one builder"
     );
 
@@ -27600,11 +27647,11 @@ fn commands_for_rows_share_actions_builder_and_dispatch_continue_runner() {
         solo_for,
         vec![
             "pane focus",
-            "agents show",
             "agents logs -n 40",
+            "agents show",
+            "pane capture",
             "agents restart",
             "agents stop",
-            "pane capture",
         ],
         "solo non-compactable target must omit Continue and Compact from > FOR rows"
     );
@@ -27634,8 +27681,8 @@ fn late_team_seat_load_in_commands_preserves_selected_entry() {
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     let before = state.entries();
     assert_eq!(
-        before[state.selected].label, "agents show",
-        "before team load, index 1 must be agents show"
+        before[state.selected].label, "agents logs -n 40",
+        "before team load, index 1 must be agents logs -n 40"
     );
 
     assert!(state.apply_team_seat_load(
@@ -27648,8 +27695,8 @@ fn late_team_seat_load_in_commands_preserves_selected_entry() {
     ));
     let after = state.entries();
     assert_eq!(
-        after[state.selected].label, "agents show",
-        "late team seat load must keep agents show selected instead of moving onto Continue"
+        after[state.selected].label, "agents logs -n 40",
+        "late team seat load must keep agents logs -n 40 selected instead of moving onto Continue"
     );
 }
 
@@ -32504,7 +32551,7 @@ fn reopen_wording_says_new_tab_and_takes_you_there() {
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
     assert!(
         details_prose(&cmd_large)
-            .contains("reopens its saved session in a new tab and takes you there")
+            .contains("Reopens @round-brook's saved session in a new tab and takes you there.")
             && !cmd_large.contains("background"),
         "Commands then line must say new tab and takes you there:\n{cmd_large}"
     );
@@ -32962,5 +33009,2185 @@ fn build_cards_rows_renders_many_closed_rows_and_skips_live_shadowed_sessions() 
     assert!(
         compact_frame.contains("@closed-0002"),
         "compact viewport without headers must still render closed rows:\n{compact_frame}"
+    );
+}
+
+fn fixture_rimz_keymap(extra_normal: &str) -> rimz::config::keys::RoomKeymap {
+    let text = format!(
+        "[room]\nstyle = 'rimz'\n[keys]\nkeymap = 'rimz'\n[keys.bind.normal]\n'Alt+s' = 'pane.split.down'\n'Alt+v' = 'pane.split.right'\n{extra_normal}"
+    );
+    rimz::config::MachineConfig::parse_text(
+        std::path::Path::new("config.toml"),
+        &text,
+        std::path::Path::new("missing-definitions"),
+    )
+    .expect("parse fixture rimz keymap")
+    .room_keymap()
+}
+
+fn make_command_use(argv: &[&str], count: u64, score: f64) -> rimz::command_history::CommandUse {
+    let now = fixtures::fixture_now();
+    rimz::command_history::CommandUse {
+        argv: argv.iter().map(|s| (*s).to_owned()).collect(),
+        count,
+        first_used: now,
+        last_used: now,
+        current_score: score,
+    }
+}
+
+#[test]
+fn commands_catalog_excludes_hidden_and_global_args_and_builds_variants_and_families() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.refresh(Vec::new(), true);
+    let all_labels = labels(&state);
+
+    for excluded in [
+        "palette",
+        "sidebar serve",
+        "mcp serve",
+        "lsp attach",
+        "start",
+        "attach",
+        "remote connect",
+        "worktree cd",
+        "agents molt",
+        "submit",
+        "subagents launch",
+        "subagents fanout",
+        "subagents wait",
+        "subagents stop",
+        "shell cancel",
+        "watch cancel",
+        "asks raise",
+        "asks withdraw",
+        "answer",
+        "pane send",
+    ] {
+        assert!(
+            !all_labels.iter().any(|label| label == excluded),
+            "excluded leaf {excluded:?} must not appear in Commands"
+        );
+    }
+
+    for expected in [
+        "sidebar walk next",
+        "sidebar walk prev",
+        "sidebar walk next --worktree",
+        "sidebar walk prev --worktree",
+        "sidebar filter",
+        "sidebar filter needs-you --toggle",
+        "sidebar slot N",
+        "tab terminal N",
+        "sessions",
+        "stats",
+        "keys",
+    ] {
+        assert!(
+            all_labels.iter().any(|label| label == expected),
+            "expected catalog row {expected:?} missing"
+        );
+    }
+    assert!(
+        !all_labels.iter().any(|label| label == "sidebar walk"),
+        "bare sidebar walk must be omitted when fixed variants cover it"
+    );
+    for n in 1..=9 {
+        assert!(
+            !all_labels
+                .iter()
+                .any(|label| label == &format!("sidebar slot {n}")),
+            "individual sidebar slot {n} must collapse into sidebar slot N"
+        );
+        assert!(
+            !all_labels
+                .iter()
+                .any(|label| label == &format!("tab terminal {n}")),
+            "individual tab terminal {n} must collapse into tab terminal N"
+        );
+    }
+
+    for cat_entry in crate::cli::catalog::catalog().entries() {
+        let form = super::command_form::build_command_form(cat_entry, &cat_entry.path, None, 32);
+        for row in &form.rows {
+            assert!(
+                !matches!(
+                    row.label.as_str(),
+                    "session-name" | "color" | "tmux" | "zellij" | "pane-process-start"
+                ),
+                "global/hidden/session-name arg {:?} leaked into form for {:?}",
+                row.label,
+                cat_entry.path
+            );
+            if matches!(
+                cat_entry
+                    .path
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                ["stats"]
+                    | ["doctor"]
+                    | ["worktree", "remove"]
+                    | ["agents", "list"]
+                    | ["agents", "logs"]
+            ) {
+                assert!(
+                    !matches!(row.label.as_str(), "mux" | "root"),
+                    "root global {:?} leaked into form for {:?}",
+                    row.label,
+                    cat_entry.path
+                );
+            }
+        }
+    }
+
+    let walk_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.label == "sidebar walk next")
+        .expect("sidebar walk next row");
+    state.selected = walk_idx;
+    assert_eq!(
+        state.footer(),
+        "$ rimz sidebar walk next --session-name rimz-7552"
+    );
+    assert_eq!(
+        state.entries()[walk_idx]
+            .command_row
+            .as_deref()
+            .and_then(|r| r.chord.primary.as_deref()),
+        Some("Alt+j")
+    );
+}
+
+#[test]
+fn commands_chord_join_uses_exact_argv_families_custom_run_and_keys_help() {
+    let keymap = fixture_rimz_keymap(
+        "'Alt+d' = { run = 'rimz doctor' }\n'Alt+r' = { run = 'rimz sessions --session-name other' }\n",
+    );
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(keymap);
+    state.with_command_history(vec![make_command_use(
+        &["stats", "--window", "week"],
+        6,
+        5.0,
+    )]);
+    state.refresh(Vec::new(), true);
+
+    let chord_of = |label: &str| -> Option<String> {
+        state
+            .entries()
+            .iter()
+            .find(|e| e.label == label)
+            .and_then(|e| e.command_row.as_deref())
+            .and_then(|r| r.chord.primary.clone())
+    };
+
+    assert_eq!(chord_of("sidebar walk next").as_deref(), Some("Alt+j"));
+    assert_eq!(chord_of("sidebar walk prev").as_deref(), Some("Alt+k"));
+    assert_eq!(
+        chord_of("sidebar walk next --worktree").as_deref(),
+        Some("Alt+J")
+    );
+    assert_eq!(
+        chord_of("sidebar filter needs-you --toggle").as_deref(),
+        Some("Alt+?")
+    );
+    assert_eq!(chord_of("sidebar filter"), None);
+    assert_eq!(chord_of("sidebar close").as_deref(), Some("Alt+x"));
+    assert_eq!(chord_of("sidebar close --tab").as_deref(), Some("Alt+X"));
+    assert_eq!(chord_of("pane zoom").as_deref(), Some("Alt+z"));
+    assert_eq!(chord_of("tab terminal N").as_deref(), Some("Alt+1…9"));
+    assert_eq!(chord_of("keys").as_deref(), Some("Alt+p ?"));
+    assert_eq!(chord_of("doctor").as_deref(), Some("Alt+d"));
+    assert_eq!(chord_of("sessions"), None);
+    assert_eq!(chord_of("stats --window week"), None);
+    assert_eq!(chord_of("stats"), None);
+}
+
+#[test]
+fn commands_ranking_short_query_danger_threshold_recency_and_for_fit() {
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(vec![
+        make_command_use(&["worktree", "list"], 8, 7.0),
+        make_command_use(&["stats", "--window", "week"], 6, 5.0),
+    ]);
+    state.refresh(cards(), true);
+
+    state.set_query(">st".to_owned());
+    let st_labels = labels(&state);
+    assert_eq!(
+        st_labels.first().map(String::as_str),
+        Some("stats --window week")
+    );
+    assert_eq!(st_labels.get(1).map(String::as_str), Some("stats"));
+    let web_status = st_labels
+        .iter()
+        .position(|l| l == "web status")
+        .expect("web status");
+    let agents_stop = st_labels
+        .iter()
+        .position(|l| l == "agents stop")
+        .expect("agents stop");
+    let agents_restart = st_labels
+        .iter()
+        .position(|l| l == "agents restart")
+        .expect("agents restart");
+    assert!(
+        web_status < agents_stop && agents_stop < agents_restart,
+        ">st must demote danger rows below safe word hits: {st_labels:?}"
+    );
+    let st_entries = state.entries();
+    let stop_row = st_entries[agents_stop]
+        .command_row
+        .as_deref()
+        .expect("stop command row");
+    assert_eq!(stop_row.about_prefix.as_deref(), Some("@coder#feature · "));
+
+    state.set_query(">sto".to_owned());
+    let sto_labels = labels(&state);
+    assert_eq!(sto_labels.first().map(String::as_str), Some("agents stop"));
+    assert_eq!(
+        sto_labels.get(1).map(String::as_str),
+        Some("agents restart")
+    );
+    assert_eq!(sto_labels.get(2).map(String::as_str), Some("web stop"));
+
+    state.set_query(">stopped".to_owned());
+    let stopped_labels = labels(&state);
+    assert!(
+        stopped_labels.iter().any(|l| l == "list"),
+        ">stopped must match list help prose: {stopped_labels:?}"
+    );
+    let stopped_entries = state.entries();
+    let list_entry = stopped_entries
+        .iter()
+        .find(|e| e.label == "list")
+        .expect("list entry");
+    assert!(
+        !list_entry
+            .command_row
+            .as_deref()
+            .expect("list row")
+            .help_match_indices
+            .is_empty(),
+        "help prose match must record highlight indices"
+    );
+
+    state.set_query(">zzzxxxqqq".to_owned());
+    assert!(state.entries().is_empty());
+}
+
+#[test]
+fn commands_for_fit_order_matches_every_card_state_and_never_puts_destructive_or_late_continue_first()
+ {
+    use rimz::config::AnimationRole;
+
+    let mut base = cards().remove(0);
+    base.kind = "claude".to_owned();
+
+    let for_labels_for = |card: Candidate| -> Vec<String> {
+        let mut state = PaletteState::new(Mode::Commands, card.pane.clone(), "rimz-7552");
+        state.refresh(vec![card], true);
+        let first_sel = state.entries()[state.selected].label.clone();
+        assert!(
+            !state.entries()[state.selected]
+                .command_row
+                .as_deref()
+                .is_some_and(|r| r.danger),
+            "initial FOR selection must never be destructive: {first_sel}"
+        );
+        state
+            .entries()
+            .iter()
+            .filter(|e| e.group == Some(super::commands::CommandGroup::Target))
+            .map(|e| e.label.clone())
+            .collect()
+    };
+
+    let mut waiting = base.clone();
+    waiting.status_head = RowStatusHead::Agent(AnimationRole::Waiting);
+    assert_eq!(
+        for_labels_for(waiting),
+        vec![
+            "pane focus",
+            "agents show",
+            "agents logs -n 40",
+            "pane capture",
+            "agents compact",
+            "agents restart",
+            "agents stop",
+        ]
+    );
+
+    let mut failed = base.clone();
+    failed.status_head = RowStatusHead::Agent(AnimationRole::Failed);
+    assert_eq!(
+        for_labels_for(failed),
+        vec![
+            "agents logs -n 40",
+            "agents show",
+            "agents restart",
+            "pane focus",
+            "pane capture",
+            "agents compact",
+            "agents stop",
+        ]
+    );
+
+    let mut working = base.clone();
+    working.status_head = RowStatusHead::Agent(AnimationRole::Working);
+    assert_eq!(
+        for_labels_for(working),
+        vec![
+            "pane focus",
+            "agents logs -n 40",
+            "agents show",
+            "pane capture",
+            "agents compact",
+            "agents restart",
+            "agents stop",
+        ]
+    );
+
+    let mut idle_low = base.clone();
+    idle_low.status_head = RowStatusHead::Agent(AnimationRole::Idle);
+    idle_low.context_percent = Some(30);
+    assert_eq!(
+        for_labels_for(idle_low),
+        vec![
+            "pane focus",
+            "agents show",
+            "agents logs -n 40",
+            "agents compact",
+            "pane capture",
+            "agents restart",
+            "agents stop",
+        ]
+    );
+
+    let mut idle_high = base.clone();
+    idle_high.status_head = RowStatusHead::Agent(AnimationRole::Idle);
+    idle_high.context_percent = Some(60);
+    assert_eq!(
+        for_labels_for(idle_high),
+        vec![
+            "pane focus",
+            "agents compact",
+            "agents show",
+            "agents logs -n 40",
+            "pane capture",
+            "agents restart",
+            "agents stop",
+        ]
+    );
+
+    let mut paused = base.clone();
+    paused.status_head = RowStatusHead::Agent(AnimationRole::Paused);
+    assert_eq!(
+        for_labels_for(paused),
+        vec![
+            "pane focus",
+            "agents show",
+            "agents logs -n 40",
+            "agents restart",
+            "pane capture",
+            "agents compact",
+            "agents stop",
+        ]
+    );
+
+    let mut proc_card = base;
+    proc_card.agent = false;
+    proc_card.status_head = RowStatusHead::Process {
+        role: AnimationRole::Idle,
+        state: rimz::store::snapshot::ProcessState::Idle,
+    };
+    assert_eq!(
+        for_labels_for(proc_card),
+        vec!["pane focus", "pane capture"]
+    );
+
+    let now = closed_test_now();
+    let mut muted_closed = ClosedRowBuilder::new(
+        "sess-muted",
+        "@reviewer",
+        "claude",
+        rimz::address::closed::ClosedClock::Ended(now - std::time::Duration::from_secs(60)),
+    )
+    .worktree("palette-seams")
+    .team_role("forge", "reviewer")
+    .reopen(rimz::address::closed::Reopen::TeamSeat {
+        team: "forge".to_owned(),
+        role: "reviewer".to_owned(),
+        worktree: "palette-seams".to_owned(),
+    })
+    .build();
+    muted_closed.config_mute = Some(ClosedMute::ProfileUnresolved);
+    let closed_target = ActionTarget::Closed {
+        row: Box::new(muted_closed),
+        place: CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/repo-worktrees/palette-seams"),
+        },
+        cohort: Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: Vec::new(),
+            live_ordinals: Vec::new(),
+            live_count: 0,
+        }),
+    };
+    let closed_actions = super::commands::for_fit_order(
+        &closed_target,
+        target_actions(
+            &closed_target,
+            &TeamSeatLoadState::Loaded(TeamSeats::Roles(vec![
+                "coder".to_owned(),
+                "reviewer".to_owned(),
+            ])),
+        ),
+    );
+    assert_eq!(
+        closed_actions.first().map(|a| a.kind),
+        Some(TargetActionKind::Show),
+        "muted closed row must keep Show first so late Continue never lands at index 0"
+    );
+}
+
+#[test]
+fn commands_command_line_mode_parses_through_clap_handles_aliases_pending_missing_and_errors() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.refresh(Vec::new(), true);
+
+    state.set_query(">worktree remove stage-file --force".to_owned());
+    assert_eq!(labels(&state), vec!["worktree remove"]);
+    assert_eq!(state.footer(), "$ rimz worktree remove stage-file --force");
+    assert_eq!(state.notice, None);
+
+    state.set_query(">worktree rm stage-file".to_owned());
+    assert_eq!(labels(&state), vec!["worktree remove"]);
+    assert_eq!(state.footer(), "$ rimz worktree remove stage-file");
+
+    state.set_query(">stats --window".to_owned());
+    assert_eq!(labels(&state), vec!["stats"]);
+    assert_eq!(state.notice, None);
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+
+    state.set_query(">worktree remove \"unclosed".to_owned());
+    assert_eq!(labels(&state), vec!["worktree remove"]);
+    assert_eq!(state.notice, None);
+
+    state.set_query(">worktree remove stage-file --forse".to_owned());
+    assert_eq!(labels(&state), vec!["worktree remove"]);
+    let error_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        error_frame.contains("--forse") && error_frame.contains("tip: --force"),
+        "expected clap error + tip in rendered notice:\n{error_frame}"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+
+    state.set_query(">worktree remove ".to_owned());
+    assert_eq!(labels(&state), vec!["worktree remove"]);
+    assert!(
+        footer_row(&mut state, 100, 30).contains("⏎ fill name"),
+        "missing required arg must show fill hint: {:?}",
+        footer_row(&mut state, 100, 30)
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        state.command_field().is_some(),
+        "Enter on missing required arg must open its picker"
+    );
+
+    state.set_query(">accounts use".to_owned());
+    let idx = state
+        .entries()
+        .iter()
+        .position(|e| e.label == "accounts use")
+        .expect("accounts use");
+    state.selected = idx;
+    assert_eq!(
+        state.entries()[idx]
+            .command_row
+            .as_deref()
+            .and_then(|r| r.missing_required.as_deref()),
+        Some("kind")
+    );
+    state.set_query(">accounts use --reset".to_owned());
+    assert_eq!(labels(&state), vec!["accounts use"]);
+    assert_eq!(state.notice, None);
+    assert!(state.selected_command_exec().is_some());
+
+    state.set_query(">sidebar slot 3".to_owned());
+    assert_eq!(labels(&state), vec!["sidebar slot"]);
+    assert_eq!(
+        state.footer(),
+        "$ rimz sidebar slot 3 --session-name rimz-7552"
+    );
+}
+
+#[test]
+fn commands_forms_and_pickers_cover_domains_and_rewrite_query() {
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.refresh(cards(), true);
+
+    state.set_query(">stats".to_owned());
+    assert_eq!(state.entries()[state.selected].label, "stats");
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.command_field().is_some());
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&super::command_form::CommandFormFieldId::Flags)
+    );
+
+    state.handle_key(KeyCode::Char(' '), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(state.command_field().is_none());
+    assert!(
+        state.query.starts_with(">stats --"),
+        "toggling a flag must rewrite query: {:?}",
+        state.query
+    );
+
+    state.set_query(">stats --refresh".to_owned());
+    assert!(matches!(
+        state.selected_command_exec(),
+        Some(super::commands::CommandExec::Terminal { .. })
+    ));
+
+    state.set_query(">stats --window week".to_owned());
+    let stats_entry = crate::cli::catalog::catalog()
+        .lookup(&["stats"])
+        .expect("stats entry");
+    let form = super::command_form::build_command_form(
+        stats_entry,
+        &["stats".to_owned(), "--window".to_owned(), "week".to_owned()],
+        None,
+        4,
+    );
+    assert_eq!(form.rows[0].label, "window");
+    assert_eq!(form.rows[0].mark.as_deref(), Some("← today"));
+
+    state.set_query(">worktree new".to_owned());
+    let wn_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.label == "worktree new")
+        .expect("worktree new");
+    state.selected = wn_idx;
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(state.command_field().is_some());
+    let picker_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        picker_frame.contains("+ new name…"),
+        "worktree new picker must offer + new name…:\n{picker_frame}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.command_field().is_none());
+
+    state.set_query(">loop logs".to_owned());
+    let ll_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.label == "loop logs")
+        .expect("loop logs");
+    state.selected = ll_idx;
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    state.set_command_completer_state(super::command_form::CompleterLoadState::Loading {
+        started: std::time::Instant::now(),
+        slow: true,
+    });
+    let loading_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        loading_frame.contains("reading "),
+        "slow completer must show reading state:\n{loading_frame}"
+    );
+    state.set_command_completer_state(super::command_form::CompleterLoadState::Failed(
+        "permission denied".to_owned(),
+    ));
+    let failed_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        failed_frame.contains("permission denied"),
+        "failed completer must show error text fallback:\n{failed_frame}"
+    );
+    state.set_command_completer_state(super::command_form::CompleterLoadState::Ready(Vec::new()));
+    let empty_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        empty_frame.contains("no "),
+        "empty completer must show empty state:\n{empty_frame}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    let negatable_entry = crate::cli::catalog::catalog()
+        .entries()
+        .iter()
+        .find(|entry| {
+            entry
+                .args
+                .iter()
+                .any(|arg| arg.domain == crate::cli::catalog::Domain::NegatableFlag)
+        });
+    if let Some(entry) = negatable_entry {
+        let pos = entry
+            .args
+            .iter()
+            .find(|arg| {
+                arg.domain == crate::cli::catalog::Domain::NegatableFlag
+                    && !arg.long.as_deref().is_some_and(|l| l.starts_with("no-"))
+            })
+            .expect("positive half of negatable pair");
+        let on_args = super::command_form::rewrite_command_argv(
+            entry,
+            &entry.path,
+            &super::command_form::CommandArgEdit::SetNegatable {
+                positive_id: pos.id.clone(),
+                state: super::command_form::NegatableState::On,
+            },
+        );
+        let off_args = super::command_form::rewrite_command_argv(
+            entry,
+            &on_args,
+            &super::command_form::CommandArgEdit::SetNegatable {
+                positive_id: pos.id.clone(),
+                state: super::command_form::NegatableState::Off,
+            },
+        );
+        let def_args = super::command_form::rewrite_command_argv(
+            entry,
+            &off_args,
+            &super::command_form::CommandArgEdit::SetNegatable {
+                positive_id: pos.id.clone(),
+                state: super::command_form::NegatableState::Default,
+            },
+        );
+        let long = pos.long.as_deref().expect("negatable long");
+        assert!(on_args.iter().any(|a| a == &format!("--{long}")));
+        assert!(off_args.iter().any(|a| a == &format!("--no-{long}")));
+        assert_eq!(def_args, entry.path);
+    }
+}
+
+#[test]
+fn commands_exec_seam_and_isolated_history_record_forget_and_unreadable_safety() {
+    const CASE_ENV: &str = "RIMZ_TEST_COMMANDS_HISTORY_CASE";
+    if let Ok(case) = std::env::var(CASE_ENV) {
+        fixtures::assert_isolated_test_home();
+        let now = fixtures::fixture_now();
+        match case.as_str() {
+            "record_and_forget" => {
+                let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+                state.refresh(cards(), true);
+
+                state.set_query(">agents launch".to_owned());
+                let al_idx = state
+                    .entries()
+                    .iter()
+                    .position(|e| e.label == "agents launch")
+                    .expect("agents launch");
+                state.selected = al_idx;
+                let exec_new = state.selected_command_exec().expect("open new exec");
+                assert!(!exec_new.records_history());
+                assert!(matches!(
+                    exec_new,
+                    super::commands::CommandExec::OpenNew { .. }
+                ));
+
+                state.set_query(">keys".to_owned());
+                let keys_idx = state
+                    .entries()
+                    .iter()
+                    .position(|e| e.label == "keys")
+                    .expect("keys");
+                state.selected = keys_idx;
+                let exec_keys = state.selected_command_exec().expect("open keys exec");
+                assert!(!exec_keys.records_history());
+                assert!(matches!(
+                    exec_keys,
+                    super::commands::CommandExec::OpenKeys { .. }
+                ));
+
+                let stats_args = vec![
+                    "stats".to_owned(),
+                    "--window".to_owned(),
+                    "week".to_owned(),
+                    "--session-name".to_owned(),
+                    "rimz-7552".to_owned(),
+                ];
+                super::commands::record_palette_command(&stats_args, None, now)
+                    .expect("record stats");
+                let target_args = vec![
+                    "agents".to_owned(),
+                    "logs".to_owned(),
+                    "@coder#feature".to_owned(),
+                    "-n".to_owned(),
+                    "40".to_owned(),
+                ];
+                super::commands::record_palette_command(&target_args, Some("@coder#feature"), now)
+                    .expect("record target logs");
+
+                let loaded = super::commands::CommandHistoryState::load_from_disk(now);
+                let uses = loaded.uses();
+                assert_eq!(uses.len(), 2);
+                assert!(uses.iter().any(|u| u.argv == ["stats", "--window", "week"]));
+                assert!(
+                    uses.iter()
+                        .any(|u| u.argv == ["agents", "logs", "{target}", "-n", "40"])
+                );
+
+                let mut fresh = PaletteState::new(Mode::Commands, None, "rimz-7552");
+                fresh.ensure_commands_loaded(now);
+                fresh.refresh(Vec::new(), true);
+                assert_eq!(fresh.entries()[0].label, "stats --window week");
+                assert_eq!(
+                    fresh.entries()[0].group,
+                    Some(super::commands::CommandGroup::Recent)
+                );
+
+                fresh.handle_key(KeyCode::Char('x'), KeyModifiers::CONTROL, 10);
+                assert_eq!(
+                    fresh.notice.as_ref().map(|n| n.text.as_str()),
+                    Some("forgot stats --window week")
+                );
+                assert!(
+                    !fresh
+                        .entries()
+                        .iter()
+                        .any(|e| e.group == Some(super::commands::CommandGroup::Recent))
+                );
+                let after = super::commands::CommandHistoryState::load_from_disk(now);
+                assert!(
+                    !after
+                        .uses()
+                        .iter()
+                        .any(|u| u.argv == ["stats", "--window", "week"])
+                );
+            }
+            "unreadable_no_overwrite" => {
+                let rimz_home =
+                    PathBuf::from(std::env::var_os("RIMZ_HOME").expect("isolated RIMZ_HOME"));
+                let hist_path = rimz_home.join("command-history").join("commands.json");
+                std::fs::create_dir_all(hist_path.parent().expect("hist parent"))
+                    .expect("create hist dir");
+                let corrupt = "{not valid json";
+                std::fs::write(&hist_path, corrupt).expect("write corrupt command history");
+
+                let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+                state.ensure_commands_loaded(now);
+                state.refresh(Vec::new(), true);
+                let first_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+                    &mut state, 100, 30, false,
+                ));
+                assert!(
+                    first_frame.contains("command history unreadable:"),
+                    "expected unreadable notice in rendered frame:\n{first_frame}"
+                );
+                state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+                state.ensure_commands_loaded(now);
+                let second_frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+                    &mut state, 100, 30, false,
+                ));
+                assert!(
+                    !second_frame.contains("command history unreadable:"),
+                    "unreadable notice must clear once dismissed and not repeat:\n{second_frame}"
+                );
+
+                state.record_command_run(&["doctor".to_owned()], now);
+                assert_eq!(
+                    std::fs::read_to_string(&hist_path).expect("re-read corrupt history"),
+                    corrupt,
+                    "unreadable command history file must never be overwritten"
+                );
+            }
+            "measure_k1" => {
+                let keymap = fixture_rimz_keymap("");
+                let t0 = std::time::Instant::now();
+                let _raw = crate::cli::catalog::raw_cli_command();
+                let raw_elapsed = t0.elapsed();
+                let t1 = std::time::Instant::now();
+                let cat = crate::cli::catalog::catalog();
+                let cat_elapsed = t1.elapsed();
+                let t2 = std::time::Instant::now();
+                let cache = super::commands::CommandCatalogCache::build(keymap.clone());
+                let cache_first = t2.elapsed();
+                let t3 = std::time::Instant::now();
+                let _cache2 = super::commands::CommandCatalogCache::build(keymap);
+                let cache_warm = t3.elapsed();
+                assert!(!cat.entries().is_empty());
+                assert!(!cache.rows.is_empty());
+                if let Ok(out_path) = std::env::var("RIMZ_TEST_K1_OUT") {
+                    let line = format!(
+                        "K1_MEASURE entries={} rows={} raw_cli_ms={:.3} build_catalog_ms={:.3} cache_first_ms={:.3} cache_warm_ms={:.3} total_ms={:.3}",
+                        cat.entries().len(),
+                        cache.rows.len(),
+                        raw_elapsed.as_secs_f64() * 1000.0,
+                        cat_elapsed.as_secs_f64() * 1000.0,
+                        cache_first.as_secs_f64() * 1000.0,
+                        cache_warm.as_secs_f64() * 1000.0,
+                        (raw_elapsed + cat_elapsed + cache_first).as_secs_f64() * 1000.0,
+                    );
+                    std::fs::write(out_path, line).expect("write K1 measurement");
+                }
+            }
+            other => panic!("unknown case {other}"),
+        }
+        return;
+    }
+
+    for case in ["record_and_forget", "unreadable_no_overwrite"] {
+        fixtures::run_isolated_test_case(
+            "cli::palette::tests::commands_exec_seam_and_isolated_history_record_forget_and_unreadable_safety",
+            CASE_ENV,
+            case,
+        );
+    }
+    let k1_dir = tempfile::tempdir().expect("k1 tempdir");
+    let k1_file = k1_dir.path().join("k1.txt");
+    let k1_path = k1_file.to_string_lossy().into_owned();
+    fixtures::run_isolated_test_case_with_env(
+        "cli::palette::tests::commands_exec_seam_and_isolated_history_record_forget_and_unreadable_safety",
+        CASE_ENV,
+        "measure_k1",
+        &[("RIMZ_TEST_K1_OUT", Some(&k1_path))],
+    );
+    let k1_line = std::fs::read_to_string(&k1_file).expect("read K1 measurement");
+    assert!(
+        k1_line.starts_with("K1_MEASURE entries=187 rows=192 "),
+        "unexpected K1 measurement output: {k1_line}"
+    );
+}
+
+#[test]
+fn commands_record_run_preserves_selection_across_history_reload() {
+    const CASE_ENV: &str = "RIMZ_TEST_COMMANDS_B1_CASE";
+    if let Ok(case) = std::env::var(CASE_ENV) {
+        fixtures::assert_isolated_test_home();
+        let now = fixtures::fixture_now();
+        match case.as_str() {
+            "empty_and_typed" => {
+                let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+                state.ensure_commands_loaded(now);
+                state.refresh(Vec::new(), true);
+
+                let entries_before = state.entries();
+                let doctor_idx = entries_before
+                    .iter()
+                    .position(|e| e.id == "cat:doctor")
+                    .expect("catalog doctor row");
+                state.selected = doctor_idx;
+
+                state.record_command_run(&["doctor".to_owned()], now);
+                assert_eq!(
+                    state.entries().get(state.selected).map(|e| e.id.as_str()),
+                    Some("cat:doctor"),
+                    "recording a run must keep selection on cat:doctor after RECENT grows"
+                );
+
+                state.set_query(">worktree li".to_owned());
+                let wt_idx = state
+                    .entries()
+                    .iter()
+                    .position(|e| e.id == "cat:worktree list")
+                    .expect("catalog worktree list row");
+                state.selected = wt_idx;
+                state.record_command_run(&["worktree".to_owned(), "list".to_owned()], now);
+                let after = state.entries();
+                let selected_row = after
+                    .get(state.selected)
+                    .and_then(|e| e.command_row.as_deref())
+                    .expect("selected command row after typed deduplication");
+                assert_eq!(
+                    selected_row.base_args,
+                    vec!["worktree".to_owned(), "list".to_owned()],
+                    "typed query must stay on worktree list when cat: deduplicates to recent:"
+                );
+            }
+            other => panic!("unknown case {other}"),
+        }
+        return;
+    }
+    fixtures::run_isolated_test_case(
+        "cli::palette::tests::commands_record_run_preserves_selection_across_history_reload",
+        CASE_ENV,
+        "empty_and_typed",
+    );
+}
+
+#[test]
+fn commands_continue_outcome_takeover_routes_enter_to_outcome_not_underlying_command() {
+    let now = closed_test_now();
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    let snap = snapshot(vec![], vec![row(1, Some("@alpha")), row(2, Some("@beta"))]);
+    state.refresh_room_at(room_roster_with_root_at(&snap, None, now), true, now);
+    assert!(
+        state.selected_command_exec().is_some(),
+        "baseline FOR[0] has a runnable command exec"
+    );
+
+    let seat_id = snap.rows().nth(1).unwrap().id.clone();
+    state.begin_launch(super::new_draft::LaunchingSummary::for_continue(
+        "forge".to_owned(),
+        "feat".to_owned(),
+    ));
+    state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
+        ContinueReport {
+            kind: ContinueRunKind::Continue,
+            team: "forge".to_owned(),
+            lane: "feat".to_owned(),
+            opener_label: "@alpha".to_owned(),
+            seats: vec![ContinueSeatOutcome {
+                seat: "reviewer".to_owned(),
+                focus_target: ContinueFocusTarget::Session {
+                    id: seat_id.clone(),
+                    handle: "@beta".to_owned(),
+                    seat: None,
+                    receipt_id: Some(seat_id),
+                },
+                kind: SeatOutcomeKind::Resumed,
+            }],
+            stop: ContinueStopKind::Completed,
+        },
+    )));
+    assert!(state.continue_outcome().is_some());
+    assert!(
+        state.selected_command_exec().is_none(),
+        "selected_command_exec must return None while ContinueOutcome takeover is open"
+    );
+    let action = state
+        .selected_action()
+        .expect("ContinueOutcome must still provide focus action for Enter");
+    assert_eq!(
+        action.args,
+        vec!["pane".to_owned(), "focus".to_owned(), "tmux:%2".to_owned(),]
+    );
+}
+
+#[test]
+fn commands_typed_line_matching_variant_prefix_stays_in_command_line_mode() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh(Vec::new(), true);
+
+    state.set_query(">sidebar close --t".to_owned());
+    let entries = state.entries();
+    assert_eq!(
+        entries.len(),
+        1,
+        "partial flag must stay in command-line mode"
+    );
+    assert!(
+        entries[0]
+            .command_row
+            .as_deref()
+            .is_some_and(|r| r.command_line_mode),
+        "sidebar close --t must stay in command-line mode, not select sidebar close --tab"
+    );
+    assert!(
+        state.selected_command_exec().is_none(),
+        "incomplete --t flag must not execute sidebar close --tab"
+    );
+
+    state.set_query(">sidebar filter needs-you".to_owned());
+    let exec = state
+        .selected_command_exec()
+        .expect("sidebar filter needs-you must be runnable");
+    assert_eq!(
+        exec,
+        super::commands::CommandExec::Act(vec![
+            "sidebar".to_owned(),
+            "filter".to_owned(),
+            "needs-you".to_owned(),
+            "--session-name".to_owned(),
+            "rimz-7552".to_owned(),
+        ]),
+        "sidebar filter needs-you must not silently become --toggle"
+    );
+
+    state.set_query(">sidebar filter needs-you --toggle".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    for _ in 0..4 {
+        if state
+            .command_field()
+            .is_some_and(|f| matches!(f.kind, super::command_form::CommandPickerKind::Flags))
+        {
+            break;
+        }
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    }
+    assert!(
+        state
+            .command_field()
+            .is_some_and(|f| matches!(f.kind, super::command_form::CommandPickerKind::Flags)),
+        "expected Flags picker on sidebar filter"
+    );
+    state.handle_key(KeyCode::Char(' '), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(state.query, ">sidebar filter needs-you");
+    assert_eq!(
+        state.selected_command_exec(),
+        Some(super::commands::CommandExec::Act(vec![
+            "sidebar".to_owned(),
+            "filter".to_owned(),
+            "needs-you".to_owned(),
+            "--session-name".to_owned(),
+            "rimz-7552".to_owned(),
+        ]))
+    );
+}
+
+#[test]
+fn commands_tab_on_closed_reopen_for_row_does_not_open_bare_form() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let closed_row = ClosedRowBuilder::new(
+        "sess-closed-reopen",
+        "@calm-brook",
+        "codex",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(1)),
+    )
+    .worktree("main")
+    .branch("main")
+    .build();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![closed_row]));
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('>'), KeyModifiers::NONE, 10);
+
+    let reopen_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.continue_launch.is_some() && e.label == "agents resume")
+        .expect("closed FOR agents resume Reopen row");
+    state.selected = reopen_idx;
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        state.command_field().is_none(),
+        "Tab on FOR Reopen row must not open a bare agents resume argument form"
+    );
+    state.handle_key(KeyCode::BackTab, KeyModifiers::NONE, 10);
+    assert!(
+        state.command_field().is_none(),
+        "Shift-Tab on FOR Reopen row must not open a bare agents resume argument form"
+    );
+}
+
+#[test]
+fn commands_closed_target_history_normalizes_session_to_target_slot() {
+    use rimz::address::closed::ClosedClock;
+
+    const CASE_ENV: &str = "RIMZ_TEST_COMMANDS_B5_CASE";
+    if let Ok(case) = std::env::var(CASE_ENV) {
+        fixtures::assert_isolated_test_home();
+        let now = closed_test_now();
+        assert_eq!(case, "closed_target_norm");
+
+        let closed_row = ClosedRowBuilder::new(
+            "sess-closed-b5",
+            "@quiet-fern",
+            "codex",
+            ClosedClock::Ended(now - jiff::SignedDuration::from_hours(1)),
+        )
+        .worktree("main")
+        .branch("main")
+        .build();
+
+        let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+        state.ensure_commands_loaded(now);
+        state.refresh_room_at(RoomRoster::default(), true, now);
+        state.set_closed_state(ClosedState::Ready(vec![closed_row.clone()]));
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+        state.handle_key(KeyCode::Char('>'), KeyModifiers::NONE, 10);
+
+        let show_idx = state
+            .entries()
+            .iter()
+            .position(|e| {
+                e.group == Some(super::commands::CommandGroup::Target) && e.label == "agents show"
+            })
+            .expect("closed FOR agents show");
+        state.selected = show_idx;
+        let exec = state.selected_command_exec().expect("agents show exec");
+        let args = exec.argv().expect("argv").to_vec();
+        assert_eq!(args, vec!["agents", "show", "@sess-closed-b5"]);
+
+        state.record_command_run(&args, now);
+        let loaded = super::commands::CommandHistoryState::load_from_disk(now);
+        assert!(
+            loaded
+                .uses()
+                .iter()
+                .any(|u| u.argv == ["agents", "show", "{target}"]),
+            "closed target run must normalize @session to {{target}}, got: {:?}",
+            loaded.uses()
+        );
+        assert!(
+            !loaded
+                .uses()
+                .iter()
+                .any(|u| u.argv.iter().any(|tok| tok.contains("sess-closed-b5"))),
+            "raw session id must never leak into history: {:?}",
+            loaded.uses()
+        );
+        assert!(
+            !state
+                .entries()
+                .iter()
+                .any(|e| e.group == Some(super::commands::CommandGroup::Recent)),
+            "target-slotted closed run must not leak into machine-wide RECENT"
+        );
+        let for_show = state
+            .entries()
+            .into_iter()
+            .find(|e| {
+                e.group == Some(super::commands::CommandGroup::Target) && e.label == "agents show"
+            })
+            .expect("closed FOR agents show after run");
+        assert!(
+            for_show
+                .command_row
+                .as_deref()
+                .and_then(|r| r.history_use.as_ref())
+                .is_some(),
+            "closed FOR agents show must match its normalized history entry"
+        );
+        return;
+    }
+    fixtures::run_isolated_test_case(
+        "cli::palette::tests::commands_closed_target_history_normalizes_session_to_target_slot",
+        CASE_ENV,
+        "closed_target_norm",
+    );
+}
+
+#[test]
+fn commands_form_preserves_positional_slots_and_separates_dash_positionals() {
+    let config_set = crate::cli::catalog::catalog()
+        .lookup(&["config", "set"])
+        .expect("config set entry");
+
+    let value_first = super::command_form::rewrite_command_argv(
+        config_set,
+        &["config".to_owned(), "set".to_owned()],
+        &super::command_form::CommandArgEdit::SetValue {
+            arg_id: "value".to_owned(),
+            value: Some("modern".to_owned()),
+        },
+    );
+    assert_ne!(
+        value_first,
+        vec!["config".to_owned(), "set".to_owned(), "modern".to_owned()],
+        "setting <value> while <key> is empty must not emit config set modern"
+    );
+    let extracted_first = super::command_form::extract_arg_values(config_set, &value_first);
+    assert!(
+        !extracted_first.values.contains_key("key"),
+        "setting <value> first must never populate <key>: {value_first:?}"
+    );
+
+    let cleared_key = super::command_form::rewrite_command_argv(
+        config_set,
+        &[
+            "config".to_owned(),
+            "set".to_owned(),
+            "theme.scheme".to_owned(),
+            "modern".to_owned(),
+        ],
+        &super::command_form::CommandArgEdit::SetValue {
+            arg_id: "key".to_owned(),
+            value: None,
+        },
+    );
+    assert_ne!(
+        cleared_key,
+        vec!["config".to_owned(), "set".to_owned(), "modern".to_owned()],
+        "clearing <key> must not shift <value> into <key>"
+    );
+    let extracted_cleared = super::command_form::extract_arg_values(config_set, &cleared_key);
+    assert!(
+        !extracted_cleared.values.contains_key("key"),
+        "clearing <key> must leave <key> unset: {cleared_key:?}"
+    );
+
+    let dash_val = super::command_form::rewrite_command_argv(
+        config_set,
+        &[
+            "config".to_owned(),
+            "set".to_owned(),
+            "theme.scheme".to_owned(),
+        ],
+        &super::command_form::CommandArgEdit::SetValue {
+            arg_id: "value".to_owned(),
+            value: Some("-dash-val".to_owned()),
+        },
+    );
+    assert!(
+        dash_val.iter().any(|tok| tok == "--"),
+        "-prefixed positional must emit -- separator: {dash_val:?}"
+    );
+    let parsed_dash =
+        super::command_form::parse_command_argv(config_set, &dash_val, "rimz-7552", true, false);
+    assert_eq!(
+        parsed_dash.status,
+        super::command_form::CommandParseStatus::Ready,
+        "-prefixed positional must parse Ready via clap: {dash_val:?}"
+    );
+    let extracted_dash = super::command_form::extract_arg_values(config_set, &dash_val);
+    assert_eq!(
+        extracted_dash.values.get("value").map(Vec::as_slice),
+        Some(&["-dash-val".to_owned()][..]),
+        "-prefixed positional after -- must round-trip through extract_arg_values"
+    );
+}
+
+#[test]
+fn commands_form_picking_default_option_keeps_command_line_mode() {
+    let now = fixtures::fixture_now();
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(vec![rimz::command_history::CommandUse {
+        argv: vec!["stats".to_owned(), "--window".to_owned(), "week".to_owned()],
+        count: 5,
+        first_used: now,
+        last_used: now,
+        current_score: 10.0,
+    }]);
+    state.refresh(Vec::new(), true);
+
+    state.set_query(">stats --window week".to_owned());
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&super::command_form::CommandFormFieldId::Arg(
+            "window".to_owned()
+        ))
+    );
+    while state.command_field().is_some_and(|f| f.selected > 0) {
+        state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(state.command_field().is_none());
+    assert_eq!(
+        state.query, ">stats ",
+        "dropping back to bare command path must keep trailing space to stay in command-line mode"
+    );
+    assert_eq!(
+        state.selected_command_exec(),
+        Some(super::commands::CommandExec::Output(vec![
+            "stats".to_owned()
+        ])),
+        "picking the default window must not restore RECENT stats --window week"
+    );
+}
+
+#[test]
+fn commands_form_preserves_quoted_passthrough_and_untouched_text_fields() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh(Vec::new(), true);
+
+    state.set_query(">agents launch coder -- --name \"two words\"".to_owned());
+    for _ in 0..16 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        if state.command_field().is_some_and(|f| {
+            matches!(
+                f.kind,
+                super::command_form::CommandPickerKind::Text {
+                    is_passthrough: true,
+                    ..
+                }
+            )
+        }) {
+            break;
+        }
+    }
+    assert!(
+        state.command_field().is_some_and(|f| matches!(
+            f.kind,
+            super::command_form::CommandPickerKind::Text {
+                is_passthrough: true,
+                ..
+            }
+        )),
+        "expected passthrough field on agents launch"
+    );
+
+    let (parsed_preview, _, _) = state.resolve_command_view(&state.entries());
+    assert_eq!(
+        parsed_preview.as_ref().map(|p| p.display_args.as_slice()),
+        Some(
+            &[
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "coder".to_owned(),
+                "--".to_owned(),
+                "--name".to_owned(),
+                "two words".to_owned(),
+            ][..]
+        ),
+        "untouched passthrough preview must not split quoted token"
+    );
+
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let (parsed_after, _, _) = state.resolve_command_view(&state.entries());
+    assert_eq!(
+        parsed_after.as_ref().map(|p| p.display_args.as_slice()),
+        Some(
+            &[
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "coder".to_owned(),
+                "--".to_owned(),
+                "--name".to_owned(),
+                "two words".to_owned(),
+            ][..]
+        ),
+        "Enter on untouched passthrough field must keep quoted token intact"
+    );
+
+    for _ in 0..16 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        if state.command_field().is_some_and(|f| {
+            matches!(
+                f.kind,
+                super::command_form::CommandPickerKind::Text {
+                    is_passthrough: true,
+                    ..
+                }
+            )
+        }) {
+            break;
+        }
+    }
+    for ch in " --extra".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let (parsed_edited, _, _) = state.resolve_command_view(&state.entries());
+    assert_eq!(
+        parsed_edited.as_ref().map(|p| p.display_args.as_slice()),
+        Some(
+            &[
+                "agents".to_owned(),
+                "launch".to_owned(),
+                "coder".to_owned(),
+                "--".to_owned(),
+                "--name".to_owned(),
+                "two words".to_owned(),
+                "--extra".to_owned(),
+            ][..]
+        ),
+        "editing passthrough field must preserve pre-existing quoted multi-word token"
+    );
+}
+
+#[test]
+fn commands_typed_pinned_room_or_mux_flag_is_refused() {
+    let mut state = PaletteState::new(Mode::Commands, None, "room-a");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh(Vec::new(), true);
+
+    for query in [
+        ">sidebar close --session-name room-b",
+        ">sidebar close --session-name=room-b",
+        ">sidebar close --mux tmux",
+        ">sidebar close --tmux",
+        ">sidebar close --zellij",
+        ">sidebar close --root /tmp/other",
+        ">sidebar close --color always",
+    ] {
+        state.set_query(query.to_owned());
+        let (parsed, _, _) = state.resolve_command_view(&state.entries());
+        let parsed = parsed.expect("typed command line must parse");
+        assert!(
+            matches!(
+                parsed.status,
+                super::command_form::CommandParseStatus::Error { .. }
+            ),
+            "{query} must be refused as Error, got {:?}",
+            parsed.status
+        );
+        assert!(
+            state.selected_command_exec().is_none(),
+            "{query} must not be runnable"
+        );
+    }
+
+    let entry = crate::cli::catalog::catalog()
+        .lookup(&["sidebar", "close"])
+        .expect("sidebar close");
+    let pinned = super::commands::command_args_with_session(
+        Some(entry),
+        &[
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--session-name".to_owned(),
+            "room-b".to_owned(),
+        ],
+        "room-a",
+    );
+    assert_eq!(
+        pinned,
+        vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--session-name".to_owned(),
+            "room-a".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn commands_command_level_from_pane_mux_and_root_flags_commit_and_run() {
+    let mut state = PaletteState::new(Mode::Commands, None, "room-a");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh(Vec::new(), true);
+
+    state.set_query(">sidebar close".to_owned());
+    for _ in 0..8 {
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+        if state.command_field().is_some_and(|f| {
+            matches!(
+                f.kind,
+                super::command_form::CommandPickerKind::Text { ref arg_id, .. }
+                    if arg_id == "from_pane"
+            )
+        }) {
+            break;
+        }
+        if state
+            .command_field()
+            .is_some_and(|f| matches!(f.kind, super::command_form::CommandPickerKind::MoreOptions))
+        {
+            for ch in "from-pane".chars() {
+                state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+            }
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+            break;
+        }
+    }
+    assert!(
+        state.command_field().is_some_and(|f| matches!(
+            f.kind,
+            super::command_form::CommandPickerKind::Text { ref arg_id, .. }
+                if arg_id == "from_pane"
+        )),
+        "sidebar close form must reach --from-pane field"
+    );
+    for ch in "tmux:%2".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+
+    assert_eq!(state.query, ">sidebar close --from-pane tmux:%2");
+    let (parsed, _, _) = state.resolve_command_view(&state.entries());
+    let parsed = parsed.expect("sidebar close --from-pane must parse");
+    assert_eq!(
+        parsed.status,
+        super::command_form::CommandParseStatus::Ready,
+        "command-level --from-pane must not be refused as a pinned room flag"
+    );
+    assert_eq!(
+        parsed.display_args,
+        vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--from-pane".to_owned(),
+            "tmux:%2".to_owned(),
+        ]
+    );
+    assert_eq!(
+        state.selected_command_exec(),
+        Some(super::commands::CommandExec::Act(vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--from-pane".to_owned(),
+            "tmux:%2".to_owned(),
+            "--session-name".to_owned(),
+            "room-a".to_owned(),
+        ]))
+    );
+    assert_eq!(
+        super::commands::strip_room_flags_owned(&[
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--from-pane".to_owned(),
+            "tmux:%2".to_owned(),
+            "--session-name".to_owned(),
+            "room-a".to_owned(),
+        ]),
+        vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--from-pane".to_owned(),
+            "tmux:%2".to_owned(),
+        ]
+    );
+
+    for (query, expected_display) in [
+        (
+            ">sidebar snapshot --mux tmux",
+            vec![
+                "sidebar".to_owned(),
+                "snapshot".to_owned(),
+                "--mux".to_owned(),
+                "tmux".to_owned(),
+            ],
+        ),
+        (
+            ">sidebar frame --mux=tmux",
+            vec![
+                "sidebar".to_owned(),
+                "frame".to_owned(),
+                "--mux=tmux".to_owned(),
+            ],
+        ),
+        (
+            ">loop explain true --root /tmp/work",
+            vec![
+                "loop".to_owned(),
+                "explain".to_owned(),
+                "true".to_owned(),
+                "--root".to_owned(),
+                "/tmp/work".to_owned(),
+            ],
+        ),
+    ] {
+        state.set_query(query.to_owned());
+        let (parsed, _, _) = state.resolve_command_view(&state.entries());
+        let parsed = parsed.expect("command-level flag query must parse");
+        assert_eq!(
+            parsed.status,
+            super::command_form::CommandParseStatus::Ready,
+            "{query} must parse Ready, got {:?}",
+            parsed.status
+        );
+        assert_eq!(
+            parsed.display_args, expected_display,
+            "{query} must keep its command-level flag in display_args"
+        );
+        assert_eq!(
+            super::commands::strip_room_flags_owned(&parsed.canonical_args),
+            expected_display,
+            "{query} must keep its command-level flag when stripping room flags"
+        );
+    }
+
+    assert_eq!(
+        super::commands::strip_room_flags_owned(&[
+            "--mux".to_owned(),
+            "tmux".to_owned(),
+            "sidebar".to_owned(),
+            "snapshot".to_owned(),
+            "--json".to_owned(),
+        ]),
+        vec![
+            "sidebar".to_owned(),
+            "snapshot".to_owned(),
+            "--json".to_owned(),
+        ],
+        "leading root-global --mux before a subcommand must still be stripped"
+    );
+
+    for arg in crate::cli::catalog::raw_cli_command()
+        .get_arguments()
+        .filter(|arg| arg.is_global_set())
+    {
+        let long = arg
+            .get_long()
+            .expect("root global flag must have a long name");
+        let flag = format!("--{long}");
+        let mut argv = vec![flag.clone()];
+        if arg.get_action().takes_values() {
+            argv.push("val".to_owned());
+        }
+        argv.push("doctor".to_owned());
+        assert_eq!(
+            super::commands::strip_room_flags_owned(&argv),
+            vec!["doctor".to_owned()],
+            "root global flag `{flag}` must be stripped by strip_room_flags_owned"
+        );
+        assert_eq!(
+            super::commands::first_pinned_room_flag(None, &argv).as_deref(),
+            Some(flag.as_str()),
+            "root global flag `{flag}` must be refused by first_pinned_room_flag"
+        );
+    }
+}
+
+#[test]
+fn commands_optional_value_flag_parses_ready_without_value() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh(Vec::new(), true);
+
+    state.set_query(">agents stop @coder --when-idle".to_owned());
+    let (parsed, _, _) = state.resolve_command_view(&state.entries());
+    let parsed = parsed.expect("parsed agents stop");
+    assert_eq!(
+        parsed.status,
+        super::command_form::CommandParseStatus::Ready,
+        "optional-value flag --when-idle without value must parse Ready"
+    );
+    assert_eq!(
+        state.selected_command_exec(),
+        Some(super::commands::CommandExec::Act(vec![
+            "agents".to_owned(),
+            "stop".to_owned(),
+            "@coder".to_owned(),
+            "--when-idle".to_owned(),
+        ]))
+    );
+
+    state.set_query(">stats --window".to_owned());
+    let (pending, _, _) = state.resolve_command_view(&state.entries());
+    assert_eq!(
+        pending.map(|p| p.status),
+        Some(super::command_form::CommandParseStatus::Pending {
+            hint: "finish --window".to_owned()
+        }),
+        "required-value flag --window without value must remain Pending"
+    );
+}
+
+#[test]
+fn commands_trailing_space_empty_query_skips_destructive_recent_row() {
+    let now = fixtures::fixture_now();
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(vec![
+        rimz::command_history::CommandUse {
+            argv: vec!["agents".to_owned(), "stop".to_owned(), "@coder".to_owned()],
+            count: 9,
+            first_used: now,
+            last_used: now,
+            current_score: 20.0,
+        },
+        rimz::command_history::CommandUse {
+            argv: vec!["doctor".to_owned()],
+            count: 2,
+            first_used: now,
+            last_used: now,
+            current_score: 5.0,
+        },
+    ]);
+    state.refresh(Vec::new(), true);
+
+    state.set_query("> ".to_owned());
+    assert_eq!(
+        state.entries()[state.selected].label,
+        "doctor",
+        "set_query(\"> \") must select first non-destructive RECENT row"
+    );
+
+    state.set_query(">".to_owned());
+    state.handle_key(KeyCode::Char(' '), KeyModifiers::NONE, 10);
+    assert_eq!(state.query, "> ");
+    assert_eq!(
+        state.entries()[state.selected].label,
+        "doctor",
+        "typing space after '>' must select first non-destructive RECENT row"
+    );
+}
+
+#[test]
+fn commands_worktree_picker_computes_room_meta_filters_worktree_backed_and_shows_errors() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+
+    let mut landed_card =
+        closed_test_live_card("sess-wt-1", 1, "@coder", "claude", "idle", "shipped");
+    landed_card.worktree = "feat-landed".to_owned();
+    landed_card.group_key = "wt:feat-landed".to_owned();
+
+    let mut wt_group = super::model::RoomGroup {
+        key: "wt:feat-landed".to_owned(),
+        label: "feat-landed".to_owned(),
+        label_qualifier: None,
+        branch: "feat/landed".to_owned(),
+        kind: rimz::store::snapshot::SidebarWorktreeKind::Worktree,
+        root_lane: false,
+        worktree_backed: false,
+        inactive: false,
+        team: None,
+        ci: None,
+        pr_number: None,
+        pr_state: None,
+        pr_queue: None,
+        pr_conflicting: false,
+        pr_stack: rimz::store::snapshot::PrStack::default(),
+        pr_marker: None,
+        landed_glyph: true,
+        stands_without_rows: false,
+        place: super::actions::CardPlace::Unknown,
+    };
+    let mut ext_group = wt_group.clone();
+    ext_group.key = "ext:notes-channel".to_owned();
+    ext_group.label = "notes-channel".to_owned();
+    ext_group.kind = rimz::store::snapshot::SidebarWorktreeKind::External;
+    ext_group.worktree_backed = false;
+    ext_group.landed_glyph = false;
+    let mut trunk_lane = wt_group.clone();
+    trunk_lane.key = "ch:review".to_owned();
+    trunk_lane.label = "review".to_owned();
+    trunk_lane.kind = rimz::store::snapshot::SidebarWorktreeKind::Channel;
+    trunk_lane.root_lane = false;
+    trunk_lane.worktree_backed = true;
+    trunk_lane.landed_glyph = false;
+    wt_group.stands_without_rows = false;
+
+    state.refresh_room(
+        RoomRoster {
+            cards: vec![landed_card],
+            groups: vec![wt_group, ext_group, trunk_lane],
+        },
+        true,
+    );
+
+    state.set_query(">worktree remove".to_owned());
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(state.command_field().is_some());
+
+    state.set_command_completer_state(super::command_form::CompleterLoadState::Loading {
+        started: std::time::Instant::now(),
+        slow: true,
+    });
+    let loading_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        loading_frame.contains("reading worktrees…"),
+        "slow worktree loading must show reading message:\n{loading_frame}"
+    );
+    assert!(
+        !loading_frame.contains("notes-channel"),
+        "loading worktree picker must not list non-worktree groups:\n{loading_frame}"
+    );
+
+    state.set_command_completer_state(super::command_form::CompleterLoadState::Failed(
+        "git worktree failed".to_owned(),
+    ));
+    let failed_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        failed_frame.contains("✗ worktrees: git worktree failed"),
+        "failed worktree completer must render error instead of stale group rows:\n{failed_frame}"
+    );
+    assert!(
+        !failed_frame.contains("notes-channel"),
+        "failed worktree picker must not list non-worktree groups:\n{failed_frame}"
+    );
+
+    state.set_command_completer_state(super::command_form::CompleterLoadState::Ready(Vec::new()));
+    let (_, _, picker_empty) = state.resolve_command_view(&state.entries());
+    let picker_empty = picker_empty.expect("worktree picker view");
+    assert!(
+        picker_empty.rows.is_empty(),
+        "empty Ready worktree completer must not fall back to room groups (including trunk-homed named lanes): {:?}",
+        picker_empty.rows
+    );
+    assert_eq!(
+        picker_empty.empty_message,
+        Some(("no worktrees".to_owned(), false))
+    );
+
+    state.set_command_completer_state(super::command_form::CompleterLoadState::Ready(vec![
+        crate::cli::complete::Candidate {
+            value: "feat-landed".to_owned(),
+            help: Some("feat/landed".to_owned()),
+            hidden: false,
+        },
+    ]));
+    let (_, _, picker_ready) = state.resolve_command_view(&state.entries());
+    let row = picker_ready
+        .expect("worktree picker ready")
+        .rows
+        .into_iter()
+        .find(|r| r.value == "feat-landed")
+        .expect("feat-landed row");
+    assert_eq!(
+        row.right, "landed · @coder",
+        "worktree right metadata must come from room groups/cards, not raw branch help"
+    );
+
+    state.set_query(">worktree new".to_owned());
+    let wn_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.label == "worktree new")
+        .expect("worktree new");
+    state.selected = wn_idx;
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    state.set_command_completer_state(super::command_form::CompleterLoadState::Ready(Vec::new()));
+    let (_, _, picker_new_empty) = state.resolve_command_view(&state.entries());
+    let picker_new_empty = picker_new_empty.expect("worktree new picker view");
+    assert_eq!(
+        picker_new_empty.rows.len(),
+        1,
+        "worktree new with empty completer must show only + new name… without room-group fallback: {:?}",
+        picker_new_empty.rows
+    );
+    assert!(picker_new_empty.rows[0].is_new_worktree);
+    assert_eq!(picker_new_empty.empty_message, None);
+    assert_eq!(
+        picker_new_empty.heading_right.as_deref(),
+        Some("no worktrees")
+    );
+}
+
+#[test]
+fn commands_recent_filters_non_catalog_entries_before_limit() {
+    let now = fixtures::fixture_now();
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(vec![
+        rimz::command_history::CommandUse {
+            argv: vec![
+                "pane".to_owned(),
+                "send".to_owned(),
+                "@coder".to_owned(),
+                "hi".to_owned(),
+            ],
+            count: 20,
+            first_used: now,
+            last_used: now,
+            current_score: 50.0,
+        },
+        rimz::command_history::CommandUse {
+            argv: vec!["doctor".to_owned()],
+            count: 5,
+            first_used: now,
+            last_used: now,
+            current_score: 10.0,
+        },
+        rimz::command_history::CommandUse {
+            argv: vec!["budget".to_owned()],
+            count: 4,
+            first_used: now,
+            last_used: now,
+            current_score: 9.0,
+        },
+        rimz::command_history::CommandUse {
+            argv: vec!["paths".to_owned()],
+            count: 3,
+            first_used: now,
+            last_used: now,
+            current_score: 8.0,
+        },
+        rimz::command_history::CommandUse {
+            argv: vec!["ping".to_owned()],
+            count: 2,
+            first_used: now,
+            last_used: now,
+            current_score: 7.0,
+        },
+        rimz::command_history::CommandUse {
+            argv: vec!["list".to_owned()],
+            count: 1,
+            first_used: now,
+            last_used: now,
+            current_score: 6.0,
+        },
+    ]);
+    state.refresh(Vec::new(), true);
+
+    let recent_labels: Vec<String> = state
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.group == Some(super::commands::CommandGroup::Recent))
+        .map(|entry| entry.label)
+        .collect();
+    assert_eq!(
+        recent_labels,
+        vec!["doctor", "budget", "paths", "ping", "list"],
+        "non-catalog history entries must be filtered before taking MAX_RECENT_COMMANDS"
+    );
+}
+
+#[test]
+fn commands_for_details_and_strip_preserve_reopen_solo_and_stop_consequences() {
+    use rimz::address::closed::ClosedClock;
+    use rimz::harness::resume::{RecordedSeatConfig, SoloFallbackReason};
+
+    let now = closed_test_now();
+    let solo_closed = ClosedRowBuilder::new(
+        "sess-solo-for",
+        "@quiet-elk",
+        "claude",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(1)),
+    )
+    .team_role("forge", "coder")
+    .worktree("feat-solo")
+    .branch("feat-solo")
+    .build()
+    .with_seat_config(RecordedSeatConfig::SoloFallback(
+        SoloFallbackReason::TeamNotDefined,
+    ));
+
+    let mut closed_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    closed_state.with_command_keymap(fixture_rimz_keymap(""));
+    closed_state.with_command_history(Vec::new());
+    closed_state.refresh_room_at(RoomRoster::default(), true, now);
+    closed_state.set_closed_state(ClosedState::Ready(vec![solo_closed]));
+    closed_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    closed_state.handle_key(KeyCode::Char('>'), KeyModifiers::NONE, 10);
+    let reopen_idx = closed_state
+        .entries()
+        .iter()
+        .position(|e| e.continue_launch.is_some() && e.label == "agents resume")
+        .expect("FOR Reopen row");
+    closed_state.selected = reopen_idx;
+
+    let wide_reopen = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut closed_state,
+        100,
+        30,
+        false,
+    ));
+    let wide_reopen_details = wide_reopen
+        .lines()
+        .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs.trim()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        wide_reopen_details.contains("as a solo agent (team forge is gone)"),
+        "Commands FOR Reopen details must preserve the m5 Q1 solo clause:\n{wide_reopen}"
+    );
+    let narrow_reopen = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut closed_state,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        narrow_reopen.contains("solo agent"),
+        "Commands FOR Reopen narrow strip must preserve the m5 Q1 solo clause:\n{narrow_reopen}"
+    );
+
+    let mut live_card = closed_test_live_card(
+        "sess-live-resumable",
+        1,
+        "@coder",
+        "claude",
+        "idle",
+        "ready",
+    );
+    live_card.resumable = true;
+    let mut live_state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+    live_state.with_command_keymap(fixture_rimz_keymap(""));
+    live_state.with_command_history(Vec::new());
+    live_state.refresh_room_at(RoomRoster::from_cards(vec![live_card]), true, now);
+
+    let stop_idx = live_state
+        .entries()
+        .iter()
+        .position(|e| {
+            e.group == Some(super::commands::CommandGroup::Target) && e.label == "agents stop"
+        })
+        .expect("FOR agents stop");
+    live_state.selected = stop_idx;
+    let wide_stop = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut live_state,
+        100,
+        30,
+        false,
+    ));
+    assert!(
+        wide_stop.contains("children") && wide_stop.contains("resumable"),
+        "Commands FOR resumable Stop details must show target-specific consequence:\n{wide_stop}"
+    );
+    let narrow_stop = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut live_state,
+        60,
+        16,
+        false,
+    ));
+    assert!(
+        narrow_stop.contains("resumable"),
+        "Commands FOR resumable Stop narrow strip must show resumable consequence:\n{narrow_stop}"
+    );
+}
+
+#[test]
+fn commands_partial_long_flag_reports_pending_hint() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh(Vec::new(), true);
+
+    state.set_query(">stats --win".to_owned());
+    let (parsed, _, _) = state.resolve_command_view(&state.entries());
+    assert_eq!(
+        parsed.map(|p| p.status),
+        Some(super::command_form::CommandParseStatus::Pending {
+            hint: "finish --win".to_owned()
+        }),
+        "partial long flag --win must report Pending instead of Error"
+    );
+
+    state.set_query(">sidebar walk n".to_owned());
+    let (walk_partial, _, _) = state.resolve_command_view(&state.entries());
+    assert_eq!(
+        walk_partial.map(|p| p.status),
+        Some(super::command_form::CommandParseStatus::Pending {
+            hint: "finish direction".to_owned()
+        }),
+        "partial enum positional 'n' for sidebar walk must report Pending instead of Error"
+    );
+
+    state.set_query(">sidebar filter nee".to_owned());
+    let (filter_partial, _, _) = state.resolve_command_view(&state.entries());
+    assert_eq!(
+        filter_partial.map(|p| p.status),
+        Some(super::command_form::CommandParseStatus::Pending {
+            hint: "finish filter".to_owned()
+        }),
+        "partial enum positional 'nee' for sidebar filter must report Pending instead of Error"
+    );
+
+    for invalid_query in [">sidebar walk z", ">sidebar walk n --worktree"] {
+        state.set_query(invalid_query.to_owned());
+        let (invalid, _, _) = state.resolve_command_view(&state.entries());
+        assert!(
+            matches!(
+                invalid.map(|p| p.status),
+                Some(super::command_form::CommandParseStatus::Error { .. })
+            ),
+            "{invalid_query} must remain Error"
+        );
+    }
+}
+
+#[test]
+fn commands_attached_short_value_flag_preserves_following_stream_override() {
+    let logs = crate::cli::catalog::catalog()
+        .lookup(&["agents", "logs"])
+        .expect("agents logs entry");
+    let run = super::commands::effective_run_for_args(
+        logs,
+        &[
+            "agents".to_owned(),
+            "logs".to_owned(),
+            "@a".to_owned(),
+            "-n40".to_owned(),
+            "-f".to_owned(),
+        ],
+    );
+    assert_eq!(
+        run,
+        crate::cli::catalog::RunKind::Stream,
+        "attached short value -n40 must not swallow following -f flag"
+    );
+}
+
+#[test]
+fn commands_teams_launch_opens_new_on_same_named_team_over_profile() {
+    let mut launch = setup();
+    launch.profiles.push(Profile {
+        name: "forge".to_owned(),
+        kind: "codex".to_owned(),
+        brand_kind: Some("codex".to_owned()),
+        model: "gpt-5".to_owned(),
+        tier: None,
+        effort: "high".to_owned(),
+        fast: false,
+        description: "solo forge profile".to_owned(),
+    });
+    launch.teams = vec![forge_team_spec()];
+
+    let mut state =
+        PaletteState::new(Mode::Commands, None, "rimz-7552").with_launch(launch.clone());
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh(Vec::new(), true);
+
+    state.set_query(">teams launch forge".to_owned());
+    let outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(outcome, KeyOutcome::Continue);
+    assert_eq!(state.mode(), Mode::New);
+    let entries = state.entries();
+    assert!(
+        matches!(
+            state.selected_new_row(&entries),
+            Some(super::model::SelectedNewRow::Team(team)) if team.name == "forge"
+        ),
+        "Enter on typed >teams launch forge must select team forge over same-named solo profile"
+    );
+
+    let mut deferred = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    deferred.with_command_keymap(fixture_rimz_keymap(""));
+    deferred.with_command_history(Vec::new());
+    deferred.refresh(Vec::new(), true);
+    deferred.set_query(">teams launch forge".to_owned());
+    let deferred_outcome = deferred.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(deferred_outcome, KeyOutcome::Continue);
+    assert_eq!(deferred.mode(), Mode::New);
+    deferred.set_launch_state(LaunchDataState::Ready(Box::new(launch.clone())));
+    let deferred_entries = deferred.entries();
+    assert!(
+        matches!(
+            deferred.selected_new_row(&deferred_entries),
+            Some(super::model::SelectedNewRow::Team(team)) if team.name == "forge"
+        ),
+        "Enter on >teams launch forge with deferred LaunchSetup must still select team forge"
+    );
+
+    let mut row_state = PaletteState::new(Mode::Commands, None, "rimz-7552").with_launch(launch);
+    row_state.with_command_keymap(fixture_rimz_keymap(""));
+    row_state.with_command_history(Vec::new());
+    row_state.refresh(Vec::new(), true);
+    row_state.set_query(">teams launch".to_owned());
+    let teams_idx = row_state
+        .entries()
+        .iter()
+        .position(|entry| entry.label == "teams launch")
+        .expect("teams launch catalog row");
+    row_state.selected = teams_idx;
+    let row_outcome = row_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(row_outcome, KeyOutcome::Continue);
+    assert_eq!(row_state.mode(), Mode::New);
+    let row_entries = row_state.entries();
+    assert!(
+        matches!(
+            row_state.selected_new_row(&row_entries),
+            Some(super::model::SelectedNewRow::Team(team)) if team.name == "forge"
+        ),
+        "Enter on teams launch catalog row must select team row over solo profile"
     );
 }

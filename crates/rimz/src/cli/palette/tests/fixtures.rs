@@ -16,6 +16,8 @@ use rimz::agents::account::{AccountProbeError, AccountsCache, ProviderRecord, Re
 use rimz::agents::{
     AgentState, AgentStatus, AskKind, DelegatedWait, DelegatedWaitStart, ModelCatalog, OpenAsk,
 };
+use rimz::command_history::CommandUse;
+use rimz::config::keys::RoomKeymap;
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, ThemeConfig};
 use rimz::ids::{AgentKind, AskId, Lane, LoginKey, PaneId, WorkspaceId};
 use rimz::launch_history::{self, LaunchOrigin};
@@ -36,7 +38,9 @@ use crate::cli::agents_cmd::draft::{
     DraftParse, LaunchDraft, PreviewContext, PreviewError, ResolutionPreview, TeamDraft,
     TeamDraftParse,
 };
+use crate::cli::complete::Candidate as CompleteCandidate;
 use crate::cli::palette::actions::{CardPlace, load_team_seats};
+use crate::cli::palette::command_form::{CommandPickerKind, CompleterLoadState};
 use crate::cli::palette::launch::{
     ContinueFocusTarget, ContinueReason, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
     ContinueStopKind, FoldedHistory, LaunchDataState, LaunchSetup, Profile, SeatOutcomeKind, Team,
@@ -474,7 +478,7 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
     },
     PaletteFixture {
         name: "commands.no-target",
-        sizes: &[FixtureSize::L],
+        sizes: &[FixtureSize::L, FixtureSize::S],
         isolated_home: false,
         build: build_commands_no_target,
     },
@@ -501,6 +505,126 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_commands_nav,
+    },
+    PaletteFixture {
+        name: "commands.catalog",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_catalog,
+    },
+    PaletteFixture {
+        name: "commands.fresh",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_fresh,
+    },
+    PaletteFixture {
+        name: "commands.fit-failed",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_commands_fit_failed,
+    },
+    PaletteFixture {
+        name: "commands.short-query",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_short_query,
+    },
+    PaletteFixture {
+        name: "commands.danger-threshold",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_danger_threshold,
+    },
+    PaletteFixture {
+        name: "commands.help-match",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_help_match,
+    },
+    PaletteFixture {
+        name: "commands.no-match",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_no_match,
+    },
+    PaletteFixture {
+        name: "commands.argv-ok",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_argv_ok,
+    },
+    PaletteFixture {
+        name: "commands.argv-pending",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_argv_pending,
+    },
+    PaletteFixture {
+        name: "commands.argv-error",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_argv_error,
+    },
+    PaletteFixture {
+        name: "commands.form",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_commands_form,
+    },
+    PaletteFixture {
+        name: "commands.picker-enum",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_commands_picker_enum,
+    },
+    PaletteFixture {
+        name: "commands.picker-flags",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_picker_flags,
+    },
+    PaletteFixture {
+        name: "commands.picker-worktree",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_picker_worktree,
+    },
+    PaletteFixture {
+        name: "commands.picker-loading",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_picker_loading,
+    },
+    PaletteFixture {
+        name: "commands.picker-failed",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_picker_failed,
+    },
+    PaletteFixture {
+        name: "commands.picker-more",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_picker_more,
+    },
+    PaletteFixture {
+        name: "commands.required",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_required,
+    },
+    PaletteFixture {
+        name: "commands.history-error",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_history_error,
+    },
+    PaletteFixture {
+        name: "commands.forgot",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_commands_forgot,
     },
     PaletteFixture {
         name: "new.loading",
@@ -3913,30 +4037,256 @@ fn build_agents_headers_dropped() -> PaletteState {
     build_agents_inbox()
 }
 
+fn fixture_commands_keymap() -> RoomKeymap {
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+s\" = \"pane.split.down\"
+\"Alt+v\" = \"pane.split.right\"
+";
+    toml::from_str::<MachineConfig>(TOML)
+        .expect("static fixture commands keymap")
+        .room_keymap()
+}
+
+fn fixture_native_keymap() -> RoomKeymap {
+    const TOML: &str = "\
+[room]
+style = \"native\"
+";
+    toml::from_str::<MachineConfig>(TOML)
+        .expect("static fixture native keymap")
+        .room_keymap()
+}
+
+fn fixture_command_history(now: Timestamp) -> Vec<CommandUse> {
+    let min20 = inbox_mins_ago(now, 20);
+    let hr2 = inbox_hours_ago(now, 2);
+    let day1 = inbox_hours_ago(now, 24);
+    let days5 = inbox_hours_ago(now, 120);
+    vec![
+        CommandUse {
+            argv: vec!["worktree".to_owned(), "list".to_owned()],
+            count: 11,
+            first_used: days5,
+            last_used: min20,
+            current_score: 10.5,
+        },
+        CommandUse {
+            argv: vec!["stats".to_owned(), "--window".to_owned(), "week".to_owned()],
+            count: 6,
+            first_used: days5,
+            last_used: hr2,
+            current_score: 5.8,
+        },
+        CommandUse {
+            argv: vec!["doctor".to_owned()],
+            count: 4,
+            first_used: days5,
+            last_used: day1,
+            current_score: 3.4,
+        },
+    ]
+}
+
+fn fixture_worktree_candidates() -> Vec<CompleteCandidate> {
+    let rows = [
+        ("add-comments", "feat/add-comments"),
+        ("age-clock-hour", "feat/age-clock-hour"),
+        ("agent-transcript", "feat/agent-transcript"),
+        ("agy-join", "feat/agy-join"),
+        ("agy-limit-report", "feat/agy-limit-report"),
+        ("agy-rest", "feat/agy-rest"),
+        ("ask-checks", "feat/ask-checks"),
+        ("board-seats", "feat/board-seats"),
+        ("cache-clocks", "feat/cache-clocks"),
+        ("ci-test-archive", "feat/ci-test-archive"),
+        ("ci-testkit-split", "feat/ci-testkit-split"),
+        ("stage-file", "feat/stage-file"),
+    ];
+    rows.into_iter()
+        .map(|(value, branch)| CompleteCandidate {
+            value: value.to_owned(),
+            help: Some(branch.to_owned()),
+            hidden: false,
+        })
+        .collect()
+}
+
+fn fixture_worktree_picker_snapshot(now: Timestamp) -> SidebarSnapshot {
+    let root = PathBuf::from("/workspace/main");
+    let specs: &[(&str, bool, Option<&str>, &[&str])] = &[
+        ("add-comments", true, None, &["yagni"]),
+        ("age-clock-hour", true, None, &["yagni"]),
+        ("agent-transcript", true, None, &["triager"]),
+        ("agy-join", true, Some("spot"), &[]),
+        ("agy-limit-report", true, Some("forge"), &[]),
+        ("agy-rest", false, None, &[]),
+        (
+            "ask-checks",
+            false,
+            None,
+            &["reviewer", "a1", "a2", "a3", "a4", "a5"],
+        ),
+        ("board-seats", true, None, &["triager"]),
+        ("cache-clocks", true, None, &["yagni"]),
+        ("ci-test-archive", true, None, &["coder", "b1", "b2"]),
+        ("ci-testkit-split", false, None, &["coder", "c1", "c2"]),
+        ("stage-file", false, None, &["open-river"]),
+    ];
+
+    let mut groups = Vec::new();
+    let mut agents = Vec::new();
+    let mut channels = BTreeMap::new();
+    let mut pane_num = 10u32;
+    for (wt, landed, team, holders) in specs {
+        let wt_path = PathBuf::from(format!("/workspace/worktrees/{wt}"));
+        let lane: Lane = serde_json::from_value(serde_json::json!({
+            "home": "worktree",
+            "path": wt_path.display().to_string(),
+        }))
+        .expect("fixture worktree lane");
+        let mut rows = Vec::new();
+        for (idx, handle) in holders.iter().enumerate() {
+            let id = format!("{wt}-{idx}");
+            let (mut row, mut agent) = inbox_fixture_agent(
+                &id,
+                pane_num,
+                "claude",
+                handle,
+                AgentStatus::Idle,
+                false,
+                now,
+                AgentCard::default(),
+            );
+            pane_num += 1;
+            row.worktree_path = Some(wt_path.display().to_string());
+            row.checkout = Some(wt_path.display().to_string());
+            row.worktree_branch = Some(format!("feat/{wt}"));
+            row.channel = Some((*wt).to_owned());
+            row.lane = Some(lane.clone());
+            agent.worktree_path = Some(wt_path.display().to_string());
+            agent.checkout = Some(wt_path.display().to_string());
+            agent.channel = Some((*wt).to_owned());
+            agent.lane = Some(lane.clone());
+            rows.push(row);
+            agents.push(agent);
+        }
+        let mut group = inbox_fixture_group(
+            &format!("channel:{wt}"),
+            wt,
+            Some(&format!("feat/{wt}")),
+            SidebarWorktreeKind::Worktree,
+            false,
+            rows,
+        );
+        group.place = Some(SidebarPlace {
+            path: wt_path.clone(),
+            foreign: false,
+        });
+        group.team = team.map(str::to_owned);
+        if *landed {
+            group.inactive = Some(SidebarInactive::Landed);
+            group.landed = Some(true);
+            group.pr_state = Some(WorktreePrState::Merged);
+        }
+        channels.insert(wt_path, (*wt).to_owned());
+        groups.push(group);
+    }
+
+    let ws = WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(ws, agents, now);
+    snap.agent_panes = snap
+        .agents
+        .iter()
+        .filter_map(|agent| {
+            let pane_id = agent.pane.as_ref()?.pane_id.clone();
+            Some(rimz::store::snapshot::PaneAgent {
+                checkout: agent.lane_checkout().map(ToOwned::to_owned),
+                root_lane: agent.in_trunk(),
+                lane: agent.lane.clone(),
+                kind: agent.kind.clone(),
+                kind_ordinal: agent.kind_ordinal,
+                name: agent.name.clone(),
+                name_explicit: agent.name_explicit,
+                profile: agent.profile.clone(),
+                role: agent.role.clone(),
+                channel: agent.channel.clone(),
+                agent_id: Some(agent.agent_id.clone()),
+                pane_id,
+                pane_pid: None,
+                worktree_path: agent.worktree_path.clone(),
+                worktree_branch: agent.worktree_branch.clone(),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into();
+    snap.project_root = Some(root);
+    snap.worktree_channels = channels;
+    snap.worktree_groups = groups.into();
+    snap
+}
+
+fn commands_state_m5(
+    opener: Option<PaneId>,
+    history: Vec<CommandUse>,
+    keymap: RoomKeymap,
+) -> PaletteState {
+    let now = inbox_fixture_now();
+    let snap = inbox_room_snapshot(now);
+    let mut state = PaletteState::new(Mode::Commands, opener, SESSION);
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    state.with_command_keymap(keymap);
+    state.with_command_history(history);
+    state
+}
+
 fn build_commands_target() -> PaletteState {
+    let now = fixture_now();
     let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), SESSION);
     state.refresh(room16(), true);
+    state.tick_ages(now);
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
     select_label(&mut state, "agents restart");
     state
 }
 
 fn build_commands_no_target() -> PaletteState {
+    let now = fixture_now();
     let mut state = PaletteState::new(Mode::Commands, None, SESSION);
     state.refresh(room16(), true);
+    state.tick_ages(now);
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
     select_label(&mut state, "doctor");
     state
 }
 
 fn build_commands_filtered() -> PaletteState {
+    let now = fixture_now();
     let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), SESSION);
     state.refresh(room16(), true);
+    state.tick_ages(now);
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
     state.set_query(">st".to_owned());
     state
 }
 
 fn build_commands_act_failed() -> PaletteState {
+    let now = fixture_now();
     let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), SESSION);
     state.refresh(room16(), true);
+    state.tick_ages(now);
+    state.with_command_keymap(fixture_commands_keymap());
     select_label(&mut state, "agents compact");
     state.activate(|_| {
         ChildOutcome::Failure("exit status: 1: agent pane did not accept compact".to_owned())
@@ -3945,9 +4295,12 @@ fn build_commands_act_failed() -> PaletteState {
 }
 
 fn build_commands_read_error() -> PaletteState {
+    let now = fixture_now();
     let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), SESSION);
     state.refresh(room16(), true);
-    select_label(&mut state, "sidebar slot 4");
+    state.tick_ages(now);
+    state.with_command_keymap(fixture_commands_keymap());
+    select_label(&mut state, "sidebar walk next");
     state.set_read_error(
         "reading the room: snapshots/latest.json: unexpected end of file at line 1 column 4096"
             .to_owned(),
@@ -3956,10 +4309,272 @@ fn build_commands_read_error() -> PaletteState {
 }
 
 fn build_commands_nav() -> PaletteState {
+    let now = fixture_now();
     let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), SESSION);
     state.refresh(room16(), true);
+    state.tick_ages(now);
+    state.with_command_keymap(fixture_commands_keymap());
     select_label(&mut state, "pane capture");
     state.input_mode = InputMode::Navigating;
+    state
+}
+
+fn build_commands_catalog() -> PaletteState {
+    let now = inbox_fixture_now();
+    commands_state_m5(
+        Some(pane(1)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    )
+}
+
+fn build_commands_fresh() -> PaletteState {
+    commands_state_m5(None, Vec::new(), fixture_native_keymap())
+}
+
+fn build_commands_fit_failed() -> PaletteState {
+    let now = inbox_fixture_now();
+    commands_state_m5(
+        Some(pane(3)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    )
+}
+
+fn build_commands_short_query() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "st");
+    state
+}
+
+fn build_commands_danger_threshold() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "sto");
+    state
+}
+
+fn build_commands_help_match() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "stopped");
+    state
+}
+
+fn build_commands_no_match() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "zzqxy");
+    state
+}
+
+fn build_commands_argv_ok() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "worktree remove stage-file --force");
+    state
+}
+
+fn build_commands_argv_pending() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "stats --window");
+    state
+}
+
+fn build_commands_argv_error() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "worktree remove stage-file --forse");
+    state
+}
+
+fn build_commands_form() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "stats --window week");
+    state
+}
+
+fn build_commands_picker_enum() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "stats --window today");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_commands_picker_flags() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "stats --window week");
+    for _ in 0..8 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+        if state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::Flags))
+        {
+            break;
+        }
+    }
+    assert!(
+        state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::Flags)),
+        "commands.picker-flags must land on Flags picker"
+    );
+    for _ in 0..4 {
+        press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    }
+    press_key(&mut state, KeyCode::Char(' '), KeyModifiers::NONE);
+    state
+}
+
+fn build_commands_picker_worktree() -> PaletteState {
+    let now = inbox_fixture_now();
+    let snap = fixture_worktree_picker_snapshot(now);
+    let mut state = PaletteState::new(Mode::Commands, None, SESSION);
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    state.with_settings(fixture_settings_values(false));
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
+    type_chars(&mut state, "worktree remove");
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    state.set_command_completer_state(CompleterLoadState::Ready(fixture_worktree_candidates()));
+    state
+}
+
+fn build_commands_picker_loading() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "loop logs");
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    state.set_command_completer_state(CompleterLoadState::Loading {
+        started: Instant::now(),
+        slow: true,
+    });
+    state
+}
+
+fn build_commands_picker_failed() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "loop logs");
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    state.set_command_completer_state(CompleterLoadState::Failed(
+        "loop.toml: parse error at line 4".to_owned(),
+    ));
+    state
+}
+
+fn build_commands_picker_more() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "loop add");
+    for _ in 0..16 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+        if state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::MoreOptions))
+        {
+            break;
+        }
+    }
+    assert!(
+        state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::MoreOptions)),
+        "commands.picker-more must land on MoreOptions picker"
+    );
+    state
+}
+
+fn build_commands_required() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "worktree remove");
+    state
+}
+
+fn build_commands_history_error() -> PaletteState {
+    let mut state = commands_state_m5(Some(pane(2)), Vec::new(), fixture_commands_keymap());
+    state.with_command_history_error(PathBuf::from(
+        "/home/user/.rimz/command-history/commands.json",
+    ));
+    state
+}
+
+fn build_commands_forgot() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        None,
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    select_label(&mut state, "stats --window week");
+    press_key(&mut state, KeyCode::Char('x'), KeyModifiers::CONTROL);
     state
 }
 

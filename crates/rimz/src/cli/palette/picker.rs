@@ -16,7 +16,7 @@ use super::launch::{
     resolve_provider_and_fast, root_checkout_name, same_path, split_new_query, strip_launch_prefix,
     switched_provider, team_open_label, worktree_flag_text,
 };
-use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow, strip_existing_flag};
+use super::model::{Candidate, InputMode, Notice, NoticeTone, SelectedNewRow};
 use super::new_draft::{
     CachedWorktreeClass, DefaultPlace, DraftSummary, LiveTeamLane, OwnedPlace,
     cached_worktree_class, collect_live_team_lanes, nearest_catalog_model,
@@ -2044,7 +2044,7 @@ fn apply_where_choice(
     } else {
         false
     };
-    *raw = strip_existing_flag(raw);
+    *raw = set_flag(raw, Slot::Existing, None);
     *raw = set_flag(raw, Slot::Place, flag);
     if notify_cwd && ctx.summary.query_slots.place_is_cwd {
         match flag {
@@ -2221,7 +2221,7 @@ fn apply_team_where_choice(
     } else {
         false
     };
-    *raw = strip_existing_flag(raw);
+    *raw = set_team_flag(raw, TeamSlot::Existing, None);
     *raw = set_team_flag(raw, TeamSlot::Place, flag);
     if channel_removed {
         match flag {
