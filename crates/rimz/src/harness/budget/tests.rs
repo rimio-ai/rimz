@@ -149,7 +149,16 @@ fn deferred_enforcement_preserves_agent_bytes_but_refreshes_global_scopes() {
             .unwrap();
         snapshot.fleet_day_spend_usd = Some(fleet_spend);
         let before = std::fs::read(&path).ok();
-        enforce(|_| deferred, &snapshot, &runtime, None, &config);
+        enforce(
+            |_| deferred,
+            &snapshot,
+            &runtime,
+            None,
+            &config,
+            snapshot
+                .fleet_day_spend_usd
+                .zip(snapshot.fleet_day_spend_epoch_secs),
+        );
         if deferred {
             assert_eq!(std::fs::read(&path).ok(), before, "deferred ledger bytes");
         }
@@ -356,7 +365,7 @@ fn monthly_applicability_exempts_subscription_pools_but_not_cold_or_daily_caps()
         );
         let mut snapshot =
             SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![state], now);
-        enforce(|_| false, &snapshot, &runtime, None, &config);
+        enforce(|_| false, &snapshot, &runtime, None, &config, None);
         project_parks(|_| false, &mut snapshot, &runtime, None, &config);
         actual.push(
             snapshot.agents[0]
@@ -415,7 +424,7 @@ fn exhausted_month_pool_agrees_in_enforcement_launch_gate_and_tier_routing() {
                 &BTreeMap::new(),
                 &std::collections::BTreeSet::from([key.clone()]),
             );
-    enforce(|_| false, &snapshot, &runtime, None, &config);
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
     assert!(
         scope.read_ledger(&runtime, Some(&state)).parked.is_some(),
         "month spend, not today's empty spend, must park"
@@ -930,7 +939,7 @@ fn turn_budget_clears_midnight_auto_continue_parks() {
         worktree_branch: None,
     }]
     .into();
-    enforce(|_| false, &snapshot, &runtime, None, &config);
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
     assert!(
         read_scope_state(&runtime)
             .turn
@@ -946,7 +955,7 @@ fn turn_budget_clears_midnight_auto_continue_parks() {
     state.turn_started_at = Some(second);
     arm(&state);
     let snapshot = SidebarSnapshot::build_with_agents(workspace_id, vec![state.clone()], second);
-    enforce(|_| false, &snapshot, &runtime, None, &config);
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
     assert!(
         !crate::harness::auto_continue::budget_park_armed(&runtime, &state.kind, &state.agent_id,),
         "all-under includes a rebased turn verdict"
@@ -1027,6 +1036,7 @@ fn disabling_turn_budget_clears_turn_scope_state() {
         &runtime,
         None,
         &MachineConfig::default(),
+        None,
     );
 
     assert!(read_scope_state(&runtime).turn.is_empty());
@@ -1213,7 +1223,14 @@ fn fleet_park_projection_keeps_live_spend_parks_until_enforcement() {
                 .map(|park| (park.scope, park.spend_usd)),
             Some((BudgetScope::Fleet, displayed_spend)),
         );
-        enforce(|_| false, &snapshot, &runtime, None, &config);
+        enforce(
+            |_| false,
+            &snapshot,
+            &runtime,
+            None,
+            &config,
+            live.zip(epoch),
+        );
         assert_eq!(
             DailyBudgetScope::Fleet
                 .read_ledger(&runtime, None)
@@ -1242,7 +1259,14 @@ fn fleet_enforcement_arms_resume_after_interrupting_a_running_agent() {
     snapshot.fleet_day_spend_usd = Some(6.0);
     snapshot.fleet_day_spend_epoch_secs = Some(cutoff);
 
-    enforce(|_| false, &snapshot, &runtime, None, &config);
+    enforce(
+        |_| false,
+        &snapshot,
+        &runtime,
+        None,
+        &config,
+        Some((6.0, cutoff)),
+    );
     assert!(!crate::harness::auto_continue::budget_park_armed(
         &runtime,
         &idle.kind,
@@ -1276,7 +1300,14 @@ fn fleet_enforcement_arms_resume_after_interrupting_a_running_agent() {
     }]
     .into();
 
-    enforce(|_| false, &snapshot, &runtime, None, &config);
+    enforce(
+        |_| false,
+        &snapshot,
+        &runtime,
+        None,
+        &config,
+        Some((6.0, cutoff)),
+    );
     assert!(scope_interrupted(&read_scope_state(&runtime), &running));
     assert!(crate::harness::auto_continue::budget_park_armed(
         &runtime,
@@ -2059,6 +2090,7 @@ fn account_budget_isolates_logins_and_projects_the_room_account() {
         &config,
         now,
         Some(cutoff),
+        None,
     );
     assert_eq!(binding_scope_park(&scopes, &default_key), None);
     assert_eq!(
@@ -2091,11 +2123,12 @@ fn account_budget_isolates_logins_and_projects_the_room_account() {
         &config,
         now,
         Some(cutoff),
+        None,
     );
     assert_eq!(scopes.daily.len(), 3);
     assert_eq!(binding_scope_park(&scopes, &default_key), None);
     assert_eq!(binding_scope_park(&scopes, &work_key), Some(now));
-    enforce(|_| false, &snapshot, &runtime, None, &config);
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
     let scope = DailyBudgetScope::Account(work_key.clone());
     assert_eq!(
         scope
@@ -2265,13 +2298,14 @@ fn accounts_of_one_pool_share_a_ledger_and_park_together() {
         &config,
         now,
         Some(cutoff),
+        None,
     );
     assert_eq!(scopes.daily.len(), 3, "fleet, the pool, and the standalone");
     assert_eq!(binding_scope_park(&scopes, &keys[0]), Some(now));
     assert_eq!(binding_scope_park(&scopes, &keys[1]), Some(now));
     assert_eq!(binding_scope_park(&scopes, &keys[2]), None);
 
-    enforce(|_| false, &snapshot, &runtime, None, &config);
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
     let work = DailyBudgetScope::account(&catalog, &keys[0]);
     assert_eq!(work, DailyBudgetScope::account(&catalog, &keys[1]));
     assert_eq!(work, DailyBudgetScope::account(&catalog, &pool));
@@ -2518,4 +2552,76 @@ spend = ["./spend"]
     assert_eq!(standing("spendbot"), Some(cap));
     assert_eq!(standing("testbot"), None);
     assert_eq!(standing("minimalbot"), None);
+}
+
+#[test]
+fn enforce_reads_caller_fleet_day_spend_without_mutating_snapshot() {
+    use crate::agents::spending::{
+        SpendWindow, WorkspaceSpendingCache, write_workspace_spending_cache,
+    };
+
+    let (_dir, runtime) = split_shared_roots();
+    runtime.ensure_dirs().unwrap();
+    let config: MachineConfig =
+        toml::from_str("timezone = 'UTC'\n[harness]\nbudget = '5/day'\n").unwrap();
+    let now: Timestamp = "2026-06-02T12:00:00Z".parse().unwrap();
+    let cutoff = local_day_cutoff_secs(now, &config.time_zone()).unwrap();
+    write_workspace_spending_cache(
+        &runtime.workspace_spending_path("scope"),
+        &WorkspaceSpendingCache {
+            scope_hash: "scope".into(),
+            day: SpendWindow {
+                usd: 4.0,
+                ..Default::default()
+            },
+            day_cutoff_secs: cutoff,
+            ..Default::default()
+        },
+    );
+    let snapshot = SidebarSnapshot::build_with_agents(
+        runtime.workspace_id.clone(),
+        vec![agent(0.0, AgentStatus::Idle, Some(now))],
+        now,
+    );
+    assert_eq!(snapshot.fleet_day_spend_usd, None);
+    assert_eq!(snapshot.fleet_day_spend_epoch_secs, None);
+
+    enforce(
+        |_| false,
+        &snapshot,
+        &runtime,
+        None,
+        &config,
+        Some((6.0, cutoff - 86400)),
+    );
+    assert!(
+        DailyBudgetScope::Fleet
+            .read_ledger(&runtime, None)
+            .parked
+            .is_none()
+    );
+
+    enforce(
+        |_| false,
+        &snapshot,
+        &runtime,
+        None,
+        &config,
+        Some((6.0, cutoff)),
+    );
+    assert_eq!(
+        DailyBudgetScope::Fleet
+            .read_ledger(&runtime, None)
+            .parked
+            .map(|stamp| stamp.at_cost),
+        Some(6.0)
+    );
+
+    enforce(|_| false, &snapshot, &runtime, None, &config, None);
+    assert!(
+        DailyBudgetScope::Fleet
+            .read_ledger(&runtime, None)
+            .parked
+            .is_none()
+    );
 }
