@@ -1,12 +1,87 @@
 use super::*;
 use crate::agents::RateLimitWindow;
 
+fn ci_source(cache: PrStateCache) -> CiSource {
+    CiSource(Arc::new(cache))
+}
+
+#[test]
+fn ci_source_read_shares_arc_by_stamp_and_returns_empty_when_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::RuntimePaths::under(
+        crate::ids::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    let scope = Path::new("/tmp/wt");
+
+    let before = crate::disk::parse_cache::testkit::lane_read_counts().1;
+    assert_eq!(CiSource::read(&runtime).pr_number(scope), None);
+    assert_eq!(
+        crate::disk::parse_cache::testkit::lane_read_counts().1 - before,
+        0
+    );
+
+    let write_pr = |number: u64| {
+        let path = runtime.pr_state_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let tmp = path.with_extension(format!("tmp.{number}"));
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "states": {
+                "/tmp/wt": {
+                    "state": "open",
+                    "number": number,
+                }
+            }
+        }))
+        .unwrap();
+        std::fs::write(&tmp, bytes).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+    };
+
+    write_pr(42);
+    let before = crate::disk::parse_cache::testkit::lane_read_counts().1;
+    let first = CiSource::read(&runtime);
+    assert_eq!(first.pr_number(scope), Some(42));
+    assert_eq!(
+        crate::disk::parse_cache::testkit::lane_read_counts().1 - before,
+        1
+    );
+
+    let before = crate::disk::parse_cache::testkit::lane_read_counts().1;
+    let second = CiSource::read(&runtime);
+    assert_eq!(second.pr_number(scope), Some(42));
+    assert_eq!(
+        crate::disk::parse_cache::testkit::lane_read_counts().1 - before,
+        0
+    );
+    assert!(Arc::ptr_eq(&first.0, &second.0));
+
+    write_pr(99);
+    let before = crate::disk::parse_cache::testkit::lane_read_counts().1;
+    let third = CiSource::read(&runtime);
+    assert_eq!(third.pr_number(scope), Some(99));
+    assert_eq!(
+        crate::disk::parse_cache::testkit::lane_read_counts().1 - before,
+        1
+    );
+    assert!(!Arc::ptr_eq(&second.0, &third.0));
+
+    std::fs::remove_file(runtime.pr_state_path()).unwrap();
+    let before = crate::disk::parse_cache::testkit::lane_read_counts().1;
+    assert_eq!(CiSource::read(&runtime).pr_number(scope), None);
+    assert_eq!(
+        crate::disk::parse_cache::testkit::lane_read_counts().1 - before,
+        0
+    );
+}
+
 #[test]
 fn pr_number_reads_only_the_scopes_cached_link() {
     let dir = tempfile::tempdir().unwrap();
     let state = crate::StatePaths::for_project_root_under(dir.path(), dir.path()).unwrap();
     let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
-    let source = CiSource(
+    let source = ci_source(
         serde_json::from_value(serde_json::json!({
             "states": {"/scope": {"state":"open", "number":1517}},
         }))
@@ -33,7 +108,7 @@ fn ci_commits_only_reads_an_open_pr_with_a_known_head() {
         ("merged", Some("pr"), Some("ci"), None),
         ("closed", Some("pr"), Some("ci"), None),
     ] {
-        let source = CiSource(
+        let source = ci_source(
             serde_json::from_value(serde_json::json!({
                 "branch_ci": {"/branch": "passing", "/scope": "passing"},
                 "states": {"/scope": {
@@ -136,13 +211,12 @@ fn scope_checkout_keys_include_nested_terms_but_not_named_branches_or_windows() 
 fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
     use crate::forge::pr_state::{BranchRow, RepoProbe};
     let scope = Path::new("/checkout");
-    let mut source = CiSource(PrStateCache::default());
+    let mut source = ci_source(PrStateCache::default());
     assert_eq!(
         source.unread_reason("pr[main]", scope),
         Some(UnreadReason::NotChecked)
     );
-    source
-        .0
+    Arc::make_mut(&mut source.0)
         .path_repos
         .insert("/checkout".into(), "<unsupported>".into());
     assert_eq!(
@@ -150,7 +224,9 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
         Some(UnreadReason::NoForge)
     );
     // A detached HEAD has no forge target either, and says so rather than "no forge".
-    source.0.detached.insert("/checkout".into());
+    Arc::make_mut(&mut source.0)
+        .detached
+        .insert("/checkout".into());
     for key in ["pr", "ci[main]"] {
         assert_eq!(
             source.unread_reason(key, scope),
@@ -158,8 +234,8 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
             "{key}"
         );
     }
-    source.0.detached.clear();
-    source.0.repos.insert(
+    Arc::make_mut(&mut source.0).detached.clear();
+    Arc::make_mut(&mut source.0).repos.insert(
         "<unsupported>".into(),
         RepoProbe {
             refreshed_at_ms: 1_000,
@@ -169,19 +245,17 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
         },
     );
     assert_eq!(source.checked_at(scope), None);
-    source
-        .0
+    Arc::make_mut(&mut source.0)
         .path_repos
         .insert("/checkout".into(), String::new());
     assert_eq!(
         source.unread_reason("pr", scope),
         Some(UnreadReason::NoForge)
     );
-    source
-        .0
+    Arc::make_mut(&mut source.0)
         .path_repos
         .insert("/checkout".into(), "repo".into());
-    source.0.repos.insert(
+    Arc::make_mut(&mut source.0).repos.insert(
         "repo".into(),
         RepoProbe {
             refreshed_at_ms: 1_000,
@@ -190,7 +264,7 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
             ..RepoProbe::default()
         },
     );
-    source.0.branches.insert(
+    Arc::make_mut(&mut source.0).branches.insert(
         "repo".into(),
         BTreeMap::from([("main".into(), BranchRow::default())]),
     );
@@ -199,7 +273,11 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
         Some(UnreadReason::LookupFailing { last_tried: 1_000 })
     );
     assert_eq!(source.checked_at(scope), None);
-    source.0.repos.get_mut("repo").unwrap().ok = true;
+    Arc::make_mut(&mut source.0)
+        .repos
+        .get_mut("repo")
+        .unwrap()
+        .ok = true;
     assert_eq!(
         source.checked_at(scope),
         Some(Timestamp::from_millisecond(1_000).unwrap())
@@ -222,18 +300,18 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
         source.probe_unread_reason("ci", scope),
         Some(UnreadReason::NoCi { branch: None })
     );
-    source.0.states.insert(
+    Arc::make_mut(&mut source.0).states.insert(
         "/checkout".into(),
         serde_json::from_value(serde_json::json!({"state": "open"})).unwrap(),
     );
-    source
-        .0
+    let open = source.0.states.get("/checkout").cloned();
+    Arc::make_mut(&mut source.0)
         .branches
         .get_mut("repo")
         .unwrap()
         .get_mut("main")
         .unwrap()
-        .pr = source.0.states.get("/checkout").cloned();
+        .pr = open;
     assert_eq!(
         source.probe_unread_reason("ci", scope),
         Some(UnreadReason::NoCi { branch: None })
@@ -244,8 +322,7 @@ fn unread_forge_reasons_follow_probe_status_before_empty_rows() {
             branch: Some("main".into())
         })
     );
-    source
-        .0
+    Arc::make_mut(&mut source.0)
         .branch_ci
         .insert("/checkout".into(), WorktreeCi::Passing);
     assert_eq!(source.unread_reason("ci", scope), None);
@@ -260,7 +337,7 @@ fn unread_pr_facts_name_the_open_pr_not_ci() {
     let mut reasons = Vec::new();
     let mut expected = Vec::new();
     for state in ["open", "merged", "closed"] {
-        let source = CiSource(
+        let source = ci_source(
             serde_json::from_value(json!({
                 "branch_ci": {}, "path_repos": {"/checkout": "repo"},
                 "repos": {"repo": {"ok": true, "refreshed_at_ms": 1_000}},
@@ -325,7 +402,7 @@ fn unread_terms_are_unknown_under_negation_and_inequality() {
             "Stage: Done\n",
         )
         .unwrap();
-        let source = CiSource(PrStateCache {
+        let source = ci_source(PrStateCache {
             branch_ci: BTreeMap::from([(scope.path().display().to_string(), WorktreeCi::Passing)]),
             ..Default::default()
         });
@@ -400,7 +477,7 @@ fn pr_reads_link_state_and_requires_a_scoped_link() {
         let parsed = WhenExpr::parse(&[format!("pr={state}")]);
         assert!(parsed.is_ok(), "pr state must parse: {parsed:?}");
         let expr = parsed.unwrap();
-        let cache = CiSource(PrStateCache {
+        let cache = ci_source(PrStateCache {
             states: BTreeMap::from([(
                 scope.display().to_string(),
                 serde_json::from_value(serde_json::json!({"state": state})).unwrap(),
@@ -463,7 +540,7 @@ fn pr_mergeable_requires_a_settled_answer_at_the_current_open_head() {
         let mergeability = settled.map(|(state, head)| json!({"state": state, "head": head}));
         let open = json!({"head": head, "mergeability": mergeability});
         let link = json!({"state": state, "open": open});
-        let mut source = CiSource(
+        let mut source = ci_source(
             serde_json::from_value(json!({
                 "branch_ci": {}, "path_repos": {"/checkout": "repo"},
                 "states": {"/checkout": link},
@@ -480,11 +557,11 @@ fn pr_mergeable_requires_a_settled_answer_at_the_current_open_head() {
                 .map_err(|error| error.to_string());
             readings.push(result);
             expected.push(Ok(reading.map(str::to_owned)));
-            source.0.states.clear();
+            Arc::make_mut(&mut source.0).states.clear();
         }
     }
     for link in [json!({"state": "open"}), json!(null)] {
-        let source = CiSource(
+        let source = ci_source(
             serde_json::from_value(json!({"branch_ci": {},
                 "states": if link.is_null() { json!({}) } else { json!({"/checkout": link}) }
             }))
@@ -521,7 +598,7 @@ fn pr_review_keeps_never_fetched_distinct_from_none() {
             None,
         ] {
             let link = json!({"state": state, "open": {"head": "head-a", "review": review}});
-            let mut source = CiSource(
+            let mut source = ci_source(
                 serde_json::from_value(json!({
                     "branch_ci": {}, "path_repos": {"/checkout": "repo"},
                     "states": {"/checkout": link},
@@ -542,12 +619,12 @@ fn pr_review_keeps_never_fetched_distinct_from_none() {
                 );
                 let reading = review.filter(|_| state == "open");
                 expected.push(Ok((reading.map(str::to_owned), reading.map(|_| true))));
-                source.0.states.clear();
+                Arc::make_mut(&mut source.0).states.clear();
             }
         }
     }
     let expr = WhenExpr::parse(&["pr.review=approved".into()]);
-    let factless = CiSource(
+    let factless = ci_source(
         serde_json::from_value(json!({"branch_ci": {},
             "states": {"/checkout": {"state": "open"}}
         }))
@@ -555,7 +632,7 @@ fn pr_review_keeps_never_fetched_distinct_from_none() {
     );
     for source in [
         None,
-        Some(&CiSource(PrStateCache::default())),
+        Some(&ci_source(PrStateCache::default())),
         Some(&factless),
     ] {
         readings.push(
@@ -645,7 +722,7 @@ fn pr_queue_reads_the_open_link_fact_and_leaves_pr_open() {
         ),
         (json!({"state": "closed"}), "closed", "none"),
     ] {
-        let source = CiSource(PrStateCache {
+        let source = ci_source(PrStateCache {
             states: BTreeMap::from([(
                 "/checkout".to_owned(),
                 serde_json::from_value(link).unwrap(),
@@ -664,7 +741,7 @@ fn pr_queue_reads_the_open_link_fact_and_leaves_pr_open() {
             );
         }
     }
-    let armed = CiSource(
+    let armed = ci_source(
         serde_json::from_value(json!({
             "branch_ci": {}, "path_repos": {"/checkout": "repo"},
             "branches": {"repo": {
@@ -735,7 +812,7 @@ fn ci_link_fallback_mapping_and_run_dir_key() {
         ] {
             let link: PrLink =
                 serde_json::from_value(serde_json::json!({"state": state, "ci": ci})).unwrap();
-            let cache = CiSource(PrStateCache {
+            let cache = ci_source(PrStateCache {
                 states: BTreeMap::from([(key.clone(), link)]),
                 branch_ci: BTreeMap::from([(key.clone(), WorktreeCi::Pending)]),
                 ..PrStateCache::default()
@@ -771,7 +848,7 @@ fn ci_link_fallback_mapping_and_run_dir_key() {
         evaluate(
             &expr,
             &entry.run_dir(),
-            Some(&CiSource(PrStateCache::default())),
+            Some(&ci_source(PrStateCache::default())),
             None,
             None,
             &no_windows(),
@@ -798,7 +875,7 @@ fn readings_and_kleene_truth_keep_unread_negation_unknown() {
         "Stage: Done\n",
     )
     .unwrap();
-    let cache = CiSource(PrStateCache {
+    let cache = ci_source(PrStateCache {
         branch_ci: BTreeMap::from([(
             scope.path().to_string_lossy().into_owned(),
             crate::store::snapshot::WorktreeCi::Pending,
@@ -1297,7 +1374,7 @@ fn window_readings_read_nothing_until_a_window_term_asks() {
 
 #[test]
 fn branch_selectors_read_only_the_scopes_repository() {
-    let source = CiSource(serde_json::from_value(serde_json::json!({
+    let source = ci_source(serde_json::from_value(serde_json::json!({
         "branch_ci": {},
         "path_repos": {"/scope": "repo", "/unsupported": "<unsupported>"},
         "branches": {"repo": {
@@ -1431,7 +1508,7 @@ fn loop_freshness_holds_forge_keys_probed_before_the_fire_stamp_or_without_a_sou
     let scope = Path::new("/checkout");
     let fired = Timestamp::from_millisecond(10_000).unwrap();
     let source = |ok: bool, at: i64| {
-        CiSource(
+        ci_source(
             serde_json::from_value(serde_json::json!({
                 "branch_ci": {},
                 "path_repos": {"/checkout": "repo"},
@@ -1441,7 +1518,7 @@ fn loop_freshness_holds_forge_keys_probed_before_the_fire_stamp_or_without_a_sou
             .unwrap(),
         )
     };
-    let unsupported = CiSource(
+    let unsupported = ci_source(
         serde_json::from_value(serde_json::json!({
             "branch_ci": {},
             "path_repos": {"/checkout": UNSUPPORTED_REPO_KEY},
@@ -1515,7 +1592,7 @@ fn forge_keys_read_none_only_when_a_successful_probe_found_nothing() {
 
     let scope = Path::new("/checkout");
     let probed = |ok: bool, link: serde_json::Value| {
-        CiSource(
+        ci_source(
             serde_json::from_value(json!({
                 "branch_ci": {}, "path_repos": {"/checkout": "repo"},
                 "repos": {"repo": {"ok": ok, "refreshed_at_ms": 10_000}},
@@ -1525,7 +1602,7 @@ fn forge_keys_read_none_only_when_a_successful_probe_found_nothing() {
             .unwrap(),
         )
     };
-    let unsupported = CiSource(
+    let unsupported = ci_source(
         serde_json::from_value(json!({
             "branch_ci": {}, "path_repos": {"/checkout": UNSUPPORTED_REPO_KEY},
         }))
@@ -1594,7 +1671,7 @@ fn forge_keys_read_none_only_when_a_successful_probe_found_nothing() {
         ("no forge", unsupported, "pr", UnreadReason::NoForge, None),
         (
             "not checked",
-            CiSource(PrStateCache::default()),
+            ci_source(PrStateCache::default()),
             "pr",
             UnreadReason::NotChecked,
             None,
@@ -1727,7 +1804,7 @@ fn loop_commit_fence_holds_bare_ci_only_on_a_fresh_true_verdict() {
     let scope = Path::new("/rimz-no-such-checkout");
     let fired = Timestamp::from_millisecond(10_000).unwrap();
     let source = |ci_sha: Option<&str>| {
-        CiSource(
+        ci_source(
             serde_json::from_value(serde_json::json!({
                 "branch_ci": {},
                 "path_repos": {"/rimz-no-such-checkout": "repo"},

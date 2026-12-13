@@ -44,7 +44,6 @@ pub mod usage;
 pub use accounts::{query_provider_accounts, read_provider_accounts};
 pub(super) use daemon_reap::read_codex_daemon_reap;
 pub use live_spend::apply_live_day_spend;
-pub(super) use pr::cached_pr_state_cache;
 pub use pr::{PrRefreshErr, refresh_pr_state};
 pub use sessions::{
     ForcedSessionRefresh, force_refresh_session_context,

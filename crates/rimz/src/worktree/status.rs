@@ -248,7 +248,7 @@ pub fn checkout_status(
         .is_none()
         .then(|| runtime.map(|rt| read_pr_state_cache(&rt.pr_state_path())))
         .flatten();
-    let cache = cached.map(|snapshot| &snapshot.0).or(disk_cache.as_ref());
+    let cache = cached.map(|snapshot| &snapshot.0).or(disk_cache.as_deref());
     if let Some(branch) = branch {
         let head = resolve_branch_head(&path, branch)?;
         return Ok(project_branch_status(branch, head.as_deref(), forge, cache));

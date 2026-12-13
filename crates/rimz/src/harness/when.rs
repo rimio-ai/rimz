@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use crate::store::snapshot::{WorktreeCi, WorktreePrState};
 pub mod condition;
 
 /// A room's last-known CI and PR readings. Absence of this source means unknown.
-pub struct CiSource(PrStateCache);
+pub struct CiSource(Arc<PrStateCache>);
 
 /// Satisfaction of a conjunction, counting repeated leaves separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

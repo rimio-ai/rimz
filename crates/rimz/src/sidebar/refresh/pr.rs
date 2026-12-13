@@ -39,10 +39,6 @@ const PR_STACK_DEPTH: usize = 8;
 // Local worktree creation and forge PR creation use different clocks.
 const TERMINAL_PR_CLOCK_SKEW: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
 
-pub(in crate::sidebar) fn cached_pr_state_cache(path: &Path) -> Arc<PrStateCache> {
-    crate::disk::parse_cache::read_json_cache_matching(path, |_| true)
-}
-
 fn pr_state_failure_ttl(consecutive_failures: u32, cap: Duration) -> Duration {
     let retry_ms = PR_STATE_RETRY_TTL.as_millis() as u64;
     let cap_ms = cap.as_millis() as u64;
@@ -143,7 +139,7 @@ fn acquire_forced_pr_lock(
     let started = std::time::Instant::now();
     let deadline = started.checked_add(wait);
     let fresh = || {
-        let cache = cached_pr_state_cache(cache_path);
+        let cache = read_pr_state_cache(cache_path);
         peer_pass_reusable(&cache, target, branch, started_ms).then(|| (*cache).clone())
     };
     loop {
@@ -197,7 +193,9 @@ fn refresh_pr_state_for_snapshot(
     let forced_target = match discover_target(&checkout_key, &diff_cache, &mut state, &mut reached)
     {
         Ok(Discovery::Target(target)) => target,
-        Ok(Discovery::NoForge | Discovery::Detached) => return Ok(read_pr_state_cache(&path)),
+        Ok(Discovery::NoForge | Discovery::Detached) => {
+            return Ok((*read_pr_state_cache(&path)).clone());
+        }
         Err(RetryableDiscovery) => {
             return Err(PrRefreshErr::Discovery {
                 path: checkout_canon,
@@ -416,7 +414,7 @@ impl PrPassWork {
         let path = self.runtime.pr_state_path();
         let lock_path = self.runtime.lock_path("pr-state.lock");
         let fresh = || {
-            let cache = cached_pr_state_cache(&path);
+            let cache = read_pr_state_cache(&path);
             let now_ms = unix_now_ms();
             let (due, _, needs_reconcile) = self.due_and_reconcile(&cache, now_ms);
             (due.is_empty() && !needs_reconcile).then(|| (*cache).clone())
@@ -727,9 +725,9 @@ fn produce_pr_states_with(
 ) -> PrStateCache {
     let path = runtime.pr_state_path();
     if pass == super::RefreshPass::Host && state.pr_worker.is_busy() {
-        return read_pr_state_cache(&path);
+        return (*read_pr_state_cache(&path)).clone();
     }
-    let cache = cached_pr_state_cache(&path);
+    let cache = read_pr_state_cache(&path);
     let now_ms = unix_now_ms();
     let (condition_scopes, needed) =
         collect_pr_demand(snapshot, runtime, probe_demand, None, None, None);
