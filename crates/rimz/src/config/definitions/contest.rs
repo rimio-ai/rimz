@@ -36,12 +36,9 @@ impl fmt::Display for Origin {
     }
 }
 
-/// One layer of a definition's chain: its file, the chain member it is there, and the lists it
-/// writes itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Layer {
     origin: Origin,
-    member: String,
     tools: Option<Vec<String>>,
     capabilities: bool,
     mcps: Option<Vec<String>>,
@@ -50,10 +47,9 @@ struct Layer {
 }
 
 impl Layer {
-    fn new(fm: &AgentFrontmatter, member: &str, origin: Origin) -> Self {
+    fn new(fm: &AgentFrontmatter, origin: Origin) -> Self {
         Self {
             origin,
-            member: member.to_owned(),
             tools: fm.tools.clone(),
             capabilities: fm.capabilities.is_some(),
             mcps: fm.mcps.clone(),
@@ -78,26 +74,12 @@ impl Layer {
 pub(super) struct ListWriters(Vec<Layer>);
 
 impl ListWriters {
-    pub(super) fn own(fm: &AgentFrontmatter, member: &str, path: &Path) -> Self {
-        Self(vec![Layer::new(
-            fm,
-            member,
-            Origin::File(path.to_path_buf()),
-        )])
+    pub(super) fn own(fm: &AgentFrontmatter, path: &Path) -> Self {
+        Self(vec![Layer::new(fm, Origin::File(path.to_path_buf()))])
     }
 
-    /// Adds `parent`'s layers below these, each chain member once, as a chain names each member
-    /// once; two rows of one TOML file are two members.
     pub(super) fn inherit(&mut self, parent: &Self) {
-        for layer in &parent.0 {
-            if !self
-                .0
-                .iter()
-                .any(|held| held.origin == layer.origin && held.member == layer.member)
-            {
-                self.0.push(layer.clone());
-            }
-        }
+        self.0.extend(parent.0.iter().cloned());
     }
 
     /// These layers above the harness base `base`, from `path` or, with none, built in.
@@ -112,7 +94,7 @@ impl ListWriters {
             |path| Origin::File(path.to_path_buf()),
         );
         let mut writers = self.clone();
-        writers.0.push(Layer::new(base, kind, origin));
+        writers.0.push(Layer::new(base, origin));
         writers
     }
 
@@ -218,11 +200,7 @@ impl Contested<'_> {
     /// file shows itself before and after.
     fn fix(&self, entry: &Entry<'_>, literal: bool) -> String {
         let (key, file) = (entry.key, self.file(entry));
-        let key_text = format!("{key}:");
-        let remove = format!(
-            "remove {} from `{key_text}` in {file}",
-            quoted(&entry.texts)
-        );
+        let remove = format!("remove {} from `{key}:` in {file}", quoted(&entry.texts));
         let Some(list) = entry.layer.and_then(|layer| layer.list(key)) else {
             return remove;
         };
@@ -238,7 +216,7 @@ impl Contested<'_> {
             })
             .collect();
         if after.is_empty() && list.iter().any(|text| frontmatter::is_plus(text)) {
-            return format!("delete the `{key_text}` line in {file}");
+            return format!("delete the `{key}:` line in {file}");
         }
         if !literal || !self.is_own(entry) {
             return remove;
@@ -360,17 +338,17 @@ fn warning(
 }
 
 fn refusal(contested: &Contested<'_>, native: &Entry<'_>, listed: &Entry<'_>) -> String {
-    let listed_key = format!("{}:", listed.key);
     let (claim, fix) = if listed.key == "subagents" {
         (
-            format!("sets `{listed_key}`{}", contested.of(listed)),
-            format!("drop `{listed_key}` from {}", contested.file(listed)),
+            format!("sets `subagents:`{}", contested.of(listed)),
+            format!("drop `subagents:` from {}", contested.file(listed)),
         )
     } else {
         (
             format!(
-                "names {} in `{listed_key}`{}",
+                "names {} in `{}:`{}",
                 quoted(&listed.texts),
+                listed.key,
                 contested.of(listed)
             ),
             contested.fix(listed, false),
