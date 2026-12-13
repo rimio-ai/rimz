@@ -13,8 +13,8 @@ use crate::mcp::catalog::{Capability, LoadMode, SERVER_NAME};
 use super::contest::{self, ListWriters};
 use super::frontmatter::{AddedNames, AgentFrontmatter};
 use super::{
-    DefinitionCause, DefinitionErr, LoadContext, LoadScope, LoadedDefinitions, Namespace,
-    SkillCatalog, SkillCheck, SubagentCheck, frontmatter, traits,
+    Definition, DefinitionCause, DefinitionErr, LoadContext, LoadScope, LoadedDefinitions,
+    Namespace, SkillCatalog, SkillCheck, SubagentCheck, frontmatter, traits,
 };
 
 /// Chain member names that wrote each tuning field on a definition, and the files of the chain
@@ -99,7 +99,7 @@ impl PartialEq for DefinitionSource {
 
 impl Eq for DefinitionSource {}
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct DefinitionSourceInner {
     name: String,
     path: PathBuf,
@@ -257,24 +257,11 @@ impl DefinitionSource {
         context: &Arc<LoadContext>,
         failed_subagents: &Arc<BTreeMap<String, String>>,
     ) -> Self {
-        let inner = &self.inner;
         Self {
             inner: Arc::new(DefinitionSourceInner {
-                name: inner.name.clone(),
-                path: inner.path.clone(),
-                namespace: inner.namespace,
-                chain: inner.chain.clone(),
-                frontmatter: inner.frontmatter.clone(),
-                writers: inner.writers.clone(),
-                crafts: inner.crafts.clone(),
-                original_kind: inner.original_kind.clone(),
-                natural_kind: inner.natural_kind.clone(),
-                natural_variant: inner.natural_variant,
-                preference: inner.preference.clone(),
-                runtime_kind: inner.runtime_kind.clone(),
-                seat: inner.seat.clone(),
                 context: Arc::clone(context),
                 failed_subagents: Arc::clone(failed_subagents),
+                ..(*self.inner).clone()
             }),
         }
     }
@@ -374,21 +361,12 @@ impl DefinitionSourceInner {
     ) -> DefinitionSource {
         DefinitionSource {
             inner: Arc::new(Self {
-                name: self.name.clone(),
-                path: self.path.clone(),
-                namespace: self.namespace,
-                chain: self.chain.clone(),
                 frontmatter,
-                writers: self.writers.clone(),
-                crafts: self.crafts.clone(),
-                original_kind: self.original_kind.clone(),
                 natural_kind: built.agent.clone(),
                 natural_variant: built.variant,
                 preference,
                 runtime_kind,
-                seat: self.seat.clone(),
-                context: Arc::clone(&self.context),
-                failed_subagents: Arc::clone(&self.failed_subagents),
+                ..self.clone()
             }),
         }
     }
@@ -569,21 +547,11 @@ pub(super) fn resolve_namespace(mut resolver: Resolver<'_>, loaded: &mut LoadedD
         }
         if let Some(resolved) = resolved {
             let definition = &resolver.tree.definitions[&name];
-            let origin = match definition.workflow.as_deref() {
-                Some(workflow) => super::DefinitionOrigin::for_workflow(
-                    workflow,
-                    definition.frontmatter.extends.as_deref(),
-                ),
-                None => super::DefinitionOrigin::new(
-                    definition.pack.as_ref(),
-                    definition.frontmatter.extends.as_deref(),
-                ),
-            };
             loaded.insert(
                 resolver.namespace,
                 &name,
                 &definition.path,
-                &origin,
+                &definition_origin(definition),
                 resolved.profile,
             );
         }
@@ -596,8 +564,23 @@ pub(in crate::config) struct EmbeddedResolved {
     pub profile: Profile,
 }
 
-pub(super) fn resolve_repo_namespace(
+fn definition_origin(definition: &super::Definition) -> super::DefinitionOrigin {
+    match definition.workflow.as_deref() {
+        Some(workflow) => super::DefinitionOrigin::for_workflow(
+            workflow,
+            definition.frontmatter.extends.as_deref(),
+        ),
+        None => super::DefinitionOrigin::new(
+            definition.pack.as_ref(),
+            definition.frontmatter.extends.as_deref(),
+        ),
+    }
+}
+
+fn resolve_scoped_namespace(
     mut resolver: Resolver<'_>,
+    matches: impl Fn(&str) -> bool,
+    origin: impl Fn(&super::Definition) -> super::DefinitionOrigin,
 ) -> (
     BTreeMap<String, EmbeddedResolved>,
     BTreeMap<String, DefinitionErr>,
@@ -608,7 +591,7 @@ pub(super) fn resolve_repo_namespace(
         .tree
         .definitions
         .keys()
-        .filter(|name| crate::config::split_repo_profile(name).is_some())
+        .filter(|name| matches(name))
         .cloned()
         .collect();
     for name in names {
@@ -618,7 +601,7 @@ pub(super) fn resolve_repo_namespace(
     let profiles = resolver
         .resolved
         .into_iter()
-        .filter(|(name, _)| crate::config::split_repo_profile(name).is_some())
+        .filter(|(name, _)| matches(name))
         .filter_map(|(name, resolved)| {
             let resolved = resolved?;
             let definition = &tree.definitions[&name];
@@ -626,7 +609,7 @@ pub(super) fn resolve_repo_namespace(
                 name,
                 EmbeddedResolved {
                     path: definition.path.clone(),
-                    origin: super::DefinitionOrigin::Project,
+                    origin: origin(definition),
                     profile: resolved.profile,
                 },
             ))
@@ -635,7 +618,7 @@ pub(super) fn resolve_repo_namespace(
     let row_errors = resolver
         .row_errors
         .into_iter()
-        .filter(|(name, _)| crate::config::split_repo_profile(name).is_some())
+        .filter(|(name, _)| matches(name))
         .collect();
     let foreign_errors = resolver
         .foreign_resolver
@@ -643,78 +626,42 @@ pub(super) fn resolve_repo_namespace(
             foreign
                 .row_errors
                 .into_iter()
-                .filter(|(name, _)| crate::config::split_repo_profile(name).is_some())
+                .filter(|(name, _)| matches(name))
                 .collect()
         })
         .unwrap_or_default();
     (profiles, row_errors, foreign_errors)
 }
 
-/// Resolves every workflow-embedded (`<workflow>~<name>`) definition in `resolver`'s tree against
-/// parents available in its trees, returning loaded rows with provenance, per-name errors, and
-/// foreign-namespace errors for embedded keys only.
-pub(super) fn resolve_embedded_namespace(
-    mut resolver: Resolver<'_>,
+pub(super) fn resolve_repo_namespace(
+    resolver: Resolver<'_>,
 ) -> (
     BTreeMap<String, EmbeddedResolved>,
     BTreeMap<String, DefinitionErr>,
     BTreeMap<String, DefinitionErr>,
 ) {
-    resolver.collect_row_errors = true;
-    let names: Vec<String> = resolver
-        .tree
-        .definitions
-        .keys()
-        .filter(|name| crate::config::split_embedded_profile(name).is_some())
-        .cloned()
-        .collect();
-    for name in names {
-        resolver.resolve(&name);
-    }
-    let tree = resolver.tree;
-    let profiles = resolver
-        .resolved
-        .into_iter()
-        .filter(|(name, _)| crate::config::split_embedded_profile(name).is_some())
-        .filter_map(|(name, resolved)| {
-            let resolved = resolved?;
-            let definition = &tree.definitions[&name];
-            let origin = match definition.workflow.as_deref() {
-                Some(workflow) => super::DefinitionOrigin::for_workflow(
-                    workflow,
-                    definition.frontmatter.extends.as_deref(),
-                ),
-                None => super::DefinitionOrigin::new(
-                    definition.pack.as_ref(),
-                    definition.frontmatter.extends.as_deref(),
-                ),
-            };
-            Some((
-                name,
-                EmbeddedResolved {
-                    path: definition.path.clone(),
-                    origin,
-                    profile: resolved.profile,
-                },
-            ))
-        })
-        .collect();
-    let row_errors = resolver
-        .row_errors
-        .into_iter()
-        .filter(|(name, _)| crate::config::split_embedded_profile(name).is_some())
-        .collect();
-    let foreign_errors = resolver
-        .foreign_resolver
-        .map(|foreign| {
-            foreign
-                .row_errors
-                .into_iter()
-                .filter(|(name, _)| crate::config::split_embedded_profile(name).is_some())
-                .collect()
-        })
-        .unwrap_or_default();
-    (profiles, row_errors, foreign_errors)
+    resolve_scoped_namespace(
+        resolver,
+        |name| crate::config::split_repo_profile(name).is_some(),
+        |_| super::DefinitionOrigin::Project,
+    )
+}
+
+/// Resolves every workflow-embedded (`<workflow>~<name>`) definition in `resolver`'s tree against
+/// parents available in its trees, returning loaded rows with provenance, per-name errors, and
+/// foreign-namespace errors for embedded keys only.
+pub(super) fn resolve_embedded_namespace(
+    resolver: Resolver<'_>,
+) -> (
+    BTreeMap<String, EmbeddedResolved>,
+    BTreeMap<String, DefinitionErr>,
+    BTreeMap<String, DefinitionErr>,
+) {
+    resolve_scoped_namespace(
+        resolver,
+        |name| crate::config::split_embedded_profile(name).is_some(),
+        definition_origin,
+    )
 }
 
 impl<'a> Resolver<'a> {
@@ -1157,7 +1104,7 @@ impl Resolver<'_> {
             None => vec![name.to_owned()],
         };
         let crafts: Vec<PromptSource>;
-        let mut profile = if let Some(parent_name) = parent_name.as_deref() {
+        let (written_kind, written_variant) = if let Some(parent_name) = parent_name.as_deref() {
             let (in_own, in_foreign) = self.parent_trees(parent_name);
             if in_own || in_foreign {
                 let parent = if in_own {
@@ -1203,13 +1150,9 @@ impl Resolver<'_> {
                     {
                         fm.model = None;
                     }
-                    let mut profile = empty_profile(runtime.kind());
-                    profile.variant = runtime.variant;
-                    profile
+                    (runtime.kind().to_owned(), runtime.variant)
                 } else {
-                    let mut profile = empty_profile(&parent.profile.agent);
-                    profile.variant = parent.profile.variant;
-                    profile
+                    (parent.profile.agent, parent.profile.variant)
                 }
             } else {
                 self.tree.lookup(parent_name, path)?;
@@ -1236,16 +1179,14 @@ impl Resolver<'_> {
                 ));
             }
         } else if let Some(runtime) = own_harness {
-            let mut profile = empty_profile(runtime.kind());
-            profile.variant = runtime.variant;
             crafts = self.seat_crafts.to_vec();
-            profile
+            (runtime.kind().to_owned(), runtime.variant)
         } else if let Some(kind) = fm.model.as_deref().and_then(agents::definition_model_kind) {
             crafts = self.seat_crafts.to_vec();
-            empty_profile(kind)
+            (kind.to_owned(), None)
         } else if fm.tier.is_some() || fm.inherit_model {
             crafts = self.seat_crafts.to_vec();
-            empty_profile("")
+            (String::new(), None)
         } else {
             return Err(DefinitionErr::new(
                 path,
@@ -1271,30 +1212,28 @@ impl Resolver<'_> {
                 ),
             ));
         }
-        let kindless = fm.inherit_model && profile.agent.is_empty();
-        let (written_kind, written_variant, tier) = if kindless {
+        let kindless = fm.inherit_model && written_kind.is_empty();
+        let (kind, variant, tier) = if kindless {
             (String::new(), None, None)
         } else {
-            if agents::runs_other_providers_models(&profile.agent) {
-                runtime_kind = Some(profile.agent.clone());
-                preference.family = Some(profile.agent.clone());
+            if agents::runs_other_providers_models(&written_kind) {
+                runtime_kind = Some(written_kind.clone());
+                preference.family = Some(written_kind.clone());
             }
             let (kind, variant) = engine::file_kind(&engine::Lines {
-                kind: &profile.agent,
-                variant: profile.variant,
+                kind: &written_kind,
+                variant: written_variant,
                 model: fm.model.as_deref(),
                 family: runtime_kind.as_deref(),
             })
             .map_err(|error| error.into_definition_err(path))?;
-            let (written_kind, written_variant) = (profile.agent.clone(), profile.variant);
-            (profile.agent, profile.variant) = (kind.to_owned(), variant);
             let tier = fm
                 .tier
                 .as_deref()
                 .map(str::parse::<ModelTier>)
                 .transpose()
                 .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
-            (written_kind, written_variant, tier)
+            (kind.to_owned(), variant, tier)
         };
         let mut craft_state = CraftState::Pending {
             machine_traits: self.machine_traits.unwrap_or(self.scope.traits),
@@ -1315,9 +1254,9 @@ impl Resolver<'_> {
             frontmatter: unresolved.clone(),
             writers: writers.clone(),
             crafts,
-            original_kind: profile.agent.clone(),
-            natural_kind: profile.agent.clone(),
-            natural_variant: profile.variant,
+            original_kind: kind.clone(),
+            natural_kind: kind,
+            natural_variant: variant,
             preference: preference.clone(),
             runtime_kind: runtime_kind.clone(),
             seat: self.seat.clone(),
@@ -1389,68 +1328,71 @@ impl Resolver<'_> {
             crafts: resolved_crafts,
         })
     }
+}
 
-    /// The harness base `name` as its row in this resolver's namespace: validated as a profile of
-    /// its kind, less the fields the namespace refuses, its rendered body the system prompt.
-    pub(super) fn kind_base(&self, name: &str, built_in: bool) -> Result<Profile, DefinitionErr> {
-        let definition = &self.tree.definitions[name];
-        let fm = definition.frontmatter.clone().for_namespace(self.namespace);
-        if fm
-            .model
-            .as_deref()
-            .is_some_and(crate::config::is_inherit_model)
-        {
+pub(super) fn kind_base(
+    scope: LoadScope<'_>,
+    namespace: &'static str,
+    name: &str,
+    definition: &Definition,
+    built_in: bool,
+) -> Result<Profile, DefinitionErr> {
+    let fm = definition.frontmatter.clone().for_namespace(namespace);
+    if fm
+        .model
+        .as_deref()
+        .is_some_and(crate::config::is_inherit_model)
+    {
+        return Err(DefinitionErr::new(
+            &definition.path,
+            "`model: inherit` is only supported in subagent profiles; set a concrete \
+             model or omit `model:`",
+        ));
+    }
+    let mut craft_state = CraftState::Pending {
+        machine_traits: scope.traits,
+        repo_traits: scope.traits,
+        body: &definition.body,
+        traits: &definition.traits,
+        cached: None,
+        read_trait: None,
+    };
+    let writers = ListWriters::own(&fm, &definition.path);
+    let mut profile = finish_profile(
+        scope.context,
+        &definition.path,
+        name,
+        namespace,
+        None,
+        name,
+        None,
+        true,
+        true,
+        fm,
+        &writers,
+        Vec::new(),
+        &mut craft_state,
+    )?;
+    profile.system_prompt_file = profile.append_system_prompt_files.pop();
+    profile.built_in_base = built_in;
+    if profile.system_prompt_file.is_none() {
+        if !built_in {
             return Err(DefinitionErr::new(
                 &definition.path,
-                "`model: inherit` is only supported in subagent profiles; set a concrete \
-                 model or omit `model:`",
+                super::empty_kind_base(name),
             ));
         }
-        let mut craft_state = CraftState::Pending {
-            machine_traits: self.scope.traits,
-            repo_traits: self.scope.traits,
-            body: &definition.body,
-            traits: &definition.traits,
-            cached: None,
-            read_trait: None,
-        };
-        let writers = ListWriters::own(&fm, &definition.path);
-        let mut profile = finish_profile(
-            self.scope.context,
-            &definition.path,
-            name,
-            self.namespace,
-            None,
-            name,
-            None,
-            true,
-            true,
-            fm,
-            &writers,
-            Vec::new(),
-            &mut craft_state,
-        )?;
-        profile.system_prompt_file = profile.append_system_prompt_files.pop();
-        profile.built_in_base = built_in;
-        if profile.system_prompt_file.is_none() {
-            if !built_in {
-                return Err(DefinitionErr::new(
-                    &definition.path,
-                    super::empty_kind_base(name),
-                ));
-            }
-            // An appending kind's built-in base has no body, yet stands as the base its
-            // definitions' crafts and team text compose onto.
-            profile.system_prompt_file = Some(PromptSource::Text {
-                origin: definition.path.clone(),
-                text: String::new(),
-            });
-        }
-        // Its tuning fills below written values at launch, so it sets no definition defaults.
-        profile.kind_defaults = false;
-        profile.auto_compact_default = None;
-        Ok(profile)
+        // An appending kind's built-in base has no body, yet stands as the base its
+        // definitions' crafts and team text compose onto.
+        profile.system_prompt_file = Some(PromptSource::Text {
+            origin: definition.path.clone(),
+            text: String::new(),
+        });
     }
+    // Its tuning fills below written values at launch, so it sets no definition defaults.
+    profile.kind_defaults = false;
+    profile.auto_compact_default = None;
+    Ok(profile)
 }
 
 #[expect(
@@ -1506,29 +1448,10 @@ fn finish_profile(
     } else {
         // Kindless `model: inherit` subagents have no harness base until launch, so keep pending
         // `+` lists on the definition source and only validate their syntax here.
-        let mut added = AddedNames::default();
-        if fm
-            .skills
-            .as_ref()
-            .is_some_and(|list| list.iter().any(|entry| frontmatter::is_plus(entry)))
-        {
-            added.skills = fm.skills.take().map(|list| {
-                list.iter()
-                    .map(|entry| frontmatter::added(entry).to_owned())
-                    .collect()
-            });
-        }
-        if fm
-            .mcps
-            .as_ref()
-            .is_some_and(|list| list.iter().any(|entry| frontmatter::is_plus(entry)))
-        {
-            added.mcps = fm.mcps.take().map(|list| {
-                list.iter()
-                    .map(|entry| frontmatter::added(entry).to_owned())
-                    .collect()
-            });
-        }
+        let added = AddedNames {
+            skills: take_plus_list(&mut fm.skills),
+            mcps: take_plus_list(&mut fm.mcps),
+        };
         (SeatSkillEdits::default(), added)
     };
     profile.allowed_tools = fm
@@ -1625,17 +1548,9 @@ fn finish_profile(
                     ));
                 }
             }
-            let has_plus = !has_kind && written.iter().any(|entry| frontmatter::is_plus(entry));
-            let stripped: Vec<String> = written
-                .iter()
-                .map(|entry| frontmatter::added(entry).to_owned())
-                .collect();
-            let lowered = lower_capabilities(
-                path,
-                if has_plus { &stripped } else { written },
-                fm.skills.as_deref(),
-            )?;
-            (!has_plus).then_some(lowered)
+            parse_maybe_plus(written, has_kind, |entries| {
+                lower_capabilities(path, entries, fm.skills.as_deref())
+            })?
         }
         None => None,
     };
@@ -1656,16 +1571,9 @@ fn finish_profile(
     let tools = match lowered {
         Some(lowered) => Some(lowered),
         None => match fm.tools.as_deref() {
-            Some(listed) => {
-                let has_plus = !has_kind && listed.iter().any(|entry| frontmatter::is_plus(entry));
-                let stripped: Vec<String> = listed
-                    .iter()
-                    .map(|entry| frontmatter::added(entry).to_owned())
-                    .collect();
-                let parsed = ToolSet::parse(if has_plus { &stripped } else { listed })
-                    .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
-                (!has_plus).then_some(parsed)
-            }
+            Some(listed) => parse_maybe_plus(listed, has_kind, |entries| {
+                ToolSet::parse(entries).map_err(|error| DefinitionErr::new(path, error.to_string()))
+            })?,
             None => None,
         },
     };
@@ -1899,6 +1807,34 @@ fn finish_profile(
         return Err(DefinitionErr::new(path, message));
     }
     Ok(profile)
+}
+
+fn take_plus_list(list: &mut Option<Vec<String>>) -> Option<Vec<String>> {
+    list.take_if(|entries| entries.iter().any(|entry| frontmatter::is_plus(entry)))
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| frontmatter::added(entry).to_owned())
+                .collect()
+        })
+}
+
+fn parse_maybe_plus<T>(
+    entries: &[String],
+    has_kind: bool,
+    parse: impl FnOnce(&[String]) -> Result<T, DefinitionErr>,
+) -> Result<Option<T>, DefinitionErr> {
+    let has_plus = !has_kind && entries.iter().any(|entry| frontmatter::is_plus(entry));
+    let parsed = if has_plus {
+        let stripped: Vec<String> = entries
+            .iter()
+            .map(|entry| frontmatter::added(entry).to_owned())
+            .collect();
+        parse(&stripped)?
+    } else {
+        parse(entries)?
+    };
+    Ok((!has_plus).then_some(parsed))
 }
 
 /// Settles `fm`'s lists as `finish_profile` lowers them: its harness base filled in below the chain
