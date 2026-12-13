@@ -818,6 +818,12 @@ pub(super) struct LaunchFailure {
     pub(super) detail: String,
 }
 
+impl LaunchFailure {
+    pub(super) fn is_work_in_progress_refusal(&self) -> bool {
+        extract_error_line(&self.detail).is_some_and(|line| line.contains("has work in progress"))
+    }
+}
+
 pub(super) const CONTINUE_FOCUS_TIMEOUT: Duration = Duration::from_millis(2000);
 pub(super) const CONTINUE_FOCUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 

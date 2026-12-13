@@ -5083,9 +5083,9 @@ fatal: git worktree add failed
     );
     let failed_footer = footer_row(&mut state, 100, 30);
     assert!(
-        failed_footer.contains("⏎ retry")
-            && failed_footer.contains("⇥ options")
-            && failed_footer.contains("esc for j/k"),
+        failed_footer.contains("esc for j/k")
+            && !failed_footer.contains("⏎ retry")
+            && !failed_footer.contains("⇥ options"),
         "failed footer hints: {failed_footer:?}"
     );
 
@@ -29738,5 +29738,64 @@ fn plan_view_fast_field_matches_form_wording_across_providers() {
     assert!(
         command.contains("fast          not supported"),
         "command harness must say not supported:\n{command}"
+    );
+}
+
+#[test]
+fn wip_launch_failure_drops_retry_hint_while_other_failures_keep_it() {
+    let mut wip = launch_state(setup(), Some("/project"));
+    let summary = wip.current_launch_summary().unwrap();
+    wip.begin_launch(summary);
+    wip.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "rimz: warning: worktree `stage-file` has uncommitted changes\n\
+         error: worktree `stage-file` has work in progress; launch fresh with `rimz agents brainstormer -w stage-file --existing`\n"
+            .to_owned(),
+    ));
+    let typing_footer = footer_row(&mut wip, 100, 30);
+    assert!(
+        typing_footer.contains("esc for j/k")
+            && !typing_footer.contains("⏎ retry")
+            && !typing_footer.contains("⇥ options"),
+        "WIP refusal typing footer should show only esc for j/k: {typing_footer:?}"
+    );
+
+    wip.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(wip.input_mode, InputMode::Navigating);
+    let nav_footer = footer_row(&mut wip, 100, 30);
+    assert!(
+        nav_footer.contains("esc close")
+            && nav_footer.contains("/ type")
+            && nav_footer.contains("j k move")
+            && !nav_footer.contains("⏎ retry")
+            && !nav_footer.contains("⇥ options"),
+        "WIP refusal navigating footer should omit retry and options: {nav_footer:?}"
+    );
+
+    let mut other = launch_state(setup(), Some("/project"));
+    let summary = other.current_launch_summary().unwrap();
+    other.begin_launch(summary);
+    other.finish_launch(LaunchChildOutcome::from_exit(
+        Some(1),
+        "error: agent name `level-kernel` is already in use\n".to_owned(),
+    ));
+    let other_typing_footer = footer_row(&mut other, 100, 30);
+    assert!(
+        other_typing_footer.contains("⏎ retry")
+            && other_typing_footer.contains("⇥ options")
+            && other_typing_footer.contains("esc for j/k"),
+        "non-WIP failure typing footer must keep retry and options: {other_typing_footer:?}"
+    );
+
+    other.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(other.input_mode, InputMode::Navigating);
+    let other_nav_footer = footer_row(&mut other, 100, 30);
+    assert!(
+        other_nav_footer.contains("esc close")
+            && other_nav_footer.contains("⏎ retry")
+            && other_nav_footer.contains("⇥ options")
+            && other_nav_footer.contains("/ type")
+            && other_nav_footer.contains("j k move"),
+        "non-WIP failure navigating footer must keep retry and options: {other_nav_footer:?}"
     );
 }
