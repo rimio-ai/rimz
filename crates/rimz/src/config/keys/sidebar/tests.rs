@@ -208,6 +208,59 @@ fn invalid_entries_warn_with_dotted_paths_and_keep_the_rest() {
 }
 
 #[test]
+fn duplicate_canonical_sequences_report_notices_and_keep_defaults() {
+    let collided_default =
+        config("[keys.sidebar]\n'Ctrl+l' = 'help'\n'c-l' = 'move.down'\n'w' = 'help'\n");
+    let notices = &collided_default.notices.key_bindings;
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    for (path, other) in [
+        ("keys.sidebar.\"Ctrl+l\"", "\"c-l\""),
+        ("keys.sidebar.\"c-l\"", "\"Ctrl+l\""),
+    ] {
+        let notice = &notices[path];
+        assert!(notice.starts_with(path), "{notice}");
+        assert!(notice.contains("\"Ctrl+l\""), "{notice}");
+        assert!(notice.contains(other), "{notice}");
+        assert!(notice.ends_with("binding ignored"), "{notice}");
+    }
+    let map = collided_default.sidebar_keymap();
+    assert_eq!(action(&map, "Ctrl+l"), SequenceMatch::Action(A::ViewRedraw));
+    assert_eq!(action(&map, "w"), SequenceMatch::Action(A::Help));
+
+    let collided_unbind = config("[keys.sidebar]\n'Ctrl+l' = 'none'\n'c-l' = 'help'\n");
+    assert_eq!(collided_unbind.notices.key_bindings.len(), 2);
+    assert_eq!(
+        action(&collided_unbind.sidebar_keymap(), "Ctrl+l"),
+        SequenceMatch::Action(A::ViewRedraw)
+    );
+
+    let collided_unbound = config("[keys.sidebar]\n'Ctrl+x' = 'help'\n'c-x' = 'move.down'\n");
+    assert_eq!(collided_unbound.notices.key_bindings.len(), 2);
+    assert_eq!(
+        action(&collided_unbound.sidebar_keymap(), "Ctrl+x"),
+        SequenceMatch::Unbound
+    );
+
+    let collided_three =
+        config("[keys.sidebar]\n'g g' = 'help'\n'g  g' = 'none'\n' g g ' = 'move.down'\n");
+    assert_eq!(collided_three.notices.key_bindings.len(), 3);
+    assert_eq!(
+        action(&collided_three.sidebar_keymap(), "g g"),
+        SequenceMatch::Action(A::MoveTop)
+    );
+
+    let valid_and_invalid = config("[keys.sidebar]\n'Ctrl+l' = 'help'\n'c-l' = 'move.sideways'\n");
+    assert_eq!(valid_and_invalid.notices.key_bindings.len(), 1);
+    assert!(
+        valid_and_invalid.notices.key_bindings["keys.sidebar.\"c-l\""].contains("unknown action")
+    );
+    assert_eq!(
+        action(&valid_and_invalid.sidebar_keymap(), "Ctrl+l"),
+        SequenceMatch::Action(A::Help)
+    );
+}
+
+#[test]
 fn empty_sequence_lookup_is_unbound() {
     assert_eq!(SidebarKeymap::default().lookup(&[]), SequenceMatch::Unbound);
 }
