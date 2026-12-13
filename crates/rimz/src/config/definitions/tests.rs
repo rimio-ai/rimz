@@ -12930,3 +12930,52 @@ fn customize_set_with_copy_distinguishes_inheritable_from_copy_only_items() {
     assert!(!root.path().join("agents/pi.md").exists());
     drop(pack);
 }
+
+#[test]
+fn customize_set_keeps_trailing_zero_text_on_every_agent_string_and_list_field() {
+    let root = tempfile::tempdir().unwrap();
+    let pack = linked_pack(root.path(), "crew");
+    definition(
+        pack.path(),
+        "agents/worker.md",
+        "harness: pi",
+        "Pack worker.",
+    );
+    let loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        Some(272_000),
+    );
+    let worker = loaded
+        .pack_items
+        .iter()
+        .find(|item| item.kind == crate::packs::ItemType::Agents && item.name == "worker")
+        .unwrap();
+    let cases = frontmatter::AGENT_STRING_FIELDS
+        .iter()
+        .map(|field| (*field, "4.50", format!("{field}: \"4.50\"\n")))
+        .chain(
+            frontmatter::AGENT_LIST_FIELDS
+                .iter()
+                .map(|field| (*field, "[4.50]", format!("{field}: [\"4.50\"]\n"))),
+        );
+    for (field, value, expected) in cases {
+        let written = customization::customize(
+            root.path(),
+            &[worker],
+            false,
+            &[(field.to_owned(), value.to_owned())],
+        )
+        .unwrap_or_else(|error| panic!("--set {field}={value}: {error}"));
+        let text = std::fs::read_to_string(&written[0]).unwrap();
+        assert!(
+            text.contains(&expected),
+            "--set {field}={value} wrote {text}"
+        );
+        std::fs::remove_file(&written[0]).unwrap();
+    }
+    drop(pack);
+}

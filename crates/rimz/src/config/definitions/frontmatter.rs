@@ -64,6 +64,25 @@ pub(super) struct AgentFrontmatter {
     _agent: (),
 }
 
+pub(super) const AGENT_STRING_FIELDS: [&str; 6] = [
+    "harness",
+    "description",
+    "model",
+    "tier",
+    "effort",
+    "headroom",
+];
+
+pub(super) const AGENT_LIST_FIELDS: [&str; 7] = [
+    "traits",
+    "tools",
+    "capabilities",
+    "allowed-tools",
+    "subagents",
+    "skills",
+    "mcps",
+];
+
 pub(super) fn is_plus(entry: &str) -> bool {
     entry.trim_start().starts_with('+')
 }
