@@ -1569,6 +1569,64 @@ fn pinned_tier_walk_skips_unowned_entries_across_build_and_pick() {
 }
 
 #[test]
+fn resume_tier_uses_runs_tier_model_for_foreign_prefix_providers() {
+    use ModelTier::{Intern, Junior};
+
+    let selected = World::default()
+        .tiers(
+            "junior = ['deepseek-v4.1-flash', 'claude-sonnet-4-6']\n\
+             senior = []\n\
+             principal = []",
+        )
+        .run(|t, p| {
+            let req = Resume {
+                tier: Some(Junior),
+                ..resume_of("antigravity", def("rev", "antigravity", None, None))
+            };
+            resume(&req, t, p)
+        });
+    assert_eq!(selected, "antigravity/-/claude-sonnet-4-6/junior");
+
+    let missing = World::default()
+        .tiers(
+            "intern = ['deepseek-v4.1-flash']\n\
+             junior = ['gpt-5.4-mini']\n\
+             senior = ['claude-sonnet-4-6']\n\
+             principal = []",
+        )
+        .run(|t, p| {
+            let req = Resume {
+                tier: Some(Junior),
+                ..resume_of("antigravity", def("rev", "antigravity", None, None))
+            };
+            resume(&req, t, p)
+        });
+    assert_eq!(
+        missing,
+        "NoEligible: tier junior has no entry for antigravity; tiers carrying antigravity: senior"
+    );
+
+    let unowned_only = World::default()
+        .tiers(
+            "intern = ['deepseek-v4.1-flash']\n\
+             junior = []\n\
+             senior = []\n\
+             principal = []",
+        )
+        .run(|t, p| {
+            let req = Resume {
+                tier: Some(Intern),
+                ..resume_of("antigravity", def("rev", "antigravity", None, None))
+            };
+            resume(&req, t, p)
+        });
+    assert_eq!(
+        unowned_only,
+        "NoEligible: tier intern has no entry for antigravity; tiers carrying antigravity: none"
+    );
+}
+
+#[test]
 fn fresh_harness_without_model_refuses_with_structured_facts_and_tool_wording() {
     use HarnessTargetKind::{AgentProfile, BareHarness, SubagentProfile, TeamRole};
     use ModelTier::Senior;
