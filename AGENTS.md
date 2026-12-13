@@ -72,7 +72,7 @@ Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHIT
 
 **Subsystems** in `crates/rimz/src/`, each carrying its own `AGENTS.md` contract:
 
-- `cli/`: command parsing, subcommand `run(...)` handlers, shared `cli/render/` output.
+- `cli/`: command parsing, command catalog (`cli/catalog/`), subcommand `run(...)` handlers, shared `cli/render/` output.
 - `agents/`: provider catalog, capability contracts, adapters, state rollup, spend/pricing, logins.
 - `room/`: managed-room context, birth/reset/teardown lifecycle, health gating.
 - `sandbox/`: Linux bubblewrap mount views, temp units, skill views, capability preflight.
