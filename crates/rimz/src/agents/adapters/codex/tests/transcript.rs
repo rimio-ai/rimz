@@ -746,8 +746,6 @@ fn usage_from_transcript_reads_split_totals_and_separates_zero_from_unknown() {
     assert_eq!(usage.last_cache_write_tokens, Some(8_000));
     assert_eq!(usage.last_output_tokens, Some(800));
 
-    // A brand-new session reads as explicit zero usage, without a window
-    // until Codex reports one.
     let fresh = dir.path().join("fresh.jsonl");
     std::fs::write(
         &fresh,
@@ -756,12 +754,12 @@ fn usage_from_transcript_reads_split_totals_and_separates_zero_from_unknown() {
     .unwrap();
     let usage = usage_from_transcript(&fresh);
     assert_eq!(usage.context_window, None);
-    assert_eq!(usage.total_tokens, Some(0));
+    assert_eq!(usage.total_tokens, None);
     assert_eq!(usage.effort, None);
-    assert_eq!(usage.last_input_tokens, Some(0));
-    assert_eq!(usage.last_cached_input_tokens, Some(0));
-    assert_eq!(usage.last_cache_write_tokens, Some(0));
-    assert_eq!(usage.last_output_tokens, Some(0));
+    assert_eq!(usage.last_input_tokens, None);
+    assert_eq!(usage.last_cached_input_tokens, None);
+    assert_eq!(usage.last_cache_write_tokens, None);
+    assert_eq!(usage.last_output_tokens, None);
 
     // An unreadable rollout is unknown, not zero — the gauge stays hidden.
     let usage = usage_from_transcript(Path::new("/nonexistent/path/rollout.jsonl"));
@@ -792,13 +790,15 @@ fn task_started_reports_the_whole_file_window_before_any_usage() {
         "\n",
         r#"{"type":"event_msg","payload":{"type":"task_started","model_context_window":828400}}"#,
     );
-    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage(true);
+    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage();
     assert_eq!(usage.context_window, Some(828_400));
-    assert_eq!(usage.total_tokens, Some(0));
-    assert_eq!(usage.last_input_tokens, Some(0));
-    assert_eq!(usage.last_cached_input_tokens, Some(0));
-    assert_eq!(usage.last_cache_write_tokens, Some(0));
-    assert_eq!(usage.last_output_tokens, Some(0));
+    assert_eq!(usage.total_tokens, None);
+    assert_eq!(usage.last_input_tokens, None);
+    assert_eq!(usage.last_cached_input_tokens, None);
+    assert_eq!(usage.last_cache_write_tokens, None);
+    assert_eq!(usage.last_output_tokens, None);
+    let (tokens, _) = transcript_enrichment(&usage, None, &Default::default());
+    assert!(tokens.is_none());
 }
 
 #[test]
@@ -810,7 +810,7 @@ fn newest_reported_window_and_newest_usage_are_selected_independently() {
         "\n",
         r#"{"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}"#,
     );
-    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage(false);
+    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage();
     assert_eq!(usage.context_window, Some(828_400));
     assert_eq!(usage.last_input_tokens, Some(120));
     assert_eq!(usage.total_tokens, Some(128));
@@ -819,7 +819,7 @@ fn newest_reported_window_and_newest_usage_are_selected_independently() {
         "{tail}\n{}",
         r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":250,"total_tokens":260},"model_context_window":372400}}}"#,
     );
-    let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage(false);
+    let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage();
     assert_eq!(usage.context_window, Some(372_400));
     assert_eq!(usage.last_input_tokens, Some(250));
 }
@@ -837,7 +837,7 @@ fn token_count_without_a_window_never_substitutes_a_guess() {
             token_count["payload"]["info"]["model_context_window"] = json!(window);
         }
         let usage = scan_transcript_tail(&token_count.to_string(), TranscriptScanNeed::UsageOnly)
-            .into_usage(true);
+            .into_usage();
         assert_eq!(usage.context_window, None);
         assert_eq!(usage.total_tokens, Some(128));
     }
@@ -863,7 +863,7 @@ fn usage_scan_reads_past_model_and_usage_until_it_finds_a_reported_window() {
             records[3]["payload"]["model_context_window"] = json!(window);
         }
         let tail = records.map(|record| record.to_string()).join("\n");
-        let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage(false);
+        let usage = scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage();
         assert_eq!(usage.context_window, Some(828_400));
         assert_eq!(usage.last_input_tokens, Some(120));
     }
@@ -873,7 +873,7 @@ fn usage_scan_reads_past_model_and_usage_until_it_finds_a_reported_window() {
 fn bounded_window_only_tail_supplies_no_sidecar_token_reading() {
     let tail =
         r#"{"type":"event_msg","payload":{"type":"task_started","model_context_window":828400}}"#;
-    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage(false);
+    let usage = scan_transcript_tail(tail, TranscriptScanNeed::UsageOnly).into_usage();
     assert_eq!(usage.context_window, Some(828_400));
     assert_eq!(usage.last_input_tokens, None);
     assert_eq!(usage.total_tokens, None);
@@ -898,7 +898,7 @@ fn shared_scan_keeps_latest_usage_and_same_turn_plan_past_older_recovery() {
     );
 
     let (usage, outcome, raw_error) =
-        scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).into_parts(true);
+        scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).into_parts();
     assert_eq!(usage.model.as_deref(), Some("gpt-5.5"));
     assert_eq!(usage.effort.as_deref(), Some("high"));
     assert_eq!(usage.last_input_tokens, Some(120));
@@ -1885,9 +1885,6 @@ fn infer_turn_death_from_spent_window_parks_only_generic_marker() {
 
 #[test]
 fn transcript_enrichment_maps_split_to_rich_usage() {
-    // The latest-call split maps onto `current_usage` (cache-read and cache-write
-    // slices removed from fresh input), with no baked percentage — the gauge
-    // derives it from `current_usage` over the window downstream.
     let split = TranscriptUsage {
         context_window: Some(10_000),
         total_tokens: Some(4_200),
@@ -1897,24 +1894,20 @@ fn transcript_enrichment_maps_split_to_rich_usage() {
         last_cached_input_tokens: Some(1_000),
         last_cache_write_tokens: Some(100),
         last_output_tokens: Some(80),
+        ..TranscriptUsage::default()
     };
     let (tokens, model_id) =
         transcript_enrichment(&split, None, &std::collections::BTreeMap::new());
     let tokens = tokens.expect("tokens are mapped");
-    let current = tokens.current_usage.expect("current usage is mapped");
+    let reading = tokens.reading().expect("reading is mapped");
+    let call = reading.call().expect("call split is mapped");
     assert_eq!(tokens.context_window_size, Some(10_000));
-    assert_eq!(tokens.used_percentage, None);
-    assert_eq!(current.input_tokens, Some(100));
-    assert_eq!(current.cache_read_input_tokens, Some(1_000));
-    assert_eq!(current.cache_creation_input_tokens, Some(100));
-    assert_eq!(current.output_tokens, Some(80));
-    assert_eq!(
-        current.input_tokens.unwrap()
-            + current.cache_read_input_tokens.unwrap()
-            + current.cache_creation_input_tokens.unwrap_or(0),
-        split.last_input_tokens.unwrap(),
-        "rich context numerator matches the row-level fallback"
-    );
+    assert_eq!(reading.occupancy_tokens(), Some(1_200));
+    assert_eq!(call.fresh_input(), 100);
+    assert_eq!(call.cache_read(), 1_000);
+    assert_eq!(call.cache_write(), 100);
+    assert_eq!(call.output(), 80);
+    assert_eq!(call.input_tokens(), split.last_input_tokens.unwrap());
     assert_eq!(model_id.as_deref(), Some("gpt-5"));
 }
 
@@ -2004,9 +1997,8 @@ fn refresh_transcript_context_stat_gate_skips_unchanged_tail() {
     assert_eq!(tokens.context_window_size, Some(100));
     assert_eq!(
         tokens
-            .current_usage
-            .as_ref()
-            .and_then(|usage| usage.input_tokens),
+            .reading()
+            .and_then(|reading| reading.occupancy_tokens()),
         Some(50)
     );
     assert_ne!(refresh.transcript_stat, Some(stat));
@@ -3054,4 +3046,179 @@ fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
         Some(expected_totals),
         "smaller replacement fold never lowers session totals"
     );
+}
+
+#[test]
+fn codex_readings_exclude_output_guard_compaction_and_distinguish_post_compaction_estimate() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy};
+    use crate::agents::context::record::AgentContextRecord;
+    use crate::agents::testkit::hook_observation;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pricing_cache = dir.path().join("pricing.v1.sqlite");
+    let rollout = dir.path().join("rollout-compaction.jsonl");
+    let t1: Timestamp = "2026-07-13T10:00:01Z".parse().unwrap();
+    let t2: Timestamp = "2026-07-13T10:00:05Z".parse().unwrap();
+    let t3: Timestamp = "2026-07-13T10:00:09Z".parse().unwrap();
+    let t4: Timestamp = "2026-07-13T10:00:15Z".parse().unwrap();
+
+    let pre_compaction = concat!(
+        r#"{"timestamp":"2026-07-13T10:00:00Z","type":"session_meta","payload":{"id":"sess-cmp"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5.5"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-07-13T10:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1200,"cached_input_tokens":1000,"cache_write_input_tokens":100,"output_tokens":80,"total_tokens":1280},"model_context_window":258400}}}"#,
+        "\n",
+    );
+    std::fs::write(&rollout, pre_compaction).unwrap();
+
+    let mut record = AgentContextRecord::new(
+        "codex",
+        "sess-cmp",
+        crate::agents::AgentContext::new("codex", t1),
+    );
+    let refresh_from_record = |record: &AgentContextRecord| {
+        let rollout_text = rollout.to_string_lossy().into_owned();
+        refresh_transcript_context(&LocalContextRefreshCtx {
+            open_permission_since: None,
+            prior_permission_settle: None,
+            login_env: &BTreeMap::new(),
+            agent_id: "sess-cmp",
+            model_hint: None,
+            prior_session_name: None,
+            prior_model_display_name: None,
+            current_transcript_path: Some(&rollout_text),
+            prior_transcript_path: record.transcript_path.as_deref(),
+            prior_transcript_stat: record.transcript_stat.as_ref(),
+            prior_spend_fold: record.spend_fold.as_ref(),
+            prior_model_context_limits_key: None,
+            shared_pricing_cache_path: &pricing_cache,
+        })
+    };
+
+    let first = refresh_from_record(&record).expect("initial refresh");
+    record.apply_local_refresh(CodexAdapter.spec(), first, t1);
+    let expected_call = CallSplit::new(Some(100), Some(100), Some(1_000), Some(80)).unwrap();
+    let expected_reading = ContextReading::from_call(expected_call, t1);
+    let tokens = record.context.tokens.as_ref().unwrap();
+    assert_eq!(
+        tokens.reading_shape,
+        Some(crate::agents::context::reading::ReadingShapeMarker::Call)
+    );
+    assert_eq!(tokens.decode_reading(t1).reading, Some(expected_reading));
+    assert_eq!(tokens.context_window_size, Some(258_400));
+
+    let hook_obs = hook_observation(
+        &CodexAdapter,
+        "Stop",
+        &json!({
+            "session_id": "sess-cmp",
+            "transcript_path": rollout,
+            "total_tokens": 999_999,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        hook_obs.usage.reading(),
+        Some(ContextReading::from_call(
+            expected_call,
+            Timestamp::UNIX_EPOCH
+        )),
+    );
+    assert_eq!(
+        hook_obs.usage.reading().unwrap().occupancy_tokens(),
+        Some(1_200)
+    );
+
+    let with_compacted = format!(
+        "{pre_compaction}{}\n",
+        r#"{"timestamp":"2026-07-13T10:00:05Z","type":"compacted","payload":{}}"#,
+    );
+    std::fs::write(&rollout, &with_compacted).unwrap();
+    let cleared = refresh_from_record(&record).expect("compaction clears prior reading");
+    record.apply_local_refresh(CodexAdapter.spec(), cleared, t2);
+    let tokens = record.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading(), None);
+    assert_eq!(tokens.explicit_clear_at(), Some(t2));
+    assert_eq!(tokens.context_window_size, Some(258_400));
+
+    let hook_cleared = hook_observation(
+        &CodexAdapter,
+        "PostCompact",
+        &json!({
+            "session_id": "sess-cmp",
+            "transcript_path": rollout,
+            "total_tokens": 999_999,
+        }),
+    )
+    .unwrap();
+    assert!(hook_cleared.usage.is_reading_cleared());
+    assert_eq!(hook_cleared.usage.reading(), None);
+    assert_eq!(hook_cleared.usage.context_window, Some(258_400));
+
+    let with_estimate = format!(
+        "{with_compacted}{}\n",
+        r#"{"timestamp":"2026-07-13T10:00:09Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":14200},"model_context_window":258400}}}"#,
+    );
+    std::fs::write(&rollout, &with_estimate).unwrap();
+    let est_refresh = refresh_from_record(&record).expect("estimate refreshes");
+    record.apply_local_refresh(CodexAdapter.spec(), est_refresh, t3);
+    let tokens = record.context.tokens.as_ref().unwrap();
+    let est_reading = tokens.decode_reading(t3).reading.expect("estimate reading");
+    assert_eq!(
+        est_reading,
+        ContextReading::post_compaction_estimate(Occupancy::tokens(14_200), t3),
+    );
+    assert!(est_reading.is_estimate());
+    assert_eq!(est_reading.call(), None);
+
+    let zero_only = dir.path().join("rollout-zero-only.jsonl");
+    std::fs::write(
+        &zero_only,
+        concat!(
+            r#"{"timestamp":"2026-07-13T10:00:10Z","type":"session_meta","payload":{"id":"sess-zero"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-07-13T10:00:15Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":0},"model_context_window":258400}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let zero_usage = usage_from_transcript(&zero_only);
+    let (zero_tokens, _) = transcript_enrichment(&zero_usage, None, &BTreeMap::new());
+    assert!(zero_tokens.is_none());
+
+    let ctx_compacted = dir.path().join("rollout-event-compacted.jsonl");
+    std::fs::write(
+        &ctx_compacted,
+        format!(
+            "{pre_compaction}{}\n",
+            r#"{"timestamp":"2026-07-13T10:00:15Z","type":"event_msg","payload":{"type":"context_compacted"}}"#,
+        ),
+    )
+    .unwrap();
+    let event_usage = usage_from_transcript(&ctx_compacted);
+    let (event_tokens, _) = transcript_enrichment(&event_usage, None, &BTreeMap::new());
+    let event_tokens = event_tokens.expect("event context_compacted emits explicit clear");
+    assert_eq!(event_tokens.reading(), None);
+    assert_eq!(event_tokens.explicit_clear_at(), Some(t4));
+    assert_eq!(event_tokens.context_window_size, Some(258_400));
+}
+
+#[test]
+fn omitted_slices_beside_total_tokens_do_not_become_a_post_compaction_estimate() {
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout-omitted-slices.jsonl");
+    std::fs::write(
+        &rollout,
+        concat!(
+            r#"{"timestamp":"2026-07-13T10:00:00Z","type":"session_meta","payload":{"id":"sess-omitted"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-07-13T10:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":42},"model_context_window":258400}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let usage = usage_from_transcript(&rollout);
+    let (tokens, _) = transcript_enrichment(&usage, None, &BTreeMap::new());
+    assert_eq!(tokens.as_ref().and_then(|t| t.reading()), None);
 }

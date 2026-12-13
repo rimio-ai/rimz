@@ -11,14 +11,15 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::agents::context::reading::CallSplit;
 use crate::agents::transcript::{TranscriptMessage, TranscriptRole};
 use crate::agents::transcript_fs::deserialize_optional_string_lossy;
 use crate::agents::transcript_fs::{
     deserialize_optional_object_lossy, deserialize_optional_u64_lossy,
 };
 use crate::agents::{
-    AgentCurrentUsage, AgentSessionUsage, TranscriptCompanionStat, TranscriptStat,
-    read_transcript_tail, sanitize_user_prompt,
+    AgentSessionUsage, TranscriptCompanionStat, TranscriptStat, read_transcript_tail,
+    sanitize_user_prompt,
 };
 use jiff::Timestamp;
 
@@ -123,7 +124,9 @@ pub(super) struct SessionTelemetry {
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub session_usage: Option<AgentSessionUsage>,
-    pub current_usage: Option<AgentCurrentUsage>,
+    pub current_call: Option<CallSplit>,
+    pub last_call_observed_at: Option<Timestamp>,
+    pub compacted_at: Option<Timestamp>,
     pub native_permission_wait: Option<Timestamp>,
 }
 
@@ -252,6 +255,12 @@ pub(super) fn telemetry(
     refresh.telemetry.model = refresh.telemetry.model.or(tail.model);
     refresh.telemetry.reasoning_effort = refresh.telemetry.reasoning_effort.or(tail.effort);
     refresh.telemetry.native_permission_wait = tail.native_permission_wait;
+    if tail.compacted_after_assistant {
+        refresh.telemetry.current_call = None;
+        refresh.telemetry.compacted_at = Some(tail.compacted_at.unwrap_or_else(Timestamp::now));
+    } else {
+        refresh.telemetry.last_call_observed_at = tail.last_assistant_at;
+    }
     Some(refresh)
 }
 
@@ -295,14 +304,14 @@ pub(super) fn settings_snapshot(
             || usage.thinking_tokens.is_some())
         .then_some(usage)
     });
-    let current_usage = settings.last_call_token_usage.and_then(|usage| {
-        let usage = AgentCurrentUsage {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_creation_input_tokens: usage.cache_creation_tokens,
-            cache_read_input_tokens: usage.cache_read_tokens,
-        };
-        (!usage.is_zero()).then_some(usage)
+    let current_call = settings.last_call_token_usage.and_then(|usage| {
+        CallSplit::new(
+            usage.input_tokens,
+            usage.cache_creation_tokens,
+            usage.cache_read_tokens,
+            usage.output_tokens,
+        )
+        .filter(|call| !call.is_zero_input())
     });
     Ok(Some(TelemetryRefresh {
         transcript_path,
@@ -314,7 +323,9 @@ pub(super) fn settings_snapshot(
             model: non_empty_owned(settings.model),
             reasoning_effort: non_empty_owned(settings.reasoning_effort),
             session_usage: token_usage,
-            current_usage,
+            current_call,
+            last_call_observed_at: None,
+            compacted_at: None,
             native_permission_wait: None,
         },
     }))
@@ -364,6 +375,9 @@ struct TailProjection {
     model: Option<String>,
     effort: Option<String>,
     native_permission_wait: Option<Timestamp>,
+    last_assistant_at: Option<Timestamp>,
+    compacted_after_assistant: bool,
+    compacted_at: Option<Timestamp>,
 }
 
 fn tail_projection(path: &Path) -> TailProjection {
@@ -387,6 +401,12 @@ fn tail_projection(path: &Path) -> TailProjection {
             .then(|| record.timestamp.as_deref()?.parse().ok())
             .flatten();
         }
+        if !found_assistant_identity && record.record_type.as_deref() == Some("compaction_state") {
+            projection.compacted_after_assistant = true;
+            projection.compacted_at = projection
+                .compacted_at
+                .or_else(|| record.timestamp.as_deref().and_then(|raw| raw.parse().ok()));
+        }
         if !found_assistant_identity
             && record.record_type.as_deref() == Some("message")
             && role == Some(TranscriptRole::Assistant)
@@ -395,6 +415,8 @@ fn tail_projection(path: &Path) -> TailProjection {
             found_assistant_identity = true;
             projection.model = non_empty_owned(message.model_id);
             projection.effort = non_empty_owned(message.reasoning_effort);
+            projection.last_assistant_at =
+                record.timestamp.as_deref().and_then(|raw| raw.parse().ok());
         }
     }
     projection

@@ -23,7 +23,13 @@ fn hook_observation_reads_the_window_from_the_latest_task_start() {
     )
     .unwrap();
     assert_eq!(observation.usage.context_window, Some(828_400));
-    assert_eq!(observation.usage.total_tokens, Some(128));
+    assert_eq!(
+        observation
+            .usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        Some(120)
+    );
 }
 
 #[test]
@@ -538,12 +544,14 @@ fn v2_child_rollout_enriches_every_hook_without_parent_transcript_leakage() {
     assert_eq!(start.launch.role.as_deref(), Some("explorer"));
     assert_eq!(start.launch.model.as_deref(), Some("child-model"));
     assert_eq!(start.launch.effort.as_deref(), Some("xhigh"));
-    assert_eq!(start.usage.total_tokens, Some(321));
+    let start_reading = start.usage.reading().expect("child reading");
+    let start_call = start_reading.call().expect("child call split");
+    assert_eq!(start_reading.occupancy_tokens(), Some(300));
     assert_eq!(start.usage.context_window, Some(1000));
-    assert_eq!(start.usage.cache_read_input_tokens, Some(200));
-    assert_eq!(start.usage.cache_write_input_tokens, Some(50));
-    assert_eq!(start.usage.fresh_input_tokens, Some(50));
-    assert_eq!(start.usage.output_tokens, Some(21));
+    assert_eq!(start_call.cache_read(), 200);
+    assert_eq!(start_call.cache_write(), 50);
+    assert_eq!(start_call.fresh_input(), 50);
+    assert_eq!(start_call.output(), 21);
     assert_eq!(start.transcript_path.as_deref(), child_path.to_str());
 
     let stop = hook_lifecycle(
@@ -563,7 +571,12 @@ fn v2_child_rollout_enriches_every_hook_without_parent_transcript_leakage() {
     );
     assert_eq!(stop.launch.model.as_deref(), Some("child-model"));
     assert_ne!(stop.launch.model.as_deref(), Some("parent-model"));
-    assert_eq!(stop.usage.total_tokens, Some(321));
+    assert_eq!(
+        stop.usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        Some(300)
+    );
 }
 
 #[test]

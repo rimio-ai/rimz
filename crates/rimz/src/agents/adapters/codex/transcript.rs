@@ -18,15 +18,16 @@ use super::rollout::{
 };
 use super::spend::{live_fast_mode, live_fold_needs_token_counter_backfill, resume_live_fold};
 use crate::agents::capabilities::LaunchCapability;
+use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy};
 use crate::agents::context::{
-    AgentCost, AgentCurrentUsage, AgentTokenUsage, AgentTurnError, ModelContextLimits,
-    PermissionSettle, TurnErrorClass, TurnSettle, TurnSettleOutcome, cap_turn_error_label,
+    AgentCost, AgentTokenUsage, AgentTurnError, ModelContextLimits, PermissionSettle,
+    TurnErrorClass, TurnSettle, TurnSettleOutcome, cap_turn_error_label,
 };
 use crate::agents::pricing;
 use crate::agents::{
     FieldPatch, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx, LocalSpendFold,
     LocalTokenPatch, ProviderCapacity, SessionOrigin, TranscriptStat, optional_payload_string,
-    read_transcript_tail_with_status,
+    read_transcript_tail,
 };
 use crate::ids::AgentSessionId;
 
@@ -82,10 +83,10 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
     let (tail, permission_settle) = if stat_unchanged && !needs_permission_proof {
         (None, None)
     } else {
-        let tail = read_transcript_tail_with_status(&path);
+        let tail = read_transcript_tail(&path);
         let permission_settle = ctx
             .open_permission_since
-            .and_then(|since| permission_settle_from_tail(&tail.as_ref()?.text, since));
+            .and_then(|since| permission_settle_from_tail(tail.as_deref()?, since));
         (tail, permission_settle)
     };
     // On an unchanged rollout with no settle to publish, a reprice is the only work left: it
@@ -119,11 +120,8 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
         });
     }
     let (usage, outcome, _) = tail
-        .as_ref()
-        .map(|tail| {
-            scan_transcript_tail(&tail.text, TranscriptScanNeed::UsageAndOutcome)
-                .into_parts(tail.whole_file)
-        })
+        .as_deref()
+        .map(|tail| scan_transcript_tail(tail, TranscriptScanNeed::UsageAndOutcome).into_parts())
         .unwrap_or_default();
     let (settle, turn_error) = if tail.is_none() {
         (FieldPatch::Keep, FieldPatch::Keep)
@@ -344,6 +342,15 @@ pub(super) struct TranscriptUsage {
     pub(super) last_cache_write_tokens: Option<u64>,
     /// The latest call's output from `last_token_usage.output_tokens`.
     pub(super) last_output_tokens: Option<u64>,
+    pub(super) observed_at: Option<Timestamp>,
+    pub(super) compacted_before_usage: bool,
+    pub(super) compacted_at: Option<Timestamp>,
+}
+
+pub(super) enum CodexReading {
+    Reading(ContextReading),
+    Cleared(Timestamp),
+    None,
 }
 
 pub(super) fn transcript_enrichment(
@@ -351,24 +358,15 @@ pub(super) fn transcript_enrichment(
     model_hint: Option<&str>,
     login_env: &std::collections::BTreeMap<String, String>,
 ) -> (Option<AgentTokenUsage>, Option<String>) {
-    let current_usage = (usage.last_input_tokens.is_some()
-        || usage.last_cached_input_tokens.is_some()
-        || usage.last_cache_write_tokens.is_some()
-        || usage.last_output_tokens.is_some())
-    .then(|| AgentCurrentUsage {
-        input_tokens: usage.fresh_input_tokens(),
-        output_tokens: usage.last_output_tokens,
-        cache_creation_input_tokens: usage.last_cache_write_tokens,
-        cache_read_input_tokens: usage.last_cached_input_tokens,
-    });
-    // No baked percentage: the gauge derives it downstream from
-    // `current_usage` over `context_window_size`, so the bar can never
-    // disagree with the window it is drawn against.
-    let tokens = current_usage.map(|current_usage| AgentTokenUsage {
-        context_window_size: usage.context_window,
-        current_usage: Some(current_usage),
-        ..AgentTokenUsage::default()
-    });
+    let tokens = match usage.reading_update(Timestamp::now()) {
+        CodexReading::Reading(reading) => {
+            Some(AgentTokenUsage::from_reading(reading).with_context_window(usage.context_window))
+        }
+        CodexReading::Cleared(at) => {
+            Some(AgentTokenUsage::cleared(at).with_context_window(usage.context_window))
+        }
+        CodexReading::None => None,
+    };
     let model_id = model_hint
         .filter(|model| !model.is_empty())
         .map(ToOwned::to_owned)
@@ -505,28 +503,53 @@ pub(super) fn configured_reasoning_effort_at(path: &Path) -> Option<String> {
 }
 
 impl TranscriptUsage {
-    /// Uncached input slice from the latest call's full input count.
-    pub(super) fn fresh_input_tokens(&self) -> Option<u64> {
-        self.last_input_tokens.map(|input| {
-            input
-                .saturating_sub(self.last_cached_input_tokens.unwrap_or(0))
-                .saturating_sub(self.last_cache_write_tokens.unwrap_or(0))
-        })
-    }
-
-    /// A whole-file read with no `token_count` event reports explicit zeroes.
-    /// An unreadable rollout or bounded tail without usage supplies no token
-    /// reading, preserving prior usage.
-    fn fresh() -> Self {
-        Self {
-            total_tokens: Some(0),
-            last_input_tokens: Some(0),
-            last_cached_input_tokens: Some(0),
-            last_cache_write_tokens: Some(0),
-            last_output_tokens: Some(0),
-            ..Self::default()
+    pub(super) fn reading_update(&self, fallback_at: Timestamp) -> CodexReading {
+        if self.compacted_before_usage {
+            return CodexReading::Cleared(self.compacted_at.unwrap_or(fallback_at));
+        }
+        match codex_usage_reading(
+            self.last_input_tokens,
+            self.last_cached_input_tokens,
+            self.last_cache_write_tokens,
+            self.last_output_tokens,
+            self.total_tokens,
+            self.observed_at.unwrap_or(fallback_at),
+        ) {
+            Some(reading) => CodexReading::Reading(reading),
+            None => CodexReading::None,
         }
     }
+}
+
+fn codex_usage_reading(
+    input: Option<u64>,
+    cached: Option<u64>,
+    cache_write: Option<u64>,
+    output: Option<u64>,
+    total: Option<u64>,
+    observed_at: Timestamp,
+) -> Option<ContextReading> {
+    let fresh = input.map(|input| {
+        input
+            .saturating_sub(cached.unwrap_or(0))
+            .saturating_sub(cache_write.unwrap_or(0))
+    });
+    if let Some(call) = CallSplit::new(fresh, cache_write, cached, output)
+        && !call.is_zero_input()
+    {
+        return Some(ContextReading::from_call(call, observed_at));
+    }
+    let slices_zero = input == Some(0)
+        && cached == Some(0)
+        && cache_write.is_none_or(|tokens| tokens == 0)
+        && output == Some(0);
+    if slices_zero && let Some(total) = total.filter(|total| *total > 0) {
+        return Some(ContextReading::post_compaction_estimate(
+            Occupancy::tokens(total),
+            observed_at,
+        ));
+    }
+    None
 }
 
 /// Root directory holding Codex rollout JSONL files. Honours
@@ -659,10 +682,10 @@ fn sorted_subdirs_desc(path: &Path) -> Vec<PathBuf> {
 /// turn-completion together.
 #[cfg(test)]
 pub(super) fn usage_from_transcript(path: &Path) -> TranscriptUsage {
-    let Some(tail) = read_transcript_tail_with_status(path) else {
+    let Some(tail) = read_transcript_tail(path) else {
         return TranscriptUsage::default();
     };
-    scan_transcript_tail(&tail.text, TranscriptScanNeed::UsageOnly).into_usage(tail.whole_file)
+    scan_transcript_tail(&tail, TranscriptScanNeed::UsageOnly).into_usage()
 }
 
 const MESSAGELESS_TASK_COMPLETE_LABEL: &str = "turn ended with no final message";
@@ -969,6 +992,21 @@ struct LastUsage {
     cached: Option<u64>,
     cache_write: Option<u64>,
     output: Option<u64>,
+    observed_at: Option<Timestamp>,
+}
+
+impl LastUsage {
+    fn has_reading(&self) -> bool {
+        codex_usage_reading(
+            self.input,
+            self.cached,
+            self.cache_write,
+            self.output,
+            self.total,
+            self.observed_at.unwrap_or(Timestamp::UNIX_EPOCH),
+        )
+        .is_some()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1001,6 +1039,8 @@ pub(super) struct TranscriptScan {
     latest_model: Option<String>,
     latest_effort: Option<String>,
     latest_usage: Option<LastUsage>,
+    compacted_before_usage: bool,
+    compacted_at: Option<Timestamp>,
     latest_window: Option<u64>,
     outcome: OutcomeScan,
     raw_error: RawErrorScan,
@@ -1008,7 +1048,13 @@ pub(super) struct TranscriptScan {
 
 impl TranscriptScan {
     fn usage_complete(&self) -> bool {
-        self.latest_model.is_some() && self.latest_usage.is_some() && self.latest_window.is_some()
+        self.latest_model.is_some()
+            && (self.compacted_before_usage
+                || self
+                    .latest_usage
+                    .as_ref()
+                    .is_some_and(LastUsage::has_reading))
+            && self.latest_window.is_some()
     }
 
     fn complete(&self, need: TranscriptScanNeed) -> bool {
@@ -1018,17 +1064,17 @@ impl TranscriptScan {
                     && matches!(self.raw_error, RawErrorScan::Resolved(_)))
     }
 
-    pub(super) fn into_usage(self, whole_file: bool) -> TranscriptUsage {
+    pub(super) fn into_usage(self) -> TranscriptUsage {
         let mut usage = match self.latest_usage {
-            Some(last) => usage_from_last_record(last, self.latest_model, self.latest_effort),
-            None => TranscriptUsage {
+            Some(last) if !self.compacted_before_usage => {
+                usage_from_last_record(last, self.latest_model, self.latest_effort)
+            }
+            _ => TranscriptUsage {
                 model: self.latest_model,
                 effort: self.latest_effort,
-                ..if whole_file {
-                    TranscriptUsage::fresh()
-                } else {
-                    TranscriptUsage::default()
-                }
+                compacted_before_usage: self.compacted_before_usage,
+                compacted_at: self.compacted_at,
+                ..TranscriptUsage::default()
             },
         };
         usage.context_window = self.latest_window.or(usage.context_window);
@@ -1037,17 +1083,16 @@ impl TranscriptScan {
 
     #[cfg(test)]
     pub(super) fn into_outcome(self) -> Option<RestingTurnOutcome> {
-        self.into_parts(false).1
+        self.into_parts().1
     }
 
     #[cfg(test)]
     pub(super) fn into_raw_error(self) -> Option<AgentTurnError> {
-        self.into_parts(false).2
+        self.into_parts().2
     }
 
     pub(super) fn into_parts(
         mut self,
-        whole_file: bool,
     ) -> (
         TranscriptUsage,
         Option<RestingTurnOutcome>,
@@ -1062,7 +1107,7 @@ impl TranscriptScan {
             RawErrorScan::Resolved(error) => error,
             RawErrorScan::Searching => None,
         };
-        (self.into_usage(whole_file), outcome, raw_error)
+        (self.into_usage(), outcome, raw_error)
     }
 }
 
@@ -1105,10 +1150,32 @@ fn scan_transcript_record(
             scan.latest_effort = context.effort().map(ToOwned::to_owned);
         }
     }
-    if scan.latest_usage.is_none()
-        && let RolloutKind::TokenCount(token_count) = &record.kind
-    {
-        scan.latest_usage = last_usage_from_info(token_count.info());
+    if !scan.compacted_before_usage {
+        match &record.kind {
+            RolloutKind::Compacted
+                if scan
+                    .latest_usage
+                    .as_ref()
+                    .is_none_or(|usage| !usage.has_reading()) =>
+            {
+                scan.compacted_before_usage = true;
+                scan.compacted_at = record.event_timestamp();
+            }
+            RolloutKind::TokenCount(token_count)
+                if scan
+                    .latest_usage
+                    .as_ref()
+                    .is_none_or(|usage| !usage.has_reading()) =>
+            {
+                if let Some(usage) =
+                    last_usage_from_info(token_count.info(), record.event_timestamp())
+                    && (usage.has_reading() || scan.latest_usage.is_none())
+                {
+                    scan.latest_usage = Some(usage);
+                }
+            }
+            _ => {}
+        }
     }
     if scan.latest_window.is_none() {
         let window = match &record.kind {
@@ -1184,31 +1251,32 @@ fn scan_outcome_record(record: &RolloutRecord<'_>, state: &mut OutcomeScan) {
         }
     }
 }
-fn last_usage_from_info(info: Option<&super::rollout::CodexUsageInfo<'_>>) -> Option<LastUsage> {
+fn last_usage_from_info(
+    info: Option<&super::rollout::CodexUsageInfo<'_>>,
+    observed_at: Option<Timestamp>,
+) -> Option<LastUsage> {
     let window = info.and_then(|info| info.model_context_window).unwrap_or(0);
-    let last = info.and_then(|info| info.last_token_usage);
-    let input = last
-        .filter(|usage| usage.input_reported())
-        .map(|usage| usage.input_tokens);
-    let total = last
-        .filter(|usage| usage.total_reported())
-        .map(|usage| usage.total_tokens);
-    let cached = last
-        .filter(|usage| usage.cached_reported())
-        .map(|usage| usage.cached_input_tokens);
+    let last = info.and_then(|info| info.last_token_usage)?;
+    let input = last.input_reported().then_some(last.input_tokens);
+    let total = last.total_reported().then_some(last.total_tokens);
+    let cached = last.cached_reported().then_some(last.cached_input_tokens);
     let cache_write = last
-        .filter(|usage| usage.cache_write_reported())
-        .map(|usage| usage.cache_write_input_tokens);
-    let output = last
-        .filter(|usage| usage.output_reported())
-        .map(|usage| usage.output_tokens);
-    (window > 0 || input.unwrap_or(0) > 0 || total.is_some()).then_some(LastUsage {
+        .cache_write_reported()
+        .then_some(last.cache_write_input_tokens);
+    let output = last.output_reported().then_some(last.output_tokens);
+    (input.is_some()
+        || cached.is_some()
+        || cache_write.is_some()
+        || output.is_some()
+        || total.is_some())
+    .then_some(LastUsage {
         input,
         total,
         window,
         cached,
         cache_write,
         output,
+        observed_at,
     })
 }
 
@@ -1226,5 +1294,8 @@ fn usage_from_last_record(
         last_cached_input_tokens: last.cached,
         last_cache_write_tokens: last.cache_write,
         last_output_tokens: last.output,
+        observed_at: last.observed_at,
+        compacted_before_usage: false,
+        compacted_at: None,
     }
 }
