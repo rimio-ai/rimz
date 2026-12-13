@@ -636,3 +636,134 @@ fn display_chord_family_collapses_contiguous_digit_ranges_and_rejects_others() {
     );
     assert_eq!(display_chord_family(&[&[], &[]]), None);
 }
+
+#[test]
+fn bindings_for_argv_skips_bindings_in_unreachable_modes() {
+    let km = machine(
+        "[room]\nstyle = 'rimz'\n\
+         [keys.bind.prefix]\n\
+         p = 'mode.pane'\n\
+         [keys.bind.move]\n\
+         w = { run = 'rimz worktree list' }\n\
+         n = 'card.next'\n\
+         [keys.bind.pane]\n\
+         w = { run = 'rimz worktree list' }\n",
+    )
+    .room_keymap();
+
+    assert_eq!(mode_entry_path(&km, KeyMode::Move), None);
+    assert_eq!(
+        mode_entry_path(&km, KeyMode::Pane),
+        Some(vec![chord("Alt+p"), chord("p")])
+    );
+
+    let worktree = bindings_for_argv(&km, &["worktree", "list"]);
+    let next = bindings_for_argv(&km, &["sidebar", "walk", "next"]);
+    let matched = |list: &[KeyBinding]| -> Vec<(KeyMode, KeyChord, Option<Vec<KeyChord>>)> {
+        list.iter()
+            .map(|b| (b.mode, b.chord, b.chord_path.clone()))
+            .collect()
+    };
+    assert_eq!(
+        vec![
+            ("worktree list", matched(&worktree)),
+            ("sidebar walk next", matched(&next)),
+        ],
+        vec![
+            (
+                "worktree list",
+                vec![(
+                    KeyMode::Pane,
+                    chord("w"),
+                    Some(vec![chord("Alt+p"), chord("p"), chord("w")]),
+                )],
+            ),
+            (
+                "sidebar walk next",
+                vec![(KeyMode::Normal, chord("Alt+j"), Some(vec![chord("Alt+j")]))],
+            ),
+        ]
+    );
+
+    let by_action = bindings_by_action(&km);
+    assert!(
+        by_action["rimz worktree list"]
+            .iter()
+            .any(|b| b.mode == KeyMode::Move && b.chord == chord("w") && b.chord_path.is_none())
+    );
+    assert!(
+        by_action["card.next"]
+            .iter()
+            .any(|b| b.mode == KeyMode::Move && b.chord == chord("n") && b.chord_path.is_none())
+    );
+}
+
+#[test]
+fn sidebar_bindings_track_user_origin_and_palette_modes() {
+    let default_entries = sidebar_bindings(&SidebarKeymap::default());
+    let palette_mode = |id: &str| {
+        default_entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap()
+            .palette
+    };
+
+    let explicit_default = machine("[keys.sidebar]\nj = 'move.down'\n").sidebar_keymap();
+    let explicit_entries = sidebar_bindings(&explicit_default);
+    let origin_of = |entries: &[SidebarEntry], seq: &str| {
+        entries
+            .iter()
+            .find(|entry| display_sidebar_sequence(&entry.sequence) == seq)
+            .unwrap()
+            .origin
+    };
+
+    assert_eq!(
+        (
+            palette_mode("palette.commands"),
+            palette_mode("palette.new_agent"),
+            palette_mode("palette.new_agent_worktree"),
+            palette_mode("palette.repeat"),
+            origin_of(&explicit_entries, "j"),
+            origin_of(&explicit_entries, "Down"),
+        ),
+        (
+            Some(KeyPaletteMode::Commands),
+            Some(KeyPaletteMode::NewAgent),
+            Some(KeyPaletteMode::NewAgent),
+            None,
+            BindingOrigin::UserSidebar,
+            BindingOrigin::SidebarDefault,
+        )
+    );
+
+    let round_tripped: SidebarKeymap =
+        serde_json::from_str(&serde_json::to_string(&explicit_default).unwrap()).unwrap();
+    let round_tripped_entries = sidebar_bindings(&round_tripped);
+    assert_eq!(
+        origin_of(&round_tripped_entries, "j"),
+        BindingOrigin::UserSidebar
+    );
+    assert_eq!(
+        origin_of(&round_tripped_entries, "Down"),
+        BindingOrigin::SidebarDefault
+    );
+
+    let conflicted =
+        machine("[keys.sidebar]\ng = 'move.top'\nj = 'move.down'\nk = 'none'\n").sidebar_keymap();
+    let conflicted_entries = sidebar_bindings(&conflicted);
+    assert_eq!(
+        origin_of(&conflicted_entries, "g g"),
+        BindingOrigin::SidebarDefault
+    );
+    assert_eq!(
+        origin_of(&conflicted_entries, "j"),
+        BindingOrigin::UserSidebar
+    );
+    assert!(
+        !conflicted_entries
+            .iter()
+            .any(|entry| display_sidebar_sequence(&entry.sequence) == "k")
+    );
+}
