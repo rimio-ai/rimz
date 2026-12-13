@@ -7468,3 +7468,78 @@ fn degraded_relaunch_applies_final_kind_base_env_only_not_profile_env() {
         "degraded relaunch must skip saved profile env: {env:?}"
     );
 }
+
+#[test]
+fn compile_respects_machine_allow_routine_rimz_when_effective_is_none() {
+    let project = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let id = crate::WorkspaceId::from_project_root(project.path());
+    let runtime = RuntimePaths::under(id.clone(), project.path()).unwrap();
+    let state = StatePaths::under(id, project.path()).unwrap();
+    let request = request("claude", action_with_args("launch", Vec::new()));
+
+    let machine_off: crate::config::MachineConfig =
+        toml::from_str("[agents]\nallow-routine-rimz = false").unwrap();
+    let machine_on = crate::config::MachineConfig::default();
+    let effective_off =
+        crate::config::effective::load_with_roots(&machine_off, project.path(), config.path())
+            .unwrap();
+    let effective_on =
+        crate::config::effective::load_with_roots(&machine_on, project.path(), config.path())
+            .unwrap();
+
+    let has_routine_allow =
+        |machine: &crate::config::MachineConfig,
+         effective: Option<&crate::config::effective::LaunchAgents>| {
+            let plan = compile(LaunchPlanInputs {
+                recorded_system_prompt_digest: None,
+                request: &request,
+                cwd: project.path(),
+                project_root: project.path(),
+                rimz_bin: Path::new("/bin/rimz"),
+                runtime: &runtime,
+                state: &state,
+                effective,
+                machine,
+                accounts: &machine.accounts,
+                agent_shell: None,
+                hibernate: false,
+                isolation: Isolation::Host,
+                bwrap: None,
+                agents: Ok(&crate::store::runtime::AuditRows::default()),
+                ambient_env: &BTreeMap::new(),
+                host_mnt_ns: None,
+                host_relay: None,
+            })
+            .unwrap();
+            plan.process()
+                .provider_argv
+                .windows(2)
+                .find(|pair| pair[0] == "--settings")
+                .and_then(|pair| serde_json::from_str::<serde_json::Value>(&pair[1]).ok())
+                .and_then(|value| value["permissions"]["allow"].as_array().cloned())
+                .is_some_and(|allow| {
+                    allow
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .any(|entry| entry.contains("rimz "))
+                })
+        };
+
+    assert!(
+        !has_routine_allow(&machine_off, None),
+        "allow-routine-rimz = false must withhold routine permissions when effective is None"
+    );
+    assert!(
+        has_routine_allow(&machine_on, None),
+        "allow-routine-rimz = true must grant routine permissions when effective is None"
+    );
+    assert!(
+        !has_routine_allow(&machine_on, Some(&effective_off)),
+        "effective.allow_routine_rimz = false must override machine when Some"
+    );
+    assert!(
+        has_routine_allow(&machine_off, Some(&effective_on)),
+        "effective.allow_routine_rimz = true must override machine when Some"
+    );
+}
