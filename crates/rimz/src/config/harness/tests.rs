@@ -697,9 +697,11 @@ fn idle_compact_defaults_to_100k() {
 fn idle_compact_token_floors_round_trip_at_every_toml_site() {
     for (raw, expected) in [
         ("off", "off"),
+        (" off ", "off"),
         ("25", "25"),
         ("2k", "2k"),
         ("100k", "100k"),
+        (" 100k ", "100k"),
         ("250000", "250k"),
         ("1000k", "1000k"),
     ] {
@@ -725,7 +727,8 @@ fn idle_compact_token_floors_round_trip_at_every_toml_site() {
 #[test]
 fn idle_compact_rejects_bad_values() {
     for raw in [
-        "auto", "always", "on", "2h", "25m", "1m", "59M", "70%", "0", "0k", "25w",
+        "auto", "always", "on", "2h", "25m", "1m", "59M", "59m ", " 59M ", " 25m ", "70%", "0",
+        "0k", "25w",
     ] {
         let err =
             toml::from_str::<HarnessConfig>(&format!("idle_compact = \"{raw}\"")).unwrap_err();

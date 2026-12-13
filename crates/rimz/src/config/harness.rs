@@ -257,6 +257,7 @@ impl FromStr for IdleCompact {
     type Err = IdleCompactParseError;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let raw = raw.trim();
         if raw == "off" {
             return Ok(Self::Off);
         }
