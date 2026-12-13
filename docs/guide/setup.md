@@ -245,7 +245,7 @@ Numbers flip a row (for example: 1 3). Enter keeps these. [keep]
 
 Type the numbers of the rows to flip, separated by spaces or commas, and the rows redraw; Enter keeps them as shown. On a fresh machine idle compaction is on and the other rows are off, and a row that quotes a threshold prints the value your config holds. Without Codex the list is two rows, numbered 1 and 2. At the review, turning idle compaction off writes `off` and turning it on writes `100k`; a floor you set by hand that stays on is left as it is. Whatever you pick, every action these take appends a record you can read back with `rimz stats --assists`.
 
-Setup removes the retired idle-compaction timer key and every `idle_compact` value that is not `off` or a token floor (the old `auto`, `always`, and `on` modes and every duration, minutes such as `25m` included), reporting each removal before refreshing defaults or reading the configuration for the questions. An existing `off` is kept. This repair also runs with `--config-only`.
+Setup removes the retired idle-compaction timer key and every recognized retired `idle_compact` value (the old `auto`, `always`, and `on` modes and durations such as `25m`), reporting each removal before refreshing defaults or reading the configuration for the questions. Unrecognized typos are left in place so config loading reports their parse error, and an existing `off` is kept. This repair also runs with `--config-only`.
 
 The rules each one follows, down to which park resumes on which clock, are [loops → keep the fleet moving](./loops.md#keep-the-fleet-moving). The keys and their tuning are [configuration → resume](./configuration.md#resume).
 

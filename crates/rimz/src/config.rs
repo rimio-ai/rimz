@@ -2017,11 +2017,12 @@ fn check_removed_core_keys(path: &Path, text: &str) -> Result<()> {
             || harness
                 .get("idle_compact")
                 .and_then(toml::Value::as_str)
-                .is_some_and(|mode| mode.parse::<IdleCompact>().is_err()))
+                .is_some_and(harness::is_retired_idle_compact_value))
     {
-        return Err(removed(
-            "`harness.idle_compact` now takes `off` or a token floor such as `100k`; run `rimz setup`, or `rimz config set harness.idle_compact 100k` and delete `idle_compact_after`",
-        ));
+        return Err(ConfigErr::RemovedKey {
+            path: path.to_path_buf(),
+            detail: "`harness.idle_compact` now takes `off` or a token floor such as `100k`; run `rimz setup`, or `rimz config set harness.idle_compact 100k` and delete `idle_compact_after`".to_owned(),
+        });
     }
     for (table, tree) in [
         ("agents.profiles", "agents"),
