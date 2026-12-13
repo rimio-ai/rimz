@@ -94,7 +94,11 @@ fn spell_err(error: &EngineErr) -> String {
     let name = match error {
         EngineErr::Conflict(_) => "Conflict",
         EngineErr::Harness(_) => "Harness",
-        EngineErr::DependsOnFailed(_) => "DependsOnFailed",
+        EngineErr::Unbuildable(error)
+            if matches!(error.cause, DefinitionCause::DependsOnFailed { .. }) =>
+        {
+            "DependsOnFailed"
+        }
         EngineErr::Unbuildable(_) => "Unbuildable",
         EngineErr::NoEligible {
             blocked: Some(_), ..
@@ -151,12 +155,12 @@ fn def<'a>(
         tier,
         inherit_model: false,
         preference: family(kind),
-        file: true,
+        file_backed: true,
     }
 }
 
 fn launch_of<'a>(l: Side<'a>, harness: Option<agents::Runtime>) -> Launch<'a> {
-    let target_kind = if l.file {
+    let target_kind = if l.file_backed {
         HarnessTargetKind::AgentProfile
     } else {
         HarnessTargetKind::BareHarness
@@ -1093,7 +1097,7 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
         } else {
             family(kind)
         },
-        file: true,
+        file_backed: true,
     };
     let claude_parent = ParentEngine::Resolved {
         kind: "claude".to_owned(),
