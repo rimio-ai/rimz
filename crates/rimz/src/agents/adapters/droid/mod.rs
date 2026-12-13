@@ -13,7 +13,7 @@ mod spend;
 mod transcript;
 
 use crate::agents::capabilities::*;
-use crate::agents::context::reading::{ChannelReadingShape, ContextReadingShape};
+use crate::agents::context::reading::{ChannelReadingShape, ContextReading, ContextReadingShape};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -593,17 +593,29 @@ impl crate::agents::capabilities::ContextCapability for DroidAdapter {
             refresh.telemetry.session_usage.as_ref(),
             &prices,
         );
-        let has_tokens = context_window_size.is_some()
-            || refresh.telemetry.current_usage.is_some()
-            || refresh.telemetry.session_usage.is_some();
-        let tokens = has_tokens.then_some(AgentTokenUsage {
-            context_window_size,
-            used_percentage: None,
-            current_context_tokens: None,
-            current_usage: refresh.telemetry.current_usage,
-            session_usage: refresh.telemetry.session_usage,
-            ..AgentTokenUsage::default()
-        });
+        let tokens = if let Some(compacted_at) = refresh.telemetry.compacted_at {
+            let mut tokens = AgentTokenUsage::cleared(compacted_at);
+            tokens.context_window_size = context_window_size;
+            tokens.session_usage = refresh.telemetry.session_usage;
+            Some(tokens)
+        } else if let Some(call) = refresh.telemetry.current_call {
+            let observed_at = refresh
+                .telemetry
+                .last_call_observed_at
+                .unwrap_or_else(jiff::Timestamp::now);
+            let mut tokens =
+                AgentTokenUsage::from_reading(ContextReading::from_call(call, observed_at));
+            tokens.context_window_size = context_window_size;
+            tokens.session_usage = refresh.telemetry.session_usage;
+            Some(tokens)
+        } else if context_window_size.is_some() || refresh.telemetry.session_usage.is_some() {
+            let mut tokens = AgentTokenUsage::default();
+            tokens.context_window_size = context_window_size;
+            tokens.session_usage = refresh.telemetry.session_usage;
+            Some(tokens)
+        } else {
+            None
+        };
         Some(LocalContextRefresh {
             context: LocalContextPatch {
                 model_id: model_id.map_or(FieldPatch::Clear, FieldPatch::Set),

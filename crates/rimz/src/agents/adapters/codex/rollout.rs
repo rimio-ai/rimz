@@ -155,6 +155,7 @@ pub(crate) enum RolloutKind<'a> {
     TurnAborted,
     TaskComplete(CodexTaskComplete<'a>),
     ItemCompleted(CodexItemCompleted<'a>),
+    Compacted,
     ToolCall(Cow<'a, str>),
     ModelItem,
     InputItem,
@@ -294,6 +295,7 @@ pub(crate) fn decode_line(line: &[u8]) -> Option<RolloutRecord<'_>> {
             let payload = parse_raw::<TokenUsagePayload>(envelope.payload.raw())?;
             RolloutKind::TokenUsageRecord(payload.usage)
         }
+        Some("compacted") => RolloutKind::Compacted,
         Some("response_item") => {
             let payload = parse_raw::<ResponseItemPayload<'_>>(envelope.payload.raw())?;
             let named = || {
@@ -368,6 +370,7 @@ fn decode_event<'a>(
             model_context_window: payload.model_context_window,
         },
         Some("turn_aborted") => RolloutKind::TurnAborted,
+        Some("context_compacted") => RolloutKind::Compacted,
         Some("task_complete") => RolloutKind::TaskComplete(CodexTaskComplete {
             turn_id: payload.turn_id,
             last_agent_message: payload.last_agent_message,

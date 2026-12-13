@@ -350,7 +350,7 @@ fn settings_telemetry_keeps_root_cumulative_categories_out_of_context_truth() {
     assert_eq!(usage.displayed_output_tokens(), 243);
     assert_eq!(usage.displayed_total_tokens(), 20_650);
     assert_eq!(usage.cache_read_tokens(), 91_000);
-    assert!(refresh.telemetry.current_usage.is_none());
+    assert!(refresh.telemetry.current_call.is_none());
     assert!(refresh.telemetry.native_permission_wait.is_none());
     assert_eq!(
         transcript::telemetry(&refresh.settings_path, Some(&refresh.stat)),
@@ -441,12 +441,13 @@ fn local_refresh_prices_exact_cache_rows_and_fills_gauge_from_last_call() {
     );
     let tokens = refresh.context.tokens.into_value().unwrap();
     assert_eq!(tokens.context_window_size, Some(400_000));
-    assert!(tokens.used_percentage.is_none());
-    let current = tokens.current_usage.unwrap();
-    assert_eq!(current.input_tokens, Some(6_700));
-    assert_eq!(current.output_tokens, Some(825));
-    assert_eq!(current.cache_creation_input_tokens, Some(1_200));
-    assert_eq!(current.cache_read_input_tokens, Some(56_900));
+    let reading = tokens.reading().unwrap();
+    let call = reading.call().unwrap();
+    assert_eq!(reading.occupancy_tokens(), Some(64_800));
+    assert_eq!(call.fresh_input(), 6_700);
+    assert_eq!(call.output(), 825);
+    assert_eq!(call.cache_write(), 1_200);
+    assert_eq!(call.cache_read(), 56_900);
     assert_eq!(tokens.session_usage.unwrap().thinking_tokens, Some(5_000));
     let cost = refresh.context.cost.into_set().unwrap();
     assert_eq!(cost.coverage, crate::agents::CostCoverage::Session);
@@ -806,4 +807,110 @@ fn notification_without_lifecycle_signal_keeps_context_identity() {
         Some("sess-1")
     );
     assert!(decoded.lifecycle().cloned().is_none());
+}
+
+#[test]
+fn local_refresh_drops_stale_last_call_across_compaction_state_and_recovers() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, ReadingShapeMarker};
+    use crate::agents::context::record::AgentContextRecord;
+    use jiff::Timestamp;
+
+    let dir = tempfile::tempdir().unwrap();
+    let transcript_path = dir.path().join("compact.jsonl");
+    let settings_path = dir.path().join("compact.settings.json");
+    let pricing_cache = dir.path().join("pricing.v1.sqlite");
+    crate::agents::pricing::testkit::seed_cache_at(
+        &pricing_cache,
+        r#"{"gpt-5":{"input_cost_per_token":0.00000125,"output_cost_per_token":0.00001,"cache_read_input_token_cost":0.000000125,"cache_creation_input_token_cost":0.00000125,"max_input_tokens":400000}}"#,
+    );
+    let t1: Timestamp = "2026-07-14T15:13:55Z".parse().unwrap();
+    let t2: Timestamp = "2026-07-14T15:14:10Z".parse().unwrap();
+    let t3: Timestamp = "2026-07-14T15:14:30Z".parse().unwrap();
+
+    let header = format!(
+        "{{\"type\":\"session_start\",\"version\":2,\"cwd\":{}}}\n",
+        serde_json::to_string(&dir.path().to_string_lossy()).unwrap()
+    );
+    let pre_msg = "{\"type\":\"message\",\"id\":\"a1\",\"timestamp\":\"2026-07-14T15:13:55Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"before\"}]}}\n";
+    std::fs::write(&transcript_path, format!("{header}{pre_msg}")).unwrap();
+    std::fs::write(
+        &settings_path,
+        r#"{"model":"gpt-5","tokenUsage":{"inputTokens":100000,"outputTokens":20000},"lastCallTokenUsage":{"inputTokens":6700,"outputTokens":825,"cacheCreationTokens":1200,"cacheReadTokens":56900}}"#,
+    )
+    .unwrap();
+
+    let transcript_text = transcript_path.to_string_lossy().into_owned();
+    let mut record = AgentContextRecord::new(
+        "droid",
+        "compact",
+        crate::agents::AgentContext::new("droid", t1),
+    );
+    let refresh_from_record = |record: &AgentContextRecord| {
+        DroidAdapter.local_context_refresh(
+            RefreshTrigger::Hook("Stop"),
+            &LocalContextRefreshCtx {
+                open_permission_since: None,
+                prior_permission_settle: None,
+                login_env: &std::collections::BTreeMap::new(),
+                agent_id: "compact",
+                model_hint: None,
+                prior_session_name: None,
+                prior_model_display_name: None,
+                current_transcript_path: Some(&transcript_text),
+                prior_transcript_path: record.transcript_path.as_deref(),
+                prior_transcript_stat: record.transcript_stat.as_ref(),
+                prior_spend_fold: None,
+                prior_model_context_limits_key: None,
+                shared_pricing_cache_path: &pricing_cache,
+            },
+        )
+    };
+
+    let first = refresh_from_record(&record).expect("initial refresh");
+    record.apply_local_refresh(DroidAdapter.spec(), first, t1);
+    let tokens = record.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(
+        tokens.decode_reading(t1).reading,
+        Some(ContextReading::from_call(
+            CallSplit::new(Some(6_700), Some(1_200), Some(56_900), Some(825)).unwrap(),
+            t1,
+        )),
+    );
+
+    let compaction = "{\"type\":\"compaction_state\",\"id\":\"cmp-1\",\"timestamp\":\"2026-07-14T15:14:10Z\",\"summaryTokens\":1200}\n";
+    std::fs::write(&transcript_path, format!("{header}{pre_msg}{compaction}")).unwrap();
+    let cleared = refresh_from_record(&record).expect("compaction_state triggers refresh");
+    record.apply_local_refresh(DroidAdapter.spec(), cleared, t2);
+    let tokens = record.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading(), None);
+    assert_eq!(tokens.explicit_clear_at(), Some(t2));
+    assert_eq!(tokens.context_window_size, Some(400_000));
+    assert_eq!(
+        tokens.session_usage.as_ref().and_then(|s| s.input_tokens),
+        Some(100_000)
+    );
+
+    let post_msg = "{\"type\":\"message\",\"id\":\"a2\",\"parentId\":\"a1\",\"timestamp\":\"2026-07-14T15:14:30Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"after\"}]}}\n";
+    std::fs::write(
+        &transcript_path,
+        format!("{header}{pre_msg}{compaction}{post_msg}"),
+    )
+    .unwrap();
+    std::fs::write(
+        &settings_path,
+        r#"{"model":"gpt-5","tokenUsage":{"inputTokens":105000,"outputTokens":20500},"lastCallTokenUsage":{"inputTokens":3000,"outputTokens":400,"cacheReadTokens":12000}}"#,
+    )
+    .unwrap();
+    let recovered = refresh_from_record(&record).expect("post-compaction assistant restores call");
+    record.apply_local_refresh(DroidAdapter.spec(), recovered, t3);
+    let tokens = record.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(
+        tokens.decode_reading(t3).reading,
+        Some(ContextReading::from_call(
+            CallSplit::new(Some(3_000), None, Some(12_000), Some(400)).unwrap(),
+            t3,
+        )),
+    );
 }

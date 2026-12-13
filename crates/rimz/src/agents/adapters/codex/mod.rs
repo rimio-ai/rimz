@@ -63,7 +63,7 @@ use self::payloads::{
 use self::process::{codex_daemon_pids, codex_resumed_session_id_from_cmdline};
 use self::rollout::{CodexRolloutHeader, parse_messages, read_rollout_header};
 use self::transcript::{
-    RestingTurnOutcome, TranscriptScanNeed, TranscriptUsage, configured_model,
+    CodexReading, RestingTurnOutcome, TranscriptScanNeed, TranscriptUsage, configured_model,
     configured_reasoning_effort, find_session_transcript, infer_turn_death_from_spent_window,
     payload_reasoning_effort, refine_turn_death_from_frame, refresh_transcript_context,
     scan_transcript_tail, session_lineage, turn_death_needs_pane_confirmation,
@@ -80,14 +80,14 @@ use super::definition::{
 };
 use super::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
-use super::observation::{SessionOrigin, payload_total_tokens};
+use super::observation::{AgentUsageSummary, SessionOrigin};
 use super::pricing::PriceBook;
 use super::{
     AccountUsageSnapshot, AgentLifecycleObservation, AgentTurnError, AnswerActions, FieldPatch,
     HookOutput, HookRouting, LifecycleRefreshCtx, LocalContextRefresh, LocalContextRefreshCtx,
     RefreshSpawn, RefreshTrigger, Result, RootIdentity, SanitizedPrompt, SessionContextInput,
     SessionContextRefresh, SubagentIdentity, TranscriptMessage, non_empty_trimmed,
-    optional_payload_string, read_transcript_tail_with_status, resolve_root_identity,
+    optional_payload_string, read_transcript_tail, resolve_root_identity,
     resolve_subagent_identity, sanitize_user_prompt, stop_payload_errored,
 };
 use crate::agents::payload::decode_or_default;
@@ -2471,15 +2471,15 @@ fn codex_transcript_observation(
         let header = validated_header.or_else(|| path.as_deref().and_then(read_rollout_header))?;
         (header.session_id.as_deref() == Some(child_id)).then_some(header)
     });
-    let tail = path.as_deref().and_then(read_transcript_tail_with_status);
+    let tail = path.as_deref().and_then(read_transcript_tail);
     let need = if detect_turn_death {
         TranscriptScanNeed::UsageAndOutcome
     } else {
         TranscriptScanNeed::UsageOnly
     };
     let (usage, outcome, turn_error) = tail
-        .as_ref()
-        .map(|tail| scan_transcript_tail(&tail.text, need).into_parts(tail.whole_file))
+        .as_deref()
+        .map(|tail| scan_transcript_tail(tail, need).into_parts())
         .unwrap_or_default();
     let plan_proposed = match outcome {
         Some(RestingTurnOutcome::PlanProposed(plan)) => Some(plan),
@@ -2616,7 +2616,12 @@ fn build_codex_observation(
     observation.transcript_path = transcript
         .path
         .map(|path| path.to_string_lossy().into_owned());
-    observation.usage.fresh_input_tokens = usage.fresh_input_tokens();
+    match usage.reading_update(Timestamp::UNIX_EPOCH) {
+        CodexReading::Reading(reading) => observation.usage.write_reading(reading),
+        CodexReading::Cleared(_) => observation.usage = AgentUsageSummary::cleared(),
+        CodexReading::None => {}
+    }
+    observation.usage.context_window = usage.context_window;
     observation.launch.model = hook
         .hook_model()
         .or_else(|| optional_payload_string(payload, &["model"]))
@@ -2629,15 +2634,6 @@ fn build_codex_observation(
                 .then(|| configured_reasoning_effort(login_env))
                 .flatten()
         });
-    observation.usage.context_window = usage.context_window;
-    observation.usage.total_tokens = if is_subagent {
-        usage.total_tokens
-    } else {
-        payload_total_tokens(payload, usage.total_tokens)
-    };
-    observation.usage.cache_read_input_tokens = usage.last_cached_input_tokens;
-    observation.usage.cache_write_input_tokens = usage.last_cache_write_tokens;
-    observation.usage.output_tokens = usage.last_output_tokens;
     observation
 }
 
