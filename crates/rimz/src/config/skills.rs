@@ -1,5 +1,3 @@
-//! Profile skill selections and their string configuration grammar.
-
 use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
@@ -16,7 +14,6 @@ impl SkillName {
     }
 }
 
-/// An absent list permits every skill; a present list permits only its members.
 pub fn skill_is_callable(skills: Option<&[SkillName]>, name: &str) -> bool {
     skills.is_none_or(|skills| skills.iter().any(|skill| skill.as_str() == name))
 }
@@ -83,7 +80,6 @@ pub fn validate_skill_list(skills: &[SkillName]) -> Result<(), SkillListErr> {
     Ok(())
 }
 
-/// Which prompt shorthand form a [`PromptReference`] matched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptReferenceKind {
     Rimz,
@@ -91,8 +87,6 @@ pub enum PromptReferenceKind {
     Subagent,
 }
 
-/// One shorthand reference (`rimz(x)`, `skill(x)`, or `subagent(x)`) located in
-/// a prompt text, with the name inside the parentheses and its full byte range.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PromptReference<'a> {
     pub kind: PromptReferenceKind,
@@ -106,9 +100,6 @@ const PROMPT_REFERENCE_KEYWORDS: [(&str, PromptReferenceKind); 3] = [
     ("subagent", PromptReferenceKind::Subagent),
 ];
 
-/// Scan `text` in byte order for `rimz(x)`, `skill(x)`, and `subagent(x)`
-/// references. Each keyword is case-sensitive and must follow no identifier
-/// character; code spans count like other text.
 pub fn prompt_references(text: &str) -> Vec<PromptReference<'_>> {
     let mut found = Vec::new();
     for (open, _) in text.match_indices('(') {
@@ -304,13 +295,16 @@ mod tests {
                 (PromptReferenceKind::Subagent, "s", "subagent(s)"),
             ]
         );
-        // Nested parentheses reject the outer form and still scan a valid inner form.
         let nested = "skill(rimz(shell))";
         let inner: Vec<_> = prompt_references(nested)
             .into_iter()
             .map(|r| (r.kind, r.name, &nested[r.range]))
             .collect();
-        assert_eq!(inner, [(PromptReferenceKind::Rimz, "shell", "rimz(shell)")]);
+        assert_eq!(
+            inner,
+            [(PromptReferenceKind::Rimz, "shell", "rimz(shell)")],
+            "nested parentheses reject the outer form and still scan a valid inner form"
+        );
     }
 
     #[test]

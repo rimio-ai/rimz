@@ -1,5 +1,3 @@
-//! Validated per-definition permission rules.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
