@@ -3060,7 +3060,7 @@ fn hand_started_clear_links_successor_chains_and_guards_process_and_subagent() {
             .as_ref()
             .map(|entry| entry.value),
         Some(crate::config::FlipCompact::Threshold(
-            crate::config::AutoCompact::Tokens(120_000)
+            crate::store::message::AutoCompact::Tokens(120_000)
         ))
     );
     assert_eq!(row("hand-2").launch_id.as_deref(), Some("hand-1"));
@@ -3071,7 +3071,7 @@ fn hand_started_clear_links_successor_chains_and_guards_process_and_subagent() {
             .as_ref()
             .map(|entry| entry.value),
         Some(crate::config::FlipCompact::Threshold(
-            crate::config::AutoCompact::Tokens(180_000)
+            crate::store::message::AutoCompact::Tokens(180_000)
         ))
     );
     assert_eq!(
@@ -3086,7 +3086,7 @@ fn hand_started_clear_links_successor_chains_and_guards_process_and_subagent() {
             .as_ref()
             .map(|entry| entry.value),
         Some(crate::config::FlipCompact::Threshold(
-            crate::config::AutoCompact::Tokens(180_000)
+            crate::store::message::AutoCompact::Tokens(180_000)
         )),
         "a chained clear inherits the latest predecessor's tune"
     );
