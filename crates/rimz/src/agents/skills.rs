@@ -795,7 +795,11 @@ pub(crate) fn launch_callable(
     }
     match grant {
         Some(grant) if crate::mcp::catalog::Capability::from_name(name).is_some() => {
-            grant.iter().any(|entry| entry.name() == name)
+            grant.iter().any(|entry| {
+                entry
+                    .capability()
+                    .is_some_and(|capability| capability.name() == name)
+            })
         }
         _ => crate::config::skill_is_callable(listed, name),
     }

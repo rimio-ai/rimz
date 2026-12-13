@@ -1986,7 +1986,7 @@ fn lower_capabilities(
             ));
         }
         let Some(name) = parsed.filter(|_| marked_well) else {
-            let skill = name.parse::<crate::config::RimzEntry>().is_ok();
+            let skill = entry.parse::<crate::config::RimzEntry>().is_ok();
             let reason = if skill && marked_well {
                 format!(
                     "lists `{entry}` in `capabilities:`, which holds only RimZ's capabilities \

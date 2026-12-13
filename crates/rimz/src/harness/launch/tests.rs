@@ -3904,6 +3904,19 @@ fn exec_wire_omits_an_absent_grant_and_round_trips_one() {
 }
 
 #[test]
+fn unlisted_capabilities_in_legacy_grant_do_not_make_skills_callable() {
+    let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    request.rimz_capabilities = Some(vec![
+        "rimz-blackboard".parse().unwrap(),
+        "rimz-submit".parse().unwrap(),
+        "rimz-lsp".parse().unwrap(),
+    ]);
+    assert!(request.skill_callable(&[], "rimz-lsp"));
+    assert!(!request.skill_callable(&[], "rimz-blackboard"));
+    assert!(!request.skill_callable(&[], "rimz-submit"));
+}
+
+#[test]
 fn exec_wire_defaults_missing_skills_and_rejects_duplicates() {
     let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
     let mut payload = serde_json::to_value(&request).unwrap();

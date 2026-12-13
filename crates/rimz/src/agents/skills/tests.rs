@@ -562,3 +562,15 @@ fn a_project_folder_never_supplies_a_rimz_skill() {
     );
     assert!(inventory.skills.contains_key("proj"));
 }
+
+#[test]
+fn launch_callable_ignores_unlisted_capabilities_in_grant() {
+    let grant: Vec<crate::config::RimzEntry> = vec![
+        "rimz-blackboard".parse().unwrap(),
+        "rimz-submit".parse().unwrap(),
+        "rimz-lsp".parse().unwrap(),
+    ];
+    assert!(launch_callable(None, &[], Some(&grant), "rimz-lsp"));
+    assert!(!launch_callable(None, &[], Some(&grant), "rimz-blackboard"));
+    assert!(!launch_callable(None, &[], Some(&grant), "rimz-submit"));
+}

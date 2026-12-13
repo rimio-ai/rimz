@@ -932,10 +932,11 @@ impl ExecRequest {
 
     /// Whether the request's RimZ grant names `name`.
     fn granted(&self, name: &str) -> bool {
-        self.rimz_capabilities
-            .iter()
-            .flatten()
-            .any(|entry| entry.name() == name)
+        self.rimz_capabilities.iter().flatten().any(|entry| {
+            entry
+                .capability()
+                .is_some_and(|capability| capability.name() == name)
+        })
     }
 
     /// The request's RimZ grant, which each skill enforcer applies to the capability skills it

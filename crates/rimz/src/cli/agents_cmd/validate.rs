@@ -561,7 +561,10 @@ fn shut_out(
         .and_then(rimz::agents::ToolSet::rimz)
         .filter(|_| Capability::from_name(name).is_some());
     if let Some(grant) = grant
-        && !grant.iter().any(|entry| entry.name() == name)
+        && !grant.iter().any(|entry| {
+            Capability::from_listed_name(entry.name())
+                .is_some_and(|capability| capability.name() == name)
+        })
     {
         let reason = vec![format!("its capabilities leave out {name}")];
         let tool = match Capability::from_name(name) {
