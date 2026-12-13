@@ -823,6 +823,7 @@ fn spawn_launch_in_frame(
 
 struct LoopDriver {
     dirty: bool,
+    first_frame_drawn: bool,
     page_size: usize,
     defer_first_refresh: bool,
     next_refresh: Instant,
@@ -832,6 +833,7 @@ impl LoopDriver {
     fn new(defer_first_refresh: bool, next_refresh: Instant) -> Self {
         Self {
             dirty: true,
+            first_frame_drawn: false,
             page_size: 1,
             defer_first_refresh,
             next_refresh,
@@ -963,7 +965,23 @@ impl LoopDriver {
             preview_needed = render(frame, state, theme);
         })?;
         self.dirty = false;
+        self.first_frame_drawn = true;
         Ok((true, preview_needed))
+    }
+
+    fn start_closed_if_ready<T>(
+        &mut self,
+        state: &mut PaletteState,
+        closed_loader: &mut ClosedLoader,
+        snapshot: Option<&T>,
+        start: impl FnOnce(&mut ClosedLoader, &T, &mut PaletteState) -> bool,
+    ) {
+        if self.first_frame_drawn
+            && state.mode() == Mode::Cards
+            && let Some(snapshot) = snapshot
+        {
+            self.mark_dirty(start(closed_loader, snapshot, state));
+        }
     }
 
     #[cfg(test)]
@@ -1053,7 +1071,6 @@ fn run_terminal(
     let mut closed_loader = ClosedLoader::new();
     let mut team_seat_loader = TeamSeatLoader::new();
     let mut preview_worker = PreviewWorker::new();
-    let mut first_frame_drawn = false;
     let mut last_snapshot: Option<Arc<SidebarSnapshot>> = None;
     let mut next_refresh = Instant::now();
     if repeat {
@@ -1112,18 +1129,6 @@ fn run_terminal(
             ));
         }
         driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
-        if first_frame_drawn
-            && state.mode() == Mode::Cards
-            && let Some(snapshot) = last_snapshot.as_ref()
-        {
-            driver.mark_dirty(closed_loader.ensure_started(
-                &ctx.workspace,
-                ctx.store.paths(),
-                ctx.runtime(),
-                snapshot,
-                &mut state,
-            ));
-        }
         driver.mark_dirty(closed_loader.poll(&mut state));
         match state.pending_team_seat_load() {
             Some(team) => {
@@ -1185,9 +1190,6 @@ fn run_terminal(
             driver.next_refresh = after_refresh + refresh_gap;
         }
         let (drew, preview_needed) = driver.draw_if_dirty(&mut terminal, &mut state, &theme)?;
-        if drew {
-            first_frame_drawn = true;
-        }
         if driver.defer_first_refresh {
             driver.defer_first_refresh = false;
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
@@ -1228,6 +1230,20 @@ fn run_terminal(
                 preview_worker.schedule_worktrees(worktrees_needed, sync_now);
             }
         }
+        driver.start_closed_if_ready(
+            &mut state,
+            &mut closed_loader,
+            last_snapshot.as_ref(),
+            |loader, snapshot, state| {
+                loader.ensure_started(
+                    &ctx.workspace,
+                    ctx.store.paths(),
+                    ctx.runtime(),
+                    snapshot,
+                    state,
+                )
+            },
+        );
         let poll_now = Instant::now();
         let mut timeout = loop_poll_timeout(
             &launch_loader,
