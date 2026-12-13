@@ -347,7 +347,6 @@ fn tier_display_entries_round_trip_and_refuse_invalid_tiers() {
         Err(ConfigEditErr::UnsetKey { .. })
     ));
 
-    // Dotted keys written in the file survive `rimz setup` template merges.
     std::fs::write(
         dir.path().join("config.toml"),
         "[tiers.display]\n\"deepseek-v4.1-flash\" = \"junior\"\n",
@@ -365,19 +364,18 @@ fn tier_display_entries_round_trip_and_refuse_invalid_tiers() {
             .unwrap()
             .get("deepseek-v4.1-flash")
             .and_then(toml::Value::as_str),
-        Some("junior")
+        Some("junior"),
+        "dotted display key must survive merge_defaults"
     );
 }
 
-/// Paths only: nothing creates them, and another process may leave a file there, so a test
-/// that loads or writes config takes a tempdir (`inline_editor`).
-fn test_files() -> MachineConfigFiles {
+fn path_only_test_files() -> MachineConfigFiles {
     MachineConfigFiles::from_paths("/tmp/rimz/config.toml", "/tmp/rimz/agents-home")
 }
 
 #[test]
 fn explicit_file_registry_preserves_path_and_template_order() {
-    let files = test_files();
+    let files = path_only_test_files();
     let ordered = files.ordered();
     assert_eq!(
         ordered
@@ -776,7 +774,7 @@ fn validates_config_key_read_and_write_surfaces() {
         "agents.subagents.linger",
         "agents.hibernate.unload_after",
     ] {
-        validate_set_key(&test_files(), &parse_key(key).unwrap())
+        validate_set_key(&path_only_test_files(), &parse_key(key).unwrap())
             .unwrap_or_else(|err| panic!("{key}: {err}"));
     }
 
@@ -806,7 +804,7 @@ fn validates_config_key_read_and_write_surfaces() {
         "theme.glyphs.unicode.tokens.total.extra",
     ] {
         assert!(
-            validate_set_key(&test_files(), &parse_key(key).unwrap()).is_err(),
+            validate_set_key(&path_only_test_files(), &parse_key(key).unwrap()).is_err(),
             "{key}"
         );
     }
@@ -847,7 +845,7 @@ fn validates_config_key_read_and_write_surfaces() {
         ("loop.tasks", true),
     ] {
         assert_eq!(
-            is_known_get_key(&test_files(), &parse_key(key).unwrap()).unwrap(),
+            is_known_get_key(&path_only_test_files(), &parse_key(key).unwrap()).unwrap(),
             known,
             "{key}"
         );
@@ -1784,7 +1782,6 @@ fn replacing_same_key_block_keeps_header_decor() {
 
 #[test]
 fn replacing_notification_handlers_keeps_the_array_before_the_sidebar() {
-    // An empty array stays an inline value, so `[notifications]` takes entry 0's place.
     for (value, replaced) in [
         (
             "[{command = \"true\"}]",
@@ -1821,7 +1818,7 @@ spend_window = \"24h\"
                  # about the second handler\n\n\
                  # about the sidebar\n[sidebar]\nspend_window = \"24h\"\n"
             ),
-            "{value}"
+            "{value}: empty array stays inline under [notifications] in entry 0's place"
         );
     }
 }
@@ -2495,23 +2492,24 @@ fn set_document_value_keeps_scalar_arrays_inline() {
 fn derived_set_keys_keep_legacy_surface() {
     for key in LEGACY_SET_KEYS {
         let parsed = parse_key(key).unwrap_or_else(|err| panic!("{key}: {err}"));
-        validate_set_key(&test_files(), &parsed).unwrap_or_else(|err| panic!("set {key}: {err}"));
+        validate_set_key(&path_only_test_files(), &parsed)
+            .unwrap_or_else(|err| panic!("set {key}: {err}"));
         assert!(
-            is_known_get_key(&test_files(), &parsed).unwrap(),
+            is_known_get_key(&path_only_test_files(), &parsed).unwrap(),
             "get {key}"
         );
     }
 
     for key in ["nope", "theme.nope"] {
         let parsed = parse_key(key).expect("key");
-        let err = validate_set_key(&test_files(), &parsed)
+        let err = validate_set_key(&path_only_test_files(), &parsed)
             .expect_err("legacy-invalid set key should stay rejected")
             .to_string();
         assert_eq!(err, format!("unknown config key `{key}`"));
     }
 
     let parsed = parse_key("notifications.handler").expect("key");
-    let err = validate_set_key(&test_files(), &parsed)
+    let err = validate_set_key(&path_only_test_files(), &parsed)
         .expect_err("array-of-tables shorthand should stay rejected")
         .to_string();
     assert!(
@@ -2519,7 +2517,7 @@ fn derived_set_keys_keep_legacy_surface() {
         "unexpected error: {err}",
     );
     let parsed = parse_key("theme.display.context_meter.green.percent").expect("key");
-    let err = validate_set_key(&test_files(), &parsed)
+    let err = validate_set_key(&path_only_test_files(), &parsed)
         .expect_err("context meter sub-field should stay rejected")
         .to_string();
     assert_eq!(
@@ -2531,7 +2529,7 @@ fn derived_set_keys_keep_legacy_surface() {
 #[test]
 fn validates_stage_stalled_after_secs_edits() {
     let key = parse_key("agents.attention.stage_stalled_after_secs").unwrap();
-    validate_set_key(&test_files(), &key).unwrap();
+    validate_set_key(&path_only_test_files(), &key).unwrap();
     let agents_home = std::path::Path::new("missing-agents-home");
 
     let mut doc = Kind::Core
@@ -3956,17 +3954,18 @@ fn unset_of_a_whole_entry_table_removes_its_header() {
         ),
         "{receipt}"
     );
-    // `set` moved the section's comments beside the block it wrote; each survives.
     let rendered = std::fs::read_to_string(&path).unwrap();
     assert!(!rendered.contains("context_meter.red]"), "{rendered}");
     for comment in [
         "# Agent-card context meter geometry",
         "## yellow = { percent = 70",
     ] {
-        assert!(rendered.contains(comment), "{comment}: {rendered}");
+        assert!(
+            rendered.contains(comment),
+            "section comment {comment} must survive unset after set moved it beside the block: {rendered}"
+        );
     }
 
-    // A table above a whole-entry table removes that entry whole too.
     for parent in ["theme.display.context_meter", "theme.display"] {
         editor
             .set(
@@ -3980,10 +3979,12 @@ fn unset_of_a_whole_entry_table_removes_its_header() {
             "{receipt}"
         );
         let rendered = std::fs::read_to_string(&path).unwrap();
-        assert!(!rendered.contains("context_meter.red]"), "{rendered}");
+        assert!(
+            !rendered.contains("context_meter.red]"),
+            "unsetting parent {parent} must remove whole-entry table: {rendered}"
+        );
     }
 
-    // An inline entry under its parent keeps the comment above it.
     std::fs::write(
         &path,
         "[theme.display.context_meter]\n# keep me\nred = { percent = 90, tokens = 400000 }\n",
@@ -3991,7 +3992,10 @@ fn unset_of_a_whole_entry_table_removes_its_header() {
     .unwrap();
     editor.unset("theme.display.context_meter").unwrap();
     let rendered = std::fs::read_to_string(&path).unwrap();
-    assert!(rendered.contains("# keep me"), "{rendered}");
+    assert!(
+        rendered.contains("# keep me"),
+        "inline entry unset under parent must keep leading comment: {rendered}"
+    );
     assert!(!rendered.contains("percent = 90"), "{rendered}");
 }
 
@@ -4376,11 +4380,11 @@ fn capacity_override_set_refuses_invalid_entries_and_round_trips_get_and_unset()
     assert_eq!(entry["units"].as_integer(), Some(160));
     assert_eq!(entry["until"].as_str(), Some("2026-12-31"));
 
-    // Unsetting `units` while `until` stands refuses rather than leaving a broken entry.
     assert!(
         editor
             .unset("accounts.capacity.codex.team_standard.units")
-            .is_err()
+            .is_err(),
+        "unsetting units while until stands must refuse rather than leaving a broken entry"
     );
     editor
         .unset("accounts.capacity.codex.team_standard.until")
@@ -4397,20 +4401,23 @@ fn capacity_override_set_refuses_invalid_entries_and_round_trips_get_and_unset()
         Some(160)
     );
 
-    // Unsetting `units` when it is the sole field removes the whole entry cleanly.
     editor
         .unset("accounts.capacity.codex.team_standard.units")
         .unwrap();
-    assert!(matches!(
-        editor.get(Some("accounts.capacity.codex.team_standard")),
-        Err(ConfigEditErr::UnsetKey { .. })
-    ));
+    assert!(
+        matches!(
+            editor.get(Some("accounts.capacity.codex.team_standard")),
+            Err(ConfigEditErr::UnsetKey { .. })
+        ),
+        "unsetting sole units field must remove the whole entry"
+    );
     let loaded =
         MachineConfig::load_from(editor.files().core_path(), editor.files().agents_home()).unwrap();
-    assert!(loaded.accounts.capacity_warnings().is_empty());
+    assert!(
+        loaded.accounts.capacity_warnings().is_empty(),
+        "removing sole units field must leave no capacity warnings"
+    );
 
-    // Setting a whole inline table (with bare TOML date) and unsetting whole entries
-    // and parent sections work cleanly.
     editor
         .set(
             "accounts.capacity.antigravity.ultra",
@@ -4432,10 +4439,13 @@ fn capacity_override_set_refuses_invalid_entries_and_round_trips_get_and_unset()
         Some("2026-12-31")
     );
     editor.unset("accounts.capacity.antigravity.ultra").unwrap();
-    assert!(matches!(
-        editor.get(Some("accounts.capacity.antigravity.ultra")),
-        Err(ConfigEditErr::UnsetKey { .. })
-    ));
+    assert!(
+        matches!(
+            editor.get(Some("accounts.capacity.antigravity.ultra")),
+            Err(ConfigEditErr::UnsetKey { .. })
+        ),
+        "unsetting whole inline capacity entry must clear it"
+    );
 
     editor
         .set("accounts.capacity.antigravity.ultra.units", "500")
@@ -4444,10 +4454,13 @@ fn capacity_override_set_refuses_invalid_entries_and_round_trips_get_and_unset()
         .set("accounts.capacity.codex.plus.units", "200")
         .unwrap();
     editor.unset("accounts.capacity.antigravity").unwrap();
-    assert!(matches!(
-        editor.get(Some("accounts.capacity.antigravity.ultra")),
-        Err(ConfigEditErr::UnsetKey { .. })
-    ));
+    assert!(
+        matches!(
+            editor.get(Some("accounts.capacity.antigravity.ultra")),
+            Err(ConfigEditErr::UnsetKey { .. })
+        ),
+        "unsetting capacity provider parent must remove child entries"
+    );
     assert_eq!(
         editor
             .get(Some("accounts.capacity.codex.plus.units"))
@@ -4456,12 +4469,14 @@ fn capacity_override_set_refuses_invalid_entries_and_round_trips_get_and_unset()
         Some(200)
     );
     editor.unset("accounts.capacity").unwrap();
-    assert!(matches!(
-        editor.get(Some("accounts.capacity.codex.plus")),
-        Err(ConfigEditErr::UnsetKey { .. })
-    ));
+    assert!(
+        matches!(
+            editor.get(Some("accounts.capacity.codex.plus")),
+            Err(ConfigEditErr::UnsetKey { .. })
+        ),
+        "unsetting accounts.capacity parent must remove all entries"
+    );
 
-    // Alias kind refusals name the canonical provider kind and `get` treats the alias as unknown.
     let alias_err = editor
         .set("accounts.capacity.agy.ultra.units", "500")
         .expect_err("alias kind must be refused")
@@ -4470,13 +4485,14 @@ fn capacity_override_set_refuses_invalid_entries_and_round_trips_get_and_unset()
         alias_err.contains("antigravity"),
         "expected alias refusal to name canonical `antigravity`: {alias_err}"
     );
-    assert!(matches!(
-        editor.get(Some("accounts.capacity.agy.ultra.units")),
-        Err(ConfigEditErr::UnknownKey { .. })
-    ));
+    assert!(
+        matches!(
+            editor.get(Some("accounts.capacity.agy.ultra.units")),
+            Err(ConfigEditErr::UnknownKey { .. })
+        ),
+        "get must treat alias kind as unknown"
+    );
 
-    // `rimz setup` merge skips invalid capacity entries uniformly, whether the fault
-    // sits at the 3-segment kind path (unknown/alias) or the 4/5-segment entry/leaf path.
     std::fs::write(
         editor.files().core_path(),
         r#"[accounts.capacity.bogus.plus]
@@ -4507,7 +4523,7 @@ units = 500
     ] {
         assert!(
             skipped_keys.contains(&expected),
-            "expected `{expected}` to be skipped in merge: {skipped_keys:?}"
+            "expected invalid capacity entry `{expected}` to be skipped uniformly in merge: {skipped_keys:?}"
         );
     }
     let merged_text = std::fs::read_to_string(editor.files().core_path()).unwrap();
@@ -4596,11 +4612,15 @@ fn append_and_remove_pin_preserve_comments_and_report_noops() {
     })
     .unwrap();
 
-    // Removing from a missing file is a no-op and writes nothing.
-    assert!(!editor.remove_pin(&coder).unwrap());
-    assert!(!path.exists());
+    assert!(
+        !editor.remove_pin(&coder).unwrap(),
+        "removing from a missing file must be a no-op"
+    );
+    assert!(
+        !path.exists(),
+        "removing from a missing file must write nothing"
+    );
 
-    // Start with a commented config containing [palette] and [web].
     std::fs::write(
         &path,
         "# top comment\n[sidebar]\nspend_window = \"today\" # keep inline\n\n[palette]\n# palette notes\n\n[web]\n# web notes\nport = 8200\n",
@@ -4619,11 +4639,16 @@ fn append_and_remove_pin_preserve_comments_and_report_noops() {
         "pin should land under [palette] before [web]:\n{after_first}"
     );
 
-    // Duplicate append is a no-op and leaves bytes identical.
-    assert!(!editor.append_pin(&coder).unwrap());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), after_first);
+    assert!(
+        !editor.append_pin(&coder).unwrap(),
+        "duplicate append must be a no-op"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        after_first,
+        "duplicate append must leave bytes identical"
+    );
 
-    // Second pin appends after the first and stays before [web].
     assert!(editor.append_pin(&brainstormer).unwrap());
     let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
     assert_eq!(
@@ -4636,41 +4661,45 @@ fn append_and_remove_pin_preserve_comments_and_report_noops() {
         "second pin should stay before [web]:\n{after_second}"
     );
 
-    // Removing an absent pin is a no-op.
     let absent = super::super::CombinationKey::for_profile("reviewer").unwrap();
-    assert!(!editor.remove_pin(&absent).unwrap());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), after_second);
+    assert!(
+        !editor.remove_pin(&absent).unwrap(),
+        "removing an absent pin must be a no-op"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        after_second,
+        "removing an absent pin must leave bytes identical"
+    );
 
-    // Removing the first pin keeps the second and all surrounding comments.
     assert!(editor.remove_pin(&coder).unwrap());
     let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
     assert_eq!(loaded.palette.pins(), std::slice::from_ref(&brainstormer));
     let after_remove_first = std::fs::read_to_string(&path).unwrap();
     assert!(
         after_remove_first.contains("# palette notes"),
-        "{after_remove_first}"
+        "removing the first pin must keep palette notes: {after_remove_first}"
     );
     assert!(
         after_remove_first.contains("# web notes"),
-        "{after_remove_first}"
+        "removing the first pin must keep web notes: {after_remove_first}"
     );
 
-    // Removing the last pin leaves the file valid and keeps surrounding comments.
     assert!(editor.remove_pin(&brainstormer).unwrap());
     let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
     assert!(loaded.palette.pins().is_empty());
     let after_remove_all = std::fs::read_to_string(&path).unwrap();
     assert!(
         after_remove_all.contains("# top comment"),
-        "{after_remove_all}"
+        "removing the last pin must keep top comment: {after_remove_all}"
     );
     assert!(
         after_remove_all.contains("# palette notes"),
-        "{after_remove_all}"
+        "removing the last pin must keep palette notes: {after_remove_all}"
     );
     assert!(
         after_remove_all.contains("# web notes"),
-        "{after_remove_all}"
+        "removing the last pin must keep web notes: {after_remove_all}"
     );
     assert!(!editor.remove_pin(&brainstormer).unwrap());
 }
@@ -4696,18 +4725,23 @@ fn append_pin_keeps_existing_broken_pin_and_refuses_non_array_pins() {
     assert_eq!(loaded.palette.invalid_pins().len(), 1);
     assert_eq!(loaded.palette.invalid_pins()[0].index, 1);
 
-    // Removing the valid pin leaves the broken row untouched.
     assert!(editor.remove_pin(&coder).unwrap());
     let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
     assert!(loaded.palette.pins().is_empty());
-    assert_eq!(loaded.palette.invalid_pins().len(), 1);
+    assert_eq!(
+        loaded.palette.invalid_pins().len(),
+        1,
+        "removing the valid pin must leave the broken row untouched"
+    );
 
-    // A non-array palette.pins is refused on append rather than overwritten.
     std::fs::write(&path, "[palette]\npins = \"coder\"\n").unwrap();
-    assert!(matches!(
-        editor.append_pin(&coder),
-        Err(ConfigEditErr::DocumentShape { .. })
-    ));
+    assert!(
+        matches!(
+            editor.append_pin(&coder),
+            Err(ConfigEditErr::DocumentShape { .. })
+        ),
+        "non-array palette.pins must be refused on append rather than overwritten"
+    );
 }
 
 #[test]
@@ -4765,18 +4799,19 @@ fn pin_edits_invalidate_core_and_full_config_memos_immediately() {
     let editor = ConfigEditor::new(MachineConfigFiles::from_paths(&path, &agents));
     let coder = super::super::CombinationKey::for_profile("coder").unwrap();
 
-    // Warm both CORE_MEMO and LOAD_MEMO.
     assert!(
         super::super::read_core_lenient(&path)
             .palette
             .pins()
-            .is_empty()
+            .is_empty(),
+        "CORE_MEMO starts empty"
     );
     assert!(
         MachineConfig::load_lenient_with_memo(&path, &agents)
             .palette
             .pins()
-            .is_empty()
+            .is_empty(),
+        "LOAD_MEMO starts empty"
     );
 
     assert!(editor.append_pin(&coder).unwrap());
@@ -4843,7 +4878,6 @@ model = \"neon\"
         path.display()
     );
 
-    // `set palette ...` refuses with InvalidKey before writing.
     for value in ["{ pins = \"garbage\" }", "coder"] {
         let err = editor
             .set("palette", value)
@@ -4859,7 +4893,6 @@ model = \"neon\"
         );
     }
 
-    // `unset palette` refuses with InvalidKey before writing.
     let err = editor
         .unset("palette")
         .expect_err("unset palette must refuse");
@@ -4873,7 +4906,6 @@ model = \"neon\"
         "unset palette must leave config.toml byte-identical"
     );
 
-    // `get palette` still reads the table and its pins.
     let got = editor
         .get(Some("palette"))
         .expect("get palette must succeed");

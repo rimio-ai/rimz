@@ -1,15 +1,3 @@
-//! Comment-preserving editing for the per-machine config set.
-//!
-//! The reader accepts TOML 1.1, so an inline table may span lines and hold
-//! comments in its entries' key prefixes, value suffixes, and `trailing()`.
-//! A write whose path crosses an inline table converts it to a standard
-//! table and carries that decor across.
-//! Removed headers leave their prefix comments above the next header or at EOF.
-//!
-//! toml_edit renders non-root tables by position. A table without one inherits
-//! the position of the previously visited table. Document trailing text always
-//! renders last, so a comment-only file keeps all its text there.
-
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -111,8 +99,6 @@ fn unknown_key_message(key: &str) -> String {
     if let Some(fix) = super::retired_key_fix(key) {
         return format!("config key `{key}` is retired; {fix}");
     }
-    // A `[tiers.display]` key is a model name, and a dotted one splits into more segments than
-    // the table holds.
     if let Some(model) = key.strip_prefix("tiers.display.")
         && model.contains('.')
     {
@@ -150,8 +136,6 @@ impl ConfigEditor {
         &self.files
     }
 
-    /// Read effective settings strictly, including the theme. Check it before the
-    /// shared loader can recover it, so refusal never follows a defaults warning.
     pub fn get(&self, key: Option<&str>) -> Result<toml::Value> {
         super::load_optional(
             &self.files.path(MachineConfigFileKind::Theme),
@@ -236,15 +220,6 @@ impl ConfigEditor {
         })
     }
 
-    /// Return a key to its default by removing it from its owning file. A table
-    /// key clears every key under it and keeps its headers, except a table whose
-    /// fields only validate together, which goes whole. A removed line whose
-    /// key the template documents as a commented default gets that line back, so
-    /// `unset` undoes the uncommenting `set` does.
-    ///
-    /// Every rule keyed on a leaf or an entry path applies to each such path under
-    /// a table key, and each rule gets a test that names a parent key: a test of
-    /// the named key alone passes while the parent path skips the rule.
     pub fn unset(&self, key: &str) -> Result<String> {
         let key = normalize_unset_key(parse_key(key)?);
         validate_unset_key(&self.files, &key)?;
@@ -335,10 +310,6 @@ impl ConfigEditor {
         })
     }
 
-    /// Declare `[accounts.<kind>.<name>]`, or set the given fields of a
-    /// declared one. An empty label removes that field. An account with no
-    /// fields is written as an empty table so its defaults stay derived.
-    /// An inline table on the account's path becomes a standard table.
     pub fn upsert_named_account(
         &self,
         kind: &crate::ids::AgentKind,
@@ -354,8 +325,6 @@ impl ConfigEditor {
         })
     }
 
-    /// Check the update [`Self::upsert_named_account`] would make to a
-    /// declared account, without writing it.
     pub fn check_named_account_update(
         &self,
         kind: &crate::ids::AgentKind,
@@ -411,7 +380,6 @@ impl ConfigEditor {
         Ok(doc.to_string())
     }
 
-    /// Select an account for new rooms; `default` clears the machine override.
     pub fn use_account(
         &self,
         kind: &crate::ids::AgentKind,
@@ -439,8 +407,6 @@ impl ConfigEditor {
         })
     }
 
-    /// Drop `[accounts.<kind>.<name>]`, and the kind table with it once it
-    /// holds no accounts. Reports whether the entry was there.
     pub fn remove_named_account(
         &self,
         kind: &crate::ids::AgentKind,
@@ -478,8 +444,6 @@ impl ConfigEditor {
         })
     }
 
-    /// Append `key` to `[[palette.pins]]` in `config.toml` if not already present.
-    /// Reports whether the file was changed.
     pub(crate) fn append_pin(&self, key: &super::CombinationKey) -> Result<bool> {
         let file = self.files.file(MachineConfigFileKind::Core);
         with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
@@ -565,8 +529,6 @@ impl ConfigEditor {
         })
     }
 
-    /// Remove `key` from `[[palette.pins]]` in `config.toml` if present.
-    /// Reports whether the file was changed.
     pub(crate) fn remove_pin(&self, key: &super::CombinationKey) -> Result<bool> {
         let file = self.files.file(MachineConfigFileKind::Core);
         with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
@@ -655,9 +617,6 @@ impl ConfigEditor {
         })
     }
 
-    /// Write the shipped template for each file. Without `force` a file that
-    /// already exists is left alone, so a bootstrap fills the gaps a user left
-    /// rather than skipping the whole set. Reports whether anything was written.
     pub fn write_defaults(&self, force: bool) -> Result<bool> {
         let mut wrote = false;
         for kind in MachineConfigFileKind::ALL {
@@ -763,8 +722,6 @@ impl ConfigEditor {
             );
             let rendered = new_doc.to_string();
             validate_merged_text(path, &rendered, self.files.agents_home())?;
-            // An already-merged file stays in place: each durable rewrite costs fsyncs that a
-            // loaded host can hold for seconds, on every `rimz setup` run.
             if rendered != old_text {
                 write_file(kind, path, rendered.as_bytes())?;
             }
@@ -891,9 +848,6 @@ fn core_edit_lock_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Hold the owning edit lock around edits of `config.toml` (sibling `config.toml.lock`)
-/// or the machine `loop.toml` (the task-store edit lock), so concurrent config or pin
-/// edits and a detached `rimz loop run` never interleave read-modify-write passes.
 fn with_edit_lock<T>(
     kind: MachineConfigFileKind,
     path: &Path,
@@ -987,8 +941,6 @@ struct PendingKey {
 fn collect_explicit_keys(kind: MachineConfigFileKind, doc: &DocumentMut) -> Vec<PendingKey> {
     let mut found = Vec::new();
     walk_table(kind, &[], doc.as_table(), &mut found);
-    // Template headers change traversal order after the first merge; append blocks in stable key
-    // order.
     found.sort_by(|left, right| left.logical.cmp(&right.logical));
     found
 }
@@ -1044,9 +996,6 @@ fn uncomment_template_default(text: &str, doc_key: &[String]) -> Option<String> 
     Some(format!("{}{indent}{uncommented}{rest}", &text[..start]))
 }
 
-/// The first commented `key = value` line for `doc_key` under its own active
-/// section header, as its byte offset in `text` and its text without the line
-/// ending.
 fn commented_default_line<'t>(text: &'t str, doc_key: &[String]) -> Option<(usize, &'t str)> {
     let (leaf, parents) = doc_key.split_last()?;
     let mut section = Vec::new();
@@ -1091,9 +1040,6 @@ fn uncomment_line(trimmed: &str) -> Option<&str> {
         .map(|line| line.strip_prefix(' ').unwrap_or(line))
 }
 
-/// The document path of each table at or under `doc_key` whose fields only
-/// validate together, so `unset` removes it whole: `key` is the logical key
-/// `doc_key` stands for.
 fn collect_whole_entries(
     item: &Item,
     key: &[String],
@@ -1118,10 +1064,6 @@ fn collect_whole_entries(
     }
 }
 
-/// The line span of each value at or under `doc_key` in `text`, in file
-/// order, with the text that replaces it: the template's commented default line
-/// when the value sits under its own header and the file has none left, or
-/// nothing.
 fn unset_lines(
     path: &Path,
     text: &str,
@@ -1258,8 +1200,6 @@ fn to_logical(kind: MachineConfigFileKind, doc_path: &[String]) -> Vec<String> {
     }
 }
 
-/// Context-meter bands, LSP servers, and account capacity overrides have
-/// required fields that validate together.
 fn is_whole_struct_table(path: &[&str]) -> bool {
     match path {
         ["theme", "display", "context_meter", band] => CONTEXT_METER_BANDS.contains(band),
@@ -1268,8 +1208,6 @@ fn is_whole_struct_table(path: &[&str]) -> bool {
     }
 }
 
-/// An empty `[accounts.<kind>.<name>]` declares the account at its default home, so the table
-/// itself is the setting.
 fn is_empty_named_account(path: &[&str], empty: bool) -> bool {
     empty && matches!(path, ["accounts", kind, _] if is_named_account_kind(kind))
 }
@@ -1317,7 +1255,6 @@ fn parse_document(path: &Path, text: &str) -> Result<DocumentMut> {
         })
 }
 
-/// The table at `path`, created as an empty table where the document has none.
 fn table_at_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Result<&'a mut Table> {
     convert_inline_tables(doc, path)?;
     let position = if !path.is_empty() && item_at(doc, path).is_none() {
@@ -1328,10 +1265,8 @@ fn table_at_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Result<&'a mut
     placed_table_at_mut(doc, path, position)
 }
 
-/// Convert only existing containers on the path, before table-placement decisions.
 fn convert_inline_tables(doc: &mut DocumentMut, path: &[String]) -> Result<()> {
     let mut table = doc.as_table_mut();
-    // The renderer starts root-level tables at zero, even without a stored position.
     let mut position = table.position().unwrap_or(0);
     for segment in path {
         let Some((mut key, item)) = table.get_key_value_mut(segment) else {
@@ -1354,25 +1289,18 @@ fn convert_inline_tables(doc: &mut DocumentMut, path: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `inline` as a standard table that keeps every comment: `above`, the
-/// lines over its key, over the header, and each line's comments over or
-/// beside that line, where a dotted entry such as `a.b = 1` is a line of
-/// its own.
 fn inline_into_block(inline: InlineTable, above: &str) -> Table {
     let mut decor = Decor::default();
-    // An unset prefix lets the renderer omit the blank line before the file's first table.
     if !above.trim().is_empty() {
         decor.set_prefix(format!("\n{above}"));
     }
     let mut header_suffix = decor_text(inline.decor().suffix()).to_owned();
     let mut lines: Vec<(String, String)> = Vec::new();
-    // The parser keeps a line's leading text on its last key, so a dotted line keeps it inside.
     for (path, value) in inline.get_values() {
         let mut over = String::new();
         let leading = path.last().and_then(|key| key.leaf_decor().prefix());
         for (same_line, comment) in decor_comments(leading) {
             match lines.last_mut() {
-                // A comment after the previous line's comma annotates that line.
                 Some((_, beside)) if same_line => push_comment(beside, true, comment),
                 _ => {
                     over.push_str(comment);
@@ -1393,7 +1321,6 @@ fn inline_into_block(inline: InlineTable, above: &str) -> Table {
         trailing.for_each(|(_, comment)| push_comment(&mut header_suffix, false, comment));
     }
     decor.set_suffix(header_suffix);
-    // `into_table` keeps each entry a value and resets decor on top-level entries only.
     let mut block = inline.into_table();
     let entries = block
         .iter_mut()
@@ -1408,14 +1335,11 @@ fn inline_into_block(inline: InlineTable, above: &str) -> Table {
     block
 }
 
-/// The last key and the value of each line `entries` render, in the
-/// renderer's order: a dotted entry renders a line per value inside it.
 fn lines_mut<'t>(
     entries: impl Iterator<Item = (KeyMut<'t>, &'t mut Value)>,
 ) -> Vec<(KeyMut<'t>, &'t mut Value)> {
     let mut lines = Vec::new();
     for (key, value) in entries {
-        // A guard would hold a borrow of `value` into the arm that moves it.
         match (
             value.as_inline_table().is_some_and(InlineTable::is_dotted),
             value,
@@ -1431,8 +1355,6 @@ fn decor_text(raw: Option<&RawString>) -> &str {
     raw.and_then(RawString::as_str).unwrap_or_default()
 }
 
-/// The comment lines in decor text, each flagged when it sits on the line
-/// the text starts on.
 fn decor_comments(raw: Option<&RawString>) -> impl Iterator<Item = (bool, &str)> {
     decor_text(raw)
         .lines()
@@ -1443,8 +1365,6 @@ fn decor_comments(raw: Option<&RawString>) -> impl Iterator<Item = (bool, &str)>
         })
 }
 
-/// Append `comment` to a decor suffix: beside the line when it shared one
-/// and nothing is there yet, otherwise on a line of its own.
 fn push_comment(suffix: &mut String, same_line: bool, comment: &str) {
     suffix.push(if same_line && suffix.is_empty() {
         ' '
@@ -1454,7 +1374,6 @@ fn push_comment(suffix: &mut String, same_line: bool, comment: &str) {
     suffix.push_str(comment);
 }
 
-/// [`table_at_mut`], giving each table it creates `position`.
 fn placed_table_at_mut<'a>(
     doc: &'a mut DocumentMut,
     path: &[String],
@@ -1486,19 +1405,11 @@ fn last_table_position(table: &Table) -> isize {
     last
 }
 
-/// Where a new table under `path` is rendered, and the comments above its header.
 struct NewTablePlace {
     position: isize,
-    /// `Some` when the table goes inside the file rather than at its end.
     decor: Option<Decor>,
 }
 
-/// Place a newly rendered `[accounts.*]`, `[tasks.*]`, or `[[palette.pins]]` header
-/// right after its section's last table, rather than at the end of the file. Later tables shift
-/// down one. The comments a section carries after its last table are stored as the next
-/// header's prefix; the part up to its last blank line stays with the section, above
-/// the new header, and the next header keeps only the comments directly above it.
-/// Other sections, a section the document lacks, or one that ends the file, append.
 fn place_new_table(doc: &mut DocumentMut, path: &[String]) -> NewTablePlace {
     let end = last_table_position(doc.as_table()) + 1;
     let section_last = path
@@ -1565,12 +1476,10 @@ fn place_new_table(doc: &mut DocumentMut, path: &[String]) -> NewTablePlace {
     }
 }
 
-/// Whether `table` renders a `[header]` line of its own.
 fn renders_header(table: &Table) -> bool {
     !table.is_dotted() && (!table.is_implicit() || table.iter().any(|(_, item)| item.is_value()))
 }
 
-/// Visit every table under `table`, depth first, array-of-tables blocks included.
 fn for_each_table(table: &Table, visit: &mut impl FnMut(&Table)) {
     for (_, item) in table.iter() {
         let children = item
@@ -1584,7 +1493,6 @@ fn for_each_table(table: &Table, visit: &mut impl FnMut(&Table)) {
     }
 }
 
-/// [`for_each_table`], mutably.
 fn for_each_table_mut(table: &mut Table, visit: &mut impl FnMut(&mut Table)) {
     for (_, item) in table.iter_mut() {
         match item {
@@ -1603,8 +1511,6 @@ fn for_each_table_mut(table: &mut Table, visit: &mut impl FnMut(&mut Table)) {
     }
 }
 
-/// Keep removed header prefixes in render order, except one a replacement header carries.
-/// If the carried header preceded the kept text, the replacement's blocks are not receivers.
 fn preserve_removed_table_comments(
     doc: &mut DocumentMut,
     path: &[String],
@@ -1745,8 +1651,6 @@ fn item_at<'a>(doc: &'a DocumentMut, path: &[String]) -> Option<&'a Item> {
 }
 
 fn as_toml_value(value: &Value) -> Option<toml::Value> {
-    // A bare TOML value is not a document; wrap and reparse so equality ignores
-    // toml_edit formatting/decor and compares the semantic value.
     toml::from_str::<toml::Table>(&format!("x = {}", receipt_value(value.clone())))
         .ok()?
         .remove("x")
@@ -1757,10 +1661,10 @@ fn receipt_value(mut value: Value) -> String {
         value.decor_mut().clear();
         match value {
             Value::String(string) if string.display_repr().contains(['\n', '\r']) => {
-                // JSON quoting escapes line breaks; TOML additionally requires escaped DEL.
                 let quoted = serde_json::Value::String(string.value().clone())
                     .to_string()
                     .replace('\u{7f}', "\\u007f");
+                // JSON quoting escapes line breaks; TOML additionally requires escaped DEL.
                 *value = quoted
                     .parse()
                     .expect("JSON with escaped DEL is a TOML string");
@@ -1830,9 +1734,6 @@ fn parse_key(key: &str) -> Result<Vec<String>> {
     Ok(segments)
 }
 
-/// Validate a key for `rimz config set`. Any key that `set` or `unset` refuses gets a test in
-/// `crates/rimz/src/config/edit/tests.rs` that names its parent table key for both verbs: a test
-/// of the named key alone passes while the parent path skips the rule.
 fn validate_set_key(files: &MachineConfigFiles, path: &[String]) -> Result<()> {
     if let Some((tree, name)) = match path_segments(path).as_slice() {
         ["agents", "profiles", rest @ ..] => Some(("agents", rest.first().copied())),
@@ -1861,8 +1762,6 @@ fn validate_set_key(files: &MachineConfigFiles, path: &[String]) -> Result<()> {
     reject_if_ignored(file.path(), path, &doc_key, &doc)
 }
 
-/// The built-in default at `key`. Serialization skips a theme section left at
-/// its default, so each such section is serialized on its own.
 fn built_in_default(key: &str) -> Result<Option<toml::Value>> {
     fn table(value: impl serde::Serialize) -> Result<toml::Table> {
         toml::Table::try_from(value).map_err(|source| ConfigEditErr::Serialize { source })
@@ -1900,8 +1799,6 @@ fn built_in_default(key: &str) -> Result<Option<toml::Value>> {
     Ok(value_at(&defaults.into(), key).cloned())
 }
 
-/// A color the scheme supplies when unset: a palette slot, a provider color,
-/// or a `[theme]` color role such as `selection_bg`.
 fn is_scheme_color_key(key: &str) -> bool {
     match key.split('.').collect::<Vec<_>>().as_slice() {
         ["theme", "colors" | "providers", ..] => true,
@@ -1919,7 +1816,6 @@ fn normalize_unset_key(path: Vec<String>) -> Vec<String> {
     expanded.iter().copied().map(str::to_owned).collect()
 }
 
-/// `set`'s keys, plus each table `set` refuses as a whole that `get` reads.
 fn validate_unset_key(files: &MachineConfigFiles, path: &[String]) -> Result<()> {
     let joined = path.join(".");
     if document_key_for_set(path).is_empty() {
@@ -2105,8 +2001,6 @@ fn is_context_meter_subfield(path: &[&str]) -> bool {
     )
 }
 
-/// A kind whose `[accounts.<kind>]` table holds named accounts rather than a
-/// per-kind scalar.
 fn is_named_account_kind(segment: &str) -> bool {
     super::AccountsConfig::default()
         .named(&crate::ids::AgentKind::new_unchecked(segment))
@@ -2209,10 +2103,6 @@ fn is_string_set_key(path: &[&str]) -> bool {
     }
 }
 
-/// Parse a raw `rimz config set` value. A new config key stored as a string that a user can type
-/// as a bare number (a byte size, a duration, a budget) joins the always-string list here and
-/// gets its own branch in `validate_set_value`, pinned beside the `gc.tmp_floor_min` cases in
-/// `crates/rimz/src/config/edit/tests.rs`; otherwise `rimz config set <key> 1024` is refused.
 fn parse_set_value(path: &[String], raw: &str) -> Value {
     if is_string_set_key(&path_segments(path)) {
         return parse_string_edit_value(raw);
@@ -2463,11 +2353,6 @@ fn set_document_value(doc: &mut DocumentMut, path: &[String], value: Value) -> R
     set_item_keeping_comments(doc, path, value_to_item(value))
 }
 
-/// Set an item for config edits and loop tasks, keeping same-key header decor and position.
-/// Other removed headers leave their prefix comments above the next header or at EOF.
-/// New tables go beside their section (see `place_new_table`) or at EOF, below
-/// the trailing comments.
-/// An empty path is refused without editing the document.
 pub(crate) fn set_item_keeping_comments(
     doc: &mut DocumentMut,
     path: &[String],
@@ -2495,11 +2380,6 @@ pub(crate) fn set_item_keeping_comments(
     let creates_table =
         (parent_starts_header && old_position.is_none()) || (old.is_none() && !item.is_value());
     let changes_form = old.is_some_and(|old| old.is_value() != item.is_value());
-    // A same-key header takes the old header's decor; a header-less parent taking a block's
-    // place keeps only its prefix. Other removed headers leave their prefix comments above
-    // the next eligible header or at EOF. A new or first header goes beside its section
-    // (see `place_new_table`); at EOF it carries the trailing section comments above it.
-    // Without trailing text, default decor omits a blank line before the file's first header.
     let mut decor =
         match old.filter(|_| !item.is_value() || (parent_starts_header && !creates_table)) {
             Some(Item::Table(block)) if renders_header(block) => Some(block.decor().clone()),
@@ -2555,9 +2435,6 @@ pub(crate) fn set_item_keeping_comments(
     {
         *new.decor_mut() = old.decor().clone();
     }
-    // A key keeps the spacing of the form it was parsed in (`b= 1` from `[a.b]`, `[a.b ]`
-    // from `b = 1`), so one that changes form takes its new form's default. The comment
-    // lines above a `b = 1` line stay, and render above the new header.
     if changes_form && let Some(mut key) = table.key_mut(leaf) {
         let comments = key
             .leaf_decor()
@@ -2577,10 +2454,6 @@ pub(crate) fn set_item_keeping_comments(
     Ok(())
 }
 
-/// Re-emit structured values as TOML table blocks so multi-field config stays
-/// readable: an inline table expands to `[header]` tables and an array of
-/// inline tables to array-of-tables blocks, recursing through nested inline
-/// tables. Scalars, scalar arrays, and an empty array keep their inline form.
 fn value_to_item(value: Value) -> Item {
     match value {
         Value::InlineTable(inline) => Item::Table(expand_inline_table(inline)),
@@ -2597,13 +2470,10 @@ fn value_to_item(value: Value) -> Item {
     }
 }
 
-/// Convert an inline table to a standard table, recursively re-emitting any
-/// nested inline tables or inline-table arrays as their block forms.
 fn expand_inline_table(inline: InlineTable) -> Table {
     let mut table = inline.into_table();
     for (_, item) in table.iter_mut() {
-        // `InlineTable::into_table` leaves every child as a value; nested
-        // inline tables are values here and expand through `value_to_item`.
+        // `InlineTable::into_table` leaves every child as a value.
         let value = std::mem::replace(item, Item::None)
             .into_value()
             .expect("inline-table child is a value");
