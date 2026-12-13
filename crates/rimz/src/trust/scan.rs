@@ -865,7 +865,7 @@ fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut Sc
                 continue;
             }
         };
-        if file_type.is_symlink() {
+        let probe_dir = if file_type.is_symlink() {
             match contained_symlink(
                 &path,
                 &canon_rimz,
@@ -873,20 +873,8 @@ fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut Sc
                 ".rimz/",
                 "repository workflows",
             ) {
-                Ok(ContainedSymlink::Contained { target, .. }) => {
-                    if !target.is_dir() {
-                        continue;
-                    }
-                    match probe_workflow_claim(&target) {
-                        WorkflowClaim::Claims => {
-                            candidates.insert(name, path);
-                        }
-                        WorkflowClaim::NoClaim => continue,
-                        WorkflowClaim::Unreadable(source) => {
-                            record_unreadable_workflow(scanned, name, path, &source);
-                        }
-                    }
-                }
+                Ok(ContainedSymlink::Contained { target, .. }) if target.is_dir() => target,
+                Ok(ContainedSymlink::Contained { .. }) => continue,
                 Ok(ContainedSymlink::Refused {
                     link_target,
                     reason,
@@ -894,20 +882,25 @@ fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut Sc
                     let msg = format_refused_workflow_link(&path, &link_target, &reason);
                     scanned.refused_workflows.insert(name, msg.clone());
                     scanned.warnings.push(msg);
+                    continue;
                 }
                 Err((err_path, source)) => {
                     record_unreadable_workflow(scanned, name, err_path, &source);
+                    continue;
                 }
             }
         } else if file_type.is_dir() {
-            match probe_workflow_claim(&path) {
-                WorkflowClaim::Claims => {
-                    candidates.insert(name, path);
-                }
-                WorkflowClaim::NoClaim => continue,
-                WorkflowClaim::Unreadable(source) => {
-                    record_unreadable_workflow(scanned, name, path, &source);
-                }
+            path.clone()
+        } else {
+            continue;
+        };
+        match probe_workflow_claim(&probe_dir) {
+            WorkflowClaim::Claims => {
+                candidates.insert(name, path);
+            }
+            WorkflowClaim::NoClaim => {}
+            WorkflowClaim::Unreadable(source) => {
+                record_unreadable_workflow(scanned, name, path, &source);
             }
         }
     }

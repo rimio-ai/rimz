@@ -138,16 +138,20 @@ pub(super) fn legacy_notice_due(config_root: &Path, workspace_id: &WorkspaceId) 
     legacy_trust_path(config_root, workspace_id).exists()
 }
 
+fn remove_if_present(path: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 pub(super) fn remove_legacy_trust_file(
     config_root: &Path,
     workspace_id: &WorkspaceId,
 ) -> Result<bool> {
     let path = legacy_trust_path(config_root, workspace_id);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(true),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(TrustErr::Io { path, source }),
-    }
+    remove_if_present(&path).map_err(|source| TrustErr::Io { path, source })
 }
 
 pub(super) fn parse_item_record(
@@ -298,20 +302,12 @@ pub(super) fn write_item_record(
 }
 
 pub(super) fn remove_item_record(path: &Path) -> Result<()> {
-    match std::fs::remove_file(path) {
-        Ok(()) => {
-            super::cache::invalidate_record(path);
-            Ok(())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            super::cache::invalidate_record(path);
-            Ok(())
-        }
-        Err(source) => Err(TrustErr::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
+    remove_if_present(path).map_err(|source| TrustErr::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    super::cache::invalidate_record(path);
+    Ok(())
 }
 
 pub(super) fn remove_item_grant_record_with_roots(
@@ -511,9 +507,7 @@ pub(super) fn remove_folder_trust_dismissal(project_root: &Path, config_root: &P
         &WorkspaceId::from_project_root(project_root),
         FOLDER_TRUST_PROMPT_FILE,
     );
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(TrustErr::Io { path, source }),
-    }
+    remove_if_present(&path)
+        .map(|_| ())
+        .map_err(|source| TrustErr::Io { path, source })
 }
