@@ -2350,7 +2350,7 @@ fn project_team_seat_rows(
                         segments.push(FormSegment::body(eff));
                     }
                 } else if let Some(eff) = effort {
-                    segments.push(FormSegment::muted("provider default"));
+                    segments.push(FormSegment::muted("default"));
                     segments.push(FormSegment::muted(" · "));
                     segments.push(FormSegment::body(eff));
                 } else {

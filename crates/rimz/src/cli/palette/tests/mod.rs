@@ -15481,8 +15481,8 @@ fn preview_error_keeps_still_launches_tail_at_60_cols_and_shows_detail() {
         "preview error without detail must not draw empty PREVIEW FAILED block:\n{wide_no_detail}"
     );
     assert!(
-        !wide_no_detail.contains("^o plan"),
-        "preview error footer must keep omitting ^o plan:\n{wide_no_detail}"
+        wide_no_detail.contains("^o plan"),
+        "preview error footer must show ^o plan:\n{wide_no_detail}"
     );
 
     let mut err_state = picker_test_state(None, FoldedHistory::default());
@@ -29797,5 +29797,78 @@ fn wip_launch_failure_drops_retry_hint_while_other_failures_keep_it() {
             && other_nav_footer.contains("/ type")
             && other_nav_footer.contains("j k move"),
         "non-WIP failure navigating footer must keep retry and options: {other_nav_footer:?}"
+    );
+}
+
+#[test]
+fn preview_error_shows_plan_hint_and_team_seat_shortens_default_with_effort() {
+    use std::time::Instant;
+
+    let mut err_state = picker_test_state(None, FoldedHistory::default());
+    press_text(&mut err_state, "brain");
+    let req = err_state.preview_request_needed().expect("req");
+    err_state.apply_preview_result(super::new_draft::PreviewResult {
+        key: req.key,
+        seat: None,
+        outcome: PreviewOutcome::Failed {
+            reason: "account cache unreadable".to_owned(),
+            detail: None,
+        },
+        resolved_at: Instant::now(),
+    });
+    let typing_footer = footer_row(&mut err_state, 100, 30);
+    assert!(
+        typing_footer.contains("^o plan"),
+        "preview error typing footer must show ^o plan: {typing_footer:?}"
+    );
+    err_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(err_state.input_mode, InputMode::Navigating);
+    let nav_footer = footer_row(&mut err_state, 100, 30);
+    assert!(
+        nav_footer.contains("^o plan"),
+        "preview error navigating footer must show ^o plan: {nav_footer:?}"
+    );
+
+    let mut s = setup();
+    s.teams = vec![forge_team_spec()];
+    let mut team_state = PaletteState::new(Mode::New, None, "rimz-7552").with_launch(s);
+    press_text(&mut team_state, "forge");
+    let reqs = team_state.preview_requests_needed();
+    assert_eq!(reqs.len(), 3);
+    let t0 = Instant::now();
+    team_state.sync_preview_key(Some(reqs[0].key.clone()), t0);
+    let seat_previews = [
+        fixtures::minimal_resolution_preview("codex", None, Some("xhigh")),
+        fixtures::minimal_resolution_preview("codex", None, None),
+        fixtures::minimal_resolution_preview("claude", Some("opus"), Some("high")),
+    ];
+    for (req, preview) in reqs.iter().zip(seat_previews) {
+        assert!(
+            team_state.apply_preview_result(super::new_draft::PreviewResult {
+                key: req.key.clone(),
+                seat: req.seat.clone(),
+                outcome: PreviewOutcome::resolved(preview),
+                resolved_at: t0,
+            })
+        );
+    }
+    let rendered = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut team_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        rendered.contains("coder ★   default · xhigh")
+            && !rendered.contains("provider default · xhigh"),
+        "team seat with default model and effort must print default · xhigh on one line:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("scout     provider default"),
+        "team seat with default model and no effort must keep provider default:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("reviewer  opus · high"),
+        "team seat with explicit model and effort must keep model · effort:\n{rendered}"
     );
 }

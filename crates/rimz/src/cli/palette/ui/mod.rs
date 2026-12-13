@@ -1275,8 +1275,12 @@ fn footer_hints(
                 vec![hint("⏎", "launch anyway"), hint("esc", "for j/k")]
             };
         }
-        let has_plan =
-            new_draft.is_some_and(|draft| draft.preview_state == PreviewViewState::Fresh);
+        let has_plan = new_draft.is_some_and(|draft| {
+            matches!(
+                draft.preview_state,
+                PreviewViewState::Fresh | PreviewViewState::Error
+            )
+        });
         if state.input_mode == InputMode::Navigating {
             let mut hints = vec![
                 hint("esc", "close"),
