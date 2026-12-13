@@ -32,11 +32,10 @@ impl TextCache {
     }
 }
 
-fn file_stem_string(path: &Path) -> String {
+fn file_stem(path: &Path) -> Option<&str> {
     path.file_stem()
         .and_then(|stem| stem.to_str())
-        .unwrap_or_default()
-        .to_owned()
+        .filter(|stem| !stem.is_empty())
 }
 
 fn repo_claim(
@@ -95,12 +94,15 @@ pub(in crate::config) fn probe_repo_claimed_names(
                 ) {
                     continue;
                 }
-                let stem = file_stem_string(&path);
-                if kind == ItemType::Agents && crate::agents::find_definition(&stem).is_some() {
+                let stem = file_stem(&path);
+                if kind == ItemType::Agents
+                    && stem.is_some_and(|stem| crate::agents::find_definition(stem).is_some())
+                {
                     continue;
                 }
-                let name = frontmatter::probe_name(&path, read_text, stem.clone());
-                (kind, repo_claim(kind, Some(&stem), &name, commands))
+                let name =
+                    frontmatter::probe_name(&path, read_text, stem.unwrap_or_default().to_owned());
+                (kind, repo_claim(kind, stem, &name, commands))
             }
             RepoDefinitionEntry::Refused {
                 kind,
@@ -117,8 +119,10 @@ pub(in crate::config) fn probe_repo_claimed_names(
                 if !is_file {
                     continue;
                 }
-                let stem = file_stem_string(&path);
-                (kind, repo_claim(kind, Some(&stem), &stem, commands))
+                let Some(stem) = file_stem(&path) else {
+                    continue;
+                };
+                (kind, repo_claim(kind, Some(stem), stem, commands))
             }
         };
         if let Some(name) = claim {
@@ -434,7 +438,7 @@ pub(in crate::config) fn resolve_repo_definitions(
                     errors.push(err);
                     continue;
                 }
-                let stem = file_stem_string(&path);
+                let stem = file_stem(&path);
                 match kind {
                     ItemType::Agents | ItemType::Subagents | ItemType::Teams => {
                         let claim_kind = match kind {
@@ -442,7 +446,8 @@ pub(in crate::config) fn resolve_repo_definitions(
                             ItemType::Subagents => RepoClaimKind::Subagent,
                             _ => RepoClaimKind::Team,
                         };
-                        let Some(name) = repo_claim(kind, Some(&stem), &stem, input.commands)
+                        let Some(name) = stem
+                            .and_then(|stem| repo_claim(kind, Some(stem), stem, input.commands))
                         else {
                             errors.push(err);
                             continue;
@@ -474,32 +479,43 @@ pub(in crate::config) fn resolve_repo_definitions(
                     ItemType::Traits => {
                         let message = err.to_string();
                         errors.push(err);
-                        repo_first_traits.insert(
-                            stem,
-                            ClaimResolution::Conflict {
-                                claims: Vec::new(),
-                                message,
-                            },
-                        );
+                        if let Some(stem) = stem {
+                            repo_first_traits.insert(
+                                stem.to_owned(),
+                                ClaimResolution::Conflict {
+                                    claims: Vec::new(),
+                                    message,
+                                },
+                            );
+                        }
                     }
                     ItemType::Skills | ItemType::Workflows => errors.push(err),
                 }
             }
             RepoDefinitionEntry::File { kind, path, .. } => {
-                let stem = file_stem_string(&path);
+                let stem = file_stem(&path);
                 match kind {
                     ItemType::Traits => {
-                        repo_trait_paths.insert(path.clone());
-                        repo_first_traits.insert(stem, ClaimResolution::Home(path));
+                        if let Some(stem) = stem {
+                            repo_trait_paths.insert(path.clone());
+                            repo_first_traits.insert(stem.to_owned(), ClaimResolution::Home(path));
+                        } else {
+                            errors.push(DefinitionErr::new(
+                                &path,
+                                "has a non-UTF-8 file name; rename it",
+                            ));
+                        }
                     }
                     ItemType::Teams => {
-                        let name = frontmatter::probe_name(&path, read_repo_text, stem.clone());
-                        let claim = repo_claim(ItemType::Teams, Some(&stem), &name, input.commands);
+                        let stem_owned = stem.unwrap_or_default().to_owned();
+                        let name =
+                            frontmatter::probe_name(&path, read_repo_text, stem_owned.clone());
+                        let claim = repo_claim(ItemType::Teams, stem, &name, input.commands);
                         if let Some(claimed_name) = claim {
                             claimed_teams.insert(claimed_name.clone());
                             if let Some(first) = repo_names.get(&claimed_name) {
                                 if first.kind == RepoClaimKind::Team && !first.refused {
-                                    team_files.push((Some(claimed_name), stem, path));
+                                    team_files.push((Some(claimed_name), stem_owned, path));
                                 } else {
                                     let dup_err = collision_err(&path, &claimed_name, &first.path);
                                     errors.push(dup_err.clone());
@@ -521,15 +537,15 @@ pub(in crate::config) fn resolve_repo_definitions(
                                         refused: false,
                                     },
                                 );
-                                team_files.push((Some(claimed_name), stem, path));
+                                team_files.push((Some(claimed_name), stem_owned, path));
                             }
                         } else {
-                            team_files.push((None, stem, path));
+                            team_files.push((None, stem_owned, path));
                         }
                     }
                     ItemType::Agents | ItemType::Subagents => {
                         if kind == ItemType::Agents
-                            && let Some(def) = crate::agents::find_definition(&stem)
+                            && let Some(def) = stem.and_then(crate::agents::find_definition)
                         {
                             let kind_name = def.spec().kind;
                             errors.push(DefinitionErr::new(
@@ -548,11 +564,14 @@ pub(in crate::config) fn resolve_repo_definitions(
                         } else {
                             RepoClaimKind::Subagent
                         };
-                        let bare_name =
-                            frontmatter::probe_name(&path, read_repo_text, stem.clone());
+                        let bare_name = frontmatter::probe_name(
+                            &path,
+                            read_repo_text,
+                            stem.unwrap_or_default().to_owned(),
+                        );
                         let stored_key = super::super::repo_profile_key(&bare_name);
                         let can_claim =
-                            repo_claim(kind, Some(&stem), &bare_name, input.commands).is_some();
+                            repo_claim(kind, stem, &bare_name, input.commands).is_some();
                         if can_claim {
                             if is_agent {
                                 claimed_agents.insert(bare_name.clone());

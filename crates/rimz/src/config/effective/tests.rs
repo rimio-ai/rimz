@@ -9351,3 +9351,116 @@ fn block_failed_row_orders_scope_table_ahead_of_machine_failure_and_wrong_doorwa
         "healthy machine row must pass when include_repo=false skips the failed repo key"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+
+    write_test_file(
+        home.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base\ntools: [Read, Skill]\n---\nClaude base.\n",
+    );
+    write_test_file(outside.path(), "escaped.md", "Escaped trait.\n");
+
+    let traits_dir = project.path().join(".rimz/traits");
+    std::fs::create_dir_all(&traits_dir).unwrap();
+    let bad_one = traits_dir.join(OsStr::from_bytes(b"\xffone.md"));
+    let bad_two = traits_dir.join(OsStr::from_bytes(b"\xfetwo.md"));
+    let bad_link = traits_dir.join(OsStr::from_bytes(b"\xfdlink.md"));
+    std::fs::write(&bad_one, "First non-UTF-8 trait.\n").unwrap();
+    std::fs::write(&bad_two, "Second non-UTF-8 trait.\n").unwrap();
+    symlink(outside.path().join("escaped.md"), &bad_link).unwrap();
+
+    write_test_file(
+        project.path(),
+        ".rimz/traits/good.md",
+        "Valid repo trait.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/worker.md",
+        "---\ndescription: Repo worker\nharness: claude\ntraits: [good]\n---\nWork.\n${traits}\n",
+    );
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let config_path = project.path().join(".rimz/config.toml");
+    let empty_toml = std::collections::BTreeSet::new();
+    let empty_unreadable = BTreeMap::new();
+    let resolved = crate::config::definitions::resolve_repo_definitions(
+        crate::config::definitions::RepoDefinitionsInput {
+            project_root: project.path(),
+            config_root: home.path(),
+            config_path: &config_path,
+            contexts: &machine.definition_contexts,
+            machine_subagent_profiles: &machine.subagents.profiles,
+            commands: &machine.agents.commands,
+            old_toml_agents: &empty_toml,
+            old_toml_subagents: &empty_toml,
+            old_toml_teams: &empty_toml,
+            unreadable_definitions: &empty_unreadable,
+        },
+        |_| None,
+    );
+
+    assert!(
+        !resolved.repo_first_traits.contains_key(""),
+        "non-UTF-8 trait files must not insert an empty key: {:?}",
+        resolved.repo_first_traits
+    );
+    assert!(resolved.repo_first_traits.contains_key("good"));
+    assert!(resolved.agents.contains_key("~worker"));
+    for bad in [&bad_one, &bad_two] {
+        let err = resolved
+            .errors
+            .iter()
+            .find(|err| err.path == *bad)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected non-UTF-8 error for {}, got {:?}",
+                    bad.display(),
+                    resolved.errors
+                )
+            });
+        assert_eq!(err.message, "has a non-UTF-8 file name; rename it");
+    }
+    assert!(
+        resolved
+            .errors
+            .iter()
+            .any(|err| err.path == bad_link && err.message.contains("links outside")),
+        "{:?}",
+        resolved.errors
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_eq!(launch.state, TrustState::Trusted);
+    assert!(launch.profiles.0.contains_key("~worker"));
+    for bad in [&bad_one, &bad_two] {
+        assert!(
+            launch.project_definition_errors().iter().any(
+                |err| err.path == *bad && err.message == "has a non-UTF-8 file name; rename it"
+            ),
+            "missing project definition error for {}: {:?}",
+            bad.display(),
+            launch.project_definition_errors()
+        );
+    }
+    assert!(
+        launch
+            .project_definition_errors()
+            .iter()
+            .any(|err| err.path == bad_link && err.message.contains("links outside")),
+        "{:?}",
+        launch.project_definition_errors()
+    );
+}
