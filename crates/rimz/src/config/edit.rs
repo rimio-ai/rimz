@@ -1798,11 +1798,27 @@ fn built_in_default(key: &str) -> Result<Option<toml::Value>> {
 }
 
 fn is_scheme_color_key(key: &str) -> bool {
-    match key.split('.').collect::<Vec<_>>().as_slice() {
-        ["theme", "colors" | "providers", ..] => true,
-        ["theme", role] => *role != "style",
-        _ => false,
-    }
+    matches!(
+        key.split('.').collect::<Vec<_>>().as_slice(),
+        ["theme", "colors", ..]
+            | ["theme", "providers", _, "color"]
+            | [
+                "theme",
+                "good"
+                    | "warn"
+                    | "caution"
+                    | "alarm"
+                    | "accent"
+                    | "cool"
+                    | "meta"
+                    | "body"
+                    | "muted"
+                    | "faint"
+                    | "rule"
+                    | "selection"
+                    | "selection_bg",
+            ]
+    )
 }
 
 fn normalize_unset_key(path: Vec<String>) -> Vec<String> {

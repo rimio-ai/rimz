@@ -7085,3 +7085,97 @@ fn set_receipt_reports_built_in_defaults_for_theme_keys() {
         "set theme.selection_bg = \"#2f3b63\"  (was unset)"
     );
 }
+
+#[test]
+fn unset_reports_scheme_default_only_for_scheme_color_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("agents-home"),
+    ));
+
+    editor.set("theme.providers.claude.logo", "C").unwrap();
+    editor
+        .set("theme.providers.claude.product_name", "Claude")
+        .unwrap();
+    editor
+        .set("theme.providers.claude.ascii_art", "art")
+        .unwrap();
+    editor
+        .set("theme.providers.claude.color", "#d97757")
+        .unwrap();
+    editor.set("theme.style", "modern").unwrap();
+    editor.set("theme.selection_bg", "#2f3b63").unwrap();
+    editor.set("theme.colors.normal.red", "#ff0000").unwrap();
+
+    assert_eq!(
+        editor.unset("theme.providers.claude.logo").unwrap(),
+        "unset theme.providers.claude.logo  (was \"C\"; no default)"
+    );
+    assert_eq!(
+        editor.unset("theme.providers.claude.product_name").unwrap(),
+        "unset theme.providers.claude.product_name  (was \"Claude\"; no default)"
+    );
+    assert_eq!(
+        editor.unset("theme.providers.claude.ascii_art").unwrap(),
+        "unset theme.providers.claude.ascii_art  (was \"art\"; no default)"
+    );
+    assert_eq!(
+        editor.unset("theme.providers.claude.color").unwrap(),
+        "unset theme.providers.claude.color  (was \"#d97757\"; now the scheme default)"
+    );
+    assert_eq!(
+        editor.unset("theme.style").unwrap(),
+        "unset theme.style  (was \"modern\"; no default)"
+    );
+    assert_eq!(
+        editor.unset("theme.selection_bg").unwrap(),
+        "unset theme.selection_bg  (was \"#2f3b63\"; now the scheme default)"
+    );
+    assert_eq!(
+        editor.unset("theme.colors.normal.red").unwrap(),
+        "unset theme.colors.normal.red  (was \"#ff0000\"; now the scheme default)"
+    );
+
+    editor.set("theme.providers.claude.logo", "C").unwrap();
+    assert_eq!(
+        editor.unset("theme.providers.claude").unwrap(),
+        "unset theme.providers.claude  (was { logo = \"C\" }; no default)"
+    );
+
+    for role in [
+        "good",
+        "warn",
+        "caution",
+        "alarm",
+        "accent",
+        "cool",
+        "meta",
+        "body",
+        "muted",
+        "faint",
+        "rule",
+        "selection",
+        "selection_bg",
+    ] {
+        assert!(
+            is_scheme_color_key(&format!("theme.{role}")),
+            "theme.{role} must be a scheme color key"
+        );
+    }
+    for non_color in [
+        "theme.style",
+        "theme.providers",
+        "theme.providers.claude",
+        "theme.providers.claude.logo",
+        "theme.providers.claude.product_name",
+        "theme.providers.claude.ascii_art",
+        "theme.providers.claude.color.extra",
+        "theme.unknown",
+    ] {
+        assert!(
+            !is_scheme_color_key(non_color),
+            "{non_color} must not be a scheme color key"
+        );
+    }
+}
