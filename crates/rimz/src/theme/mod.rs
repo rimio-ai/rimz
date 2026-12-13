@@ -18,10 +18,12 @@ pub mod fmt;
 
 #[cfg(test)]
 pub(crate) use glyphs::unicode_glyph;
-pub(crate) use glyphs::{GlyphSet, GlyphSetKind, agent_phase_head, status_head_color};
+pub(crate) use glyphs::{
+    GlyphSet, GlyphSetKind, agent_phase_head, agent_status_head, status_head_color,
+    status_head_glyph,
+};
 pub use glyphs::{
-    agent_status_head, nerd_font_probe_glyphs, nerd_font_probe_gradient, status_head_glyph,
-    strip_status_glyph_suffix, theme_glyphs,
+    nerd_font_probe_glyphs, nerd_font_probe_gradient, strip_status_glyph_suffix, theme_glyphs,
 };
 pub use identity::Identity;
 pub use palette::Palette;

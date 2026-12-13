@@ -8,7 +8,7 @@
 //! stay internal. Conversions use Björn Ottosson's coefficients; round-trips
 //! clamp per channel back into sRGB gamut.
 
-pub type Rgb = (u8, u8, u8);
+pub(super) type Rgb = (u8, u8, u8);
 
 pub(super) fn lightness(rgb: Rgb) -> f32 {
     Oklab::from_rgb(rgb).l
