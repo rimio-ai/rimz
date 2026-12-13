@@ -722,6 +722,7 @@ impl ResumeLaunchPosture {
             tools: self.tools,
             discarded_legacy_agent: self.discarded_legacy_agent,
             degraded_to_bare: self.degraded_to_bare,
+            tier_passes: Vec::new(),
             launch: crate::agents::LaunchParams {
                 profile,
                 tier: self.tier,
@@ -2416,6 +2417,7 @@ pub(super) fn finalize_agent_cell(
             }
             cell.launch.model = Some(model.clone());
             cell.launch.tier = None;
+            cell.tier_passes.clear();
             cell.tuning.model = Some(TuningSource::Flag("--model"));
             overridden.push(crate::agents::PresetField::Model);
         }

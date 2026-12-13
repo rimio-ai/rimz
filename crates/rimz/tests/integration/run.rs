@@ -696,6 +696,12 @@ fn tier_unbuildable_launch_records_the_event_and_one_assist() {
 
 #[cfg(unix)]
 #[test]
+fn tier_all_unavailable_launch_records_no_assist() {
+    assert_tier_launch("fallback", "subagent-all-unavailable");
+}
+
+#[cfg(unix)]
+#[test]
 fn tier_same_pane_records_assist_before_exec() {
     assert_tier_launch("fallback", "same-pane");
 }
@@ -757,6 +763,8 @@ fn lane_resume_seat_refilled_failed_tab_stays_pending() {
 #[cfg(unix)]
 fn assert_tier_launch(routing: &str, surface: &str) {
     let unbuildable = surface == "subagent-unbuildable";
+    let all_unavailable = surface == "subagent-all-unavailable";
+    let moved = !all_unavailable && (routing == "fallback" || unbuildable);
     let same_pane = surface.starts_with("same-pane");
     let interactive = !surface.starts_with("subagent");
     let lane = surface.starts_with("lane");
@@ -811,35 +819,33 @@ fn assert_tier_launch(routing: &str, surface: &str) {
     let shell = write_fake_login_shell(&env, "tier-test-sh", &[]);
     let runtime = env.runtime_paths();
     runtime.ensure_dirs().unwrap();
-    env.publish_rate_limits(&RateLimitsCache {
-        entries: [(
-            rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude")).into(),
-            RateLimitCacheEntry {
-                limits: AgentRateLimits {
-                    windows: vec![RateLimitWindow {
-                        used_percentage: Some(100),
-                        resets_at: Some("2099-01-01T00:00:00Z".parse().unwrap()),
-                        duration_mins: Some(300),
-                        ..Default::default()
-                    }],
-                },
+    let exhausted_entry = || RateLimitCacheEntry {
+        limits: AgentRateLimits {
+            windows: vec![RateLimitWindow {
+                used_percentage: Some(100),
+                resets_at: Some("2099-01-01T00:00:00Z".parse().unwrap()),
+                duration_mins: Some(300),
                 ..Default::default()
-            },
-        )]
-        .into_iter()
-        .collect(),
+            }],
+        },
+        ..Default::default()
+    };
+    let mut rate_entries = std::collections::BTreeMap::from([(
+        rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude")).into(),
+        exhausted_entry(),
+    )]);
+    if all_unavailable {
+        rate_entries.insert(
+            rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("codex")).into(),
+            exhausted_entry(),
+        );
+    }
+    env.publish_rate_limits(&RateLimitsCache {
+        entries: rate_entries,
         ..Default::default()
     });
-    let kind = if routing == "fallback" || unbuildable {
-        "codex"
-    } else {
-        "claude"
-    };
-    let model = if routing == "fallback" || unbuildable {
-        "astra"
-    } else {
-        "opus"
-    };
+    let kind = if moved { "codex" } else { "claude" };
+    let model = if moved { "astra" } else { "opus" };
     let preview = env
         .rimz()
         .args(["agents", "explain", "preview", "--json"])
@@ -897,8 +903,10 @@ fn assert_tier_launch(routing: &str, surface: &str) {
         for fragment in ["preview", "opus", "claude", "user-only"] {
             assert!(error.contains(fragment), "{error}");
         }
-    } else if routing == "fallback" {
+    } else if moved {
         assert_eq!(preview["tier_skipped"][0]["reason"], "exhausted");
+    } else if all_unavailable {
+        assert!(preview.get("tier_skipped").is_none());
     }
     assert!(rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None).is_empty());
     let trace = env.project_root.join("tier-launch.log");
@@ -1107,7 +1115,7 @@ fn assert_tier_launch(routing: &str, surface: &str) {
         .collect();
     assert_eq!(
         moves.len(),
-        usize::from(!resume && (routing == "fallback" || unbuildable)),
+        usize::from(!resume && moved),
         "{surface}: {stderr}"
     );
     if let Some(line) = moves.first() {
@@ -1234,8 +1242,13 @@ fn assert_tier_launch(routing: &str, surface: &str) {
     }
     assert_eq!(
         launches[0].1.launch.tier.as_ref().unwrap().skipped.len(),
-        usize::from(routing == "fallback" && !unbuildable)
+        usize::from(moved && !unbuildable)
     );
+    if all_unavailable {
+        assert!(wire["params"].get("tier_passes").is_none());
+        assert!(wire["params"]["tier"].get("passes").is_none());
+        assert!(wire["params"]["tier"].get("skipped").is_none());
+    }
     let assists = rimz::harness::assist_log::recent(&env.rimz_home().join("logs"), None);
     let fallbacks: Vec<_> = assists
         .iter()
@@ -1248,8 +1261,7 @@ fn assert_tier_launch(routing: &str, surface: &str) {
         .collect();
     assert_eq!(
         fallbacks.len(),
-        usize::from((routing == "fallback" || unbuildable) && !failed_tab)
-            * (1 + usize::from(refilled))
+        usize::from(moved && !failed_tab) * (1 + usize::from(refilled))
     );
     if unbuildable {
         let wire = serde_json::to_value(fallbacks[0]).unwrap();

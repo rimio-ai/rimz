@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::agents::{self, TierSkip, TierSkipReason, TierStamp, Variant};
 
 use super::definitions::{DefinitionCause, DefinitionErr};
-use super::tiers::{ModelTier, Routing, TierConfig, TierPreference};
+use super::tiers::{ModelTier, Routing, TierConfig, TierPreference, TierWalkPass};
 
 #[cfg(test)]
 mod tests;
@@ -221,6 +221,7 @@ pub(crate) struct Engine {
     pub variant: Option<&'static Variant>,
     pub model: Model,
     pub tier: Option<TierStamp>,
+    pub tier_passes: Vec<TierWalkPass>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -978,6 +979,7 @@ fn build<T>(
             variant,
             model,
             tier,
+            tier_passes: Vec::new(),
         },
         built,
     ))
@@ -1143,6 +1145,7 @@ fn pick_tier<T>(
                 .collect(),
             unbuildable: pick.unbuildable,
         }),
+        tier_passes: pick.passes,
         kind: pick.kind,
     };
     Ok((engine, render))

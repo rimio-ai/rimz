@@ -66,6 +66,7 @@ fn subagent_run_closes_its_pane_after_terminal_completion() {
         tools: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        tier_passes: Vec::new(),
         launch: LaunchParams::default(),
     };
     let mut cell = cell;

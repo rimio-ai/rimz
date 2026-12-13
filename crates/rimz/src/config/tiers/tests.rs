@@ -167,6 +167,26 @@ fn walk_records_only_unbuildable_entries_ahead_of_the_pick() {
             }]
         );
         assert!(pick.skipped.is_empty());
+        assert_eq!(
+            pick.passes,
+            if routing == Routing::Fallback && spent {
+                vec![
+                    TierWalkPass::Unbuildable {
+                        model: "opus".into(),
+                        error: "drop the user-only skill".into(),
+                    },
+                    TierWalkPass::Unbuildable {
+                        model: "fable".into(),
+                        error: "drop the user-only skill".into(),
+                    },
+                ]
+            } else {
+                vec![TierWalkPass::Unbuildable {
+                    model: "opus".into(),
+                    error: "drop the user-only skill".into(),
+                }]
+            }
+        );
         let pick = table
             .walk(
                 ModelTier::Senior,
@@ -183,6 +203,23 @@ fn walk_records_only_unbuildable_entries_ahead_of_the_pick() {
         assert!(
             pick.unbuildable.is_empty(),
             "later exclusions are not moves: {pick:?}"
+        );
+        assert_eq!(
+            pick.passes,
+            if routing == Routing::Fallback && spent {
+                vec![
+                    TierWalkPass::Unbuildable {
+                        model: "opus".into(),
+                        error: "drop the user-only skill".into(),
+                    },
+                    TierWalkPass::Unbuildable {
+                        model: "fable".into(),
+                        error: "drop the user-only skill".into(),
+                    },
+                ]
+            } else {
+                Vec::new()
+            }
         );
     }
 }
@@ -222,7 +259,9 @@ fn ordered_walk_uses_preference_eligibility_and_availability() {
         };
         let pick = table.walk(tier, &preference, None, |_| None, |_, _| None::<()>);
         assert!(pick.is_ok(), "walk must choose {expected}: {pick:?}");
-        assert_eq!(pick.unwrap().model, expected);
+        let pick = pick.unwrap();
+        assert_eq!(pick.model, expected);
+        assert!(pick.passes.is_empty());
     }
     let preference = TierPreference::default();
     let pick = table
@@ -237,6 +276,13 @@ fn ordered_walk_uses_preference_eligibility_and_availability() {
     assert_eq!(pick.model, "astra");
     assert_eq!(pick.used_tier, None);
     assert!(pick.skipped.is_empty());
+    assert_eq!(
+        pick.passes,
+        vec![TierWalkPass::Unbuildable {
+            model: "opus".into(),
+            error: "cannot build Claude".into(),
+        }]
+    );
     let pick = table
         .walk(
             ModelTier::Senior,
@@ -249,6 +295,19 @@ fn ordered_walk_uses_preference_eligibility_and_availability() {
     assert_eq!(pick.model, "fable");
     assert_eq!(pick.used_tier, Some(ModelTier::Principal));
     assert_eq!(pick.skipped.len(), 2);
+    assert_eq!(
+        pick.passes,
+        vec![
+            TierWalkPass::Unavailable {
+                model: "opus".into(),
+                reason: "spent",
+            },
+            TierWalkPass::Unavailable {
+                model: "astra".into(),
+                reason: "spent",
+            },
+        ]
+    );
     let pick = table
         .walk(
             ModelTier::Senior,
@@ -260,6 +319,19 @@ fn ordered_walk_uses_preference_eligibility_and_availability() {
         .unwrap();
     assert_eq!(pick.model, "opus");
     assert!(pick.skipped.is_empty());
+    assert_eq!(
+        pick.passes,
+        vec![
+            TierWalkPass::Unavailable {
+                model: "astra".into(),
+                reason: "spent",
+            },
+            TierWalkPass::Unavailable {
+                model: "fable".into(),
+                reason: "spent",
+            },
+        ]
+    );
     assert!(
         table
             .walk(
@@ -284,6 +356,90 @@ fn ordered_walk_uses_preference_eligibility_and_availability() {
         .unwrap();
     assert_eq!(pick.model, "opus");
     assert!(pick.skipped.is_empty());
+    assert!(pick.passes.is_empty());
+}
+
+#[test]
+fn all_unavailable_walk_returns_full_trace_with_empty_skipped() {
+    let table: TierConfig = toml::from_str(
+        "junior = ['deepseek-v4.1-flash', 'sonnet', 'sol']\nsenior = ['opus', 'astra']\nprincipal = ['fable']",
+    )
+    .unwrap();
+    let cap = agents::TierSkipReason::DailyCap {
+        spend_usd: 12.into(),
+        cap_usd: 10.into(),
+        window: None,
+    };
+    let until: jiff::Timestamp = "2099-01-01T00:00:00Z".parse().unwrap();
+    let pick = table
+        .walk(
+            ModelTier::Junior,
+            &TierPreference::default(),
+            None,
+            |kind| (kind == "claude").then_some("claude needs skill"),
+            |_, model| match model {
+                "sol" => Some(agents::TierSkipReason::LoggedOut),
+                "astra" => Some(agents::TierSkipReason::Exhausted { until: Some(until) }),
+                _ => Some(cap.clone()),
+            },
+        )
+        .unwrap();
+    assert_eq!(pick.kind, "codex");
+    assert_eq!(pick.model, "sol");
+    assert_eq!(pick.used_tier, None);
+    assert!(pick.skipped.is_empty());
+    assert_eq!(
+        pick.unbuildable,
+        vec![agents::TierUnbuildable {
+            model: "sonnet".into(),
+            error: "claude needs skill".into(),
+        }]
+    );
+    assert_eq!(
+        pick.passes,
+        vec![
+            TierWalkPass::Unbuildable {
+                model: "sonnet".into(),
+                error: "claude needs skill".into(),
+            },
+            TierWalkPass::Unbuildable {
+                model: "opus".into(),
+                error: "claude needs skill".into(),
+            },
+            TierWalkPass::Unavailable {
+                model: "astra".into(),
+                reason: agents::TierSkipReason::Exhausted { until: Some(until) },
+            },
+            TierWalkPass::Unbuildable {
+                model: "fable".into(),
+                error: "claude needs skill".into(),
+            },
+        ]
+    );
+
+    let pinned = table
+        .walk(
+            ModelTier::Junior,
+            &TierPreference::default(),
+            Some(agents::resolve_harness("codex").unwrap()),
+            |_| None,
+            |_, model| match model {
+                "sol" => Some(agents::TierSkipReason::LoggedOut),
+                "astra" => Some(cap.clone()),
+                _ => None,
+            },
+        )
+        .unwrap();
+    assert_eq!(pinned.kind, "codex");
+    assert_eq!(pinned.model, "sol");
+    assert!(pinned.skipped.is_empty());
+    assert_eq!(
+        pinned.passes,
+        vec![TierWalkPass::Unavailable {
+            model: "astra".into(),
+            reason: cap,
+        }]
+    );
 }
 
 #[test]
