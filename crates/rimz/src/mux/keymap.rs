@@ -14,7 +14,7 @@ pub(crate) fn register_room_keys(
             ("zoom_key", &config.sidebar.zoom_key),
         ] {
             if let Some(label) = SidebarConfig::key_label(key)
-                && KeyChord::parse(label).is_none_or(|key| !key.is_modified())
+                && KeyChord::parse(label).is_none_or(|key| !key.is_bindable_normal())
             {
                 tracing::warn!(
                     key = name,

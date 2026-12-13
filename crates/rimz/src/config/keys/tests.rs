@@ -369,6 +369,29 @@ fn native_ignores_keys_and_retains_only_valid_modified_sidebar_chords() {
             "{raw}"
         );
     }
+    for raw in [
+        "Ctrl+h", "Ctrl+i", "Ctrl+j", "Ctrl+m", "Ctrl+[", "Ctrl+{", "Ctrl+?", "Ctrl+3", "Ctrl+8",
+    ] {
+        let machine = config(&format!("[sidebar]\nfocus_key={raw:?}\nzoom_key='off'\n"));
+        assert!(
+            machine.room_keymap().modes[&KeyMode::Normal].is_empty(),
+            "terminal control focus_key must be rejected: {raw}"
+        );
+        let notice = machine
+            .notices
+            .key_bindings
+            .get("sidebar.focus_key")
+            .unwrap_or_else(|| panic!("expected key_bindings notice for focus_key={raw}"));
+        assert!(notice.contains("terminal"), "{raw}: {notice}");
+    }
+    let machine = config("[sidebar]\nfocus_key='off'\nzoom_key='Ctrl+i'\n");
+    assert!(machine.room_keymap().modes[&KeyMode::Normal].is_empty());
+    let notice = machine
+        .notices
+        .key_bindings
+        .get("sidebar.zoom_key")
+        .expect("expected key_bindings notice for zoom_key=Ctrl+i");
+    assert!(notice.contains("terminal"), "{notice}");
 }
 
 #[test]

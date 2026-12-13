@@ -96,11 +96,15 @@ impl KeyChord {
         }
     }
 
-    pub(crate) fn is_modified(self) -> bool {
+    fn is_modified(self) -> bool {
         matches!(
             self,
             Self::Alt(_) | Self::Ctrl(_) | Self::AltArrow(_) | Self::CtrlArrow(_)
         )
+    }
+
+    pub(crate) fn is_bindable_normal(self) -> bool {
+        self.is_modified() && !self.is_terminal_control()
     }
 
     pub(super) fn parse_prefix(raw: &str) -> Option<Self> {
@@ -476,21 +480,29 @@ impl MachineConfig {
     pub(super) fn resolve_room_keymap(&self, notices: &mut BTreeMap<String, String>) -> RoomKeymap {
         if self.room.style == RoomStyle::Native {
             let mut normal = BTreeMap::new();
-            for (key, action) in [
-                (&self.sidebar.focus_key, "sidebar.focus"),
-                (&self.sidebar.zoom_key, "pane.zoom"),
+            for (name, key, action) in [
+                (
+                    "sidebar.focus_key",
+                    &self.sidebar.focus_key,
+                    "sidebar.focus",
+                ),
+                ("sidebar.zoom_key", &self.sidebar.zoom_key, "pane.zoom"),
             ] {
-                if let Some(chord) = SidebarConfig::key_label(key)
-                    .and_then(KeyChord::parse)
-                    .filter(|chord| chord.is_modified())
-                {
-                    normal.insert(
-                        chord,
-                        KeyAction::Named(
-                            KeyActionName::parse(action)
-                                .expect("the command table names both sidebar actions"),
-                        ),
-                    );
+                if let Some(chord) = SidebarConfig::key_label(key).and_then(KeyChord::parse) {
+                    if chord.is_terminal_control() {
+                        notices.insert(
+                            name.into(),
+                            format!("{name}: {TERMINAL_CONTROL_REFUSAL}; binding ignored"),
+                        );
+                    } else if chord.is_modified() {
+                        normal.insert(
+                            chord,
+                            KeyAction::Named(
+                                KeyActionName::parse(action)
+                                    .expect("the command table names both sidebar actions"),
+                            ),
+                        );
+                    }
                 }
             }
             return RoomKeymap {
