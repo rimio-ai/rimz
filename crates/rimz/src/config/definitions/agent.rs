@@ -39,7 +39,7 @@ impl TuningWriters {
             fast: fm.fast.map(|_| name.to_owned()),
             code_mode: fm.code_mode.map(|_| name.to_owned()),
             auto_compact: fm.auto_compact.as_ref().map(|_| name.to_owned()),
-            lists: ListWriters::own(fm, name, path),
+            lists: ListWriters::own(fm, path),
         }
     }
 
@@ -1498,7 +1498,7 @@ impl Resolver<'_> {
             cached: None,
             read_trait: None,
         };
-        let writers = ListWriters::own(&fm, name, &definition.path);
+        let writers = ListWriters::own(&fm, &definition.path);
         let mut profile = finish_profile(
             self.scope.context,
             &definition.path,
