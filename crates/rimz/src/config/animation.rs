@@ -149,33 +149,28 @@ impl AnimationFrames {
     }
 }
 
-fn validate_single_cell(value: &str) -> Result<(), String> {
+fn validate_cell_width(value: &str, max_cells: usize, expected: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("must not contain empty glyphs".to_owned());
     }
-    let width = ratatui::text::Span::raw(value).width();
-    if width != 1 {
+    let width = unicode_width::UnicodeWidthStr::width(value);
+    if !(1..=max_cells).contains(&width) {
         return Err(format!(
-            "must occupy exactly one terminal cell; `{value}` is {width} cells"
+            "must occupy {expected}; `{value}` is {width} cells"
         ));
     }
     Ok(())
+}
+
+fn validate_single_cell(value: &str) -> Result<(), String> {
+    validate_cell_width(value, 1, "exactly one terminal cell")
 }
 
 /// A glyph occupies one cell, or two when a double-width Nerd Font icon reserves
 /// its second cell with a trailing space. Empty, zero-width, and over-wide
 /// values are rejected so a glyph never bleeds past two columns.
 pub(super) fn validate_glyph_cells(value: &str) -> Result<(), String> {
-    if value.is_empty() {
-        return Err("must not contain empty glyphs".to_owned());
-    }
-    let width = ratatui::text::Span::raw(value).width();
-    if !(1..=2).contains(&width) {
-        return Err(format!(
-            "must occupy one or two terminal cells; `{value}` is {width} cells"
-        ));
-    }
-    Ok(())
+    validate_cell_width(value, 2, "one or two terminal cells")
 }
 
 impl<'de> Deserialize<'de> for AnimationFrames {
@@ -218,24 +213,6 @@ pub enum AnimationColor {
 }
 
 impl AnimationColor {
-    fn name(self) -> Option<&'static str> {
-        match self {
-            Self::Good => Some("good"),
-            Self::Warn => Some("warn"),
-            Self::Caution => Some("caution"),
-            Self::Alarm => Some("alarm"),
-            Self::Accent => Some("accent"),
-            Self::Cool => Some("cool"),
-            Self::Meta => Some("meta"),
-            Self::Body => Some("body"),
-            Self::Muted => Some("muted"),
-            Self::Faint => Some("faint"),
-            Self::Clay => Some("clay"),
-            Self::Role(role) => Some(role.name()),
-            Self::Indexed(_) | Self::Rgb(_, _, _) => None,
-        }
-    }
-
     fn parse_name(value: &str) -> Option<Self> {
         match value {
             "good" => Some(Self::Good),
@@ -259,15 +236,22 @@ impl Serialize for AnimationColor {
     where
         S: Serializer,
     {
-        if let Some(name) = self.name() {
-            serializer.serialize_str(name)
-        } else {
-            match self {
-                Self::Indexed(index) => serializer.serialize_u8(*index),
-                Self::Rgb(red, green, blue) => {
-                    serializer.serialize_str(&format!("#{red:02x}{green:02x}{blue:02x}"))
-                }
-                _ => unreachable!("named colors are handled above"),
+        match self {
+            Self::Good => serializer.serialize_str("good"),
+            Self::Warn => serializer.serialize_str("warn"),
+            Self::Caution => serializer.serialize_str("caution"),
+            Self::Alarm => serializer.serialize_str("alarm"),
+            Self::Accent => serializer.serialize_str("accent"),
+            Self::Cool => serializer.serialize_str("cool"),
+            Self::Meta => serializer.serialize_str("meta"),
+            Self::Body => serializer.serialize_str("body"),
+            Self::Muted => serializer.serialize_str("muted"),
+            Self::Faint => serializer.serialize_str("faint"),
+            Self::Clay => serializer.serialize_str("clay"),
+            Self::Role(role) => serializer.serialize_str(role.name()),
+            Self::Indexed(index) => serializer.serialize_u8(*index),
+            Self::Rgb(red, green, blue) => {
+                serializer.serialize_str(&format!("#{red:02x}{green:02x}{blue:02x}"))
             }
         }
     }
