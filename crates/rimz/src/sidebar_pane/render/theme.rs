@@ -538,8 +538,7 @@ fn color_to_rgb(color: Color) -> Option<(u8, u8, u8)> {
         Color::LightMagenta => Some((0xff, 0x00, 0xff)),
         Color::LightCyan => Some((0x00, 0xff, 0xff)),
         Color::White => Some((0xff, 0xff, 0xff)),
-        Color::Indexed(index) if index < 16 => Some(ansi_index_rgb(index)),
-        Color::Indexed(index) => Some(xterm_rgb(index)),
+        Color::Indexed(index) => Some(xterm_rgb(index).unwrap_or_else(|| ansi_index_rgb(index))),
         Color::Rgb(red, green, blue) => Some((red, green, blue)),
     }
 }

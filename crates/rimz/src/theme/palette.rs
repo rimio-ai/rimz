@@ -424,8 +424,8 @@ fn derived_rgb_slot(
     match color {
         Some(ThemeColor::Role(role)) => raw.role_rgb(role),
         Some(ThemeColor::Rgb(red, green, blue)) => (red, green, blue),
-        Some(ThemeColor::Indexed(index)) if index >= 16 => xterm_rgb(index),
-        Some(ThemeColor::Indexed(_)) | None => builtin,
+        Some(ThemeColor::Indexed(index)) => xterm_rgb(index).unwrap_or(builtin),
+        None => builtin,
     }
 }
 
@@ -450,8 +450,7 @@ pub(super) fn emitted_rgb(tone: Tone) -> oklab::Rgb {
     ];
     match tone {
         Tone::Rgb(red, green, blue) => (red, green, blue),
-        Tone::Indexed(index) if index < 16 => ANSI[index as usize],
-        Tone::Indexed(index) => xterm_rgb(index),
+        Tone::Indexed(index) => xterm_rgb(index).unwrap_or_else(|| ANSI[usize::from(index)]),
     }
 }
 
