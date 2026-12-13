@@ -23,8 +23,21 @@ pub struct QuickValue {
     pub is_default: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum QuickSettingKind {
+    ThemeScheme,
+    ThemeStyle,
+    ThemeMode,
+    SidebarWidth,
+    CardDensity,
+    PetsEnabled,
+    RoomStyle,
+    Keymap,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuickSetting {
+    kind: QuickSettingKind,
     pub key: &'static str,
     pub label: &'static str,
     pub summary: &'static str,
@@ -49,6 +62,7 @@ pub enum CurrentValue {
 
 pub const QUICK_SETTINGS: &[QuickSetting] = &[
     QuickSetting {
+        kind: QuickSettingKind::ThemeScheme,
         key: "theme.scheme",
         label: "Theme",
         summary: "Colours for every sidebar and this palette.",
@@ -57,6 +71,7 @@ pub const QUICK_SETTINGS: &[QuickSetting] = &[
         takes_effect: "every sidebar repaints within 2 s; this palette repaints now",
     },
     QuickSetting {
+        kind: QuickSettingKind::ThemeStyle,
         key: "theme.style",
         label: "Theme style",
         summary: "Glyph and colour preset for every sidebar and this palette.",
@@ -65,6 +80,7 @@ pub const QUICK_SETTINGS: &[QuickSetting] = &[
         takes_effect: "every sidebar repaints within 2 s; this palette repaints now",
     },
     QuickSetting {
+        kind: QuickSettingKind::ThemeMode,
         key: "theme.mode",
         label: "Colour depth",
         summary: "Terminal colour mode for sidebars and this palette.",
@@ -73,6 +89,7 @@ pub const QUICK_SETTINGS: &[QuickSetting] = &[
         takes_effect: "every sidebar repaints within 2 s; this palette repaints now",
     },
     QuickSetting {
+        kind: QuickSettingKind::SidebarWidth,
         key: "theme.display.width_percent",
         label: "Sidebar width",
         summary: "Target sidebar pane width as a percentage of the room.",
@@ -81,6 +98,7 @@ pub const QUICK_SETTINGS: &[QuickSetting] = &[
         takes_effect: "new sidebars; press = in an open sidebar to resize it",
     },
     QuickSetting {
+        kind: QuickSettingKind::CardDensity,
         key: "theme.display.card_density",
         label: "Card density",
         summary: "How much detail resting agent cards show in the sidebar.",
@@ -89,22 +107,25 @@ pub const QUICK_SETTINGS: &[QuickSetting] = &[
         takes_effect: "every sidebar redraws within 2 s",
     },
     QuickSetting {
+        kind: QuickSettingKind::PetsEnabled,
         key: "theme.pets.enabled",
         label: "Pets",
         summary: "Show a companion pet in the sidebar footer.",
         default_display: "off",
         apply: QuickApply::Live,
-        takes_effect: "every sidebar updates within 2 s",
+        takes_effect: "every sidebar updates within 2 s; turning on can download the pet's images once, and with width on auto the sidebar grows to 30%",
     },
     QuickSetting {
+        kind: QuickSettingKind::RoomStyle,
         key: "room.style",
         label: "Room style",
         summary: "Whether RimZ binds a full room keymap or leaves your multiplexer keys alone.",
         default_display: "native",
         apply: QuickApply::NewRoomsOrReload,
-        takes_effect: "new rooms; open rooms rebind on reload",
+        takes_effect: "new rooms; open rooms rebind on reload (on Zellij, going back to native restores your own keys only after you detach and reattach)",
     },
     QuickSetting {
+        kind: QuickSettingKind::Keymap,
         key: "keys.keymap",
         label: "Keymap",
         summary: "Bundled keymap preset used when room style is rimz.",
@@ -137,8 +158,8 @@ fn unset_value(key: &str, display: &str, is_default: bool) -> QuickValue {
 
 impl QuickSetting {
     pub fn values(&self) -> Vec<QuickValue> {
-        match self.key {
-            "theme.scheme" => {
+        match self.kind {
+            QuickSettingKind::ThemeScheme => {
                 let mut out = vec![set_value(self.key, DEFAULT_SCHEME, DEFAULT_SCHEME, true)];
                 for swatch in scheme_swatches() {
                     if swatch.name != DEFAULT_SCHEME {
@@ -147,16 +168,16 @@ impl QuickSetting {
                 }
                 out
             }
-            "theme.style" => vec![
+            QuickSettingKind::ThemeStyle => vec![
                 set_value(self.key, "default", "default", true),
                 set_value(self.key, "modern", "modern", false),
             ],
-            "theme.mode" => vec![
+            QuickSettingKind::ThemeMode => vec![
                 set_value(self.key, "auto", "auto", true),
                 set_value(self.key, "truecolor", "truecolor", false),
                 set_value(self.key, "256", "256", false),
             ],
-            "theme.display.width_percent" => {
+            QuickSettingKind::SidebarWidth => {
                 let mut out = vec![unset_value(self.key, "auto", true)];
                 for percent in (20u16..=50).step_by(5) {
                     let display = format!("{percent}%");
@@ -165,23 +186,22 @@ impl QuickSetting {
                 }
                 out
             }
-            "theme.display.card_density" => vec![
+            QuickSettingKind::CardDensity => vec![
                 set_value(self.key, "auto", "auto", true),
                 set_value(self.key, "expanded", "expanded", false),
                 set_value(self.key, "compact", "compact", false),
             ],
-            "theme.pets.enabled" => vec![
+            QuickSettingKind::PetsEnabled => vec![
                 set_value(self.key, "off", "false", true),
                 set_value(self.key, "on", "true", false),
             ],
-            "room.style" => vec![
+            QuickSettingKind::RoomStyle => vec![
                 set_value(self.key, "native", "native", true),
                 set_value(self.key, "rimz", "rimz", false),
             ],
-            "keys.keymap" => bundled_keymap_list()
+            QuickSettingKind::Keymap => bundled_keymap_list()
                 .map(|name| set_value(self.key, name, name, name == self.default_display))
                 .collect(),
-            _ => Vec::new(),
         }
     }
 
@@ -190,28 +210,30 @@ impl QuickSetting {
     }
 
     pub fn after_write(&self, display_value: &str, room_style: RoomStyle) -> AfterWrite {
-        match self.key {
-            "theme.scheme" | "theme.style" | "theme.mode" => AfterWrite {
+        match self.kind {
+            QuickSettingKind::ThemeScheme
+            | QuickSettingKind::ThemeStyle
+            | QuickSettingKind::ThemeMode => AfterWrite {
                 sentence: format!(
                     "{} = \"{display_value}\" · sidebars repaint within 2 s",
                     self.key
                 ),
                 offers_reload: false,
             },
-            "theme.display.width_percent" => AfterWrite {
+            QuickSettingKind::SidebarWidth => AfterWrite {
                 sentence: format!(
                     "width {display_value} · new sidebars; press = in one to resize it"
                 ),
                 offers_reload: false,
             },
-            "theme.display.card_density" => AfterWrite {
+            QuickSettingKind::CardDensity => AfterWrite {
                 sentence: format!(
                     "{} = \"{display_value}\" · sidebars redraw within 2 s",
                     self.key
                 ),
                 offers_reload: false,
             },
-            "theme.pets.enabled" => AfterWrite {
+            QuickSettingKind::PetsEnabled => AfterWrite {
                 sentence: if display_value == "on" {
                     "pets on · sidebars show them within 2 s".to_owned()
                 } else {
@@ -219,11 +241,11 @@ impl QuickSetting {
                 },
                 offers_reload: false,
             },
-            "room.style" => AfterWrite {
+            QuickSettingKind::RoomStyle => AfterWrite {
                 sentence: format!("room.style = \"{display_value}\" · open rooms rebind on reload"),
                 offers_reload: true,
             },
-            "keys.keymap" => match room_style {
+            QuickSettingKind::Keymap => match room_style {
                 RoomStyle::Rimz => AfterWrite {
                     sentence: format!(
                         "keys.keymap = \"{display_value}\" · open rooms rebind on reload"
@@ -236,10 +258,6 @@ impl QuickSetting {
                     ),
                     offers_reload: false,
                 },
-            },
-            _ => AfterWrite {
-                sentence: format!("{} = \"{display_value}\"", self.key),
-                offers_reload: false,
             },
         }
     }
@@ -298,9 +316,9 @@ fn lookup_leaf<'a>(root: &'a toml::Table, key: &str) -> LeafLookup<'a> {
     LeafLookup::Absent
 }
 
-fn decode_leaf(key: &str, value: &toml::Value) -> CurrentValue {
-    match key {
-        "theme.scheme" => match value.as_str() {
+fn decode_leaf(kind: QuickSettingKind, value: &toml::Value) -> CurrentValue {
+    match kind {
+        QuickSettingKind::ThemeScheme => match value.as_str() {
             Some(name) => match validate_explicit_scheme(name) {
                 Ok(()) => CurrentValue::Set(name.to_owned()),
                 Err(reason) => CurrentValue::Invalid {
@@ -313,7 +331,7 @@ fn decode_leaf(key: &str, value: &toml::Value) -> CurrentValue {
                 reason: "theme.scheme must be a string".to_owned(),
             },
         },
-        "theme.style" => match value.clone().try_into::<ThemeStyle>() {
+        QuickSettingKind::ThemeStyle => match value.clone().try_into::<ThemeStyle>() {
             Ok(ThemeStyle::Default) => CurrentValue::Set("default".to_owned()),
             Ok(ThemeStyle::Modern) => CurrentValue::Set("modern".to_owned()),
             Err(err) => CurrentValue::Invalid {
@@ -321,7 +339,7 @@ fn decode_leaf(key: &str, value: &toml::Value) -> CurrentValue {
                 reason: err.message().to_owned(),
             },
         },
-        "theme.mode" => match value.clone().try_into::<ThemeMode>() {
+        QuickSettingKind::ThemeMode => match value.clone().try_into::<ThemeMode>() {
             Ok(ThemeMode::Auto) => CurrentValue::Set("auto".to_owned()),
             Ok(ThemeMode::Truecolor) => CurrentValue::Set("truecolor".to_owned()),
             Ok(ThemeMode::Indexed) => CurrentValue::Set("256".to_owned()),
@@ -330,14 +348,14 @@ fn decode_leaf(key: &str, value: &toml::Value) -> CurrentValue {
                 reason: err.message().to_owned(),
             },
         },
-        "theme.display.width_percent" => match value.clone().try_into::<u16>() {
+        QuickSettingKind::SidebarWidth => match value.clone().try_into::<u16>() {
             Ok(percent) => CurrentValue::Set(format!("{percent}%")),
             Err(err) => CurrentValue::Invalid {
                 raw: value.to_string(),
                 reason: err.message().to_owned(),
             },
         },
-        "theme.display.card_density" => match value.clone().try_into::<CardDensityMode>() {
+        QuickSettingKind::CardDensity => match value.clone().try_into::<CardDensityMode>() {
             Ok(CardDensityMode::Auto) => CurrentValue::Set("auto".to_owned()),
             Ok(CardDensityMode::Expanded) => CurrentValue::Set("expanded".to_owned()),
             Ok(CardDensityMode::Compact) => CurrentValue::Set("compact".to_owned()),
@@ -346,7 +364,7 @@ fn decode_leaf(key: &str, value: &toml::Value) -> CurrentValue {
                 reason: err.message().to_owned(),
             },
         },
-        "theme.pets.enabled" => match value.as_bool() {
+        QuickSettingKind::PetsEnabled => match value.as_bool() {
             Some(true) => CurrentValue::Set("on".to_owned()),
             Some(false) => CurrentValue::Set("off".to_owned()),
             None => CurrentValue::Invalid {
@@ -354,7 +372,7 @@ fn decode_leaf(key: &str, value: &toml::Value) -> CurrentValue {
                 reason: "theme.pets.enabled must be a boolean".to_owned(),
             },
         },
-        "room.style" => match value.clone().try_into::<RoomStyle>() {
+        QuickSettingKind::RoomStyle => match value.clone().try_into::<RoomStyle>() {
             Ok(RoomStyle::Native) => CurrentValue::Set("native".to_owned()),
             Ok(RoomStyle::Rimz) => CurrentValue::Set("rimz".to_owned()),
             Err(err) => CurrentValue::Invalid {
@@ -362,27 +380,26 @@ fn decode_leaf(key: &str, value: &toml::Value) -> CurrentValue {
                 reason: err.message().to_owned(),
             },
         },
-        "keys.keymap" => match value.as_str() {
+        QuickSettingKind::Keymap => match value.as_str() {
             Some(name) if is_bundled_keymap(name) => CurrentValue::Set(name.to_owned()),
-            _ => CurrentValue::Invalid {
+            Some(_) | None => CurrentValue::Invalid {
                 raw: value.to_string(),
                 reason: format!("keys.keymap must be {}", bundled_keymap_names()),
             },
         },
-        _ => CurrentValue::Unset,
     }
 }
 
-fn read_setting(file: &LoadedFile, key: &str) -> CurrentValue {
+fn read_setting(file: &LoadedFile, setting: &QuickSetting) -> CurrentValue {
     match file {
         LoadedFile::Missing => CurrentValue::Unset,
         LoadedFile::Unreadable { path, reason } => CurrentValue::Unreadable {
             path: path.clone(),
             reason: reason.clone(),
         },
-        LoadedFile::Parsed(table) => match lookup_leaf(table, key) {
+        LoadedFile::Parsed(table) => match lookup_leaf(table, setting.key) {
             LeafLookup::Absent => CurrentValue::Unset,
-            LeafLookup::Present(value) => decode_leaf(key, value),
+            LeafLookup::Present(value) => decode_leaf(setting.kind, value),
             LeafLookup::BadParent { raw, reason } => CurrentValue::Invalid { raw, reason },
         },
     }
@@ -395,12 +412,16 @@ pub fn current(editor: &ConfigEditor) -> Vec<(&'static QuickSetting, CurrentValu
     QUICK_SETTINGS
         .iter()
         .map(|setting| {
-            let file = if setting.key.starts_with("theme.") {
-                &theme
-            } else {
-                &core
+            let file = match setting.kind {
+                QuickSettingKind::ThemeScheme
+                | QuickSettingKind::ThemeStyle
+                | QuickSettingKind::ThemeMode
+                | QuickSettingKind::SidebarWidth
+                | QuickSettingKind::CardDensity
+                | QuickSettingKind::PetsEnabled => &theme,
+                QuickSettingKind::RoomStyle | QuickSettingKind::Keymap => &core,
             };
-            (setting, read_setting(file, setting.key))
+            (setting, read_setting(file, setting))
         })
         .collect()
 }
