@@ -1181,3 +1181,6 @@ pub(super) fn description(path: &Path, text: Option<&str>) -> Result<String, Def
     }
     Ok(text.to_owned())
 }
+
+#[cfg(test)]
+mod tests;

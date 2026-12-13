@@ -8546,6 +8546,49 @@ fn repo_team_seating_home_profile_resolves_profile_traits_in_machine_scope() {
 }
 
 #[test]
+fn repo_team_role_plus_subagent_respells_repo_subagent_and_keeps_inherited_list() {
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    seed_definition_home(config.path());
+    write_test_file(
+        config.path(),
+        "subagents/existing.md",
+        "---\ndescription: Existing subagent\nharness: claude\n---\nExisting.\n",
+    );
+    write_test_file(
+        config.path(),
+        "agents/coder.md",
+        "---\ndescription: Home coder\nharness: claude\nsubagents: [existing]\n---\nCoder body.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/scout.md",
+        "---\ndescription: Repo scout\nharness: claude\n---\nScout.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/crew.md",
+        "---\nstages: [Build]\nroles:\n  - profile: coder\n    role: coder\n    subagents: [+scout]\n    owns: [Build]\n---\nPipeline for @coder.\n",
+    );
+
+    let (_, effective) = load_trusted_project(config.path(), project.path(), "", "");
+    assert!(
+        effective.project_definition_errors().is_empty(),
+        "unexpected project definition errors: {:?}",
+        effective.project_definition_errors()
+    );
+    assert_eq!(
+        effective
+            .profiles
+            .0
+            .get("~crew.coder")
+            .expect("missing ~crew.coder")
+            .subagents,
+        Some(vec!["existing".to_owned(), "~scout".to_owned()])
+    );
+}
+
+#[test]
 fn repo_env_reminder_is_ignored_even_when_trusted() {
     for (machine_value, raw_value) in [
         (false, "true"),
