@@ -219,9 +219,14 @@ impl<'de> Deserialize<'de> for ThemeColor {
                 if let Some(role) = PaletteRole::parse(value) {
                     return Ok(ThemeColor::Role(role));
                 }
-                parse_hex(value)
-                    .map(|(red, green, blue)| ThemeColor::Rgb(red, green, blue))
-                    .map_err(E::custom)
+                if value.starts_with('#') {
+                    return parse_hex(value)
+                        .map(|(red, green, blue)| ThemeColor::Rgb(red, green, blue))
+                        .map_err(E::custom);
+                }
+                Err(E::custom(format!(
+                    "unknown theme color `{value}`; expected a palette role, 256-color index, or #rrggbb hex color"
+                )))
             }
 
             fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
@@ -263,7 +268,9 @@ pub fn parse_hex(value: &str) -> Result<(u8, u8, u8), String> {
 pub fn nearest_xterm_index(red: u8, green: u8, blue: u8) -> u8 {
     let mut best = (u32::MAX, 16_u8);
     for index in 16..=255 {
-        let (r, g, b) = xterm_rgb(index);
+        let Some((r, g, b)) = xterm_rgb(index) else {
+            continue;
+        };
         let distance = distance_squared((red, green, blue), (r, g, b));
         if distance < best.0 {
             best = (distance, index);
@@ -272,18 +279,20 @@ pub fn nearest_xterm_index(red: u8, green: u8, blue: u8) -> u8 {
     best.1
 }
 
-pub(crate) fn xterm_rgb(index: u8) -> (u8, u8, u8) {
-    debug_assert!(index >= 16);
+pub(crate) fn xterm_rgb(index: u8) -> Option<(u8, u8, u8)> {
+    if index < 16 {
+        return None;
+    }
     if index >= 232 {
         let value = 8 + (index - 232) * 10;
-        return (value, value, value);
+        return Some((value, value, value));
     }
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     let offset = index - 16;
     let red = LEVELS[(offset / 36) as usize];
     let green = LEVELS[((offset % 36) / 6) as usize];
     let blue = LEVELS[(offset % 6) as usize];
-    (red, green, blue)
+    Some((red, green, blue))
 }
 
 fn distance_squared(left: (u8, u8, u8), right: (u8, u8, u8)) -> u32 {
@@ -297,7 +306,7 @@ fn distance_squared(left: (u8, u8, u8), right: (u8, u8, u8)) -> u32 {
 mod tests {
     use super::*;
 
-    #[derive(Deserialize, Serialize)]
+    #[derive(Debug, Deserialize, Serialize)]
     struct ColorWrap {
         value: ThemeColor,
     }
@@ -363,5 +372,31 @@ mod tests {
         assert_eq!(nearest_xterm_index(0, 95, 135), 24);
         assert_eq!(nearest_xterm_index(8, 8, 8), 232);
         assert_eq!(nearest_xterm_index(238, 238, 238), 255);
+    }
+
+    #[test]
+    fn xterm_rgb_handles_low_ansi_indices_without_panicking() {
+        for index in 0..16 {
+            assert_eq!(xterm_rgb(index), None, "ansi index {index}");
+        }
+        assert_eq!(xterm_rgb(16), Some((0, 0, 0)));
+        assert_eq!(xterm_rgb(231), Some((255, 255, 255)));
+        assert_eq!(xterm_rgb(232), Some((8, 8, 8)));
+        assert_eq!(xterm_rgb(255), Some((238, 238, 238)));
+    }
+
+    #[test]
+    fn theme_color_mistyped_role_reports_unknown_color_instead_of_hex_prefix() {
+        let err = toml::from_str::<ColorWrap>("value = \"gren\"")
+            .expect_err("mistyped role must fail")
+            .to_string();
+        assert!(
+            !err.contains("hex colors must start with #") && err.contains("gren"),
+            "{err}"
+        );
+        let hex_err = toml::from_str::<ColorWrap>("value = \"#12345\"")
+            .expect_err("short hex must fail")
+            .to_string();
+        assert!(hex_err.contains("hex colors must use #rrggbb"), "{hex_err}");
     }
 }
