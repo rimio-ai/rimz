@@ -62,7 +62,6 @@ struct StreamBuffer {
     dropped_lines: u64,
     bytes: usize,
     started_at: Instant,
-    outcome: Option<StreamEnd>,
 }
 
 impl StreamBuffer {
@@ -92,7 +91,7 @@ impl StreamBuffer {
 struct StreamShared {
     buffer: Mutex<StreamBuffer>,
     done: Condvar,
-    finished_end: OnceLock<StreamEnd>,
+    outcome: OnceLock<StreamEnd>,
     revision: AtomicU64,
     canceling: AtomicBool,
     kill_requested: AtomicBool,
@@ -106,12 +105,14 @@ impl StreamShared {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn wake_worker(&self) {
-        let wake = self
-            .wake_writer
+    fn lock_wake(&self) -> MutexGuard<'_, Option<PipeWriter>> {
+        self.wake_writer
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(writer) = wake.as_ref() {
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn wake_worker(&self) {
+        if let Some(writer) = self.lock_wake().as_ref() {
             let _ = (&*writer).write(&[1]);
         }
     }
@@ -119,7 +120,7 @@ impl StreamShared {
 
 pub struct StreamOutput<'a> {
     guard: MutexGuard<'a, StreamBuffer>,
-    canceling: &'a AtomicBool,
+    shared: &'a StreamShared,
 }
 
 impl StreamOutput<'_> {
@@ -148,21 +149,20 @@ impl StreamOutput<'_> {
     }
 
     pub fn is_running(&self) -> bool {
-        self.guard.outcome.is_none()
+        self.outcome().is_none()
     }
 
     pub fn is_canceling(&self) -> bool {
-        self.canceling.load(Ordering::Acquire) && self.guard.outcome.is_none()
+        self.shared.canceling.load(Ordering::Acquire) && self.is_running()
     }
 
     pub fn elapsed(&self) -> Duration {
-        self.guard
-            .outcome
+        self.outcome()
             .map_or_else(|| self.guard.started_at.elapsed(), |end| end.elapsed)
     }
 
     pub fn outcome(&self) -> Option<StreamEnd> {
-        self.guard.outcome
+        self.shared.outcome.get().copied()
     }
 }
 
@@ -201,10 +201,9 @@ impl StreamChild {
                 dropped_lines: 0,
                 bytes: 0,
                 started_at,
-                outcome: None,
             }),
             done: Condvar::new(),
-            finished_end: OnceLock::new(),
+            outcome: OnceLock::new(),
             revision: AtomicU64::new(0),
             canceling: AtomicBool::new(false),
             kill_requested: AtomicBool::new(false),
@@ -240,12 +239,12 @@ impl StreamChild {
     pub fn output(&self) -> StreamOutput<'_> {
         StreamOutput {
             guard: self.shared.lock_buffer(),
-            canceling: &self.shared.canceling,
+            shared: &self.shared,
         }
     }
 
     pub fn cancel(&self) {
-        if self.shared.finished_end.get().is_some() {
+        if self.shared.outcome.get().is_some() {
             return;
         }
         if !self.shared.canceling.swap(true, Ordering::AcqRel) {
@@ -255,12 +254,12 @@ impl StreamChild {
     }
 
     pub fn wait(&self) -> StreamEnd {
-        if let Some(&end) = self.shared.finished_end.get() {
+        if let Some(&end) = self.shared.outcome.get() {
             return end;
         }
         let mut guard = self.shared.lock_buffer();
         loop {
-            if let Some(end) = guard.outcome {
+            if let Some(&end) = self.shared.outcome.get() {
                 return end;
             }
             guard = self
@@ -274,7 +273,7 @@ impl StreamChild {
 
 impl Drop for StreamChild {
     fn drop(&mut self) {
-        if self.shared.finished_end.get().is_none() {
+        if self.shared.outcome.get().is_none() {
             self.shared.kill_requested.store(true, Ordering::Release);
             self.shared.wake_worker();
         }
@@ -320,177 +319,78 @@ impl CancelPhase {
 
 struct LineDecoder {
     max_line_chars: usize,
-    current: String,
-    current_chars: usize,
-    discarding: bool,
-    pending_cr: bool,
-    utf8_pending: Vec<u8>,
+    max_line_bytes: usize,
+    current: Vec<u8>,
+    overflowed: bool,
 }
 
 impl LineDecoder {
     fn new(max_line_chars: usize) -> Self {
+        let max_line_chars = max_line_chars.max(1);
         Self {
-            max_line_chars: max_line_chars.max(1),
-            current: String::new(),
-            current_chars: 0,
-            discarding: false,
-            pending_cr: false,
-            utf8_pending: Vec::with_capacity(4),
+            max_line_chars,
+            max_line_bytes: max_line_chars.saturating_mul(4).saturating_add(1),
+            current: Vec::new(),
+            overflowed: false,
         }
     }
 
     fn push_bytes(&mut self, mut bytes: &[u8], out: &mut Vec<String>) {
-        while !bytes.is_empty() {
-            if self.discarding {
-                if let Some(pos) = bytes.iter().position(|&b| b == b'\n') {
-                    self.finish_line(out);
-                    bytes = &bytes[pos + 1..];
-                } else {
-                    return;
-                }
-                continue;
-            }
-            if !self.utf8_pending.is_empty() {
-                let prev_len = self.utf8_pending.len();
-                let take = (4 - prev_len).min(bytes.len());
-                self.utf8_pending.extend_from_slice(&bytes[..take]);
-                match std::str::from_utf8(&self.utf8_pending) {
-                    Ok(valid) => {
-                        let text = valid.to_owned();
-                        self.utf8_pending.clear();
-                        bytes = &bytes[take..];
-                        self.push_str(&text, out);
-                    }
-                    Err(err) => {
-                        let valid_up_to = err.valid_up_to();
-                        if valid_up_to > 0 {
-                            let valid = std::str::from_utf8(&self.utf8_pending[..valid_up_to])
-                                .unwrap_or_default()
-                                .to_owned();
-                            let consumed = valid_up_to.saturating_sub(prev_len);
-                            self.utf8_pending.clear();
-                            bytes = &bytes[consumed..];
-                            self.push_str(&valid, out);
-                        } else if let Some(bad_len) = err.error_len() {
-                            let remaining = prev_len.saturating_sub(bad_len);
-                            let consumed = bad_len.saturating_sub(prev_len);
-                            self.utf8_pending.drain(..bad_len.min(prev_len));
-                            self.utf8_pending.truncate(remaining);
-                            bytes = &bytes[consumed..];
-                            self.push_char(char::REPLACEMENT_CHARACTER, out);
-                        } else {
-                            return;
-                        }
-                    }
-                }
-                continue;
-            }
-            match std::str::from_utf8(bytes) {
-                Ok(valid) => {
-                    self.push_str(valid, out);
-                    return;
-                }
-                Err(err) => {
-                    let valid_up_to = err.valid_up_to();
-                    if valid_up_to > 0 {
-                        if let Ok(valid) = std::str::from_utf8(&bytes[..valid_up_to]) {
-                            self.push_str(valid, out);
-                        }
-                        bytes = &bytes[valid_up_to..];
-                        continue;
-                    }
-                    match err.error_len() {
-                        Some(bad_len) => {
-                            self.push_char(char::REPLACEMENT_CHARACTER, out);
-                            bytes = &bytes[bad_len..];
-                        }
-                        None => {
-                            self.utf8_pending.extend_from_slice(bytes);
-                            return;
-                        }
-                    }
-                }
-            }
+        while let Some(newline) = bytes.iter().position(|&b| b == b'\n') {
+            self.append(&bytes[..newline]);
+            self.flush(true, out);
+            bytes = &bytes[newline + 1..];
         }
+        self.append(bytes);
     }
 
-    fn push_str(&mut self, mut text: &str, out: &mut Vec<String>) {
-        while !text.is_empty() {
-            if self.discarding {
-                if let Some(pos) = text.find('\n') {
-                    self.finish_line(out);
-                    text = &text[pos + 1..];
-                } else {
-                    return;
-                }
-                continue;
-            }
-            let Some(ch) = text.chars().next() else {
-                return;
-            };
-            text = &text[ch.len_utf8()..];
-            self.push_char(ch, out);
-        }
-    }
-
-    fn push_char(&mut self, ch: char, out: &mut Vec<String>) {
-        if ch == '\n' {
-            self.pending_cr = false;
-            self.finish_line(out);
+    fn append(&mut self, bytes: &[u8]) {
+        if self.overflowed || bytes.is_empty() {
             return;
         }
-        if self.discarding {
-            return;
-        }
-        if self.pending_cr {
-            self.pending_cr = false;
-            self.append_visible_char('\r');
-            if self.discarding {
-                return;
-            }
-        }
-        if ch == '\r' {
-            self.pending_cr = true;
-            return;
-        }
-        self.append_visible_char(ch);
-    }
-
-    fn append_visible_char(&mut self, ch: char) {
-        if self.current_chars < self.max_line_chars {
-            self.current.push(ch);
-            self.current_chars += 1;
+        let remaining = self.max_line_bytes.saturating_sub(self.current.len());
+        if bytes.len() <= remaining {
+            self.current.extend_from_slice(bytes);
         } else {
-            self.current.pop();
-            self.current.push('…');
-            self.discarding = true;
+            self.current.extend_from_slice(&bytes[..remaining]);
+            self.overflowed = true;
         }
     }
 
-    fn finish_line(&mut self, out: &mut Vec<String>) {
-        out.push(std::mem::take(&mut self.current));
-        self.current_chars = 0;
-        self.discarding = false;
-        self.pending_cr = false;
+    fn flush(&mut self, strip_cr: bool, out: &mut Vec<String>) {
+        let raw = if strip_cr && !self.overflowed {
+            self.current.strip_suffix(b"\r").unwrap_or(&self.current)
+        } else {
+            &self.current
+        };
+        out.push(decode_line(raw, self.overflowed, self.max_line_chars));
+        self.current.clear();
+        self.overflowed = false;
     }
 
     fn finish(&mut self, out: &mut Vec<String>) {
-        if !self.utf8_pending.is_empty() {
-            self.utf8_pending.clear();
-            if !self.discarding {
-                self.push_char(char::REPLACEMENT_CHARACTER, out);
-            }
-        }
-        if self.pending_cr {
-            self.pending_cr = false;
-            if !self.discarding {
-                self.append_visible_char('\r');
-            }
-        }
-        if !self.current.is_empty() || self.discarding {
-            self.finish_line(out);
+        if !self.current.is_empty() {
+            self.flush(false, out);
         }
     }
+}
+
+fn decode_line(bytes: &[u8], overflowed: bool, max_line_chars: usize) -> String {
+    let decoded = String::from_utf8_lossy(bytes);
+    if !overflowed && decoded.len() <= max_line_chars {
+        return decoded.into_owned();
+    }
+    let mut chars = decoded.char_indices();
+    let Some((cut_at, _)) = chars.nth(max_line_chars - 1) else {
+        return decoded.into_owned();
+    };
+    if !overflowed && chars.next().is_none() {
+        return decoded.into_owned();
+    }
+    let mut line = String::with_capacity(cut_at + '…'.len_utf8());
+    line.push_str(&decoded[..cut_at]);
+    line.push('…');
+    line
 }
 
 struct StreamWorker {
@@ -674,17 +574,11 @@ impl StreamWorker {
                 self.config.max_lines,
                 self.config.max_bytes,
             );
-            guard.outcome = Some(end);
-            let _ = self.shared.finished_end.set(end);
             self.shared.revision.fetch_add(1, Ordering::Release);
+            let _ = self.shared.outcome.set(end);
             self.shared.done.notify_all();
         }
-        let mut wake = self
-            .shared
-            .wake_writer
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        wake.take();
+        self.shared.lock_wake().take();
     }
 }
 

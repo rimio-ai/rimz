@@ -154,6 +154,62 @@ fn cuts_multibyte_utf8_by_chars_and_preserves_utf8_across_pipe_reads() {
 }
 
 #[test]
+fn handles_four_byte_utf8_at_cap_split_crlf_huge_lines_and_eof_cr() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload_path = dir.path().join("boundaries.bin");
+    let exact_four_byte = "😀".repeat(MAX_LINE_CHARS);
+    let cut_four_byte = format!("{}…", "😀".repeat(MAX_LINE_CHARS - 1));
+    let mut payload = Vec::new();
+    payload.extend_from_slice(exact_four_byte.as_bytes());
+    payload.extend_from_slice(b"\r\n");
+    payload.extend_from_slice(exact_four_byte.as_bytes());
+    payload.extend_from_slice(b"x\n");
+    payload.extend_from_slice(exact_four_byte.as_bytes());
+    payload.extend_from_slice(b"\rx\n");
+    payload.extend_from_slice(&vec![b'z'; 64 * 1024]);
+    payload.push(b'\n');
+    payload.extend_from_slice(b"after-huge\n");
+    payload.extend_from_slice(b"double-cr\r\r\n");
+    payload.extend_from_slice(&[b'b', b'a', b'd', 0xC3, b'\n']);
+    payload.extend_from_slice(b"eof-cr\r");
+    std::fs::write(&payload_path, &payload).unwrap();
+
+    let mut command = Command::new("cat");
+    command.arg(&payload_path);
+    let child = StreamChild::spawn(command).expect("spawn");
+    let end = child.wait();
+    assert!(matches!(end.kind, EndKind::Exited(status) if status.success()));
+
+    let output = child.output();
+    let lines = collect_lines(&output);
+    assert_eq!(lines.len(), 8);
+    assert_eq!(lines[0], exact_four_byte);
+    assert_eq!(lines[1], cut_four_byte);
+    assert_eq!(lines[2], cut_four_byte);
+    assert_eq!(lines[3], format!("{}…", "z".repeat(MAX_LINE_CHARS - 1)));
+    assert_eq!(lines[4], "after-huge");
+    assert_eq!(lines[5], "double-cr\r");
+    assert_eq!(lines[6], "bad\u{FFFD}");
+    assert_eq!(lines[7], "eof-cr\r");
+
+    let crlf_split_path = dir.path().join("crlf-split.bin");
+    let mut crlf_split = Vec::new();
+    for _ in 0..819 {
+        crlf_split.extend_from_slice(b"012345678\n");
+    }
+    crlf_split.extend_from_slice(b"a\r\n");
+    std::fs::write(&crlf_split_path, &crlf_split).unwrap();
+
+    let mut crlf_cmd = Command::new("cat");
+    crlf_cmd.arg(&crlf_split_path);
+    let crlf_child = StreamChild::spawn(crlf_cmd).expect("spawn");
+    let crlf_end = crlf_child.wait();
+    assert!(matches!(crlf_end.kind, EndKind::Exited(status) if status.success()));
+    let crlf_output = crlf_child.output();
+    assert_eq!(crlf_output.line(crlf_output.len() - 1), Some("a"));
+}
+
+#[test]
 fn bounds_ring_by_max_lines_and_tracks_dropped_lines() {
     let total = MAX_LINES + 125;
     let script =
