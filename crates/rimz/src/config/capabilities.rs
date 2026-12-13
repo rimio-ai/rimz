@@ -14,7 +14,7 @@ use crate::mcp::catalog::{Capability, LoadMode};
 /// capability. A loaded definition grants only a capability a profile list may name
 /// (`Capability::LISTED`); the text form takes any `rimz-` name so an exec request written by
 /// an older build still decodes, and a name outside `Capability::LISTED` there grants nothing.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RimzEntry {
     name: String,

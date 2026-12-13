@@ -32,7 +32,7 @@ pub enum SpendOrder {
 
 /// How far automatic redemption goes for a provider, each level including the
 /// one before it.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RedeemLevel {
     /// Spend a credit only to save it from expiring.
