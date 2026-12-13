@@ -133,16 +133,14 @@ pub(super) fn run_budget(
         .context("the cap change took effect, but its audit record was not written")?;
 
     if was_paused && !args.no_continue {
-        let text = rimz::config::MachineConfig::load_lenient()
-            .resume
-            .auto_continue_text
-            .clone();
-        if !text.trim().is_empty() {
+        let config = rimz::config::MachineConfig::load_lenient();
+        let text = config.resume.auto_continue_text.trim();
+        if !text.is_empty() {
             store
                 .queue_message(
                     &SyntheticMessage {
                         agent,
-                        text,
+                        text: text.to_owned(),
                         sender: MessageSender::System,
                         gate: DeliveryGate::Done,
                         premises: vec![rimz::store::message::Premise::NotPromptedSince {
