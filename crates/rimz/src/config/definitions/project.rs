@@ -319,6 +319,25 @@ fn collision_err(path: &Path, name: &str, previous: &Path) -> DefinitionErr {
     )
 }
 
+fn overlay_repo_profiles(
+    mut base: ProfilesConfig,
+    resolved: &BTreeMap<String, agent::EmbeddedResolved>,
+    failed: &BTreeMap<String, String>,
+) -> ProfilesConfig {
+    for (name, entry) in resolved {
+        base.0.insert(name.clone(), entry.profile.clone());
+    }
+    let mut failed_rows: BTreeMap<String, String> = base
+        .failed_rows()
+        .iter()
+        .filter(|(name, _)| super::super::split_embedded_profile(name).is_none())
+        .map(|(name, detail)| (name.clone(), detail.clone()))
+        .collect();
+    failed_rows.extend(failed.clone());
+    base.set_failed_rows(failed_rows);
+    base
+}
+
 pub(in crate::config) fn resolve_repo_definitions(
     input: RepoDefinitionsInput<'_>,
     machine_failure: impl Fn(&str) -> Option<String>,
@@ -709,38 +728,18 @@ pub(in crate::config) fn resolve_repo_definitions(
         &machine_failure,
     );
 
-    let mut combined_profiles = (*contexts.agent_profiles).clone();
-    for (name, entry) in &resolved_agents {
-        combined_profiles
-            .0
-            .insert(name.clone(), entry.profile.clone());
-    }
-    let mut combined_failed_agents: BTreeMap<String, String> = combined_profiles
-        .failed_rows()
-        .iter()
-        .filter(|(name, _)| super::super::split_embedded_profile(name).is_none())
-        .map(|(name, detail)| (name.clone(), detail.clone()))
-        .collect();
-    combined_failed_agents.extend(failed_agents.clone());
-    combined_profiles.set_failed_rows(combined_failed_agents);
+    let combined_profiles = overlay_repo_profiles(
+        (*contexts.agent_profiles).clone(),
+        &resolved_agents,
+        &failed_agents,
+    );
 
     let mut combined_subagents = input.machine_subagent_profiles.clone();
     combined_subagents
         .0
         .retain(|name, _| super::super::split_embedded_profile(name).is_none());
-    for (name, entry) in &resolved_subagents {
-        combined_subagents
-            .0
-            .insert(name.clone(), entry.profile.clone());
-    }
-    let mut combined_failed_subagents: BTreeMap<String, String> = combined_subagents
-        .failed_rows()
-        .iter()
-        .filter(|(name, _)| super::super::split_embedded_profile(name).is_none())
-        .map(|(name, detail)| (name.clone(), detail.clone()))
-        .collect();
-    combined_failed_subagents.extend(failed_subagents.clone());
-    combined_subagents.set_failed_rows(combined_failed_subagents);
+    let combined_subagents =
+        overlay_repo_profiles(combined_subagents, &resolved_subagents, &failed_subagents);
 
     let read_team_text = |path: &Path| -> TextRead {
         if path.starts_with(input.project_root) || repo_trait_paths.contains(path) {
