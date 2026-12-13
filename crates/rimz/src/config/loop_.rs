@@ -356,7 +356,11 @@ fn redirect_clause(command: &str) -> Option<usize> {
             '>' => {
                 let start = if let Some(amp) = redirect_amp.take().filter(|amp| *amp + 1 == index) {
                     amp
-                } else if &command[word_start..index] == "2" {
+                } else if !command[word_start..index].is_empty()
+                    && command[word_start..index]
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit())
+                {
                     word_start
                 } else {
                     index
@@ -364,7 +368,7 @@ fn redirect_clause(command: &str) -> Option<usize> {
                 let rest = &command[index..];
                 let (length, target) = if rest.starts_with(">&1") {
                     (3, false)
-                } else if rest.starts_with(">>") {
+                } else if rest.starts_with(">>") || rest.starts_with(">|") {
                     (2, true)
                 } else {
                     (1, true)

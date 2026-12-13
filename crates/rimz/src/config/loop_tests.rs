@@ -34,7 +34,7 @@ fn shell_watch_previews_preserve_trailing_redirects() {
     let short = "cargo test > /tmp/gate.log 2>&1";
     assert_eq!(WatchSpec::Command(short.into()).subject(), short);
     let path = format!("/long/{}/gate.log", "directory/".repeat(7));
-    for operator in [">", ">>", "2>", "&>"] {
+    for operator in [">", ">>", ">|", "1>", "1>|", "2>", "10>", "&>"] {
         let clause = format!("{operator} {path} 2>&1");
         let command = format!("cargo xtask test {} {clause}", "argument ".repeat(7));
         let spec = WatchSpec::Command(command.clone());
