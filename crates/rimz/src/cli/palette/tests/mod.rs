@@ -28305,7 +28305,7 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
     .unwrap();
     std::fs::write(
         home.join("agents/thin.md"),
-        "---\ndescription: Thin\nharness: claude\n---\n",
+        "---\ndescription: Thin\nharness: codex\n---\nSwitched instructions.\n",
     )
     .unwrap();
     std::fs::write(
@@ -28317,7 +28317,19 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
     let temp = tempfile::tempdir().unwrap();
     let project_root = temp.path().join("repo");
     std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(project_root.join(".rimz/teams")).unwrap();
+    std::fs::write(
+        project_root.join(".rimz/teams/forge.md"),
+        "---\ndescription: Repo shadow\nlayout: 'other'\nleader: other\nstages: [Build]\nroles:\n  - role: other\n    profile: dev\n    owns: [Build]\n---\n",
+    )
+    .unwrap();
+    rimz::trust::grant(&project_root).unwrap();
     let machine = rimz::config::MachineConfig::load().unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "{:?}",
+        machine.notices.definition_errors
+    );
     let wt_dir =
         rimz::worktree::worktree_path(&project_root, &machine.agents.worktree, "wt-a").unwrap();
     std::fs::create_dir_all(&wt_dir).unwrap();
@@ -28343,11 +28355,11 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
         serde_json::to_vec(&record_json).unwrap(),
     )
     .unwrap();
-    let append = |secs_ago: i64, obs: &rimz::agents::AgentLifecycleObservation| {
+    let append = |secs_ago: i64, kind: &str, obs: &rimz::agents::AgentLifecycleObservation| {
         let mut event = rimz::EventEnvelope::agent_lifecycle(
             workspace.workspace_id.clone(),
             "rimz-test",
-            "claude",
+            kind,
             "rimz.agent-lifecycle",
             obs,
         );
@@ -28355,6 +28367,7 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
         rimz::store::event_log::append(&state_paths.events_log, &event).unwrap();
     };
     let record_closed = |session: &str,
+                         kind: &str,
                          name: &str,
                          profile: Option<&str>,
                          team: Option<&str>,
@@ -28372,16 +28385,17 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
         started.launch.profile = profile.map(str::to_owned);
         started.launch.team = team.map(str::to_owned);
         started.launch.role = role.map(str::to_owned);
-        append(secs_ago + 60, &started);
+        append(secs_ago + 60, kind, &started);
         let ended = rimz::agents::AgentLifecycleObservation::new(
             Some(session.into()),
             rimz::agents::LifecycleSignal::Ended,
         );
-        append(secs_ago, &ended);
+        append(secs_ago, kind, &ended);
     };
 
     record_closed(
         "sess-ok-solo",
+        "claude",
         "good-solo",
         Some("dev"),
         None,
@@ -28391,8 +28405,9 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
     );
     record_closed(
         "sess-ok-seat",
+        "claude",
         "good-seat",
-        Some("dev"),
+        Some("forge.coder"),
         Some("forge"),
         Some("coder"),
         &wt_dir,
@@ -28400,15 +28415,27 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
     );
     record_closed(
         "sess-bodyless-seat",
+        "claude",
         "thin-seat",
-        Some("thin"),
+        Some("forge.scout"),
         Some("forge"),
         Some("scout"),
         &wt_dir,
         300,
     );
     record_closed(
+        "sess-missing-team-seat",
+        "claude",
+        "ghost-seat",
+        Some("ghost.scout"),
+        Some("ghost"),
+        Some("scout"),
+        &wt_dir,
+        350,
+    );
+    record_closed(
         "sess-roleless-team",
+        "claude",
         "peer-seat",
         Some("dev"),
         Some("peer"),
@@ -28418,6 +28445,7 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
     );
     record_closed(
         "sess-missing-team",
+        "claude",
         "ghost-team",
         Some("dev"),
         Some("ghost"),
@@ -28427,6 +28455,7 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
     );
     record_closed(
         "sess-missing-role",
+        "claude",
         "ghost-role",
         Some("dev"),
         Some("forge"),
@@ -28436,6 +28465,7 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
     );
     record_closed(
         "sess-missing-profile",
+        "claude",
         "retired-solo",
         Some("retired"),
         None,
@@ -28443,6 +28473,33 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
         &project_root,
         700,
     );
+    record_closed(
+        "sess-missing-team-and-profile",
+        "claude",
+        "ghost-retired",
+        Some("retired"),
+        Some("ghost"),
+        Some("scout"),
+        &wt_dir,
+        750,
+    );
+    let mut kid_started = rimz::agents::AgentLifecycleObservation::new(
+        Some("sess-ended-parent-kid".into()),
+        rimz::agents::LifecycleSignal::Registered,
+    );
+    kid_started.agent_name = Some("orphan-kid".to_owned());
+    kid_started.worktree_path = Some(project_root.to_string_lossy().into_owned());
+    kid_started.worktree_branch = Some("main".to_owned());
+    kid_started.transcript_path = Some(transcript.to_string_lossy().into_owned());
+    kid_started.launch.parent_agent_id = Some("sess-ok-solo".into());
+    kid_started.launch.parent_agent_kind = Some(rimz::ids::AgentKind::new_unchecked("claude"));
+    kid_started.launch.launch_depth = Some(1);
+    append(860, "claude", &kid_started);
+    let kid_ended = rimz::agents::AgentLifecycleObservation::new(
+        Some("sess-ended-parent-kid".into()),
+        rimz::agents::LifecycleSignal::Ended,
+    );
+    append(800, "claude", &kid_ended);
 
     let live = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
         workspace.workspace_id.clone(),
@@ -28458,31 +28515,147 @@ fn load_closed_rows_mutes_unresolved_profile_and_roleless_or_missing_team() {
     };
 
     assert_eq!(by_session("sess-ok-solo").mute(), None);
-    assert_eq!(by_session("sess-ok-seat").mute(), None);
+    assert_eq!(by_session("sess-ok-solo").solo_fallback(), None);
+    assert_eq!(
+        by_session("sess-ok-seat").mute(),
+        None,
+        "home team seat shadowed by repo team must stay ready via shared resume check"
+    );
+    assert_eq!(by_session("sess-ok-seat").solo_fallback(), None);
     assert_eq!(
         by_session("sess-bodyless-seat").mute(),
         Some(ClosedMute::ProfileUnresolved)
     );
+    let rejected_row = by_session("sess-ok-seat").clone().with_seat_config(
+        rimz::harness::resume::RecordedSeatConfig::SoloFallback(
+            rimz::harness::resume::SoloFallbackReason::TeamPostureRejected,
+        ),
+    );
+    assert_eq!(rejected_row.mute(), None);
     assert_eq!(
-        by_session("sess-roleless-team").mute(),
-        Some(ClosedMute::RolelessTeam)
+        rejected_row.solo_list_note(),
+        Some("reopens as a solo agent · team posture rejected")
     );
     assert_eq!(
-        by_session("sess-missing-team").mute(),
-        Some(ClosedMute::TeamNotDefined)
+        rejected_row.solo_clause().as_deref(),
+        Some("team forge posture rejected")
     );
+    assert_eq!(by_session("sess-roleless-team").mute(), None);
     assert_eq!(
-        by_session("sess-missing-role").mute(),
-        Some(ClosedMute::RoleNotInTeam)
+        by_session("sess-roleless-team").solo_fallback(),
+        Some(rimz::harness::resume::SoloFallbackReason::RolelessTeam)
+    );
+    assert_eq!(by_session("sess-missing-team").mute(), None);
+    assert_eq!(
+        by_session("sess-missing-team").solo_fallback(),
+        Some(rimz::harness::resume::SoloFallbackReason::TeamNotDefined)
+    );
+    assert_eq!(by_session("sess-missing-team-seat").mute(), None);
+    assert_eq!(
+        by_session("sess-missing-team-seat").solo_fallback(),
+        Some(rimz::harness::resume::SoloFallbackReason::TeamNotDefined)
+    );
+    assert_eq!(by_session("sess-missing-role").mute(), None);
+    assert_eq!(
+        by_session("sess-missing-role").solo_fallback(),
+        Some(rimz::harness::resume::SoloFallbackReason::RoleNotInTeam)
     );
     assert_eq!(
         by_session("sess-missing-profile").mute(),
         Some(ClosedMute::ProfileUnresolved)
     );
+    assert_eq!(
+        by_session("sess-missing-team-and-profile").mute(),
+        Some(ClosedMute::ProfileUnresolved)
+    );
+    assert_eq!(
+        by_session("sess-ended-parent-kid").mute(),
+        Some(ClosedMute::ParentEnded)
+    );
 
     let mut state = PaletteState::new(Mode::Cards, None, "rimz-test");
     state.refresh_room_at(RoomRoster::default(), true, now);
     state.set_closed_state(ClosedState::Ready(rows));
+
+    let right_pane_text = |frame: &str| {
+        frame
+            .lines()
+            .filter_map(|line| line.split_once('│').map(|(_, right)| right.trim()))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let ghost_team_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.id == "closed:sess-missing-team")
+        .expect("missing-team row in entries");
+    state.selected = ghost_team_idx;
+    let ghost_wide =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 140, 30, true));
+    assert!(
+        ghost_wide.contains("reopens as a solo agent · team gone"),
+        "list row must note solo reopen before Enter:\n{ghost_wide}"
+    );
+    assert!(
+        right_pane_text(&ghost_wide).contains(
+            "⏎ reopens its saved session as a solo agent (team ghost is gone) in a new tab and takes you there."
+        ),
+        "details must explain solo reopen:\n{ghost_wide}"
+    );
+    assert!(
+        ghost_wide.contains("⏎ reopen"),
+        "footer hint must allow reopen:\n{ghost_wide}"
+    );
+    let ghost_narrow =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
+    assert!(
+        ghost_narrow.contains("reopens solo: team ghost is gone"),
+        "narrow strip must explain solo reopen:\n{ghost_narrow}"
+    );
+    assert!(
+        matches!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::ResumeLaunch(_)
+        ),
+        "Enter on missing-team closed seat must reopen as solo session"
+    );
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let actions_wide =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 140, 30, true));
+    assert!(
+        actions_wide.contains("as a solo agent · team gone"),
+        "ACTIONS Reopen right label must note solo reopen:\n{actions_wide}"
+    );
+    assert!(
+        right_pane_text(&actions_wide).contains(
+            "Reopens @ghost-team's saved session as a solo agent (team ghost is gone) in a new tab and takes you there."
+        ),
+        "ACTIONS Reopen details must explain solo reopen:\n{actions_wide}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    let kid_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.id == "closed:sess-ended-parent-kid")
+        .expect("ended-parent child row in entries");
+    state.selected = kid_idx;
+    let kid_wide = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 140, 30, true));
+    assert!(
+        kid_wide.contains("has ended; reopen is disabled."),
+        "details pane must explain ended parent mute:\n{kid_wide}"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Enter on ended-parent child must refuse without launching"
+    );
+    assert_eq!(
+        state.active_notice().map(|n| n.tone),
+        Some(NoticeTone::Alarm)
+    );
+
     let bodyless_idx = state
         .entries()
         .iter()

@@ -2322,7 +2322,7 @@ fn inbox_fixture_agent(
     mut card: AgentCard,
 ) -> (SidebarRow, AgentState) {
     card.status = status;
-    let pane_ref = serde_json::from_value(serde_json::json!({
+    let pane_ref: rimz::pane::PaneRef = serde_json::from_value(serde_json::json!({
         "pane_id": pane(pane_num),
         "session_name": SESSION,
     }))
@@ -2331,7 +2331,7 @@ fn inbox_fixture_agent(
     let row = SidebarRow {
         id: id.to_owned(),
         name: kind.to_owned(),
-        pane: Some(pane_ref),
+        pane: Some(pane_ref.clone()),
         worktree_path: None,
         checkout: None,
         worktree_branch: None,
@@ -2346,6 +2346,7 @@ fn inbox_fixture_agent(
         card: RowCard::Agent(card.into()),
     };
     let mut agent = AgentState::stub(kind, id, status);
+    agent.pane = Some(pane_ref);
     agent.name = Some(handle.to_owned());
     agent.name_explicit = true;
     agent.last_activity = last_activity;
@@ -2860,6 +2861,31 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         ],
         now,
     );
+    snap.agent_panes = snap
+        .agents
+        .iter()
+        .filter_map(|agent| {
+            let pane_id = agent.pane.as_ref()?.pane_id.clone();
+            Some(rimz::store::snapshot::PaneAgent {
+                checkout: agent.lane_checkout().map(ToOwned::to_owned),
+                root_lane: agent.in_trunk(),
+                lane: agent.lane.clone(),
+                kind: agent.kind.clone(),
+                kind_ordinal: agent.kind_ordinal,
+                name: agent.name.clone(),
+                name_explicit: agent.name_explicit,
+                profile: agent.profile.clone(),
+                role: agent.role.clone(),
+                channel: agent.channel.clone(),
+                agent_id: Some(agent.agent_id.clone()),
+                pane_id,
+                pane_pid: None,
+                worktree_path: agent.worktree_path.clone(),
+                worktree_branch: agent.worktree_branch.clone(),
+            })
+        })
+        .collect::<Vec<_>>()
+        .into();
     snap.project_root = Some(root);
     snap.worktree_channels = channels;
     snap.worktree_groups = vec![g_main, g_engine, g_stage, g_seams, g_compact, g_account].into();

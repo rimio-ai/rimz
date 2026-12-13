@@ -710,6 +710,8 @@ fn build_reopen_action(row: &ClosedRow) -> TargetAction {
             Some(parent) => format!("in {parent}'s zone"),
             None => "in its parent's zone".to_owned(),
         }
+    } else if let Some(note) = row.solo_list_note() {
+        note.strip_prefix("reopens ").unwrap_or(note).to_owned()
     } else if let (Some(team), Some(role)) = (
         row.agent.team.as_deref().filter(|s| !s.is_empty()),
         row.agent.role.as_deref().filter(|s| !s.is_empty()),
@@ -747,6 +749,9 @@ fn build_reopen_action(row: &ClosedRow) -> TargetAction {
             }
             None => format!("Reopens {display} in its parent's subagent zone and focuses it."),
         },
+        None if let Some(clause) = row.solo_clause() => format!(
+            "Reopens {display}'s saved session as a solo agent ({clause}) in a new tab and takes you there."
+        ),
         None => format!(
             "Reopens {display}'s saved session in a background tab, focuses it, and closes the palette."
         ),

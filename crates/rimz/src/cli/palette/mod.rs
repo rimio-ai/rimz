@@ -54,8 +54,8 @@ use launch::{
     RunningLaunch, place_flag_text, same_path,
 };
 use model::{
-    Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, ChildOutcome, ClosedMute, ClosedRow,
-    ClosedState, ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone,
+    Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, ChildOutcome, ClosedRow, ClosedState,
+    ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone,
     PaletteState, RevalidationDecision, RevalidationTick, RoomRoster, command_line,
     room_roster_with_root_at,
 };
@@ -269,20 +269,15 @@ fn load_closed_rows(
         .agents
         .worktree
         .clone();
-    let repo_root = workspace.launch_repo_root().to_path_buf();
-    let project_root = rimz::utils::path::normalize_path_lexical(&workspace.project_root);
     let worktree_name = |recorded: &Path| -> Option<String> {
-        let name = recorded.file_name()?.to_str()?;
-        let path = rimz::utils::path::normalize_path_lexical(recorded);
-        let mapped = rimz::worktree::worktree_path(&repo_root, &worktree_cfg, name).ok()?;
-        (path != project_root && rimz::utils::path::normalize_path_lexical(&mapped) == path)
-            .then(|| name.to_owned())
+        rimz::worktree::worktree_name_for_path(workspace, &worktree_cfg, recorded)
+            .map(ToOwned::to_owned)
     };
     let reader = rimz::address::AddressContext {
         channel: None,
         origin: rimz::address::ChannelOrigin::Stamped,
     };
-    let agents = rimz::address::closed::closed_roster(
+    let (agents, audit_agents) = rimz::address::closed::closed_roster(
         state_paths,
         runtime,
         live,
@@ -292,158 +287,67 @@ fn load_closed_rows(
         worktree_name,
     )
     .map_err(|err| err.to_string())?;
-    let mut audit_rows: Option<Option<rimz::store::runtime::AuditRows>> = None;
-    let mut definitions: Option<Option<(MachineConfig, rimz::config::effective::LaunchAgents)>> =
-        None;
+    let peers: Vec<&rimz::agents::AgentState> =
+        audit_agents.iter().chain(live.agents.iter()).collect();
+    let mut definitions: Option<
+        Option<(
+            rimz::config::Selection,
+            rimz::config::effective::LaunchAgents,
+        )>,
+    > = None;
     let mut rows = Vec::with_capacity(agents.len());
     for agent in agents {
-        let state_row =
-            if agent.blocked.is_some() {
-                None
-            } else if let Some(live_agent) = live.agents.iter().find(|candidate| {
-                candidate.kind == agent.kind && candidate.agent_id == agent.session
-            }) {
-                Some(live_agent)
-            } else {
-                let loaded = audit_rows.get_or_insert_with(|| {
-                    rimz::store::Store::open_existing(state_paths.clone(), runtime.clone())
-                        .and_then(|store| store.audit_rows().ok())
-                });
-                loaded
-                    .as_ref()
-                    .and_then(|rows| rows.find(agent.kind.as_str(), &agent.session))
-            };
+        let state_row = if agent.blocked.is_some() {
+            None
+        } else {
+            live.agents
+                .iter()
+                .find(|candidate| {
+                    candidate.kind == agent.kind && candidate.agent_id == agent.session
+                })
+                .or_else(|| {
+                    audit_agents.iter().find(|candidate| {
+                        candidate.kind == agent.kind && candidate.agent_id == agent.session
+                    })
+                })
+        };
         let session_backed = agent.blocked.is_some()
             || state_row.is_none_or(rimz::harness::resume::resume_session_present);
-        let config_mute = if agent.blocked.is_none()
+        let recorded_profile = state_row
+            .and_then(|row| row.profile.as_deref())
+            .or(agent.profile.as_deref())
+            .filter(|s| !s.is_empty());
+        let needs_config_check = agent.blocked.is_none()
             && session_backed
-            && let Some((machine, effective)) = definitions
+            && (recorded_profile.is_some() || agent.team.as_deref().is_some_and(|s| !s.is_empty()));
+        let seat_config = if needs_config_check
+            && let Some((selection, effective)) = definitions
                 .get_or_insert_with(|| {
                     let machine = MachineConfig::load().ok()?;
                     let effective =
                         rimz::config::effective::load(&machine, &workspace.project_root).ok()?;
-                    Some((machine, effective))
+                    let selection = rimz::config::Selection::new(&machine.tiers);
+                    Some((selection, effective))
                 })
                 .as_ref()
         {
-            closed_config_mute(&agent, state_row, machine, effective, now)
+            rimz::harness::resume::check_recorded_seat_config(
+                effective,
+                selection,
+                state_row,
+                &peers,
+                &agent.kind,
+                recorded_profile,
+                agent.team.as_deref(),
+                agent.role.as_deref(),
+                agent.parent.is_some(),
+            )
         } else {
-            None
+            rimz::harness::resume::RecordedSeatConfig::Ready
         };
-        rows.push(ClosedRow::new(agent, session_backed).with_config_mute(config_mute));
+        rows.push(ClosedRow::new(agent, session_backed).with_seat_config(seat_config));
     }
     Ok(rows)
-}
-
-fn closed_config_mute(
-    agent: &rimz::address::closed::ClosedAgent,
-    state_row: Option<&rimz::agents::AgentState>,
-    machine: &MachineConfig,
-    effective: &rimz::config::effective::LaunchAgents,
-    now: Timestamp,
-) -> Option<ClosedMute> {
-    let overrides = rimz::harness::seat::LaunchOverrides::default();
-    let recorded_profile = state_row
-        .and_then(|row| row.profile.as_deref())
-        .or(agent.profile.as_deref())
-        .filter(|s| !s.is_empty());
-    let scope = rimz::config::effective::ProfileScope::for_launch(
-        state_row.and_then(|row| row.profile_scope),
-        agent.parent.is_some(),
-    );
-    if let Some(team_name) = agent.team.as_deref().filter(|s| !s.is_empty()) {
-        let teams = effective.teams_for_cohort(Some(team_name), [recorded_profile]);
-        let Some(team) = teams.0.get(team_name) else {
-            return Some(ClosedMute::TeamNotDefined);
-        };
-        if team.roles.is_empty() {
-            return Some(ClosedMute::RolelessTeam);
-        }
-        let Some(role_name) = agent.role.as_deref().filter(|s| !s.is_empty()) else {
-            return Some(ClosedMute::RoleNotInTeam);
-        };
-        let Some(binding) = team.roles.iter().find(|role| role.role == role_name) else {
-            return Some(ClosedMute::RoleNotInTeam);
-        };
-        let spec = format!("{team_name}.{role_name}");
-        let Ok(finalized) = rimz::launcher::resolve::resolve_finalized_layout(
-            None,
-            machine,
-            effective,
-            rimz::config::effective::ProfileScope::Agents,
-            Some(&spec),
-            None,
-            &overrides,
-            None,
-            None,
-            None,
-            false,
-            None,
-            rimz::harness::plan::EmbeddedAdmission::None,
-            now,
-        ) else {
-            return Some(ClosedMute::ProfileUnresolved);
-        };
-        let has_team_prompt = finalized
-            .resolved
-            .layout
-            .agent_cells()
-            .next()
-            .is_some_and(|cell| cell.team_prompt.is_some());
-        let posture_profile = recorded_profile.unwrap_or(binding.profile.as_str());
-        let (resolved_scope, own_profiles) = scope.resolve_launch(
-            Some(posture_profile),
-            &effective.profiles,
-            &effective.subagent_profiles,
-        );
-        let fallback = (resolved_scope == rimz::config::effective::ProfileScope::Subagents)
-            .then_some(&effective.profiles);
-        let posture = rimz::harness::resume::resolve_posture(
-            rimz::harness::resume::PostureRequest {
-                record: state_row.and_then(|row| row.record.as_deref()),
-                profile: Some(posture_profile),
-                kind: &agent.kind,
-                stamped_mode: state_row.and_then(|row| row.mode),
-                stamped_tier: state_row.and_then(|row| row.tier.as_deref()),
-            },
-            own_profiles,
-            fallback,
-        );
-        if posture.degraded.is_some()
-            || (has_team_prompt && posture.launch.system_prompt_file.is_none())
-        {
-            return Some(ClosedMute::ProfileUnresolved);
-        }
-        return None;
-    }
-    let profile = recorded_profile?;
-    if effective.teams.0.contains_key(profile) {
-        if effective.has_profile_failure(profile) {
-            return Some(ClosedMute::ProfileUnresolved);
-        }
-        let profiles = effective.profiles_for_launch(scope, Some(profile));
-        return (!profiles.0.contains_key(profile)
-            && rimz::agents::find_definition(profile).is_none())
-        .then_some(ClosedMute::ProfileUnresolved);
-    }
-    rimz::launcher::resolve::resolve_finalized_layout(
-        None,
-        machine,
-        effective,
-        scope,
-        Some(profile),
-        None,
-        &overrides,
-        None,
-        None,
-        None,
-        false,
-        None,
-        rimz::harness::plan::EmbeddedAdmission::None,
-        now,
-    )
-    .is_err()
-    .then_some(ClosedMute::ProfileUnresolved)
 }
 
 fn loop_poll_timeout(loader: &LaunchLoader, launching: bool, preview_busy: bool) -> Duration {

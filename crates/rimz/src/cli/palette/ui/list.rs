@@ -1139,7 +1139,8 @@ fn render_closed_row(
 
     if desc_w > 0 {
         let desc_x = content_x + (handle_w + 1 + kind_w + 1) as u16;
-        let fallback_desc = row.agent.description.as_deref().unwrap_or("");
+        let raw_desc = row.agent.description.as_deref().unwrap_or("");
+        let fallback_desc = row.solo_list_note().unwrap_or(raw_desc);
         let (desc_text, desc_indices): (String, Vec<usize>) = match highlight {
             Some(hl) if hl.field == MatchField::Closed(ClosedField::Worktree) => {
                 match row.agent.worktree.as_deref() {
@@ -1182,7 +1183,7 @@ fn render_closed_row(
                 }
             }
             Some(hl) if hl.field == MatchField::Closed(ClosedField::Description) => {
-                description_excerpt(fallback_desc, &hl.indices, desc_w)
+                description_excerpt(raw_desc, &hl.indices, desc_w)
             }
             _ => (fallback_desc.to_owned(), Vec::new()),
         };

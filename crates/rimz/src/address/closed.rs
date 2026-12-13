@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -81,6 +82,9 @@ impl Reopen {
 #[non_exhaustive]
 pub enum ClosedBlock {
     WorktreeGone,
+    ParentEnded,
+    ParentGone,
+    ParentNoLivePane,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,11 +148,11 @@ pub fn closed_roster(
     now: Timestamp,
     window: Duration,
     worktree_name: impl FnMut(&Path) -> Option<String>,
-) -> Result<Vec<ClosedAgent>, ClosedRosterError> {
+) -> Result<(Vec<ClosedAgent>, Arc<Vec<AgentState>>), ClosedRosterError> {
     let projection =
         crate::store::runtime::audit_projection(state).map_err(ClosedRosterError::from_display)?;
     let audit = closed_snapshot(runtime, projection.agents, now);
-    Ok(filter(
+    let rows = filter(
         &audit,
         live,
         reader,
@@ -156,7 +160,8 @@ pub fn closed_roster(
         window,
         worktree_name,
         Path::is_dir,
-    ))
+    );
+    Ok((rows, audit.agents))
 }
 
 pub fn filter(
@@ -177,7 +182,7 @@ pub fn filter(
     let mut rows = Vec::new();
     for row in listed
         .iter()
-        .filter(|row| !row.live() && !row.agent().replaced)
+        .filter(|row| !row.live() && !row.agent().replaced && row.agent().ended_at.is_some())
         .chain(closed.iter())
     {
         let agent = row.agent();
@@ -197,6 +202,9 @@ pub fn filter(
         rows.push(build_closed_agent(
             row,
             clock,
+            audit,
+            live,
+            &listed,
             &mut worktree_name,
             &mut dir_exists,
         ));
@@ -230,9 +238,41 @@ fn closed_clock(agent: &AgentState) -> ClosedClock {
     }
 }
 
+fn child_parent_block(
+    agent: &AgentState,
+    audit: &SidebarSnapshot,
+    live: &SidebarSnapshot,
+    listed: &[AgentRow<'_>],
+) -> Option<ClosedBlock> {
+    if !agent.is_launched_child() {
+        return None;
+    }
+    let audit_parent = crate::address::launched_parent(audit.agents.as_slice(), agent);
+    let live_parent = crate::address::launched_parent(live.agents.as_slice(), agent);
+    let Some(parent) = live_parent.or(audit_parent) else {
+        return Some(ClosedBlock::ParentGone);
+    };
+    if audit_parent.is_some_and(|p| p.ended_at.is_some()) || parent.ended_at.is_some() {
+        return Some(ClosedBlock::ParentEnded);
+    }
+    let has_live_pane = listed.iter().any(|row| {
+        row.live()
+            && row.agent().kind == parent.kind
+            && row.agent().agent_id == parent.agent_id
+            && row.agent().pane.is_some()
+    });
+    if !has_live_pane {
+        return Some(ClosedBlock::ParentNoLivePane);
+    }
+    None
+}
+
 fn build_closed_agent(
     row: &AgentRow<'_>,
     closed: ClosedClock,
+    audit: &SidebarSnapshot,
+    live: &SidebarSnapshot,
+    listed: &[AgentRow<'_>],
     worktree_name: &mut impl FnMut(&Path) -> Option<String>,
     dir_exists: &mut impl FnMut(&Path) -> bool,
 ) -> ClosedAgent {
@@ -248,7 +288,8 @@ fn build_closed_agent(
             .worktree_path
             .as_deref()
             .is_some_and(|path| !dir_exists(Path::new(path))))
-    .then_some(ClosedBlock::WorktreeGone);
+    .then_some(ClosedBlock::WorktreeGone)
+    .or_else(|| child_parent_block(agent, audit, live, listed));
     let context = agent.context.as_ref();
     let description = agent
         .subagent_description

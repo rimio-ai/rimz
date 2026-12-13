@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 453
+surface-budget = 454
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1542
+surface-budget = 1545
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -278,7 +278,7 @@ surface-budget = 78
 
 [[module]]
 path = "crates/rimz/src/launcher"
-surface-budget = 292
+surface-budget = 293
 
 [[module]]
 path = "crates/rimz/src/main.rs"
@@ -455,7 +455,7 @@ surface-budget = 28
 
 [[module]]
 path = "crates/rimz/src/worktree"
-surface-budget = 108
+surface-budget = 109
 
 # Ratchet CLI-to-CLI surfaces for future workflow rehomes out of the CLI.
 [[module]]
@@ -756,7 +756,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 85
+surface-budget = 88
 
 [[module]]
 path = "crates/rimz/src/harness/launch.rs"

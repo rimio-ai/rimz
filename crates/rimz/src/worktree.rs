@@ -1956,6 +1956,19 @@ pub fn worktree_path(repo_root: &Path, config: &WorktreeConfig, name: &str) -> R
     Ok(worktree_parent(repo_root, config)?.join(requested.name))
 }
 
+pub fn worktree_name_for_path<'a>(
+    workspace: &ResolvedWorkspace,
+    worktree: &WorktreeConfig,
+    recorded: &'a Path,
+) -> Option<&'a str> {
+    let name = recorded.file_name()?.to_str()?;
+    let path = normalize_path_lexical(recorded);
+    let mapped = worktree_path(workspace.launch_repo_root(), worktree, name).ok()?;
+    (path != normalize_path_lexical(&workspace.project_root)
+        && normalize_path_lexical(&mapped) == path)
+        .then_some(name)
+}
+
 /// Refuses `root` ([`crate::ids::LaneName::TRUNK`]) as a new tree's name: it is the project
 /// checkout's lane. An existing tree of that name is still reachable, so only a creation calls
 /// this.

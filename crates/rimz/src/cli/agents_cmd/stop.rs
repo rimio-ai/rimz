@@ -56,23 +56,6 @@ pub(super) fn normalize_stop(
     }
 }
 
-/// The `-w` name that maps back to `recorded` under `worktree`; `None` for the
-/// project root or any checkout whose path `-w <file_name>` does not reproduce.
-fn worktree_name_for_path<'a>(
-    workspace: &rimz::ResolvedWorkspace,
-    worktree: &rimz::config::WorktreeConfig,
-    recorded: &'a str,
-) -> Option<&'a str> {
-    use rimz::utils::path::normalize_path_lexical;
-    let name = Path::new(recorded).file_name()?.to_str()?;
-    let path = normalize_path_lexical(Path::new(recorded));
-    let mapped =
-        rimz::worktree::worktree_path(workspace.launch_repo_root(), worktree, name).ok()?;
-    (path != normalize_path_lexical(&workspace.project_root)
-        && normalize_path_lexical(&mapped) == path)
-        .then_some(name)
-}
-
 pub(super) fn worktree_name_for_lane<'a>(
     workspace: &rimz::ResolvedWorkspace,
     worktree: &rimz::config::WorktreeConfig,
@@ -80,13 +63,14 @@ pub(super) fn worktree_name_for_lane<'a>(
     fallback_path: Option<&'a str>,
 ) -> Option<&'a str> {
     if let Some(lane) = lane {
-        let name = worktree_name_for_path(workspace, worktree, lane.path())?;
+        let name =
+            rimz::worktree::worktree_name_for_path(workspace, worktree, Path::new(lane.path()))?;
         return lane
             .name()
             .is_none_or(|lane_name| lane_name.as_str() == name)
             .then_some(name);
     }
-    worktree_name_for_path(workspace, worktree, fallback_path?)
+    rimz::worktree::worktree_name_for_path(workspace, worktree, Path::new(fallback_path?))
 }
 
 pub(in crate::cli) fn resume_worktree_name<'a>(
