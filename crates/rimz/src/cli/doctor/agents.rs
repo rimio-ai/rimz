@@ -215,7 +215,7 @@ impl From<rimz::agents::RoomLoginErr> for super::model::AccountProblem {
                         refusal.state().as_str(),
                     ),
                 };
-                let fix = format!("run `{}`", refusal.grant_command());
+                let fix = refusal.remedy();
                 Self { text, summary, fix }
             }
             _ => error.to_string().into(),
@@ -1292,6 +1292,7 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
                     });
                 }
             }
+            let extra_unreadable_count = report.extra_unreadable_count();
             let items = report
                 .items
                 .into_iter()
@@ -1311,6 +1312,7 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
                 definition_errors,
                 workflow_definition_errors,
                 unread_keys: rimz::config::project_key_notices(&ws.project_root),
+                extra_unreadable_count,
             })
         }
         Err(err) => Probe::Unavailable {

@@ -957,6 +957,12 @@ pub(super) struct Trust {
     pub(super) workflow_definition_errors: Vec<WorkflowDefinitionError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) unread_keys: Vec<rimz::config::ProjectKeyNotice>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) extra_unreadable_count: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Serialize)]

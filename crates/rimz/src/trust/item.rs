@@ -310,12 +310,21 @@ impl HeldItemRefusal {
     pub fn grant_command(&self) -> String {
         format!("rimz trust grant {}", self.0.held.display_escaped())
     }
+
+    pub fn remedy(&self) -> String {
+        let cmd = self.grant_command();
+        if self.0.state == ItemState::Unreadable {
+            format!("fix readability, then run `{cmd}`")
+        } else {
+            format!("run `{cmd}`")
+        }
+    }
 }
 
 impl fmt::Display for HeldItemRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let held = self.0.held.display_escaped();
-        let cmd = self.grant_command();
+        let remedy = self.remedy();
         let state = self.0.state;
         match &self.0.requested {
             Some(req) if req != &self.0.held => {
@@ -323,32 +332,41 @@ impl fmt::Display for HeldItemRefusal {
                 match (&self.0.reason, state) {
                     (Some(reason), ItemState::Unreadable) => write!(
                         f,
-                        "{req} reaches unreadable repository item {held}: {}; fix readability, then run `{cmd}`",
+                        "{req} reaches unreadable repository item {held}: {}; {remedy}",
                         crate::packs::one_line(reason),
                     ),
+                    (None, ItemState::Unreadable) => {
+                        write!(
+                            f,
+                            "{req} reaches unreadable repository item {held}; {remedy}"
+                        )
+                    }
                     (Some(reason), _) => write!(
                         f,
-                        "{req} reaches held repository item {held} ({state}: {}); run `{cmd}`",
+                        "{req} reaches held repository item {held} ({state}: {}); {remedy}",
                         crate::packs::one_line(reason),
                     ),
                     (None, _) => write!(
                         f,
-                        "{req} reaches held repository item {held} ({state}); run `{cmd}`",
+                        "{req} reaches held repository item {held} ({state}); {remedy}",
                     ),
                 }
             }
             _ => match (&self.0.reason, state) {
                 (Some(reason), ItemState::Unreadable) => write!(
                     f,
-                    "repository item {held} is unreadable: {}; fix readability, then run `{cmd}`",
+                    "repository item {held} is unreadable: {}; {remedy}",
                     crate::packs::one_line(reason),
                 ),
+                (None, ItemState::Unreadable) => {
+                    write!(f, "repository item {held} is unreadable; {remedy}")
+                }
                 (Some(reason), _) => write!(
                     f,
-                    "repository item {held} is held ({state}: {}); run `{cmd}`",
+                    "repository item {held} is held ({state}: {}); {remedy}",
                     crate::packs::one_line(reason),
                 ),
-                (None, _) => write!(f, "repository item {held} is held ({state}); run `{cmd}`"),
+                (None, _) => write!(f, "repository item {held} is held ({state}); {remedy}"),
             },
         }
     }

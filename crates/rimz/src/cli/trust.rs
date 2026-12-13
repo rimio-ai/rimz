@@ -1004,7 +1004,7 @@ fn collect_project_warnings(report: &TrustReport, legacy_notice: bool) -> Vec<St
 fn trust_banner(report: &TrustReport) -> (String, anstyle::Style) {
     let (summary, role) = render::status::trust_items_summary(
         report.items.iter().map(|item| item.state),
-        report.unreadable_files.len(),
+        report.extra_unreadable_count(),
     );
     (summary, render::status::role(role))
 }

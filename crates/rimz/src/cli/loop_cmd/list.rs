@@ -386,7 +386,9 @@ pub(super) struct HeldTaskView {
     pub(super) requested: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reason: Option<String>,
-    pub(super) grant_command: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) grant_command: Option<String>,
+    pub(super) remedy: String,
 }
 
 impl From<&rimz::trust::HeldItemRefusal> for HeldTaskView {
@@ -399,7 +401,9 @@ impl From<&rimz::trust::HeldItemRefusal> for HeldTaskView {
             state: refusal.state(),
             requested: refusal.requested().map(rimz::trust::ItemId::selector),
             reason: refusal.reason().map(str::to_owned),
-            grant_command: refusal.grant_command(),
+            grant_command: (refusal.state() != rimz::trust::ItemState::Unreadable)
+                .then(|| refusal.grant_command()),
+            remedy: refusal.remedy(),
         }
     }
 }

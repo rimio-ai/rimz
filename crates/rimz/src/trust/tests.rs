@@ -3818,3 +3818,68 @@ fn workflow_task_privilege_preserves_account_and_tail_args() {
     assert_eq!(priv_.tail_flags.account.as_deref(), Some("prod"));
     assert_eq!(priv_.tail_flags.isolation.as_deref(), Some("host"));
 }
+
+#[test]
+fn held_item_refusal_unreadable_without_reason_still_names_readability_remedy() {
+    let direct = HeldItemRefusal::direct(
+        ItemId::new(ItemKind::Agent, "bad"),
+        ItemState::Unreadable,
+        None,
+        None,
+    );
+    assert_eq!(
+        direct.to_string(),
+        "repository item agent:bad is unreadable; fix readability, then run `rimz trust grant agent:bad`"
+    );
+
+    let reached = HeldItemRefusal::reached(
+        ItemId::new(ItemKind::Task, "audit"),
+        ItemId::new(ItemKind::Agent, "bad"),
+        ItemState::Unreadable,
+        None,
+        None,
+    );
+    assert_eq!(
+        reached.to_string(),
+        "task:audit reaches unreadable repository item agent:bad; fix readability, then run `rimz trust grant agent:bad`"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn extra_unreadable_count_counts_only_unrepresented_unreadable_files() {
+    let dir = tempdir().unwrap();
+    let home = tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".rimz")).unwrap();
+    std::fs::write(dir.path().join(".rimz/workflows"), "not a dir\n").unwrap();
+    let wf_file_report = status_with_roots(dir.path(), home.path()).unwrap();
+    assert_eq!(wf_file_report.items.len(), 0);
+    assert_eq!(wf_file_report.extra_unreadable_count(), 1);
+
+    let dir2 = tempdir().unwrap();
+    std::fs::create_dir_all(dir2.path().join(".rimz/workflows/ship")).unwrap();
+    std::os::unix::fs::symlink(
+        "workflow.toml",
+        dir2.path().join(".rimz/workflows/ship/workflow.toml"),
+    )
+    .unwrap();
+    std::fs::write(dir2.path().join(".rimz/config.toml"), "broken = [\n").unwrap();
+    let mixed_report = status_with_roots(dir2.path(), home.path()).unwrap();
+    assert_eq!(mixed_report.items.len(), 1);
+    assert_eq!(mixed_report.items[0].state, ItemState::Unreadable);
+    assert_eq!(mixed_report.extra_unreadable_count(), 1);
+
+    let dir3 = tempdir().unwrap();
+    std::fs::create_dir_all(dir3.path().join(".rimz")).unwrap();
+    std::fs::write(
+        dir3.path().join(".rimz/config.toml"),
+        "[tasks.nightly]\ncron = '0 2 * * *'\nkind = 'agent'\ntarget = 'claude'\n",
+    )
+    .unwrap();
+    grant_with_roots(dir3.path(), home.path()).unwrap();
+    std::fs::write(dir3.path().join(".rimz/config.toml"), "broken = [\n").unwrap();
+    let granted_cfg_report = status_with_roots(dir3.path(), home.path()).unwrap();
+    assert_eq!(granted_cfg_report.items.len(), 1);
+    assert_eq!(granted_cfg_report.items[0].state, ItemState::Unreadable);
+    assert_eq!(granted_cfg_report.extra_unreadable_count(), 0);
+}

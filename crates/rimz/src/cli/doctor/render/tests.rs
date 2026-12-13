@@ -4528,6 +4528,7 @@ fn trust_section_renders_failed_project_definition_rows_as_warnings() {
         }],
         workflow_definition_errors: Vec::new(),
         unread_keys: Vec::new(),
+        extra_unreadable_count: 0,
     });
     let mut tally = Tally::default();
     let text = strip(|w| render_trust(w, &trust, &mut tally));
@@ -4552,6 +4553,7 @@ fn trust_section_renders_repo_definition_files() {
         definition_errors: Vec::new(),
         workflow_definition_errors: Vec::new(),
         unread_keys: Vec::new(),
+        extra_unreadable_count: 0,
     });
     let mut tally = Tally::default();
     let text = strip(|w| render_trust(w, &trust, &mut tally));
@@ -4593,6 +4595,7 @@ fn trust_section_renders_per_item_counts_and_lists_held_items() {
         definition_errors: Vec::new(),
         workflow_definition_errors: Vec::new(),
         unread_keys: Vec::new(),
+        extra_unreadable_count: 0,
     });
     let mut tally = Tally::default();
     let text = strip(|w| render_trust(w, &trust, &mut tally));
@@ -4622,6 +4625,7 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
             message: "follows unknown profile 'nonexistent_parent'".to_owned(),
         }],
         unread_keys: Vec::new(),
+        extra_unreadable_count: 0,
     });
     let mut tally = Tally::default();
     let text = strip(|w| {
@@ -4673,6 +4677,7 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
             },
         ],
         unread_keys: Vec::new(),
+        extra_unreadable_count: 0,
     });
     let mut tally = Tally::default();
     let text = strip(|w| {
@@ -4723,6 +4728,7 @@ fn trust_section_renders_workflow_definition_errors_against_their_own_files() {
         ],
         workflow_definition_errors: Vec::new(),
         unread_keys: Vec::new(),
+        extra_unreadable_count: 0,
     });
     let mut md_tally = Tally::default();
     let md_text = strip(|w| {
@@ -4769,6 +4775,7 @@ fn trust_section_renders_each_unread_project_key_with_its_own_fix() {
         definition_errors: Vec::new(),
         workflow_definition_errors: Vec::new(),
         unread_keys: rimz::config::project_key_notices(dir.path()),
+        extra_unreadable_count: 0,
     });
     let mut tally = Tally::default();
     let text = strip(|w| render_trust(w, &trust, &mut tally));
@@ -4862,4 +4869,100 @@ fn machine_config_names_a_definition_whose_native_tool_wins() {
         .find(|line| line.contains("MACHINE CONFIG: 2 findings: "))
         .unwrap_or_else(|| panic!("{out}"));
     assert_eq!(summary.matches("coder.md").count(), 1, "{out}");
+}
+
+#[test]
+fn trust_section_unreadable_only_does_not_suggest_bare_grant() {
+    let trust = Probe::Ready(Trust {
+        items: vec![crate::cli::doctor::model::TrustItem {
+            id: "workflow:ship".to_owned(),
+            kind: rimz::trust::ItemKind::Workflow,
+            name: "ship".to_owned(),
+            state: ItemState::Unreadable,
+            granted_at: None,
+            reason: Some("cannot read .rimz/workflows/ship".to_owned()),
+        }],
+        granted_at: None,
+        definitions: Vec::new(),
+        definition_errors: Vec::new(),
+        workflow_definition_errors: Vec::new(),
+        unread_keys: Vec::new(),
+        extra_unreadable_count: 0,
+    });
+    let mut tally = Tally::default();
+    let text = strip(|w| render_trust(w, &trust, &mut tally));
+    assert!(text.contains("1 unreadable"), "{text}");
+    assert_eq!(tally.alarms.len(), 1, "{text}");
+    assert_eq!(
+        tally.alarms[0].fix,
+        "fix readability, then run `rimz trust grant workflow:ship`"
+    );
+}
+
+#[test]
+fn collect_trust_and_render_report_unreadable_files_matching_trust_status() {
+    let workflows_file = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(workflows_file.path().join(".rimz")).unwrap();
+    std::fs::write(workflows_file.path().join(".rimz/workflows"), "not a dir\n").unwrap();
+    let ws_wf = rimz::WorkspaceResolver::resolve(workflows_file.path(), None).unwrap();
+    let trust_wf = crate::cli::doctor::agents::collect_trust(&ws_wf);
+    let mut tally_wf = Tally::default();
+    let text_wf = strip(|w| render_trust(w, &trust_wf, &mut tally_wf));
+    assert!(
+        text_wf.contains("1 unreadable") && !text_wf.contains("no project items"),
+        "expected 1 unreadable for regular-file .rimz/workflows:\n{text_wf}"
+    );
+    assert_eq!(tally_wf.alarms.len(), 1, "{text_wf}");
+    assert!(
+        tally_wf.alarms[0].fix.starts_with("fix readability"),
+        "{}",
+        tally_wf.alarms[0].fix
+    );
+
+    let granted_plus_bad_cfg = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(granted_plus_bad_cfg.path().join(".rimz/agents")).unwrap();
+    std::fs::write(
+        granted_plus_bad_cfg.path().join(".rimz/agents/coder.md"),
+        "---\ndescription: Coder\nharness: claude\n---\n",
+    )
+    .unwrap();
+    rimz::trust::grant(granted_plus_bad_cfg.path()).unwrap();
+    std::fs::write(
+        granted_plus_bad_cfg.path().join(".rimz/config.toml"),
+        "broken = [\n",
+    )
+    .unwrap();
+    let ws_cfg = rimz::WorkspaceResolver::resolve(granted_plus_bad_cfg.path(), None).unwrap();
+    let trust_cfg = crate::cli::doctor::agents::collect_trust(&ws_cfg);
+    let mut tally_cfg = Tally::default();
+    let text_cfg = strip(|w| render_trust(w, &trust_cfg, &mut tally_cfg));
+    assert!(
+        text_cfg.contains("1 granted, 1 unreadable"),
+        "expected 1 granted, 1 unreadable:\n{text_cfg}"
+    );
+    assert_eq!(tally_cfg.alarms.len(), 1, "{text_cfg}");
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_trust_and_render_count_unreadable_item_plus_separate_unreadable_config_without_double_count()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".rimz/workflows/ship")).unwrap();
+    std::os::unix::fs::symlink(
+        "workflow.toml",
+        dir.path().join(".rimz/workflows/ship/workflow.toml"),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join(".rimz/config.toml"), "broken = [\n").unwrap();
+
+    let ws = rimz::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let trust = crate::cli::doctor::agents::collect_trust(&ws);
+    let mut tally = Tally::default();
+    let text = strip(|w| render_trust(w, &trust, &mut tally));
+    assert!(
+        text.contains("2 unreadable"),
+        "expected 2 unreadable (workflow:ship + config.toml):\n{text}"
+    );
+    assert_eq!(tally.alarms.len(), 1, "{text}");
 }

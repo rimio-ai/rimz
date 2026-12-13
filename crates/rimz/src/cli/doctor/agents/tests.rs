@@ -977,3 +977,19 @@ fn account_problem_for_blocked_room_login_names_item_and_grant_command() {
     assert_eq!(problem.fix, "run `rimz trust grant account:codex`");
     assert!(problem.text.contains("account:codex"), "{}", problem.text);
 }
+
+#[test]
+fn account_problem_for_unreadable_room_login_tells_user_to_fix_readability_first() {
+    let refusal = rimz::trust::HeldItemRefusal::direct(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Account, "codex"),
+        rimz::trust::ItemState::Unreadable,
+        Some("cannot parse .rimz/config.toml".to_owned()),
+        Some(std::path::PathBuf::from("/project")),
+    );
+    let problem =
+        super::super::model::AccountProblem::from(rimz::agents::RoomLoginErr::Blocked(refusal));
+    assert_eq!(
+        problem.fix,
+        "fix readability, then run `rimz trust grant account:codex`"
+    );
+}

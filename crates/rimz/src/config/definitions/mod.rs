@@ -696,6 +696,13 @@ pub(crate) fn repo_definition_files(
                 }
             }
         } else {
+            listed.push(RepoDefinitionEntry::Unreadable {
+                kind,
+                is_file: false,
+                path: dir,
+                relative: namespace.to_owned(),
+                reason: "not a directory".to_owned(),
+            });
             continue;
         };
 
