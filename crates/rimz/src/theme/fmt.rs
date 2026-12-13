@@ -1,10 +1,7 @@
-//! Shared value vocabulary for human renderers.
-
 use jiff::Timestamp;
 
 use crate::agents::RateLimitWindow;
 
-/// Local HH:MM today, a weekday within six days, or a full date beyond that, in `tz`.
 pub fn local_clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone) -> String {
     let at = at.to_zoned_datetime(tz.clone());
     let today = now.to_zoned_datetime(tz.clone()).date();
@@ -22,7 +19,6 @@ pub fn local_clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone) -> St
     at.strftime(format).to_string()
 }
 
-/// `held 4m, gives up 21:02`, with a day-qualified local give-up clock.
 pub fn held_start(since: Timestamp, gives_up_at: Option<Timestamp>, now: Timestamp) -> String {
     let mut text = format!("held {}", age_short(since, now));
     if let Some(until) = gives_up_at {
@@ -34,7 +30,6 @@ pub fn held_start(since: Timestamp, gives_up_at: Option<Timestamp>, now: Timesta
     text
 }
 
-/// Format bytes for human reports with 1024-based units.
 pub fn fmt_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     if bytes < 1024 {
@@ -65,8 +60,6 @@ pub fn command_preview(command: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(format!("{start}…{end}"))
 }
 
-/// A reset-credit expiry floored to one unit: days from a day out, hours from
-/// an hour out, minutes below.
 pub(crate) fn expiry_label(remaining: jiff::SignedDuration) -> String {
     let seconds = remaining.as_secs().max(0);
     if seconds >= 86_400 {
@@ -78,12 +71,10 @@ pub(crate) fn expiry_label(remaining: jiff::SignedDuration) -> String {
     }
 }
 
-/// A budget reset countdown in two units.
 pub fn reset_countdown(deadline: Timestamp, now: Timestamp) -> String {
     reset_secs(deadline.duration_since(now).as_secs().max(0) as u64)
 }
 
-/// A run or stage duration: one unit below an hour, two scaled units above.
 pub(crate) fn run_duration(seconds: i64) -> String {
     if seconds < 3_600 {
         crate::utils::time::format_duration_coarse(seconds)
@@ -100,8 +91,6 @@ fn reset_secs(seconds: u64) -> String {
     }
 }
 
-/// A CLI-width budget window label. Sidebar fixed-width labels keep their
-/// renderer-local clipping and rounding policy.
 pub fn window_label(window: &RateLimitWindow) -> String {
     if let Some(scope) = &window.scope {
         return scope.label.clone();
@@ -112,7 +101,6 @@ pub fn window_label(window: &RateLimitWindow) -> String {
     }
 }
 
-/// A time-window label: `mo` for 28–31 days, exact duration units otherwise.
 pub(crate) fn window_duration_label(mins: u32) -> String {
     if (40_320..=44_640).contains(&mins) {
         "mo".to_owned()
@@ -131,7 +119,6 @@ pub fn duration_label(mins: u64) -> String {
     }
 }
 
-/// An age in its largest whole unit: `42s`, `5m`, `3h`, `2d`.
 pub fn age_label(secs: u64) -> String {
     if secs < 60 {
         format!("{secs}s")
@@ -144,12 +131,10 @@ pub fn age_label(secs: u64) -> String {
     }
 }
 
-/// The age of `ts` at `now` in its largest whole unit, as [`age_label`] words it.
 pub fn age_short(ts: Timestamp, now: Timestamp) -> String {
     age_label(now.duration_since(ts).as_secs().max(0) as u64)
 }
 
-/// How long until `ts`: `in 42s`, `in 5m`, `in 3h 10m`, `in 2d`, or `due` once it has passed.
 pub fn rel_until(ts: Timestamp, now: Timestamp) -> String {
     let until = ts.duration_since(now);
     if until.is_negative() || until.is_zero() {
@@ -172,15 +157,11 @@ pub fn rel_until(ts: Timestamp, now: Timestamp) -> String {
     }
 }
 
-/// Render an absolute path relative to `$HOME` as `~`/`~/rest`, so cwd columns
-/// read at a glance. Leaves any path outside `$HOME` (or when `$HOME` is unset)
-/// untouched.
 pub fn home_relative(path: &str) -> String {
     let home = crate::utils::env::var_os("HOME");
     home_relative_to(home.as_ref().and_then(|home| home.to_str()), path)
 }
 
-/// [`home_relative`] against a home the caller supplies.
 pub fn home_relative_to(home: Option<&str>, path: &str) -> String {
     let Some(home) = home.filter(|home| !home.is_empty()) else {
         return path.to_owned();
@@ -197,8 +178,6 @@ pub fn home_relative_to(home: Option<&str>, path: &str) -> String {
     }
 }
 
-/// A diagnostic collapsed onto one line: trimmed lines, blanks dropped, joined by `; `. Control
-/// characters pass through, so pack-supplied text goes through `crate::packs::one_line` instead.
 pub fn one_line(message: &str) -> String {
     message
         .lines()
@@ -208,7 +187,6 @@ pub fn one_line(message: &str) -> String {
         .join("; ")
 }
 
-/// A checkout's display name: its directory's own name, or the whole path when it has none.
 pub fn checkout_name(path: &std::path::Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -216,7 +194,6 @@ pub fn checkout_name(path: &std::path::Path) -> String {
         .into_owned()
 }
 
-/// How long before `now` a stamp was, `5m ago`, or `now` for a future stamp.
 pub fn rel_age(at: Timestamp, now: Timestamp) -> String {
     let age = now.duration_since(at);
     if age.is_negative() {
@@ -225,7 +202,6 @@ pub fn rel_age(at: Timestamp, now: Timestamp) -> String {
     format!("{} ago", age_label(age.as_secs().max(0) as u64))
 }
 
-/// CPU duration preserving seconds: `45s`, `2m 05s`, `1h 02m 05s`.
 pub(crate) fn cpu_duration(seconds: u64) -> String {
     if seconds < 60 {
         format!("{seconds}s")
@@ -241,7 +217,6 @@ pub(crate) fn cpu_duration(seconds: u64) -> String {
     }
 }
 
-/// Active agent-time: seconds or minutes below an hour, two units above.
 pub fn active_duration(seconds: u64) -> String {
     if seconds < 60 {
         return format!("{seconds}s");
@@ -257,7 +232,6 @@ pub fn dollars2(usd: f64) -> String {
     format!("${}.{:02}", group_thousands(cents / 100), cents % 100)
 }
 
-/// A two-significant-figure cache rebuild estimate, absent below half a cent.
 pub(crate) fn dollars_estimate(usd: f64) -> Option<String> {
     if usd < 0.005 {
         return None;
@@ -271,9 +245,6 @@ pub(crate) fn dollars_estimate(usd: f64) -> Option<String> {
     })
 }
 
-/// A budget cap for the cockpit and provider headline: whole dollars print without cents
-/// (`$50`), others with two decimals. `BudgetPark::label` prints through
-/// `BudgetWindow::fmt_spend` instead, which always shows two decimals (`$50.00`).
 pub(crate) fn dollars_cap(usd: f64) -> String {
     let cents = (usd.max(0.0) * 100.0).round() as u64;
     if cents.is_multiple_of(100) {
@@ -294,7 +265,6 @@ fn currency_symbol(currency: &str) -> std::borrow::Cow<'static, str> {
 fn compact_positive_money(symbol: &str, amount: f64) -> String {
     let amount = amount.max(0.0);
     if amount < 10.0 {
-        // Decimal cents such as 0.29 can multiply to just below an integer.
         let cents = (amount * 100.0 + 1e-9).floor() as u64;
         if cents.is_multiple_of(100) {
             return format!("{symbol}{}", cents / 100);
@@ -310,11 +280,6 @@ fn compact_positive_money(symbol: &str, amount: f64) -> String {
     format!("{symbol}{:.1}M", (amount / 100_000.0).floor() / 10.0)
 }
 
-/// Currency-tagged balance formatted to two decimal places, truncating
-/// magnitudes toward zero so positive spendable credit is never overstated and
-/// matching `currency_left` (`CNY` -> `¥`, `USD` -> `$`, unknown ISO codes ->
-/// `<CODE> `). Tiny positive amounts show `<¥0.01`, tiny negative amounts
-/// `-¥0.01`.
 pub fn currency2(currency: &str, amount: f64) -> String {
     let sym = currency_symbol(currency);
     if !amount.is_finite() || amount == 0.0 {
@@ -332,7 +297,6 @@ pub fn currency2(currency: &str, amount: f64) -> String {
     format!("-{sym}{}.{:02}", group_thousands(cents / 100), cents % 100)
 }
 
-/// Compact currency-tagged balance for a fixed-width sidebar budget row.
 pub(crate) fn currency_left(currency: &str, amount: f64) -> String {
     let sym = currency_symbol(currency);
     if !amount.is_finite() || amount == 0.0 {
@@ -351,7 +315,6 @@ pub(crate) fn currency_left(currency: &str, amount: f64) -> String {
     format!("-{}", compact_positive_money(&sym, abs))
 }
 
-/// Dollars left, floored at the display tier and compact enough for a budget row.
 pub(crate) fn dollars_left(usd: f64) -> String {
     compact_positive_money("$", usd)
 }
@@ -369,7 +332,6 @@ pub fn group_thousands(n: u64) -> String {
     out
 }
 
-/// Whole-unit token count shared by CLI and sidebar: `523`, `76k`, `1M`, `2B`.
 pub fn compact_count(value: u64) -> String {
     if value < 1_000 {
         value.to_string()
@@ -382,7 +344,6 @@ pub fn compact_count(value: u64) -> String {
     }
 }
 
-/// Descending non-zero units from days to seconds, no separators: `4m12s`, `1h3m`, `0s`.
 pub fn format_compact_duration(mut seconds: u64) -> String {
     let mut rendered = String::new();
     for (unit_seconds, suffix) in [(86_400, "d"), (3_600, "h"), (60, "m")] {
@@ -398,9 +359,6 @@ pub fn format_compact_duration(mut seconds: u64) -> String {
     rendered
 }
 
-/// The wait until `at` and its local clock: `3h05m (at 21:00 +01:00)`. Minutes
-/// round up and drop from 24 hours on; a later local day adds ` tomorrow` or
-/// its date.
 pub(crate) fn refill_in(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone) -> String {
     let minutes = u64::try_from(at.duration_since(now).as_secs())
         .unwrap_or(0)

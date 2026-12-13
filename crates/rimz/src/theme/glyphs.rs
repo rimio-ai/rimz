@@ -1,5 +1,3 @@
-//! Renderer-neutral glyph catalog, configured-set resolution, and setup probes.
-
 use std::borrow::Cow;
 
 use crate::agents::{AgentStatus, TurnPhase};
@@ -24,14 +22,6 @@ macro_rules! glyph {
     };
 }
 
-/// One row per [`GlyphRole`], in exact discriminant order. `None` keeps the
-/// Unicode glyph in the Nerd Font set: drawn gauges, spines, caps, hairlines,
-/// spinner/clock heads, and the compacting wave stay on the terminal grid.
-/// Verify new Nerd Font codepoints against the font's cmap with fontTools before adding them.
-/// Unicode-set glyphs must render through stock fallback fonts, not only the
-/// terminal's primary face: `unicode_glyphs_stay_in_fallback_covered_blocks`
-/// holds the allowed blocks and the justified exceptions. Check a new codepoint
-/// with `fc-list ':charset=<hex>'` or fontTools before adding it.
 const GLYPH_CATALOG: &[GlyphCatalogRow] = &[
     glyph!(StatusWaiting, "?", Some("\u{f128}")),
     glyph!(StatusAttention, "!", Some("\u{f12a}")),
@@ -77,7 +67,6 @@ const GLYPH_CATALOG: &[GlyphCatalogRow] = &[
     glyph!(ClockQ2, "◑", None),
     glyph!(ClockQ3, "◕", None),
     glyph!(ClockQ4, "●", None),
-    // An expired cache or child quiet past its stall window, never a long wait.
     glyph!(ClockOver, "◉", None),
     glyph!(ValueApprox, "≈", None),
     glyph!(Seam, "·", None),
@@ -197,8 +186,6 @@ impl Default for GlyphSet {
 }
 
 impl GlyphSet {
-    /// Resolve style-derived set selection, explicit `glyphs.set` precedence,
-    /// preset fallback, and matching inline overrides in one pass.
     pub(crate) fn resolve(theme: &ThemeConfig) -> Self {
         let kind = GlyphSetKind::from_source(theme.glyph_set_source());
         let mut glyphs = GlyphRole::ALL
@@ -240,19 +227,10 @@ pub(crate) fn unicode_glyph(role: GlyphRole) -> &'static str {
     catalog_row(role).unicode
 }
 
-/// The Nerd Font glyph for a role, or `None` when the preset keeps the role's
-/// Unicode default. The Nerd Font set is the Unicode base with this curated icon
-/// selection layered over it (see `docs/guide/theme.md#glyphs`): the drawn
-/// gauges, spines, caps, hairline, the dotted seal, the compacting wave, and the
-/// status spinner/clock heads (which animate through frame sequences in
-/// `animation.rs`) and the mana bar's `▰▱╱╎` all return `None` and keep their
-/// box-drawing or Unicode shape.
 pub(crate) fn nerd_font_glyph(role: GlyphRole) -> Option<&'static str> {
     catalog_row(role).nerd_font
 }
 
-/// Resolve the glyph set under `theme`, so every human surface honors the same
-/// `[theme] style` / `[theme.glyphs]` configuration.
 pub fn theme_glyphs(theme: &ThemeConfig) -> impl Fn(GlyphRole) -> String {
     let glyphs = GlyphSet::resolve(theme);
     move |role| glyphs.glyph(role).to_owned()
@@ -307,9 +285,6 @@ pub(crate) fn status_head_color(head: AnimationRole) -> Option<AnimationColor> {
     }
 }
 
-/// Strip one status glyph suffix emitted by any built-in or configured glyph
-/// set. The returned base always borrows the observed name, preserving manual
-/// renames byte-for-byte.
 pub fn strip_status_glyph_suffix<'a>(name: &'a str, theme: &ThemeConfig) -> &'a str {
     let mut glyphs = STATUS_SUFFIX_ROLES
         .iter()
@@ -355,8 +330,6 @@ pub fn nerd_font_probe_glyphs() -> [&'static str; 8] {
     })
 }
 
-/// The setup probe's color sweep: the sidebar's identity hues resampled to
-/// `width` cells with perceptually even OKLab steps between anchors.
 pub fn nerd_font_probe_gradient(width: usize) -> Vec<(u8, u8, u8)> {
     const ANCHORS: &[(u8, u8, u8)] = &[
         (125, 207, 255),
