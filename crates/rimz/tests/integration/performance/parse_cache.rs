@@ -960,3 +960,123 @@ fn warm_fold_refresh_and_tick_parse_zero_store_records_and_lane_files() {
         );
     }
 }
+
+#[test]
+fn warm_timer_maintenance_decodes_unchanged_pr_state_zero_times() {
+    let harness = crate::common::Harness::new();
+    let runtime = &harness.runtime_paths;
+    let pr_state_path = runtime.lane_path("pr-state.json");
+    let now = jiff::Timestamp::from_second(10_000)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let mut last_message_sweep = None;
+
+    let before_missing = lane_cache_read_counts().1;
+    for _ in 0..2 {
+        rimz::sidebar_pane::app::fire_timers(
+            runtime,
+            rimz::MuxName::Zellij,
+            &now,
+            &mut last_message_sweep,
+        );
+    }
+    assert_eq!(
+        lane_cache_read_counts().1 - before_missing,
+        0,
+        "missing pr-state.json must not decode"
+    );
+
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &pr_state_path,
+        &serde_json::json!({
+            "path_repos": { "/tmp/wt": "org/repo" },
+            "repos": { "org/repo": { "ok": true, "refreshed_at_ms": 1_000 } },
+            "branch_ci": { "/tmp/wt": "passing" }
+        }),
+    )
+    .unwrap();
+
+    let before_cold = lane_cache_read_counts().1;
+    rimz::sidebar_pane::app::fire_timers(
+        runtime,
+        rimz::MuxName::Zellij,
+        &now,
+        &mut last_message_sweep,
+    );
+    assert_eq!(
+        lane_cache_read_counts().1 - before_cold,
+        1,
+        "first populated tick must decode pr-state.json once through the shared lane cache"
+    );
+
+    let before_warm = lane_cache_read_counts().1;
+    let before_warm_parses = parse_cache_read_counts().1;
+    for _ in 0..2 {
+        rimz::sidebar_pane::app::fire_timers(
+            runtime,
+            rimz::MuxName::Zellij,
+            &now,
+            &mut last_message_sweep,
+        );
+    }
+    assert_eq!(
+        lane_cache_read_counts().1 - before_warm,
+        0,
+        "warm unchanged ticks must decode pr-state.json zero times"
+    );
+    assert_eq!(
+        parse_cache_read_counts().1 - before_warm_parses,
+        0,
+        "warm unchanged ticks must trigger zero parse-cache decodes"
+    );
+
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &pr_state_path,
+        &serde_json::json!({
+            "path_repos": { "/tmp/wt": "org/repo" },
+            "repos": { "org/repo": { "ok": true, "refreshed_at_ms": 2_000 } },
+            "branch_ci": { "/tmp/wt": "failing" }
+        }),
+    )
+    .unwrap();
+
+    let before_republish = lane_cache_read_counts().1;
+    rimz::sidebar_pane::app::fire_timers(
+        runtime,
+        rimz::MuxName::Zellij,
+        &now,
+        &mut last_message_sweep,
+    );
+    assert_eq!(
+        lane_cache_read_counts().1 - before_republish,
+        1,
+        "a new pr-state.json publication must decode once"
+    );
+
+    let before_post_warm = lane_cache_read_counts().1;
+    rimz::sidebar_pane::app::fire_timers(
+        runtime,
+        rimz::MuxName::Zellij,
+        &now,
+        &mut last_message_sweep,
+    );
+    assert_eq!(
+        lane_cache_read_counts().1 - before_post_warm,
+        0,
+        "subsequent unchanged tick after republish must decode zero times"
+    );
+
+    fs::remove_file(&pr_state_path).unwrap();
+    let before_removed = lane_cache_read_counts().1;
+    rimz::sidebar_pane::app::fire_timers(
+        runtime,
+        rimz::MuxName::Zellij,
+        &now,
+        &mut last_message_sweep,
+    );
+    assert_eq!(
+        lane_cache_read_counts().1 - before_removed,
+        0,
+        "removed pr-state.json must read as empty without decoding"
+    );
+}

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -327,8 +328,8 @@ fn pr_state_probe_ok_default() -> bool {
     true
 }
 
-pub(crate) fn read_pr_state_cache(path: &Path) -> PrStateCache {
-    (*crate::disk::parse_cache::read_json_cache_matching::<PrStateCache>(path, |_| true)).clone()
+pub(crate) fn read_pr_state_cache(path: &Path) -> Arc<PrStateCache> {
+    crate::disk::parse_cache::read_json_cache_matching::<PrStateCache>(path, |_| true)
 }
 
 #[cfg(test)]

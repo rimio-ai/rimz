@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use crate::agents::AgentState;
 use crate::agents::spending::SpendingCaches;
-use crate::forge::pr_state::{PrLink, PrQueueFact, SettledMergeability};
+use crate::forge::pr_state::{PrLink, PrQueueFact, SettledMergeability, read_pr_state_cache};
 use crate::ids::{AgentKind, AgentSessionId, PaneId, WorkspaceId};
 use crate::mux::typing::{InputSource, TypingRecord};
 use crate::store::Store;
@@ -30,7 +30,6 @@ use serde::Serialize;
 
 use super::frame::{PaneFrame, PaneMetrics};
 use super::refresh::accounts::cached_accounts_for_snapshot;
-use super::refresh::cached_pr_state_cache;
 use super::refresh::cohort_spend::{CohortSpendCache, read_cohort_spend_cache};
 use super::refresh::credits::apply_credits_cache;
 use super::refresh::daemon_reap::read_codex_daemon_reap;
@@ -845,7 +844,7 @@ fn enrich_core(
     let (pr_states, branch_ci) = match opts.lanes {
         Some(lanes) => (&lanes.pr_states, &lanes.branch_ci),
         None => {
-            cached_pr_states = cached_pr_state_cache(&runtime.pr_state_path());
+            cached_pr_states = read_pr_state_cache(&runtime.pr_state_path());
             (&cached_pr_states.states, &cached_pr_states.branch_ci)
         }
     };

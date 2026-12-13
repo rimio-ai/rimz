@@ -119,7 +119,7 @@ fn stack_cache_loads_legacy_and_omits_empty_field() {
         r#"{"states":{"/repo/a":{"state":"open","number":91}}}"#,
     )
     .unwrap();
-    let mut cache = read_pr_state_cache(&path);
+    let mut cache = (*read_pr_state_cache(&path)).clone();
     let link = cache.states.remove("/repo/a").unwrap();
     assert!(link.stack.is_empty());
     assert!(serde_json::to_value(&link).unwrap().get("stack").is_none());
