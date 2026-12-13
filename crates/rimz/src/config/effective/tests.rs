@@ -84,7 +84,7 @@ fn keep_warm_declared_horizon_resolves_seats_without_live_admission() {
         (None, None, Some("worker"), true),
     ]
     .map(|(team, role, profile, launched_child)| {
-        KeepWarmSeat {
+        ConfiguredSeat {
             team,
             role,
             profile,
@@ -112,7 +112,7 @@ fn keep_warm_declared_horizon_resolves_seats_without_live_admission() {
     );
     let harness = toml::from_str("cache_keepalive_max = 'off'").unwrap();
     assert_eq!(
-        KeepWarmSeat {
+        ConfiguredSeat {
             team: Some("staged"),
             role: None,
             profile: None,
@@ -796,16 +796,18 @@ fn smart_compact_resolves_role_profile_scope_and_explicit_off() {
         (None, "cycle", ProfileScope::Agents),
     ]
     .map(|(role, profile, scope)| {
-        let seat = SmartCompactSeat {
+        let seat = ConfiguredSeat {
             team: Some("forge"),
             role,
             profile: Some(profile),
             kind: None,
             scope,
+            launched_child: false,
         };
         (
-            seat.resolve(&teams, &profiles, &children, &harness),
-            seat.explicit(&teams, &profiles, &children).is_some(),
+            seat.smart_compact(&teams, &profiles, &children, &harness),
+            seat.smart_compact_explicit(&teams, &profiles, &children)
+                .is_some(),
         )
     })
     .into();
@@ -3249,20 +3251,7 @@ fn repo_markdown_profiles_resolve_inheritance_defaults_and_tiers() {
     );
     assert_eq!(r16.launch.budget.as_deref(), Some("$5.00"));
     assert_eq!(
-        SmartCompactSeat {
-            team: None,
-            role: None,
-            profile: Some("~r16_x"),
-            kind: Some("claude"),
-            scope: ProfileScope::Agents,
-        }
-        .explicit(&launch.teams, &launch.profiles, &launch.subagent_profiles),
-        Some(crate::config::FlipCompact::Threshold(
-            crate::store::message::AutoCompact::Tokens(150_000)
-        ))
-    );
-    assert_eq!(
-        IdleCompactSeat {
+        ConfiguredSeat {
             team: None,
             role: None,
             profile: Some("~r16_x"),
@@ -3270,7 +3259,21 @@ fn repo_markdown_profiles_resolve_inheritance_defaults_and_tiers() {
             scope: ProfileScope::Agents,
             launched_child: false,
         }
-        .resolve(
+        .smart_compact_explicit(&launch.teams, &launch.profiles, &launch.subagent_profiles),
+        Some(crate::config::FlipCompact::Threshold(
+            crate::store::message::AutoCompact::Tokens(150_000)
+        ))
+    );
+    assert_eq!(
+        ConfiguredSeat {
+            team: None,
+            role: None,
+            profile: Some("~r16_x"),
+            kind: Some("claude"),
+            scope: ProfileScope::Agents,
+            launched_child: false,
+        }
+        .idle_compact_floor(
             &launch.teams,
             &launch.profiles,
             &launch.subagent_profiles,

@@ -95,7 +95,7 @@ impl SeatPolicy {
         let teams = self.teams_for(agent, peers);
         let (horizon, while_clause) = match agent.tune.keep_warm() {
             Some(horizon) => (horizon?, None),
-            None => crate::config::effective::KeepWarmSeat::from(agent).declared_horizon(
+            None => crate::config::effective::ConfiguredSeat::from(agent).declared_horizon(
                 teams,
                 &self.profiles,
                 &self.subagent_profiles,
@@ -134,7 +134,7 @@ impl SeatPolicy {
     ) -> Option<u64> {
         let teams = self.teams_for(agent, peers);
         agent.tune.idle_compact().unwrap_or_else(|| {
-            crate::config::effective::IdleCompactSeat::from(agent).resolve(
+            crate::config::effective::ConfiguredSeat::from(agent).idle_compact_floor(
                 teams,
                 &self.profiles,
                 &self.subagent_profiles,
@@ -152,7 +152,7 @@ impl SeatPolicy {
     ) -> Option<crate::store::message::AutoCompact> {
         let teams = self.teams_for(agent, peers);
         agent.tune.smart_compact().unwrap_or_else(|| {
-            crate::config::effective::SmartCompactSeat::from(agent).resolve(
+            crate::config::effective::ConfiguredSeat::from(agent).smart_compact(
                 teams,
                 &self.profiles,
                 &self.subagent_profiles,
@@ -169,23 +169,21 @@ impl SeatPolicy {
         harness: &HarnessConfig,
     ) -> ConfiguredValues {
         let teams = self.teams_for(agent, peers);
-        let keep_warm = crate::config::effective::KeepWarmSeat::from(agent);
-        let idle_compact = crate::config::effective::IdleCompactSeat::from(agent);
-        let smart_compact = crate::config::effective::SmartCompactSeat::from(agent);
+        let seat = crate::config::effective::ConfiguredSeat::from(agent);
         ConfiguredValues {
-            keep_warm: keep_warm.declared_horizon(
+            keep_warm: seat.declared_horizon(
                 teams,
                 &self.profiles,
                 &self.subagent_profiles,
                 harness,
             ),
-            idle_compact: idle_compact.resolve(
+            idle_compact: seat.idle_compact_floor(
                 teams,
                 &self.profiles,
                 &self.subagent_profiles,
                 harness,
             ),
-            smart_compact: smart_compact.resolve(
+            smart_compact: seat.smart_compact(
                 teams,
                 &self.profiles,
                 &self.subagent_profiles,
