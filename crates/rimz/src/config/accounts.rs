@@ -18,6 +18,20 @@ pub enum AccountBudgetConfigError {
     )]
     UnknownKind { kind: String },
     #[error(
+        "`accounts.budget.{kind}` uses alias `{kind}`; use canonical provider kind `{canonical}` (`accounts.budget.{canonical}`)"
+    )]
+    AliasKind {
+        kind: String,
+        canonical: &'static str,
+    },
+    #[error(
+        "`accounts.budget.{kind}` uses alias `{kind}` for unsupported provider `{canonical}`; remove it because {canonical} has no durable account-spend source with authoritative account-level dollars"
+    )]
+    AliasOfUnsupported {
+        kind: String,
+        canonical: &'static str,
+    },
+    #[error(
         "unsupported `accounts.budget.{kind}`; remove it because {kind} has no durable account-spend source with authoritative account-level dollars"
     )]
     Unsupported { kind: String },
@@ -396,6 +410,19 @@ fn validate_budget_descriptor(
     let definition = definition.ok_or_else(|| AccountBudgetConfigError::UnknownKind {
         kind: kind.to_owned(),
     })?;
+    if definition.kind != kind {
+        return Err(if definition.has_authoritative_account_spend() {
+            AccountBudgetConfigError::AliasKind {
+                kind: kind.to_owned(),
+                canonical: definition.kind,
+            }
+        } else {
+            AccountBudgetConfigError::AliasOfUnsupported {
+                kind: kind.to_owned(),
+                canonical: definition.kind,
+            }
+        });
+    }
     if !definition.has_authoritative_account_spend() {
         return Err(AccountBudgetConfigError::Unsupported {
             kind: kind.to_owned(),

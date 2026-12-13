@@ -784,3 +784,46 @@ fn usage_limit_usd_rejects_overflowing_integers_and_floats() {
         );
     }
 }
+
+#[test]
+fn budget_kind_validation_rejects_provider_aliases_with_canonical_kind() {
+    for (alias, canonical) in [("agy", "antigravity"), ("mcode", "minimax")] {
+        let err = AccountsConfig::validate_budget_kind(alias)
+            .expect_err("provider alias must be refused");
+        assert_eq!(
+            err,
+            AccountBudgetConfigError::AliasOfUnsupported {
+                kind: alias.to_owned(),
+                canonical,
+            }
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("alias")
+                && message.contains(alias)
+                && message.contains(canonical)
+                && message.contains("remove")
+                && message.contains("no durable account-spend source")
+                && !message.contains(&format!("accounts.budget.{canonical}")),
+            "{alias}: {message}"
+        );
+    }
+
+    let err = validate_budget_descriptor("cl", crate::agents::spec_by_kind("claude"))
+        .expect_err("alias of supported provider must be refused");
+    assert_eq!(
+        err,
+        AccountBudgetConfigError::AliasKind {
+            kind: "cl".to_owned(),
+            canonical: "claude",
+        }
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains("alias")
+            && message.contains("cl")
+            && message.contains("accounts.budget.claude")
+            && !message.contains("remove"),
+        "{message}"
+    );
+}
