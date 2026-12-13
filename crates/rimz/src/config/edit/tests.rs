@@ -1011,6 +1011,77 @@ fn round_trip_validation_reports_the_logical_key_value_and_message() {
 }
 
 #[test]
+fn remote_control_rejects_unknown_provider_keys_and_invalid_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("definitions"),
+    ));
+
+    for (key, value) in [
+        ("remote_control.foo", "123"),
+        ("remote_control.foo", "true"),
+        ("remote_control.pi", "123"),
+        ("remote_control.claude.extra", "true"),
+    ] {
+        assert!(
+            matches!(
+                editor.set(key, value),
+                Err(ConfigEditErr::UnknownKey { key: ref actual }) if actual == key
+            ),
+            "set {key} = {value} should reject unknown remote_control key"
+        );
+    }
+    for key in [
+        "remote_control.foo",
+        "remote_control.pi",
+        "remote_control.claude.extra",
+    ] {
+        assert!(
+            matches!(
+                editor.get(Some(key)),
+                Err(ConfigEditErr::UnknownKey { key: ref actual }) if actual == key
+            ),
+            "get {key} should reject unknown remote_control key"
+        );
+        assert!(
+            matches!(
+                editor.unset(key),
+                Err(ConfigEditErr::UnknownKey { key: ref actual }) if actual == key
+            ),
+            "unset {key} should reject unknown remote_control key"
+        );
+    }
+    for (raw, expected) in [
+        ("{ foo = 1 }", "unknown remote-control agent kind `foo`"),
+        ("{ pi = true }", "does not support remote control"),
+        (
+            "{ agy = true }",
+            "agent kind `agy` (`antigravity`) does not support remote control",
+        ),
+        ("{ claude = \"yes\" }", "must be a boolean"),
+        ("true", "must be a table"),
+    ] {
+        let err = editor
+            .set("remote_control", raw)
+            .expect_err("invalid remote_control table must fail");
+        match err {
+            ConfigEditErr::InvalidValue(message) => {
+                assert!(
+                    message.contains(expected),
+                    "set remote_control = {raw} produced unexpected message: {message}"
+                );
+            }
+            other => panic!("expected InvalidValue for {raw}, got {other:?}"),
+        }
+    }
+    assert!(
+        editor.set("remote_control", "{ claude = true }").is_ok(),
+        "valid remote_control inline table must still succeed"
+    );
+}
+
+#[test]
 fn collect_explicit_keys_maps_theme_colors_and_reports_unknowns() {
     let doc = r##"
 [colors.primary]

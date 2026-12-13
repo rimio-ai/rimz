@@ -1946,8 +1946,16 @@ fn is_unknown_middleware_path(path: &[&str]) -> bool {
     matches!(path, ["middleware", field, rest @ ..] if *field != "launch" || !rest.is_empty())
 }
 
+fn is_unknown_remote_control_path(path: &[&str]) -> bool {
+    matches!(
+        path,
+        ["remote_control", kind, rest @ ..]
+            if !rest.is_empty() || !super::RemoteControlConfig::supports_kind(kind)
+    )
+}
+
 fn is_unknown_get_shape(path: &[&str]) -> bool {
-    if is_unknown_middleware_path(path) {
+    if is_unknown_middleware_path(path) || is_unknown_remote_control_path(path) {
         return true;
     }
     match path {
@@ -2008,7 +2016,7 @@ fn is_named_account_kind(segment: &str) -> bool {
 }
 
 fn is_disallowed_set_container(path: &[&str]) -> bool {
-    if is_unknown_middleware_path(path) {
+    if is_unknown_middleware_path(path) || is_unknown_remote_control_path(path) {
         return true;
     }
     match path {
@@ -2122,6 +2130,21 @@ fn parse_string_edit_value(raw: &str) -> Value {
 fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
     let segments = path_segments(path);
     match segments.as_slice() {
+        ["remote_control"] => {
+            let Some(table) = value.as_inline_table() else {
+                invalid_value!("remote_control must be a table of boolean provider toggles");
+            };
+            for (kind, entry) in table.iter() {
+                if let Some(message) = super::RemoteControlConfig::unsupported_kind_message(kind) {
+                    invalid_value!("{message}");
+                }
+                if !entry.is_bool() {
+                    invalid_value!(
+                        "remote-control agent kind `{kind}` must be a boolean (true or false)"
+                    );
+                }
+            }
+        }
         ["loop", "tasks", _, field, ..] => {
             if let Some(refusal) = super::loop_::removed_task_key(field) {
                 invalid_value!("{}: {refusal}", path.join("."));
