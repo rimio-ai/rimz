@@ -1234,6 +1234,56 @@ fn a_grant_decides_which_rimz_capabilities_a_profile_reaches() {
 }
 
 #[test]
+fn shut_out_ignores_unlisted_capabilities_in_grant() {
+    let root = tempfile::tempdir().unwrap();
+    for namespace in ["agents", "teams"] {
+        std::fs::create_dir(root.path().join(namespace)).unwrap();
+    }
+    std::fs::write(
+        root.path().join("agents/claude.md"),
+        "---\ndescription: Base\n---\nBase.",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("agents/granted.md"),
+        "---\ndescription: Test\nharness: claude\ncapabilities: [bash, rimz-watch]\n---\nBody.",
+    )
+    .unwrap();
+    let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let (_, profile) = own_rows(&loaded)
+        .find(|(row, _)| row.name == "granted")
+        .unwrap();
+    let mut profile = profile.clone();
+    profile.tools = profile.tools.map(|tools| {
+        tools.with_rimz(vec![
+            "rimz-blackboard".parse().unwrap(),
+            "rimz-submit".parse().unwrap(),
+            "rimz-watch".parse().unwrap(),
+        ])
+    });
+    let machine = rimz::config::MachineConfig::default();
+    assert_eq!(
+        shut_out(&machine, "claude", &profile, false, "rimz-watch"),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(
+        shut_out(&machine, "claude", &profile, false, "rimz-blackboard"),
+        (
+            vec!["RimZ serves rimz-blackboard to a staged team's role seats alone".to_owned()],
+            vec!["its capabilities leave out rimz-blackboard".to_owned()]
+        )
+    );
+    assert_eq!(
+        shut_out(&machine, "claude", &profile, false, "rimz-submit"),
+        (
+            vec!["RimZ serves rimz-submit to launches given an answer schema alone".to_owned()],
+            vec!["its capabilities leave out rimz-submit".to_owned()]
+        )
+    );
+}
+
+#[test]
 fn skill_references_check_lists_disk_and_capability_shorthand() {
     let root = tempfile::tempdir().unwrap();
     for namespace in ["agents", "teams"] {

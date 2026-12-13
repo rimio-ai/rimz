@@ -6913,6 +6913,11 @@ fn capabilities_refuse_both_keys_unknown_entries_marks_and_rimz_names_in_the_use
             format!("lists `rimz-reflect:deferred` in `capabilities:`, {skill}"),
         ),
         (
+            "harness: claude\ncapabilities: [rimz-foo:always:always]",
+            "lists `rimz-foo:always:always` in `capabilities:`, which is neither one of the words"
+                .to_owned(),
+        ),
+        (
             "harness: claude\ncapabilities: [rimz-lsp:always, rimz-lsp:deferred]",
             "lists `rimz-lsp` in `capabilities:` with two different marks; keep one".to_owned(),
         ),
