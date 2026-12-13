@@ -224,7 +224,7 @@ Codex and Claude plans grant reset credits (Claude calls them limit resets) that
 
 The table's keys are defaults for every provider. A subtable named for a provider, such as `[harness.auto_redeem.codex]`, sets only the keys that differ for it. Auto-redeem serves Codex and Claude: room entry warns about a subtable for any other provider, and the room runs without it. It also warns when `[harness.auto_redeem.claude]` sets `level = "paced"`, which runs as `gain`.
 
-`min_gain` takes `s`, `m`, `h`, or `d` and defaults to `72h`. Lower it to redeem into a window that would block for less than three days.
+`min_gain` takes a positive duration (`s`, `m`, `h`, or `d`) and defaults to `72h`. Lower it to redeem into a window that would block for less than three days.
 
 `spend_order` chooses which paid-for capacity comes next after the subscription: `credits_first` (default) uses available paid credit before a banked reset; `resets_first` prefers a reset when the redemption rules allow it, then paid credit. Expiry rescue runs under either order.
 

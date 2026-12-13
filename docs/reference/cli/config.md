@@ -131,7 +131,7 @@ These keys always take a string: a value that parses as another TOML type is wri
 | `accounts.use.<kind>` | an account name or `default`; declaration is checked when a room resolves that provider's account for start or launch, not by `set`. Prefer [`rimz accounts use --global`](./accounts.md#use), which preflights a named account before selecting it. `accounts.use` itself and deeper paths are not settable. |
 | `accounts.<kind>.<name>.label` | a display-only string following the [account label rules](./accounts.md#kinds-names-and-homes). `set` validates it and declares the account when `<name>` is not yet declared, so check the name; clear with `rimz accounts add <kind> <name> --label ''`. |
 | `accounts.capacity.<kind>.<plan_key>.until` | an optional inclusive calendar date `YYYY-MM-DD` evaluated in the configured `timezone`; requires `units` on the same entry; see [accounts](../../guide/configuration.md#accounts) |
-| `harness.auto_redeem.min_gain`, `harness.auto_redeem.<kind>.min_gain` | a duration (`s`, `m`, `h`, `d`); default `72h`; see [auto-redeem](../../guide/configuration.md#auto-redeem) |
+| `harness.auto_redeem.min_gain`, `harness.auto_redeem.<kind>.min_gain` | a positive duration (`s`, `m`, `h`, `d`); default `72h`; see [auto-redeem](../../guide/configuration.md#auto-redeem) |
 | `gc.older_than` | a duration such as `8h` or `3d` (default `7d`) |
 | `gc.tmp_grace` | a positive duration (`s`, `m`, `h`, `d`); default `1d`, separate from owned-state retention |
 | `gc.transcript_retention` | `forever` (default) or a positive duration (`s`, `m`, `h`, `d`); governs transcript and message history together |
