@@ -412,6 +412,47 @@ mod tests {
     }
 
     #[test]
+    fn animation_color_json_round_trips_every_variant() {
+        let mut cases = vec![
+            (AnimationColor::Good, serde_json::json!("good")),
+            (AnimationColor::Warn, serde_json::json!("warn")),
+            (AnimationColor::Caution, serde_json::json!("caution")),
+            (AnimationColor::Alarm, serde_json::json!("alarm")),
+            (AnimationColor::Accent, serde_json::json!("accent")),
+            (AnimationColor::Cool, serde_json::json!("cool")),
+            (AnimationColor::Meta, serde_json::json!("meta")),
+            (AnimationColor::Body, serde_json::json!("body")),
+            (AnimationColor::Muted, serde_json::json!("muted")),
+            (AnimationColor::Faint, serde_json::json!("faint")),
+            (AnimationColor::Clay, serde_json::json!("clay")),
+            (AnimationColor::Indexed(173), serde_json::json!(173)),
+            (
+                AnimationColor::Rgb(0x2f, 0xb1, 0xd1),
+                serde_json::json!("#2fb1d1"),
+            ),
+        ];
+        for role in [
+            PaletteRole::Background,
+            PaletteRole::Foreground,
+            PaletteRole::Red,
+            PaletteRole::Green,
+            PaletteRole::Yellow,
+            PaletteRole::Blue,
+            PaletteRole::Magenta,
+            PaletteRole::Cyan,
+            PaletteRole::BrightBlue,
+        ] {
+            cases.push((AnimationColor::Role(role), serde_json::json!(role.name())));
+        }
+        for (color, expected_json) in cases {
+            let encoded = serde_json::to_value(color).unwrap();
+            assert_eq!(encoded, expected_json, "serialize {color:?}");
+            let decoded: AnimationColor = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, color, "round-trip {color:?}");
+        }
+    }
+
+    #[test]
     fn effect_and_speed_parse_lowercase_values() {
         let parsed: SpecWrap =
             toml::from_str("value = { effect = \"breathe\", speed = \"fast\" }").expect("spec");

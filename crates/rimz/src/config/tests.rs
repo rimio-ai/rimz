@@ -4312,6 +4312,58 @@ fn hibernate_unload_after_defaults_and_validates_range_and_off() {
 }
 
 #[test]
+fn duration_over_ceiling_refusals_keep_display_text() {
+    let startup_err = AgentsConfig {
+        startup_relaunch_wait: "25h".to_owned(),
+        ..AgentsConfig::default()
+    }
+    .startup_relaunch_wait()
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        startup_err,
+        "invalid agents.startup-relaunch-wait `25h`: longer than 24h; use a whole number with s, m, h or d from 0s through 24h, e.g. `rimz config set agents.startup-relaunch-wait 3s`"
+    );
+
+    let after_err = HibernateConfig {
+        after: "25h".into(),
+        ..Default::default()
+    }
+    .swap_schedule()
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        after_err,
+        "invalid agents.hibernate.after `25h`: longer than 24h; use a duration from 0s through 24h"
+    );
+
+    let deep_after_err = HibernateConfig {
+        after: "30m".into(),
+        deep_after: "25h".into(),
+        ..Default::default()
+    }
+    .swap_schedule()
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        deep_after_err,
+        "invalid agents.hibernate.deep_after `25h`: longer than 24h; use a duration from 0s through 24h"
+    );
+
+    let unload_err = HibernateConfig {
+        unload_after: "31d".into(),
+        ..Default::default()
+    }
+    .unload_after()
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        unload_err,
+        "invalid agents.hibernate.unload_after `31d`: longer than 30d; use \"off\" or a duration from 0s through 30d"
+    );
+}
+
+#[test]
 fn load_settings_lenient_reads_core_and_theme_without_definitions() {
     let dir = tempfile::TempDir::new().unwrap();
     let core = dir.path().join("config.toml");

@@ -559,6 +559,28 @@ ultra = { units = 500 }
 }
 
 #[test]
+fn capacity_overrides_serialize_omitting_absent_until() {
+    let parsed: AccountCapacityOverrides = toml::from_str(
+        "[codex]\nteam_standard = { units = 160, until = \"2026-12-31\" }\nplus = { units = 200 }\n",
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&parsed).unwrap(),
+        serde_json::json!({
+            "codex": {
+                "team_standard": {
+                    "units": 160,
+                    "until": "2026-12-31",
+                },
+                "plus": {
+                    "units": 200,
+                },
+            }
+        })
+    );
+}
+
+#[test]
 fn budget_kind_validation_pins_every_builtin_and_plugins() {
     let builtins: Vec<_> = crate::agents::all_definitions().collect();
     assert_eq!(builtins.len(), 18);
