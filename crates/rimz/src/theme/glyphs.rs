@@ -340,15 +340,19 @@ const STATUS_SUFFIX_ROLES: [GlyphRole; 5] = [
 
 pub fn nerd_font_probe_glyphs() -> [&'static str; 8] {
     [
-        nerd_font_glyph(GlyphRole::CockpitWorkspace).expect("workspace icon"),
-        nerd_font_glyph(GlyphRole::CockpitAgents).expect("agents icon"),
-        nerd_font_glyph(GlyphRole::TokensTotal).expect("tokens icon"),
-        nerd_font_glyph(GlyphRole::WorktreeBranch).expect("branch icon"),
-        nerd_font_glyph(GlyphRole::ChannelHash).expect("channel icon"),
-        nerd_font_glyph(GlyphRole::KeysFocus).expect("focus icon"),
-        nerd_font_glyph(GlyphRole::KeysUnread).expect("unread icon"),
-        nerd_font_glyph(GlyphRole::ChromeInfinity).expect("infinity icon"),
+        GlyphRole::CockpitWorkspace,
+        GlyphRole::CockpitAgents,
+        GlyphRole::TokensTotal,
+        GlyphRole::WorktreeBranch,
+        GlyphRole::ChannelHash,
+        GlyphRole::KeysFocus,
+        GlyphRole::KeysUnread,
+        GlyphRole::ChromeInfinity,
     ]
+    .map(|role| {
+        // Every probe role carries a Some Nerd Font glyph in GLYPH_CATALOG.
+        nerd_font_glyph(role).expect("probe glyph role has a Nerd Font icon in GLYPH_CATALOG")
+    })
 }
 
 /// The setup probe's color sweep: the sidebar's identity hues resampled to

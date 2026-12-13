@@ -24,10 +24,7 @@ pub fn local_clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone) -> St
 
 /// `held 4m, gives up 21:02`, with a day-qualified local give-up clock.
 pub fn held_start(since: Timestamp, gives_up_at: Option<Timestamp>, now: Timestamp) -> String {
-    let mut text = format!(
-        "held {}",
-        age_label(now.duration_since(since).as_secs().max(0) as u64)
-    );
+    let mut text = format!("held {}", age_short(since, now));
     if let Some(until) = gives_up_at {
         text.push_str(&format!(
             ", gives up {}",
@@ -83,7 +80,7 @@ pub fn expiry_label(remaining: jiff::SignedDuration) -> String {
 
 /// A budget reset countdown in two units.
 pub fn reset_countdown(deadline: Timestamp, now: Timestamp) -> String {
-    reset_secs(deadline.duration_since(now).as_secs())
+    reset_secs(deadline.duration_since(now).as_secs().max(0) as u64)
 }
 
 /// A run or stage duration: one unit below an hour, two scaled units above.
@@ -91,12 +88,11 @@ pub(crate) fn run_duration(seconds: i64) -> String {
     if seconds < 3_600 {
         crate::utils::time::format_duration_coarse(seconds)
     } else {
-        reset_secs(seconds)
+        reset_secs(seconds as u64)
     }
 }
 
-fn reset_secs(seconds: i64) -> String {
-    let seconds = seconds.max(0);
+fn reset_secs(seconds: u64) -> String {
     if seconds >= 86_400 {
         format!("{}d{:02}h", seconds / 86_400, seconds % 86_400 / 3_600)
     } else {
@@ -253,10 +249,7 @@ pub fn active_duration(seconds: u64) -> String {
     if seconds < 3_600 {
         return format!("{}m", seconds / 60);
     }
-    if seconds < 86_400 {
-        return format!("{}h{:02}m", seconds / 3_600, seconds % 3_600 / 60);
-    }
-    format!("{}d{:02}h", seconds / 86_400, seconds % 86_400 / 3_600)
+    reset_secs(seconds)
 }
 
 pub fn dollars2(usd: f64) -> String {
@@ -286,7 +279,7 @@ pub(crate) fn dollars_cap(usd: f64) -> String {
     if cents.is_multiple_of(100) {
         format!("${}", group_thousands(cents / 100))
     } else {
-        format!("${}.{:02}", group_thousands(cents / 100), cents % 100)
+        dollars2(usd)
     }
 }
 
@@ -625,16 +618,23 @@ mod tests {
 
     #[test]
     fn countdown_uses_two_scaled_units() {
+        let now: Timestamp = "2026-06-01T12:00:00Z".parse().unwrap();
         assert_eq!(reset_secs(90_000), "1d01h");
         assert_eq!(reset_secs(18_000), "5h00m");
-        assert_eq!(reset_secs(-1), "0h00m");
+        assert_eq!(
+            reset_countdown(now - jiff::SignedDuration::from_secs(1), now),
+            "0h00m"
+        );
+        assert_eq!(
+            reset_countdown(now - jiff::SignedDuration::from_secs(10), now),
+            "0h00m"
+        );
         for (seconds, expected) in [
             (4 * 3_600 + 20 * 60, "4h20m"),
             (45 * 60, "0h45m"),
             (86_400, "1d00h"),
             (6 * 86_400 + 23 * 3_600, "6d23h"),
             (30 * 86_400 + 10 * 3_600, "30d10h"),
-            (-10, "0h00m"),
         ] {
             assert_eq!(reset_secs(seconds), expected);
         }
