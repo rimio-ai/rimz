@@ -21,7 +21,7 @@ use crate::forge::pr_state::{
 use crate::forge::{self, ForgeCli};
 use crate::sidebar::refresh::git_stats::{
     DiffStatsCache, focused_worktree_paths, hot_worktree_paths, is_trunk_branch,
-    needed_worktree_paths,
+    needed_worktree_paths, read_diff_stats_cache,
 };
 use crate::sidebar::timing::{PR_STATE_HOT_TTL, PR_STATE_RETRY_TTL, PR_STATE_TTL};
 use crate::store::snapshot::{SidebarSnapshot, WorktreeCi, WorktreePrState};
@@ -38,6 +38,10 @@ const GH_BULK_MAX_ALIASES: usize = 100;
 const PR_STACK_DEPTH: usize = 8;
 // Local worktree creation and forge PR creation use different clocks.
 const TERMINAL_PR_CLOCK_SKEW: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
+pub(in crate::sidebar) fn cached_pr_state_cache(path: &Path) -> Arc<PrStateCache> {
+    crate::disk::parse_cache::read_json_cache_matching(path, |_| true)
+}
 
 fn pr_state_failure_ttl(consecutive_failures: u32, cap: Duration) -> Duration {
     let retry_ms = PR_STATE_RETRY_TTL.as_millis() as u64;
@@ -139,8 +143,8 @@ fn acquire_forced_pr_lock(
     let started = std::time::Instant::now();
     let deadline = started.checked_add(wait);
     let fresh = || {
-        let cache = read_pr_state_cache(cache_path);
-        peer_pass_reusable(&cache, target, branch, started_ms).then_some(cache)
+        let cache = cached_pr_state_cache(cache_path);
+        peer_pass_reusable(&cache, target, branch, started_ms).then(|| (*cache).clone())
     };
     loop {
         let remaining = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
@@ -187,8 +191,7 @@ fn refresh_pr_state_for_snapshot(
         .unwrap_or_else(|_| checkout.to_path_buf());
     let checkout_key = checkout_canon.to_string_lossy().into_owned();
     let path = runtime.pr_state_path();
-    let diff_cache: DiffStatsCache =
-        crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
+    let diff_cache = read_diff_stats_cache(&runtime.diff_stats_path());
     let mut state = super::ProducerRefreshState::default();
     let mut reached = BTreeSet::new();
     let forced_target = match discover_target(&checkout_key, &diff_cache, &mut state, &mut reached)
@@ -217,9 +220,8 @@ fn refresh_pr_state_for_snapshot(
     };
     let forced_repo_key = forced_target.repo_key;
 
-    let prior = read_pr_state_cache(&path);
-    let diff_cache: DiffStatsCache =
-        crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
+    let prior: PrStateCache = crate::disk::atomic::read_json_cache(&path);
+    let diff_cache = read_diff_stats_cache(&runtime.diff_stats_path());
     let now_ms = unix_now_ms();
     let probe_demand =
         crate::harness::schedule::probe::probe_demand(runtime, snapshot.project_root.as_deref());
@@ -370,7 +372,7 @@ struct PrPassWork {
     detached: BTreeSet<String>,
     condition_scopes: BTreeMap<String, BTreeSet<String>>,
     needed: Vec<String>,
-    diff_cache: DiffStatsCache,
+    diff_cache: Arc<DiffStatsCache>,
     hot: BTreeSet<String>,
     focused: BTreeSet<String>,
 }
@@ -414,10 +416,10 @@ impl PrPassWork {
         let path = self.runtime.pr_state_path();
         let lock_path = self.runtime.lock_path("pr-state.lock");
         let fresh = || {
-            let cache = read_pr_state_cache(&path);
+            let cache = cached_pr_state_cache(&path);
             let now_ms = unix_now_ms();
             let (due, _, needs_reconcile) = self.due_and_reconcile(&cache, now_ms);
-            (due.is_empty() && !needs_reconcile).then_some(cache)
+            (due.is_empty() && !needs_reconcile).then(|| (*cache).clone())
         };
         let guard: Option<ProducerGuard> = match crate::disk::single_flight::coalesce(
             &lock_path,
@@ -430,7 +432,7 @@ impl PrPassWork {
             Coalesced::ProduceLocal if allow_local => None,
             Coalesced::ProduceLocal => return None,
         };
-        let prior = read_pr_state_cache(&path);
+        let prior: PrStateCache = crate::disk::atomic::read_json_cache(&path);
         let now_ms = unix_now_ms();
         let (due, retry, needs_reconcile) = self.due_and_reconcile(&prior, now_ms);
         if due.is_empty() && !needs_reconcile {
@@ -727,12 +729,11 @@ fn produce_pr_states_with(
     if pass == super::RefreshPass::Host && state.pr_worker.is_busy() {
         return read_pr_state_cache(&path);
     }
-    let cache = read_pr_state_cache(&path);
+    let cache = cached_pr_state_cache(&path);
     let now_ms = unix_now_ms();
     let (condition_scopes, needed) =
         collect_pr_demand(snapshot, runtime, probe_demand, None, None, None);
-    let diff_cache: DiffStatsCache =
-        crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
+    let diff_cache = read_diff_stats_cache(&runtime.diff_stats_path());
     let hot = hot_worktree_paths(snapshot).into_keys().collect();
     let focused = focused_worktree_paths(snapshot);
     if let Some(due) = cached_due_repo_keys(
@@ -745,7 +746,7 @@ fn produce_pr_states_with(
         now_ms,
     ) && due.is_empty()
     {
-        return cache;
+        return (*cache).clone();
     }
 
     let discovered = build_targets(&condition_scopes, &needed, &diff_cache, state);
@@ -766,14 +767,16 @@ fn produce_pr_states_with(
     };
     let (due, _, needs_reconcile) = work.due_and_reconcile(&cache, now_ms);
     if due.is_empty() && !needs_reconcile {
-        return cache;
+        return (*cache).clone();
     }
 
     match pass {
-        super::RefreshPass::OneShot => work.run_locked(true, &probe_group).unwrap_or(cache),
+        super::RefreshPass::OneShot => work
+            .run_locked(true, &probe_group)
+            .unwrap_or_else(|| (*cache).clone()),
         super::RefreshPass::Host => {
             submit_pr_worker(&mut state.pr_worker, work, probe_group);
-            cache
+            (*cache).clone()
         }
     }
 }

@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use crate::agents::AgentState;
 use crate::agents::spending::SpendingCaches;
-use crate::forge::pr_state::{PrLink, PrQueueFact, SettledMergeability, read_pr_state_cache};
+use crate::forge::pr_state::{PrLink, PrQueueFact, SettledMergeability};
 use crate::ids::{AgentKind, AgentSessionId, PaneId, WorkspaceId};
 use crate::mux::typing::{InputSource, TypingRecord};
 use crate::store::Store;
@@ -30,11 +30,13 @@ use serde::Serialize;
 
 use super::frame::{PaneFrame, PaneMetrics};
 use super::refresh::accounts::cached_accounts_for_snapshot;
+use super::refresh::cached_pr_state_cache;
 use super::refresh::cohort_spend::{CohortSpendCache, read_cohort_spend_cache};
 use super::refresh::credits::apply_credits_cache;
 use super::refresh::daemon_reap::read_codex_daemon_reap;
 use super::refresh::git_stats::{
-    DiffStatsCache, DiffStatsCacheEntry, WorktreeRootsCache, is_trunk_branch,
+    DiffStatsCache, DiffStatsCacheEntry, is_trunk_branch, read_diff_stats_cache,
+    read_group_roots_cache,
 };
 use super::refresh::live_spend::{apply_live_day_spend, apply_live_today_spend};
 use super::refresh::rate_limits::apply_cached_rate_limits;
@@ -738,10 +740,7 @@ fn enrich_core(
     let now_ms = crate::utils::time::unix_now_ms();
     fold_link_stats(&mut snapshot, runtime, now_ms);
     fold_upload(&mut snapshot, runtime, now_ms);
-    let diff_cache: DiffStatsCache =
-        crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
-    let roots_cache: Option<WorktreeRootsCache> =
-        crate::disk::atomic::read_json_cache(&runtime.group_roots_path());
+    let diff_cache = read_diff_stats_cache(&runtime.diff_stats_path());
     let cohort_spend_cache = read_cohort_spend_cache(&runtime.cohort_spend_path());
     let pipeline_cache = super::refresh::pipeline::read_pipeline_cache(&runtime.pipeline_path());
     let bookings_cache = super::refresh::bookings::read_bookings_cache(&runtime.bookings_path());
@@ -757,8 +756,10 @@ fn enrich_core(
     if let Some((roots, channels)) = opts.fresh_roots.take() {
         snapshot = snapshot.with_worktree_roots(roots, channels);
     } else if snapshot.project_root.is_some() {
-        let (roots, channels) = roots_cache
-            .map(|cache| (cache.roots, cache.marker_names))
+        let (roots, channels) = read_group_roots_cache(&runtime.group_roots_path())
+            .as_ref()
+            .as_ref()
+            .map(|cache| (cache.roots.clone(), cache.marker_names.clone()))
             .unwrap_or_default();
         snapshot = snapshot.with_worktree_roots(roots, channels);
     }
@@ -844,7 +845,7 @@ fn enrich_core(
     let (pr_states, branch_ci) = match opts.lanes {
         Some(lanes) => (&lanes.pr_states, &lanes.branch_ci),
         None => {
-            cached_pr_states = read_pr_state_cache(&runtime.pr_state_path());
+            cached_pr_states = cached_pr_state_cache(&runtime.pr_state_path());
             (&cached_pr_states.states, &cached_pr_states.branch_ci)
         }
     };

@@ -454,10 +454,10 @@ fn an_absent_unreadable_or_other_version_cache_reads_empty() {
     let dir = tempfile::tempdir().unwrap();
     let (_root, runtime) = room(dir.path());
     let path = runtime.bookings_path();
-    assert_eq!(read_bookings_cache(&path), BookingsCache::default());
+    assert_eq!(*read_bookings_cache(&path), BookingsCache::default());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"{not json").unwrap();
-    assert_eq!(read_bookings_cache(&path), BookingsCache::default());
+    assert_eq!(*read_bookings_cache(&path), BookingsCache::default());
     let mut facts = BookingFacts {
         task: "t".to_owned(),
         starts: BookingStarts::Profile("coder".to_owned()),
@@ -478,14 +478,14 @@ fn an_absent_unreadable_or_other_version_cache_reads_empty() {
         bookings: vec![facts.clone()],
     };
     crate::disk::atomic::write_temp_then_rename_cache(&path, &other).unwrap();
-    assert_eq!(read_bookings_cache(&path), BookingsCache::default());
+    assert_eq!(*read_bookings_cache(&path), BookingsCache::default());
     facts.task = "u".to_owned();
     let current = BookingsCache {
         version: BOOKINGS_CACHE_VERSION,
         bookings: vec![facts],
     };
     crate::disk::atomic::write_temp_then_rename_cache(&path, &current).unwrap();
-    assert_eq!(read_bookings_cache(&path), current);
+    assert_eq!(*read_bookings_cache(&path), current);
 }
 
 fn write_workspace(root: &Path, state: &StatePaths) {
@@ -1956,7 +1956,7 @@ impl StoredRoom {
             teams,
             &mut BookingsState::default(),
         );
-        read_bookings_cache(&self.runtime.bookings_path())
+        (*read_bookings_cache(&self.runtime.bookings_path())).clone()
     }
 }
 

@@ -7,8 +7,8 @@ use rimz::sidebar::consumer::{PublishedSnapshotReader, RollupCursor};
 use rimz::sidebar::produce::refresh_producer_caches;
 use rimz::sidebar::refresh::ProducerRefreshState;
 use rimz::testkit::{
-    parse_cache_read_counts, read_cached_json, run_record_reads, task_record_read_counts,
-    workflow_run_record_reads,
+    lane_cache_read_counts, parse_cache_read_counts, read_cached_json, run_record_reads,
+    task_record_read_counts, workflow_run_record_reads,
 };
 use sha2::{Digest, Sha256};
 
@@ -194,15 +194,17 @@ fn warm_fold_and_enforcement_over_200_agents_parse_nothing() {
 
     let mut cursor = RollupCursor::new();
     let mut refresh = ProducerRefreshState::default();
-    refresh_producer_caches(
-        super::workspace_for_refresh(&mut cursor, paths, runtime, &frame),
-        Some(&frame),
-        paths,
-        runtime,
-        &rimz::diag::DiagSink::disabled(),
-        &mut refresh,
-    )
-    .unwrap();
+    for _ in 0..2 {
+        refresh_producer_caches(
+            super::workspace_for_refresh(&mut cursor, paths, runtime, &frame),
+            Some(&frame),
+            paths,
+            runtime,
+            &rimz::diag::DiagSink::disabled(),
+            &mut refresh,
+        )
+        .unwrap();
+    }
     let before = parse_cache_read_counts();
     let sidecars = rimz::testkit::sidecar_read_counts();
     refresh_producer_caches(
@@ -555,6 +557,7 @@ struct StoreScanRoom {
     runtime: rimz::RuntimePaths,
     frame: rimz::sidebar::frame::PaneFrame,
     open_workflows: Vec<rimz::store::workflow_run::Record>,
+    seeded_now_ms: u64,
 }
 
 fn seed_store_scan_room(
@@ -640,12 +643,81 @@ fn seed_store_scan_room(
         run.completed_at = Some(tick_at);
         rimz::harness::run::create(store.paths(), &run).unwrap();
     }
+    let seeded_now_ms = rimz::utils::time::unix_now_ms();
+    let project_root_key = project_root.to_string_lossy().into_owned();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.diff_stats_path(),
+        &serde_json::json!({
+            "entries": {
+                &project_root_key: {
+                    "refreshed_at_ms": seeded_now_ms,
+                    "commit_refreshed_at_ms": seeded_now_ms,
+                }
+            }
+        }),
+    )
+    .unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("group-roots.json"),
+        &serde_json::json!({
+            "refreshed_at_ms": seeded_now_ms,
+            "roots": [&project_root],
+            "marker_names": {},
+        }),
+    )
+    .unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("cohort-spend.json"),
+        &serde_json::json!({
+            "version": 3,
+            "refreshed_at_ms": seeded_now_ms,
+            "groups": {},
+        }),
+    )
+    .unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("pipeline.json"),
+        &serde_json::json!({ "version": 2, "groups": {} }),
+    )
+    .unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("bookings.json"),
+        &serde_json::json!({ "version": 5, "bookings": [] }),
+    )
+    .unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("launched.json"),
+        &serde_json::json!({ "version": 3, "launched": [] }),
+    )
+    .unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("keep-warm.json"),
+        &serde_json::json!({ "version": 1, "horizons": {} }),
+    )
+    .unwrap();
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("pr-state.json"),
+        &serde_json::json!({
+            "states": {},
+            "branch_ci": {},
+            "path_repos": { &project_root_key: "<unsupported>" },
+            "repos": {
+                "<unsupported>": {
+                    "refreshed_at_ms": seeded_now_ms,
+                    "ok": true,
+                    "last_ok_at_ms": seeded_now_ms,
+                }
+            },
+        }),
+    )
+    .unwrap();
     StoreScanRoom {
         project_root,
         store,
         runtime,
         frame,
         open_workflows,
+        seeded_now_ms,
     }
 }
 
@@ -655,10 +727,17 @@ struct StoreScanCounts {
     terminal_runs: usize,
     cold_workflows: usize,
     cold_runs: usize,
+    cold_lanes: usize,
     warm_workflows: usize,
     warm_runs: usize,
+    warm_lane_loads: usize,
+    warm_lanes: usize,
     commit_workflows: usize,
     commit_runs: usize,
+    commit_lanes: usize,
+    lane_write_workflows: usize,
+    lane_write_runs: usize,
+    lane_write_lanes: usize,
 }
 
 fn measure_store_scan_size(
@@ -684,12 +763,13 @@ fn measure_store_scan_size(
     let runtime = &room.runtime;
     let mut cursor = RollupCursor::new();
     let mut refresh = ProducerRefreshState::default();
-    let mut run_round = |second: i64| -> (usize, usize) {
+    let mut run_round = |second: i64| -> (usize, usize, usize, usize) {
         let now = jiff::Timestamp::from_second(second)
             .unwrap()
             .to_zoned_datetime(jiff::tz::TimeZone::UTC);
         let wf_before = workflow_run_record_reads();
         let run_before = run_record_reads();
+        let lane_before = lane_cache_read_counts();
         let workspace = super::workspace_for_refresh(&mut cursor, paths, runtime, &room.frame);
         refresh_producer_caches(
             workspace,
@@ -708,14 +788,17 @@ fn measure_store_scan_size(
             rimz::harness::schedule::fire::LoopRunHost::Detached,
             Some(&ci_source),
         );
+        let lane_after = lane_cache_read_counts();
         (
             workflow_run_record_reads() - wf_before,
             run_record_reads() - run_before,
+            lane_after.0 - lane_before.0,
+            lane_after.1 - lane_before.1,
         )
     };
 
-    let (cold_workflows, cold_runs) = run_round(10_000);
-    let (warm_workflows, warm_runs) = run_round(10_001);
+    let (cold_workflows, cold_runs, _, cold_lanes) = run_round(10_000);
+    let (warm_workflows, warm_runs, warm_lane_loads, warm_lanes) = run_round(10_001);
 
     let target = &room.open_workflows[0];
     let mut next = target.clone();
@@ -733,16 +816,35 @@ fn measure_store_scan_size(
     .unwrap();
     drop(guard);
 
-    let (commit_workflows, commit_runs) = run_round(10_002);
+    let (commit_workflows, commit_runs, _, commit_lanes) = run_round(10_002);
+
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("cohort-spend.json"),
+        &serde_json::json!({
+            "version": 3,
+            "refreshed_at_ms": room.seeded_now_ms + 1,
+            "groups": {},
+        }),
+    )
+    .unwrap();
+
+    let (lane_write_workflows, lane_write_runs, _, lane_write_lanes) = run_round(10_003);
     StoreScanCounts {
         workflow_runs,
         terminal_runs,
         cold_workflows,
         cold_runs,
+        cold_lanes,
         warm_workflows,
         warm_runs,
+        warm_lane_loads,
+        warm_lanes,
         commit_workflows,
         commit_runs,
+        commit_lanes,
+        lane_write_workflows,
+        lane_write_runs,
+        lane_write_lanes,
     }
 }
 
@@ -752,7 +854,7 @@ fn measure_store_scan_size(
     clippy::print_stderr,
     reason = "emits store-scan parse counts for --no-capture proof output"
 )]
-fn warm_fold_refresh_and_tick_parse_zero_workflow_and_run_records() {
+fn warm_fold_refresh_and_tick_parse_zero_store_records_and_lane_files() {
     const PRIVATE_HOME_ENV: &str = "RIMZ_TEST_STORE_SCAN_PARSE_CACHE_CHILD";
     if std::env::var_os(PRIVATE_HOME_ENV).is_none() {
         let env = crate::common::Env::new();
@@ -760,7 +862,7 @@ fn warm_fold_refresh_and_tick_parse_zero_workflow_and_run_records() {
             .rimz_at(&std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "performance::parse_cache::warm_fold_refresh_and_tick_parse_zero_workflow_and_run_records",
+                "performance::parse_cache::warm_fold_refresh_and_tick_parse_zero_store_records_and_lane_files",
                 "--nocapture",
             ])
             .env(PRIVATE_HOME_ENV, "1")
@@ -783,15 +885,22 @@ fn warm_fold_refresh_and_tick_parse_zero_workflow_and_run_records() {
     let large = measure_store_scan_size(&home, 32, 8, 48);
     for counts in [&small, &large] {
         println!(
-            "store-scans W={} R={}: cold=(wf={}, run={}) warm=(wf={}, run={}) after_commit=(wf={}, run={})",
+            "store-scans W={} R={}: cold=(wf={}, run={}, lanes={}) warm=(wf={}, run={}, lane_loads={}, lanes={}) after_commit=(wf={}, run={}, lanes={}) after_lane_write=(wf={}, run={}, lanes={})",
             counts.workflow_runs,
             counts.terminal_runs,
             counts.cold_workflows,
             counts.cold_runs,
+            counts.cold_lanes,
             counts.warm_workflows,
             counts.warm_runs,
+            counts.warm_lane_loads,
+            counts.warm_lanes,
             counts.commit_workflows,
             counts.commit_runs,
+            counts.commit_lanes,
+            counts.lane_write_workflows,
+            counts.lane_write_runs,
+            counts.lane_write_lanes,
         );
     }
     for counts in [&small, &large] {
@@ -805,6 +914,14 @@ fn warm_fold_refresh_and_tick_parse_zero_workflow_and_run_records() {
             "cold round must read all {} terminal runs: {counts:?}",
             counts.terminal_runs
         );
+        assert!(
+            counts.cold_lanes >= 8,
+            "cold round must parse all 8 seeded lane files: {counts:?}"
+        );
+        assert!(
+            counts.warm_lane_loads >= 19,
+            "warm round must reach all lane readers across fold, refresh, and CiSource: {counts:?}"
+        );
         assert_eq!(
             counts.warm_workflows, 0,
             "warm round must parse zero workflow records: {counts:?}"
@@ -814,12 +931,32 @@ fn warm_fold_refresh_and_tick_parse_zero_workflow_and_run_records() {
             "warm round must parse zero run records: {counts:?}"
         );
         assert_eq!(
+            counts.warm_lanes, 0,
+            "warm round must parse zero lane files: {counts:?}"
+        );
+        assert_eq!(
             counts.commit_workflows, 1,
             "round after one commit must reparse exactly that workflow record: {counts:?}"
         );
         assert_eq!(
             counts.commit_runs, 0,
             "round after one workflow commit must parse zero run records: {counts:?}"
+        );
+        assert_eq!(
+            counts.commit_lanes, 0,
+            "round after one workflow commit must parse zero lane files: {counts:?}"
+        );
+        assert_eq!(
+            counts.lane_write_workflows, 0,
+            "round after one lane write must parse zero workflow records: {counts:?}"
+        );
+        assert_eq!(
+            counts.lane_write_runs, 0,
+            "round after one lane write must parse zero run records: {counts:?}"
+        );
+        assert_eq!(
+            counts.lane_write_lanes, 1,
+            "round after one lane write must reparse exactly that lane file: {counts:?}"
         );
     }
 }

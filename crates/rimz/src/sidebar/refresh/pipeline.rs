@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,13 +19,10 @@ pub(in crate::sidebar) struct PipelineCache {
     pub groups: BTreeMap<String, SidebarPipeline>,
 }
 
-pub(in crate::sidebar) fn read_pipeline_cache(path: &Path) -> PipelineCache {
-    let cache: PipelineCache = crate::disk::atomic::read_json_cache(path);
-    if cache.version == PIPELINE_CACHE_VERSION {
-        cache
-    } else {
-        PipelineCache::default()
-    }
+pub(in crate::sidebar) fn read_pipeline_cache(path: &Path) -> Arc<PipelineCache> {
+    crate::disk::parse_cache::read_json_cache_matching(path, |cache: &PipelineCache| {
+        cache.version == PIPELINE_CACHE_VERSION
+    })
 }
 
 pub(super) fn refresh_pipeline_for(
@@ -39,7 +37,7 @@ pub(super) fn refresh_pipeline_for(
         groups,
     };
     let path = runtime.pipeline_path();
-    if refreshed == read_pipeline_cache(&path) {
+    if refreshed == *read_pipeline_cache(&path) {
         return;
     }
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &refreshed) {
@@ -217,12 +215,12 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
         let stale = PipelineCache {
             version: PIPELINE_CACHE_VERSION + 1,
-            ..cache.clone()
+            ..cache.as_ref().clone()
         };
         crate::disk::atomic::write_temp_then_rename_cache(&path, &stale).unwrap();
-        assert_eq!(read_pipeline_cache(&path), PipelineCache::default());
+        assert_eq!(*read_pipeline_cache(&path), PipelineCache::default());
         refresh_pipeline_for(&snapshot, &runtime, &config, &config.agents.teams);
-        assert_eq!(read_pipeline_cache(&path), cache);
+        assert_eq!(*read_pipeline_cache(&path), *cache);
         // A team that leaves the snapshot must not keep projecting its old entry.
         std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].team = None;
         refresh_pipeline_for(&snapshot, &runtime, &config, &config.agents.teams);

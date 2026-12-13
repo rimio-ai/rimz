@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,13 +26,10 @@ pub(in crate::sidebar) fn horizon_key(agent: &AgentState) -> String {
     format!("{}:{}", agent.kind, agent.agent_id)
 }
 
-pub(in crate::sidebar) fn read_keep_warm_cache(path: &Path) -> KeepWarmCache {
-    let cache: KeepWarmCache = crate::disk::atomic::read_json_cache(path);
-    if cache.version == KEEP_WARM_CACHE_VERSION {
-        cache
-    } else {
-        KeepWarmCache::default()
-    }
+pub(in crate::sidebar) fn read_keep_warm_cache(path: &Path) -> Arc<KeepWarmCache> {
+    crate::disk::parse_cache::read_json_cache_matching(path, |cache: &KeepWarmCache| {
+        cache.version == KEEP_WARM_CACHE_VERSION
+    })
 }
 
 pub(super) fn publish(
@@ -52,7 +50,7 @@ pub(super) fn publish(
             .collect(),
     };
     let path = runtime.keep_warm_path();
-    if refreshed == read_keep_warm_cache(&path) {
+    if refreshed == *read_keep_warm_cache(&path) {
         return;
     }
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &refreshed) {

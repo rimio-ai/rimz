@@ -4576,6 +4576,7 @@ fn forced_refresh_demands_extra_path_and_preserves_siblings_on_thin_snapshot() {
     write_pr_state_cache(&runtime.pr_state_path(), &prior).unwrap();
 
     let probed = std::sync::Mutex::new(Vec::<(String, BTreeSet<String>)>::new());
+    let before_lanes = crate::disk::parse_cache::testkit::lane_read_counts();
     let cache = refresh_pr_state_for_snapshot(
         &snapshot,
         &runtime,
@@ -4593,6 +4594,12 @@ fn forced_refresh_demands_extra_path_and_preserves_siblings_on_thin_snapshot() {
         },
     )
     .expect("forced refresh must succeed");
+    let after_lanes = crate::disk::parse_cache::testkit::lane_read_counts();
+    assert_eq!(
+        after_lanes.0 - before_lanes.0,
+        5,
+        "locked forced refresh must read pr-state uncached rather than through the parse cache"
+    );
 
     let probed = probed.into_inner().unwrap();
     assert_eq!(
@@ -5760,12 +5767,19 @@ fn host_pr_pass_returns_prior_cache_while_slow_probe_runs_and_dedupes_in_flight(
     let fixture = HostPrFixture::new();
     let mut state = super::super::ProducerRefreshState::default();
 
+    let before_lanes = crate::disk::parse_cache::testkit::lane_read_counts();
     let seeded = produce_pr_states_with(
         &fixture.snapshot,
         &fixture.runtime,
         super::super::RefreshPass::OneShot,
         &mut state,
         |repo, group, _| ok_group_probe(repo, group, WorktreeCi::Pending, Some(10)),
+    );
+    let after_lanes = crate::disk::parse_cache::testkit::lane_read_counts();
+    assert_eq!(
+        after_lanes.0 - before_lanes.0,
+        5,
+        "locked PR pass must read prior pr-state uncached rather than through the parse cache"
     );
     assert_eq!(seeded.states[&fixture.checkout_key].number, Some(10));
 
@@ -7349,7 +7363,7 @@ fn produce_pr_states_uses_supplied_probe_demand_and_busy_host_skips_demand_work(
         .expect("PR worker must start slow probe");
     assert!(state.pr_worker.is_busy());
 
-    let before_busy = crate::harness::schedule::task_record::testkit::read_counts();
+    let before_busy = crate::disk::parse_cache::testkit::lane_read_counts();
     let during_busy = super::produce_pr_states_with(
         &fixture.snapshot,
         &fixture.runtime,
@@ -7358,8 +7372,13 @@ fn produce_pr_states_uses_supplied_probe_demand_and_busy_host_skips_demand_work(
         demand,
         |_, _, _| panic!("busy host pass must not submit a second probe"),
     );
-    let after_busy = crate::harness::schedule::task_record::testkit::read_counts();
-    assert_eq!(after_busy.0 - before_busy.0, 0);
+    let after_busy = crate::disk::parse_cache::testkit::lane_read_counts();
+    assert_eq!(
+        after_busy.0 - before_busy.0,
+        1,
+        "busy host pass must return pr-state before reading bookings, launched, or diff-stats"
+    );
+    assert_eq!(after_busy.1 - before_busy.1, 0);
     assert_eq!(during_busy.states[&fixture.checkout_key].number, Some(10));
 
     let _ = release_tx.send(());

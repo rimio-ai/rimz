@@ -408,10 +408,10 @@ fn publish_writes_admitted_horizons_once_and_gates_versions() {
 
     let stale = KeepWarmCache {
         version: KEEP_WARM_CACHE_VERSION + 1,
-        ..cache.clone()
+        ..cache.as_ref().clone()
     };
     crate::disk::atomic::write_temp_then_rename_cache(&path, &stale).unwrap();
-    assert_eq!(read_keep_warm_cache(&path), KeepWarmCache::default());
+    assert_eq!(*read_keep_warm_cache(&path), KeepWarmCache::default());
     publish(&snapshot, &runtime, &harness, &SeatPolicy::default());
     assert!(
         read_keep_warm_cache(&path).horizons.is_empty(),

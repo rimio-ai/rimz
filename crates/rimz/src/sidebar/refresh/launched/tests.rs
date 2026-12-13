@@ -875,7 +875,7 @@ fn stale_version_launched_cache_reads_empty() {
     });
     crate::disk::atomic::write_temp_then_rename_cache(&runtime.launched_path(), &stale).unwrap();
     assert_eq!(
-        read_launched_cache(&runtime.launched_path()),
+        *read_launched_cache(&runtime.launched_path()),
         LaunchedCache::default()
     );
 }

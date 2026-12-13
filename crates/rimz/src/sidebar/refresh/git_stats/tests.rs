@@ -2975,7 +2975,7 @@ fn run_pass(
     hot: &BTreeMap<String, HotWorktree>,
     pass: RefreshPass,
 ) -> DiffStatsCache {
-    refresh_diff_stats(
+    (*refresh_diff_stats(
         &runtime.diff_stats_path(),
         runtime,
         needed,
@@ -2985,7 +2985,8 @@ fn run_pass(
         BACKLOG_NOW_MS,
         pass,
         &mut GitRefreshState::default(),
-    )
+    ))
+    .clone()
 }
 
 #[test]
@@ -3344,7 +3345,7 @@ fn retirement_pass(
     needed: &[String],
     pass: RefreshPass,
 ) -> DiffStatsCache {
-    refresh_diff_stats(
+    (*refresh_diff_stats(
         &runtime.diff_stats_path(),
         runtime,
         needed,
@@ -3354,7 +3355,8 @@ fn retirement_pass(
         RETIRED_NOW_MS,
         pass,
         &mut GitRefreshState::default(),
-    )
+    ))
+    .clone()
 }
 
 /// Two entries no caller needs: one stamped past `DIFF_STATS_RETIRED_TTL`
@@ -4036,4 +4038,52 @@ fn first_parent_scan_is_reused_across_paths_and_passes_for_one_trunk_oid() {
         spawns3, 10,
         "moved trunk OID reuses numstat on unchanged merge-base and forks one shared first-parent scan across all three paths"
     );
+}
+
+#[test]
+fn refresh_diff_stats_leaves_prior_cached_arc_unmutated() {
+    let repo = GitFixture::init(&["init", "-q"]);
+    assert!(repo.initialized);
+    let (_dir, runtime) = runtime_for(repo.path());
+    let path = runtime.diff_stats_path();
+    let mut initial = DiffStatsCache::default();
+    initial.entries.insert(
+        "/preserved".to_owned(),
+        DiffStatsCacheEntry {
+            refreshed_at_ms: 1_000_000,
+            commit_refreshed_at_ms: Some(1_000_000),
+            ..DiffStatsCacheEntry::default()
+        },
+    );
+    atomic::write_temp_then_rename_cache(&path, &initial).unwrap();
+
+    let held = read_diff_stats_cache(&path);
+    assert_eq!(held.entries.len(), 1);
+    assert!(held.entries.contains_key("/preserved"));
+
+    let before_lanes = crate::disk::parse_cache::testkit::lane_read_counts();
+    let updated = refresh_diff_stats(
+        &path,
+        &runtime,
+        &[repo.path_str().to_owned()],
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        1_000_000,
+        RefreshPass::OneShot,
+        &mut GitRefreshState::default(),
+    );
+    let after_lanes = crate::disk::parse_cache::testkit::lane_read_counts();
+    assert_eq!(
+        after_lanes.0 - before_lanes.0,
+        2,
+        "locked produce path must read diff-stats uncached rather than through the parse cache"
+    );
+    assert!(!Arc::ptr_eq(&held, &updated));
+    assert_eq!(held.entries.len(), 1);
+    assert!(!held.entries.contains_key(repo.path_str()));
+    assert!(updated.entries.contains_key(repo.path_str()));
+
+    let reloaded = read_diff_stats_cache(&path);
+    assert!(reloaded.entries.contains_key(repo.path_str()));
 }

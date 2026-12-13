@@ -225,3 +225,304 @@ fn parse_cache_rejects_zero_stamp_and_does_not_serve_deleted_files() {
         "deleted file must not be served from a cached zero stamp"
     );
 }
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct VersionedLaneRecord {
+    version: u32,
+    value: u32,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct UnversionedLaneRecord {
+    tag: String,
+}
+
+fn read_versioned_lane(path: &Path) -> Arc<VersionedLaneRecord> {
+    read_json_cache_matching(path, |record: &VersionedLaneRecord| record.version == 2)
+}
+
+#[test]
+fn versioned_json_cache_sees_same_thread_external_and_version_mismatch_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("versioned-lane.json");
+
+    let before = testkit::lane_read_counts();
+    let missing = read_versioned_lane(&path);
+    assert_eq!(*missing, VersionedLaneRecord::default());
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 0);
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &path,
+        &VersionedLaneRecord {
+            version: 2,
+            value: 10,
+        },
+    )
+    .unwrap();
+    let first_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+    let before = testkit::lane_read_counts();
+    let first = read_versioned_lane(&path);
+    let warm = read_versioned_lane(&path);
+    assert_eq!(first.value, 10);
+    assert!(Arc::ptr_eq(&first, &warm));
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &path,
+        &VersionedLaneRecord {
+            version: 2,
+            value: 20,
+        },
+    )
+    .unwrap();
+    let before = testkit::lane_read_counts();
+    let after_same_thread = read_versioned_lane(&path);
+    assert_eq!(after_same_thread.value, 20);
+    assert!(!Arc::ptr_eq(&first, &after_same_thread));
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+
+    let ext_path = path.clone();
+    std::thread::spawn(move || {
+        let tmp = ext_path.with_extension("ext.tmp");
+        let body = serde_json::to_vec(&VersionedLaneRecord {
+            version: 2,
+            value: 30,
+        })
+        .unwrap();
+        let mut file = std::fs::File::create(&tmp).unwrap();
+        io::Write::write_all(&mut file, &body).unwrap();
+        file.set_modified(first_mtime).unwrap();
+        drop(file);
+        std::fs::rename(&tmp, &ext_path).unwrap();
+    })
+    .join()
+    .unwrap();
+
+    let before = testkit::lane_read_counts();
+    let after_external = read_versioned_lane(&path);
+    assert_eq!(after_external.value, 30);
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &path,
+        &VersionedLaneRecord {
+            version: 99,
+            value: 40,
+        },
+    )
+    .unwrap();
+    let before = testkit::lane_read_counts();
+    let wrong_version = read_versioned_lane(&path);
+    let wrong_version_again = read_versioned_lane(&path);
+    assert_eq!(*wrong_version, VersionedLaneRecord::default());
+    assert!(Arc::ptr_eq(&wrong_version, &wrong_version_again));
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &path,
+        &VersionedLaneRecord {
+            version: 2,
+            value: 50,
+        },
+    )
+    .unwrap();
+    let before = testkit::lane_read_counts();
+    let recovered = read_versioned_lane(&path);
+    assert_eq!(recovered.value, 50);
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+
+    std::fs::remove_file(&path).unwrap();
+    let before = testkit::lane_read_counts();
+    let deleted = read_versioned_lane(&path);
+    assert_eq!(*deleted, VersionedLaneRecord::default());
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 0);
+}
+
+fn read_unversioned_lane(path: &Path) -> Arc<Option<UnversionedLaneRecord>> {
+    read_json_cache_matching(path, Option::is_some)
+}
+
+#[test]
+fn unversioned_json_cache_opt_tracks_absence_writes_and_deletions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unversioned-lane.json");
+
+    let before = testkit::lane_read_counts();
+    assert!(read_unversioned_lane(&path).is_none());
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 0);
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &path,
+        &UnversionedLaneRecord {
+            tag: "aaa".to_owned(),
+        },
+    )
+    .unwrap();
+    let first_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+    let before = testkit::lane_read_counts();
+    let first = read_unversioned_lane(&path);
+    let warm = read_unversioned_lane(&path);
+    assert_eq!((*first).as_ref().unwrap().tag, "aaa");
+    assert!(Arc::ptr_eq(&first, &warm));
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+
+    let ext_path = path.clone();
+    std::thread::spawn(move || {
+        let tmp = ext_path.with_extension("ext.tmp");
+        let body = serde_json::to_vec(&UnversionedLaneRecord {
+            tag: "bbb".to_owned(),
+        })
+        .unwrap();
+        let mut file = std::fs::File::create(&tmp).unwrap();
+        io::Write::write_all(&mut file, &body).unwrap();
+        file.set_modified(first_mtime).unwrap();
+        drop(file);
+        std::fs::rename(&tmp, &ext_path).unwrap();
+    })
+    .join()
+    .unwrap();
+
+    let before = testkit::lane_read_counts();
+    let replaced = read_unversioned_lane(&path);
+    assert_eq!((*replaced).as_ref().unwrap().tag, "bbb");
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+
+    let corrupt_tmp = path.with_extension("corrupt.tmp");
+    std::fs::write(&corrupt_tmp, b"{").unwrap();
+    std::fs::rename(&corrupt_tmp, &path).unwrap();
+    let before = testkit::lane_read_counts();
+    assert!(read_unversioned_lane(&path).is_none());
+    assert!(read_unversioned_lane(&path).is_none());
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+
+    std::fs::remove_file(&path).unwrap();
+    let before = testkit::lane_read_counts();
+    assert!(read_unversioned_lane(&path).is_none());
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 0);
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &path,
+        &UnversionedLaneRecord {
+            tag: "ccc".to_owned(),
+        },
+    )
+    .unwrap();
+    let before = testkit::lane_read_counts();
+    let recreated = read_unversioned_lane(&path);
+    assert_eq!((*recreated).as_ref().unwrap().tag, "ccc");
+    assert_eq!(testkit::lane_read_counts().1 - before.1, 1);
+}
+
+struct AppendOnRead {
+    file: std::fs::File,
+    path: PathBuf,
+    before_first_read: Option<&'static [u8]>,
+    at_eof: Option<&'static [u8]>,
+}
+
+impl io::Read for AppendOnRead {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(tail) = self.before_first_read.take() {
+            let mut writer = std::fs::OpenOptions::new().append(true).open(&self.path)?;
+            io::Write::write_all(&mut writer, tail)?;
+        }
+        let read = self.file.read(buf)?;
+        if read == 0
+            && let Some(tail) = self.at_eof.take()
+        {
+            let mut writer = std::fs::OpenOptions::new().append(true).open(&self.path)?;
+            io::Write::write_all(&mut writer, tail)?;
+        }
+        Ok(read)
+    }
+}
+
+#[test]
+fn read_stamped_bytes_stats_handle_before_reading_so_appends_force_reparse() {
+    let dir = tempfile::tempdir().unwrap();
+    let eof_path = dir.path().join("append-after-eof.log");
+    std::fs::write(&eof_path, b"line-1\n").unwrap();
+
+    let cache = KeyedParseCache::<String>::default();
+    let initial_stamp = FileStamp::from_metadata(&std::fs::metadata(&eof_path).unwrap());
+    let mut observed_stamp = None;
+    let first = cache
+        .try_read_entry_stamped(
+            &eof_path,
+            Some(initial_stamp),
+            || {
+                let mut reader = AppendOnRead {
+                    file: std::fs::File::open(&eof_path)?,
+                    path: eof_path.clone(),
+                    before_first_read: None,
+                    at_eof: Some(b"line-2\n"),
+                };
+                let (stamp, bytes) = read_stamped_from(&mut reader, |r| {
+                    Ok(FileStamp::from_metadata(&r.file.metadata()?))
+                })?;
+                observed_stamp = Some((stamp, bytes.len()));
+                Ok((stamp, bytes))
+            },
+            std::convert::identity,
+            |bytes| Ok(String::from_utf8(bytes.to_vec()).ok()),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.as_str(), "line-1\n");
+    let (stored_stamp, parsed_len) = observed_stamp.unwrap();
+    assert!(
+        stored_stamp.len <= parsed_len as u64,
+        "stored stamp len {} must never exceed parsed bytes len {}",
+        stored_stamp.len,
+        parsed_len,
+    );
+
+    let after_append = cache
+        .read_with(&eof_path, |bytes| String::from_utf8(bytes.to_vec()).ok())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after_append.as_str(),
+        "line-1\nline-2\n",
+        "an append landing after EOF must invalidate the cached parse on the next read",
+    );
+
+    let mid_path = dir.path().join("append-between-stat-and-read.log");
+    std::fs::write(&mid_path, b"part-1\n").unwrap();
+    let mid_stamp = FileStamp::from_metadata(&std::fs::metadata(&mid_path).unwrap());
+    let mut mid_observed = None;
+    let first_mid = cache
+        .try_read_entry_stamped(
+            &mid_path,
+            Some(mid_stamp),
+            || {
+                let mut reader = AppendOnRead {
+                    file: std::fs::File::open(&mid_path)?,
+                    path: mid_path.clone(),
+                    before_first_read: Some(b"part-2\n"),
+                    at_eof: None,
+                };
+                let (stamp, bytes) = read_stamped_from(&mut reader, |r| {
+                    Ok(FileStamp::from_metadata(&r.file.metadata()?))
+                })?;
+                mid_observed = Some((stamp, bytes.len()));
+                Ok((stamp, bytes))
+            },
+            std::convert::identity,
+            |bytes| Ok(String::from_utf8(bytes.to_vec()).ok()),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_mid.as_str(), "part-1\npart-2\n");
+    let (mid_stored, mid_parsed_len) = mid_observed.unwrap();
+    assert!(mid_stored.len < mid_parsed_len as u64);
+
+    let settled = cache
+        .read_with(&mid_path, |bytes| String::from_utf8(bytes.to_vec()).ok())
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.as_str(), "part-1\npart-2\n");
+    assert!(!Arc::ptr_eq(&first_mid, &settled));
+}

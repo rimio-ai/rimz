@@ -23,6 +23,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -122,13 +123,10 @@ pub(in crate::sidebar) struct LaunchedFacts {
     pub pr: BookingPr,
 }
 
-pub(in crate::sidebar) fn read_launched_cache(path: &Path) -> LaunchedCache {
-    let cache: LaunchedCache = crate::disk::atomic::read_json_cache(path);
-    if cache.version == LAUNCHED_CACHE_VERSION {
-        cache
-    } else {
-        LaunchedCache::default()
-    }
+pub(in crate::sidebar) fn read_launched_cache(path: &Path) -> Arc<LaunchedCache> {
+    crate::disk::parse_cache::read_json_cache_matching(path, |cache: &LaunchedCache| {
+        cache.version == LAUNCHED_CACHE_VERSION
+    })
 }
 
 pub(super) fn refresh_launched_for(
@@ -170,7 +168,7 @@ pub(super) fn refresh_launched_for(
         version: LAUNCHED_CACHE_VERSION,
         launched,
     };
-    if refreshed == prior {
+    if refreshed == *prior {
         return;
     }
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &refreshed) {
