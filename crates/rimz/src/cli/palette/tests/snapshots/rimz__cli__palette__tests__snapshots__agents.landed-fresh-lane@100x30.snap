@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ █                                                                                                5
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NEEDS YOU                                             0  │ @work-b · claude
+ ⑂ main                                                   │ ⢿ working
+ ○ @spare-agent    claude  spare live agent for ac…   1m  │ ───────────────────────────────────────
+ ⑂ fresh-lane                                             │ working in fresh-lane
+▶⢿ @work-b         claude  working in fresh-lane          │ ───────────────────────────────────────
+ ⑂ lane-a                                                 │   where   #fresh-lane · branch fresh-l…
+ ⢿ @work-a         claude  working in lane-a              │   model   Opus 5.5 · high
+ INACTIVE                                                 │   active  just now
+ ⑂ lane-old #2141                               ✕ closed  │   started 4m ago
+ ○ @quiet-pine     codex   closed prototype           2h  │
+ ↩ account-facts ✓ #2140                        ✓ merged  │
+ ✓ @hardy-cedar    codex   account facts split        3h  │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz pane focus @work-b                                     ⏎ go to pane  ⇥ actions  esc for j/k

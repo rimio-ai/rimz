@@ -12,7 +12,7 @@ use crate::agents::AgentStatus;
 use crate::config::GlyphRole;
 use crate::store::snapshot::{
     PipelinePosition, SidebarPipeline, SidebarRow, SidebarStatusCount, SidebarWorktreeGroup,
-    SidebarWorktreeKind, WorktreePrState, WorktreeTrunkSync,
+    SidebarWorktreeKind, WorktreeTrunkSync,
 };
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
@@ -776,9 +776,7 @@ fn group_header(
             Some(theme.glyph(GlyphRole::ChannelHash))
         }
         _ => {
-            let role = if group.trunk_sync == Some(WorktreeTrunkSync::Merged)
-                || group.pr_state == Some(WorktreePrState::Merged)
-            {
+            let role = if group.shows_merged_glyph() {
                 GlyphRole::WorktreeMerge
             } else {
                 GlyphRole::WorktreeBranch

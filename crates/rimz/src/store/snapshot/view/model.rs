@@ -999,6 +999,11 @@ impl SidebarWorktreeGroup {
         };
         Some(self.pr_marker().unwrap_or(fallback))
     }
+
+    pub fn shows_merged_glyph(&self) -> bool {
+        self.trunk_sync == Some(WorktreeTrunkSync::Merged)
+            || self.pr_state == Some(WorktreePrState::Merged)
+    }
 }
 
 /// The unique non-empty team in a cohort. Unstamped members are tolerated;
@@ -1301,6 +1306,51 @@ mod tests {
             ])
             .collapses()
         );
+    }
+
+    #[test]
+    fn shows_merged_glyph_matches_trunk_or_pr_merged() {
+        let base = collapse_test_group(vec![]);
+        let cases = [
+            (Some(true), Some(WorktreeTrunkSync::Pristine), None, false),
+            (Some(true), Some(WorktreeTrunkSync::Diverged), None, false),
+            (
+                Some(true),
+                Some(WorktreeTrunkSync::Pristine),
+                Some(WorktreePrState::Closed),
+                false,
+            ),
+            (
+                Some(true),
+                Some(WorktreeTrunkSync::Pristine),
+                Some(WorktreePrState::Open),
+                false,
+            ),
+            (Some(false), Some(WorktreeTrunkSync::Merged), None, true),
+            (
+                None,
+                Some(WorktreeTrunkSync::Diverged),
+                Some(WorktreePrState::Merged),
+                true,
+            ),
+            (
+                Some(true),
+                Some(WorktreeTrunkSync::Merged),
+                Some(WorktreePrState::Merged),
+                true,
+            ),
+        ];
+        for (landed, trunk_sync, pr_state, expected) in cases {
+            let mut group = base.clone();
+            group.landed = landed;
+            group.trunk_sync = trunk_sync;
+            group.pr_state = pr_state;
+            assert_eq!(
+                group.shows_merged_glyph(),
+                expected,
+                "landed={landed:?} trunk_sync={trunk_sync:?} pr_state={pr_state:?}"
+            );
+        }
     }
 
     #[test]

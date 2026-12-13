@@ -853,7 +853,11 @@ pub(super) fn target_actions(
                 Some("go to pane"),
                 "pane focus",
                 Action {
-                    args: vec!["pane".into(), "focus".into(), card.target.clone()],
+                    args: vec![
+                        "pane".into(),
+                        "focus".into(),
+                        card.focus_target().to_owned(),
+                    ],
                     effect: Effect::Act,
                 },
                 format!("Focuses {}'s pane and closes the palette.", card.label),

@@ -23,7 +23,7 @@ use rimz::store::snapshot::{
     AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, ProcessCard,
     ProcessState, RowCard, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
     SidebarWorktreeKind, WaitClock, WorktreeCi, WorktreeMarker, WorktreePrQueue, WorktreePrState,
-    WorktreeTrunkSync, inbox_key, needs_you,
+    inbox_key, needs_you,
 };
 use rimz::tui::text_area::{TextAreaOutcome, sanitize_paste};
 use rimz::worktree::WorktreeClass;
@@ -367,7 +367,6 @@ pub(super) fn status_head_from_str(agent: bool, status: &str) -> RowStatusHead {
     RowStatusHead::Agent(rimz::theme::agent_status_head(parsed))
 }
 
-#[cfg(test)]
 pub(super) fn rest_inbox_key(ordinal: usize) -> InboxKey {
     synth_inbox_key(
         Some(AgentStatus::Idle),
@@ -383,6 +382,7 @@ pub(super) struct Candidate {
     pub(super) id: String,
     pub(super) pane: Option<PaneId>,
     pub(super) target: String,
+    pub(super) focus_target: Option<String>,
     pub(super) agent: bool,
     pub(super) compact: bool,
     pub(super) label: String,
@@ -416,6 +416,12 @@ pub(super) struct Candidate {
     pub(super) registered_at: Option<Timestamp>,
     pub(super) context_percent: Option<u8>,
     pub(super) resumable: bool,
+}
+
+impl Candidate {
+    pub(super) fn focus_target(&self) -> &str {
+        self.focus_target.as_deref().unwrap_or(&self.target)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1252,9 +1258,7 @@ pub(super) fn room_roster_with_root_at(
             });
         let group_place =
             classify_card_place(snapshot, fallback_root, Some(group), None, group_checkout);
-        let landed_glyph = group.landed == Some(true)
-            || group.trunk_sync == Some(WorktreeTrunkSync::Merged)
-            || group.pr_state == Some(WorktreePrState::Merged);
+        let landed_glyph = group.shows_merged_glyph();
         let stands_without_rows =
             group.pr_state == Some(WorktreePrState::Open) || !group.workflows.is_empty();
         groups.push(RoomGroup {
@@ -1279,25 +1283,17 @@ pub(super) fn room_roster_with_root_at(
             place: group_place,
         });
         for row in group.rows.iter() {
-            if let Some(pane) = &row.pane {
-                cards.push(row_card(
-                    &roster,
-                    fallback_root,
-                    group,
-                    row,
-                    &pane.pane_id,
-                    &cohorts,
-                    &demotion,
-                    now,
-                    ordinal,
-                ));
+            let row_ordinal = row.pane.as_ref().map(|_| {
+                let current = ordinal;
                 ordinal += 1;
-            }
+                current
+            });
+            let mut child_cards = Vec::new();
             for child in row.sub_agents() {
                 if child.pane.is_none() {
                     continue;
                 }
-                cards.push(child_card(
+                child_cards.push(child_card(
                     &roster,
                     fallback_root,
                     group,
@@ -1309,6 +1305,26 @@ pub(super) fn room_roster_with_root_at(
                 ));
                 ordinal += 1;
             }
+            if let (Some(pane), Some(row_ordinal)) = (&row.pane, row_ordinal) {
+                let delegated_to_own_card = row.delegated_wait().is_some_and(|wait| {
+                    child_cards.iter().any(|card| {
+                        card.id == wait.child_id && card.inbox_key.tier() == InboxTier::NeedsYou
+                    })
+                });
+                cards.push(row_card(
+                    &roster,
+                    fallback_root,
+                    group,
+                    row,
+                    &pane.pane_id,
+                    &cohorts,
+                    &demotion,
+                    now,
+                    row_ordinal,
+                    delegated_to_own_card,
+                ));
+            }
+            cards.extend(child_cards);
         }
     }
     for card in &cards {
@@ -1364,11 +1380,28 @@ fn row_card(
     demotion: &ParkDemotion,
     now: Timestamp,
     ordinal: usize,
+    delegated_to_own_card: bool,
 ) -> Candidate {
     let card = row.as_agent();
     let agent_state = roster.agent(&row.id);
     let needs = agent_state.and_then(|agent| needs_you(agent, Some(row), None, demotion, now));
-    let key = inbox_key(row, needs.as_ref(), ordinal);
+    let key = if delegated_to_own_card {
+        rest_inbox_key(ordinal)
+    } else {
+        inbox_key(row, needs.as_ref(), ordinal)
+    };
+    let focus_target = (!delegated_to_own_card && key.tier() == InboxTier::NeedsYou)
+        .then(|| row.attention_pane())
+        .flatten()
+        .filter(|attention_pane| *attention_pane != pane)
+        .map(|attention_pane| {
+            row.delegated_wait()
+                .and_then(|wait| roster.agent(&wait.child_id))
+                .map_or_else(
+                    || attention_pane.to_string(),
+                    |child_state| roster.target(child_state, Some(attention_pane)),
+                )
+        });
     let status = card.map_or_else(
         || match row.process_state().unwrap_or_default() {
             ProcessState::Idle => "idle",
@@ -1597,6 +1630,7 @@ fn row_card(
         id: row.id.clone(),
         pane: Some(pane.clone()),
         target,
+        focus_target,
         agent,
         compact,
         label,
@@ -1802,6 +1836,7 @@ fn child_card(
         id: child.id.clone(),
         pane: child.pane.clone(),
         target,
+        focus_target: None,
         agent,
         compact,
         label,
@@ -2013,7 +2048,11 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
         continue_launch: None,
         highlight,
         action: Some(Action {
-            args: vec!["pane".into(), "focus".into(), card.target.clone()],
+            args: vec![
+                "pane".into(),
+                "focus".into(),
+                card.focus_target().to_owned(),
+            ],
             effect: Effect::Act,
         }),
     }
