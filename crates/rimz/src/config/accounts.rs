@@ -26,7 +26,6 @@ pub enum AccountBudgetConfigError {
     SharedHistory { kind: String, name: LoginName },
 }
 
-/// An account dollar cap, measured over a local day or a UTC calendar month.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountCap {
     cents: u64,
@@ -113,66 +112,41 @@ pub enum AccountCapParseError {
     TooLarge(String),
 }
 
-/// Provider-account enrichment preferences.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AccountsConfig {
-    /// Machine account selections for new rooms, below explicit and project selections.
     #[serde(rename = "use", skip_serializing_if = "BTreeMap::is_empty")]
     pub use_accounts: RoomLogins,
-    /// Day or month dollar caps by provider kind, shared across rooms and
-    /// applied once per history pool of the kind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub budget: BTreeMap<String, AccountCap>,
-    /// Display-only monthly USD ceiling by provider kind. It scales the
-    /// extra/API usage bar when no provider limit is available; it is not a
-    /// provider-enforced spending limit.
     pub usage_limit_usd: BTreeMap<String, UsageLimitUsd>,
-    /// Machine-local weekly plan capacity overrides keyed by provider kind then
-    /// built-in `plan_key`. Invalid entries warn and are ignored.
     #[serde(default, skip_serializing_if = "AccountCapacityOverrides::is_empty")]
     pub capacity: AccountCapacityOverrides,
-    /// Named Claude accounts: each one a standalone `CLAUDE_CONFIG_DIR`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claude: BTreeMap<LoginName, NamedAccount>,
-    /// Named Codex accounts: each one a standalone `CODEX_HOME`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub codex: BTreeMap<LoginName, NamedAccount>,
-    /// Named Pi accounts: each one a standalone `PI_CODING_AGENT_DIR`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pi: BTreeMap<LoginName, NamedAccount>,
-    /// Named Antigravity accounts: each one a provider directory whose login
-    /// files (shared) or whole directory (standalone) a launch mounts over agy's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub antigravity: BTreeMap<LoginName, NamedAccount>,
-    /// Named Grok accounts: each one a standalone `GROK_HOME` that links
-    /// user settings into `~/.grok`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grok: BTreeMap<LoginName, NamedAccount>,
 }
 
-/// One declared account of a provider kind. An empty table takes the default
-/// home under the RimZ data root. Unknown fields are refused because a mistyped
-/// `home` must not silently launch the account into a different home.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NamedAccount {
-    /// Display text only; the name remains the account's identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The provider home this account launches into. `None` means the default
-    /// location RimZ derives from the kind and the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<PathBuf>,
-    /// Absent means shared; only `standalone` is written back.
     #[serde(default, skip_serializing_if = "AccountHistory::is_shared")]
     pub history: AccountHistory,
-    /// Overrides the kind cap only when this account has standalone history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<AccountCap>,
 }
 
-/// A display label's broken rule, independent of account usability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AccountLabelError {
     #[error("must not be empty")]
@@ -186,7 +160,6 @@ pub enum AccountLabelError {
 }
 
 impl NamedAccount {
-    /// Validate a label on write; readers ignore invalid labels instead.
     pub fn validate_label(label: &str) -> Result<(), AccountLabelError> {
         if label.chars().any(char::is_control) {
             return Err(AccountLabelError::Control);
@@ -205,16 +178,11 @@ impl NamedAccount {
     }
 }
 
-/// Whether a named account keeps its provider history to itself.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AccountHistory {
-    /// Everything but credentials is the default provider home's: the
-    /// account home links there, sessions and transcripts included.
     #[default]
     Shared,
-    /// The account home holds its own sessions and transcripts and links
-    /// its settings alone.
     Standalone,
 }
 
@@ -226,9 +194,6 @@ impl AccountHistory {
         }
     }
 
-    /// The history mode in effect for a named account of `kind`. Kinds whose
-    /// adapter has no shared-history mechanism stay standalone regardless of
-    /// the config value.
     pub fn effective_for(self, kind: &AgentKind) -> Self {
         if crate::agents::find_definition(kind.as_str())
             .is_some_and(|adapter| adapter.supports_shared_history())
@@ -253,7 +218,6 @@ impl std::str::FromStr for AccountHistory {
 }
 
 impl AccountsConfig {
-    /// Borrow core account declarations, with the full lenient load's defaults and file guard.
     pub(crate) fn with_lenient<T>(read: impl FnOnce(&Self) -> T) -> T {
         Self::with_lenient_from(&super::MachineConfig::config_path(), read)
     }
@@ -262,7 +226,6 @@ impl AccountsConfig {
         read(&super::read_core_lenient(path).accounts)
     }
 
-    /// The valid display label of a declared named account, never an identity.
     pub fn label(&self, key: &LoginKey) -> Option<&str> {
         if key.name.is_default() {
             return None;
@@ -272,7 +235,6 @@ impl AccountsConfig {
         Some(label)
     }
 
-    /// Dashboard title using the theme-resolved product and the label or name.
     pub fn provider_title(&self, product: &str, key: &LoginKey) -> String {
         if key.name.is_default() {
             return product.to_owned();
@@ -283,8 +245,6 @@ impl AccountsConfig {
         )
     }
 
-    /// Invalid `[accounts.capacity.<kind>]` entries for room-start and
-    /// `rimz accounts` warnings.
     pub fn capacity_warnings(&self) -> Vec<(String, String)> {
         self.capacity
             .invalid()
@@ -293,7 +253,6 @@ impl AccountsConfig {
             .collect()
     }
 
-    /// Invalid labels and their fixes for room-start and account-list warnings.
     pub fn label_warnings(&self) -> Vec<(String, String)> {
         let mut warnings = Vec::new();
         for kind in crate::agents::known_kinds() {
@@ -319,9 +278,6 @@ impl AccountsConfig {
         self.budget.get(kind).copied()
     }
 
-    /// The declared accounts of a kind, or `None` for a kind that cannot carry
-    /// named accounts. This and [`Self::named_mut`] are the only places the
-    /// supported kinds are listed.
     pub fn named(&self, kind: &AgentKind) -> Option<&BTreeMap<LoginName, NamedAccount>> {
         match kind.as_str() {
             "claude" => Some(&self.claude),
@@ -427,19 +383,13 @@ fn validate_budget_descriptor(
     Ok(())
 }
 
-/// One valid machine-config override for a plan's weekly capacity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct AccountCapacityOverride {
-    /// Positive weekly capacity in the provider's unit, replacing the built-in while active.
     pub units: u32,
-    /// Optional inclusive end date in the configured machine timezone (`YYYY-MM-DD`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<jiff::civil::Date>,
 }
 
-/// Machine-config weekly capacity overrides (`[accounts.capacity.<kind>]`).
-/// Invalid entries are kept as warnings and ignored during deserialization so a
-/// broken override never fails `config.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct AccountCapacityOverrides {
@@ -453,14 +403,10 @@ impl AccountCapacityOverrides {
         self.entries.is_empty()
     }
 
-    /// Each invalid entry's setting path and what is wrong with it.
     pub(super) fn invalid(&self) -> &[(String, String)] {
         &self.invalid
     }
 
-    /// The active override for `(kind, plan_key)` at `now` in `time_zone`.
-    /// An override with an `until` date stays active through the end of that
-    /// calendar day in `time_zone`.
     pub(crate) fn active_for(
         &self,
         kind: &str,
@@ -477,7 +423,6 @@ impl AccountCapacityOverrides {
         Some(entry)
     }
 
-    /// Parse a strict `YYYY-MM-DD` calendar date string.
     fn parse_calendar_date(raw: &str) -> Option<jiff::civil::Date> {
         let bytes = raw.as_bytes();
         if bytes.len() != 10
@@ -501,8 +446,6 @@ impl AccountCapacityOverrides {
             .join(", ")
     }
 
-    /// Validate that `kind` names a provider with a built-in capacity table and
-    /// that `plan_key` is declared in that table.
     pub(crate) fn validate_entry_path(kind: &str, plan_key: &str) -> Result<(), String> {
         let capacities = Self::capacities_for_kind(kind)?;
         if !capacities.contains_key(plan_key) {
@@ -672,7 +615,6 @@ impl<'de> Deserialize<'de> for AccountCapacityOverrides {
     }
 }
 
-/// A USD amount stored as integer cents so config structs keep `Eq`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UsageLimitUsd {
     cents: u64,

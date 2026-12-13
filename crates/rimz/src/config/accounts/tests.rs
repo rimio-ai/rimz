@@ -536,7 +536,6 @@ ultra = { units = 500 }
         .collect();
     assert_eq!(results, expected);
 
-    // An alias kind warns with the canonical provider name and leaves built-in capacity intact.
     std::fs::write(&path, "[accounts.capacity.agy]\nultra = { units = 500 }\n").unwrap();
     let loaded = crate::config::MachineConfig::load_from(&path, root.path()).unwrap();
     let warnings = loaded.accounts.capacity_warnings();
@@ -554,7 +553,11 @@ ultra = { units = 500 }
         &utc,
     )
     .expect("antigravity ultra built-in");
-    assert_eq!(agy.source, crate::agents::PlanCapacitySource::Builtin);
+    assert_eq!(
+        agy.source,
+        crate::agents::PlanCapacitySource::Builtin,
+        "alias override must leave built-in capacity intact"
+    );
     assert_eq!(agy.units, 2000);
 }
 
