@@ -373,8 +373,13 @@ fn fresh_lane_rebuilds_team_and_skips_flat_roots() {
         panic!("only the team returns");
     };
     assert_eq!(team.cohort.seeds, vec![CohortSeed::Fresh; 2]);
+    let built_requests: Vec<_> = team
+        .layout
+        .agent_cells()
+        .map(|cell| refill_seat_request(cell, &ResumeOverrides::default()))
+        .collect();
     assert_eq!(
-        team.fresh_requests,
+        built_requests,
         vec![
             crate::harness::seat::SeatRequest::for_profile("claude-plan"),
             crate::harness::seat::SeatRequest::for_profile("codex-code"),
@@ -2789,28 +2794,23 @@ fn continue_refill_builds_seat_request_only_for_fresh_seats_and_resumed_skips_it
         CohortSeed::Fresh,
     ];
     let claude = crate::agents::resolve_harness("claude").unwrap();
-    let (_, fresh_requests) = restore_routed_cells_with_requests(
-        &mut layout,
-        &seeds,
-        &profiles,
-        None,
-        &ResumeOverrides {
-            team: None,
-            permission_mode: Some(PermissionMode::Yolo),
-            preset: LaunchPreset {
-                effort: Some(" high ".to_owned()),
-                fast: Some(true),
-                ..Default::default()
-            },
-            selection: Selection::default()
-                .harness(Some(claude))
-                .tier(Some(crate::config::tiers::ModelTier::Senior)),
+    let overrides = ResumeOverrides {
+        team: None,
+        permission_mode: Some(PermissionMode::Yolo),
+        preset: LaunchPreset {
+            effort: Some(" high ".to_owned()),
+            fast: Some(true),
+            ..Default::default()
         },
-    )
-    .unwrap();
+        selection: Selection::default()
+            .harness(Some(claude))
+            .tier(Some(crate::config::tiers::ModelTier::Senior)),
+    };
+    let built_request =
+        refill_seat_request(layout.agent_cells().nth(1).expect("coder cell"), &overrides);
     assert_eq!(
-        fresh_requests,
-        vec![SeatRequest {
+        built_request,
+        SeatRequest {
             profile: Some("coder".to_owned()),
             harness: Some(claude),
             model: Some("senior".to_owned()),
@@ -2822,25 +2822,58 @@ fn continue_refill_builds_seat_request_only_for_fresh_seats_and_resumed_skips_it
             timeout: None,
             max_turns: None,
             fast: Some(true),
-        }]
+        }
     );
+    restore_routed_cells(&mut layout, &seeds, &profiles, None, &overrides).unwrap();
+    let restored_coder = layout.agent_cells().nth(1).expect("restored coder cell");
+    assert_eq!(restored_coder.launch.mode, Some(PermissionMode::Yolo));
+    assert_eq!(restored_coder.launch.effort.as_deref(), Some("high"));
+    assert_eq!(restored_coder.launch.fast, Some(true));
 
     let droid_profiles = ProfilesConfig::default();
     let mut droid_layout = LayoutSpec::single(crate::harness::spec::Cell::agent(
         AgentKind::new_unchecked("droid"),
     ));
     let droid_resumed = agent("droid", "d1", "/repo", 5);
-    let (_, resumed_only_requests) = restore_routed_cells_with_requests(
+    let droid = crate::agents::resolve_harness("droid").unwrap();
+    let droid_overrides = ResumeOverrides {
+        selection: Selection::default().harness(Some(droid)),
+        ..Default::default()
+    };
+    restore_routed_cells(
         &mut droid_layout,
         &[CohortSeed::Resume(Box::new(droid_resumed))],
         &droid_profiles,
         None,
-        &ResumeOverrides {
-            selection: Selection::default()
-                .harness(Some(crate::agents::resolve_harness("droid").unwrap())),
-            ..Default::default()
-        },
+        &droid_overrides,
     )
     .expect("resumed droid seat skips SeatRequest and check_pin");
-    assert!(resumed_only_requests.is_empty());
+    let mut fresh_droid_layout = LayoutSpec::single(crate::harness::spec::Cell::agent(
+        AgentKind::new_unchecked("droid"),
+    ));
+    let fresh_droid_request = refill_seat_request(
+        fresh_droid_layout.agent_cells().next().expect("droid cell"),
+        &droid_overrides,
+    );
+    assert_eq!(
+        fresh_droid_request,
+        SeatRequest {
+            profile: Some("droid".to_owned()),
+            harness: Some(droid),
+            ..Default::default()
+        }
+    );
+    restore_routed_cells(
+        &mut fresh_droid_layout,
+        &[CohortSeed::Fresh],
+        &droid_profiles,
+        None,
+        &droid_overrides,
+    )
+    .expect("fresh droid refill launches without check_pin refusal");
+    let restored_droid = fresh_droid_layout
+        .agent_cells()
+        .next()
+        .expect("restored droid cell");
+    assert_eq!(restored_droid.kind.as_str(), "droid");
 }

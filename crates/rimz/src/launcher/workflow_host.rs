@@ -8,7 +8,6 @@ use anyhow::{Context, Result};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use super::start_gate;
 use super::stop::{self, StopRoom};
 use super::{LaunchOutcome, Preparation, Unattended};
 use crate::harness::block::{self, BlockName, Caller};
@@ -33,6 +32,23 @@ struct Seat {
     kind: crate::ids::AgentKind,
     account: Option<crate::ids::LoginName>,
     headroom: Option<Headroom>,
+}
+
+fn forecast_account(
+    kind: &crate::ids::AgentKind,
+    requested: &crate::store::writer::LaunchLogin,
+    room_logins: &crate::agents::RoomLoginSet,
+    accounts: &crate::config::AccountsConfig,
+) -> std::result::Result<Option<crate::ids::LoginName>, crate::agents::RoomLoginErr> {
+    match requested {
+        crate::store::writer::LaunchLogin::RoomDefault => Ok(room_logins
+            .default_login(kind.as_str())
+            .map(|login| login.name().clone())),
+        crate::store::writer::LaunchLogin::Pinned(name) => {
+            crate::agents::session_login(kind, Some(name), accounts)
+                .map(|login| Some(login.name().clone()))
+        }
+    }
 }
 
 /// The seats a call of `block` with `object` opens, resolved as `WorkflowRoom::open` resolves
@@ -422,12 +438,8 @@ impl WorkflowRoom {
                     crate::store::writer::LaunchLogin::RoomDefault,
                     crate::store::writer::LaunchLogin::Pinned,
                 );
-                seat.account = start_gate::forecast_account(
-                    &seat.kind,
-                    &requested,
-                    &room_logins,
-                    &machine.accounts,
-                )?;
+                seat.account =
+                    forecast_account(&seat.kind, &requested, &room_logins, &machine.accounts)?;
                 Ok(seat)
             })
             .collect()

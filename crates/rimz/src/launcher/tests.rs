@@ -944,51 +944,6 @@ fn launch_identity(kind: &str, name: &str) -> AgentLaunchIdentity {
         prompt: None,
     }
 }
-#[test]
-fn a_request_account_pin_outranks_a_subagents_parent() {
-    use crate::store::writer::LaunchLogin;
-    let codex = AgentKind::new_unchecked("codex");
-    let mut caller = AgentState::stub("codex", "parent", AgentStatus::Running);
-    caller.login = Some("spare".parse().unwrap());
-    let mut request = supervised_request("fix-it", true);
-    assert_eq!(
-        resolve::launch_login(&request, Some(&caller), &codex),
-        LaunchLogin::Pinned("spare".parse().unwrap())
-    );
-    request.seat.account = Some("work".parse().unwrap());
-    assert_eq!(
-        resolve::launch_login(&request, Some(&caller), &codex),
-        LaunchLogin::Pinned("work".parse().unwrap())
-    );
-}
-
-#[test]
-fn supervised_selection_checks_subagent_allowlist() {
-    let mut caller = AgentState::stub("claude", "parent", AgentStatus::Running);
-    caller.profile = Some("planner".to_owned());
-    let profiles: crate::config::ProfilesConfig = toml::from_str(
-        r#"
-        [planner]
-        agent = "claude"
-        subagents = ["explorer"]
-        "#,
-    )
-    .expect("profiles");
-    let mut request = supervised_request("fix-it", true);
-    request.seat.profile = Some("explorer".to_owned());
-    request.seat.harness = Some(crate::agents::resolve_harness("codex").unwrap());
-
-    let empty = crate::config::ProfilesConfig::default();
-    resolve::check_supervised_subagent_allowed(&request, Some(&caller), &profiles, &empty)
-        .expect("allowed subagent with unlisted --harness");
-
-    request.seat.profile = Some("codex".to_owned());
-    request.seat.harness = Some(crate::agents::resolve_harness("claude").unwrap());
-    let error =
-        resolve::check_supervised_subagent_allowed(&request, Some(&caller), &profiles, &empty)
-            .expect_err("unlisted subagent");
-    assert!(error.to_string().contains("profile `planner`"), "{error:#}");
-}
 
 #[test]
 fn unsupported_adapter_keeps_subagent_reminder_in_user_prompt() {
@@ -1230,6 +1185,9 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
     ]);
     cell.seat_consensus_skill = true;
 
+    let machine = crate::config::MachineConfig::default();
+    let default_login =
+        crate::agents::ProviderLogin::default_for(AgentKind::new_unchecked("claude"));
     let mut checked_folder_trust = HashSet::new();
     let mut noticed_hook_trust = HashSet::new();
     let mut interaction = AcceptAll;
@@ -1237,7 +1195,8 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         &workspace,
         &runtime,
         &cell,
-        crate::store::writer::LaunchLogin::RoomDefault,
+        &default_login,
+        &machine.accounts,
         crate::config::Isolation::Host,
         CellStart::Launch(None),
         &mut checked_folder_trust,
@@ -1258,7 +1217,8 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         &workspace,
         &runtime,
         &cell,
-        crate::store::writer::LaunchLogin::RoomDefault,
+        &default_login,
+        &machine.accounts,
         crate::config::Isolation::Host,
         CellStart::Launch(None),
         &mut checked_folder_trust,
@@ -1276,8 +1236,6 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         "unexpected error: {err:#}"
     );
 
-    // An explicit `Pinned(default)` checks the recorded `default` account directly even when the
-    // room's own account selection is blocked (e.g., untrusted project `[accounts]` table).
     std::fs::create_dir_all(repo.join(".rimz")).unwrap();
     std::fs::write(
         repo.join(".rimz/config.toml"),
@@ -1286,30 +1244,31 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
     .unwrap();
     let plain = agent_cell("claude");
     assert!(
-        check_cell(
-            &workspace,
-            &runtime,
-            &plain,
-            crate::store::writer::LaunchLogin::RoomDefault,
-            crate::config::Isolation::Host,
-            CellStart::Launch(None),
-            &mut checked_folder_trust,
-            &mut noticed_hook_trust,
-            |_| "rimz hooks trust claude".to_owned(),
+        seat_resolver::replay_cell_login(
+            &plain.kind,
             None,
-            None,
-            None,
-            crate::harness::launch::PreflightCheckout::Cwd,
-            &mut interaction,
+            &state,
+            &workspace.project_root,
+            &machine,
         )
         .is_err(),
         "RoomDefault must fail when the room's project account selection is untrusted"
     );
-    let (pinned_login, _) = check_cell(
+    let pinned_login = seat_resolver::replay_cell_login(
+        &plain.kind,
+        Some(&crate::ids::LoginName::default()),
+        &state,
+        &workspace.project_root,
+        &machine,
+    )
+    .expect("Pinned(default) must resolve default without reading room_accounts");
+    assert!(pinned_login.is_default(), "{}", pinned_login.name());
+    check_cell(
         &workspace,
         &runtime,
         &plain,
-        crate::store::writer::LaunchLogin::Pinned(crate::ids::LoginName::default()),
+        &pinned_login,
+        &machine.accounts,
         crate::config::Isolation::Host,
         CellStart::Launch(None),
         &mut checked_folder_trust,
@@ -1321,8 +1280,7 @@ fn check_cell_copies_seat_consensus_skill_marker_to_host_preflight() {
         crate::harness::launch::PreflightCheckout::Cwd,
         &mut interaction,
     )
-    .expect("Pinned(default) must check default without reading room_accounts");
-    assert!(pinned_login.is_default(), "{pinned_login}");
+    .expect("check_cell with pinned default login must succeed");
 }
 
 #[test]
@@ -2161,35 +2119,45 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
             "{label}"
         );
         assert_eq!(cell.launch.tier, None, "{label}");
-        // Verify supervised entry matches for non-team profiles.
         if !matches!(spec, "crew" | "toml_squad") {
             let workspace =
                 crate::workspace::WorkspaceResolver::resolve(repo.path(), None).unwrap();
+            let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
+            let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+            let facts = seat_resolver::ResolveFacts::read(
+                &runtime,
+                &state,
+                &workspace.project_root,
+                &machine,
+                jiff::Timestamp::now(),
+            );
             let mut seat = crate::harness::seat::SeatRequest::for_profile(spec);
             seat.harness = Some(harness);
             seat.model = model_flag.map(str::to_owned);
-            let req = crate::harness::run::SupervisedRunRequest::new(
-                seat,
-                "check".to_owned(),
-                crate::agents::ManagedLaunchState::PendingResolution,
-            );
-            let planned = crate::harness::plan::plan_supervised_launch(
-                &req,
-                None,
-                None,
-                None,
-                &workspace,
-                &machine,
-                effective.clone(),
-                |_| crate::store::writer::LaunchLogin::RoomDefault,
-                &mut Vec::new(),
-                crate::harness::plan::EmbeddedAdmission::None,
+            let knobs = LaunchKnobs::default();
+            let resolved = seat_resolver::resolve_seat(
+                &seat,
+                seat_resolver::SeatContext::Supervised(seat_resolver::SupervisedSeatContext {
+                    prompt: "check",
+                    subagent: false,
+                    subagent_profile: false,
+                    background: false,
+                    team_seat_alone: false,
+                    call: None,
+                    knobs: &knobs,
+                    caller: None,
+                    lane: None,
+                    parent_isolation: None,
+                    machine: &machine,
+                    effective: &effective,
+                    embedded: crate::harness::plan::EmbeddedAdmission::None,
+                }),
+                &facts,
             )
-            .unwrap_or_else(|err| panic!("supervised {label}: {err}"));
-            let sup_cell = planned.layout.agent_cells().next().unwrap();
-            assert_eq!(sup_cell.kind.as_str(), expected_kind, "sup {label}");
+            .unwrap_or_else(|err| panic!("supervised {label}: {}", err.source));
+            assert_eq!(resolved.cell.kind.as_str(), expected_kind, "sup {label}");
             assert_eq!(
-                sup_cell.launch.model.as_deref(),
+                resolved.cell.launch.model.as_deref(),
                 Some(expected_model),
                 "sup {label}"
             );
@@ -2688,12 +2656,16 @@ fn a_worktree_launch_preflights_skills_in_the_checkout_it_runs_in() {
     .unwrap();
     let mut cell = agent_cell("claude");
     cell.skills = Some(vec!["feat-skill".parse().unwrap()]);
+    let default_login =
+        crate::agents::ProviderLogin::default_for(AgentKind::new_unchecked("claude"));
+    let accounts = crate::config::AccountsConfig::default();
     let check = |workspace: &crate::ResolvedWorkspace, checkout| {
         check_cell(
             workspace,
             &runtime,
             &cell,
-            crate::store::writer::LaunchLogin::RoomDefault,
+            &default_login,
+            &accounts,
             crate::config::Isolation::Host,
             CellStart::Launch(None),
             &mut HashSet::new(),
@@ -2998,30 +2970,39 @@ fn lane_bare_role_resolves_against_home_cohort_when_repo_shadows_team() {
     let workspace =
         crate::workspace::WorkspaceResolver::resolve_under(project.path(), None, home.path())
             .unwrap();
-    let sup_request = crate::harness::run::SupervisedRunRequest::new(
-        crate::harness::seat::SeatRequest::for_profile("planner"),
-        "check home cohort role".to_owned(),
-        crate::agents::ManagedLaunchState::PendingResolution,
-    );
-    let lane_ctx = super::resolve::lane_team_context(Some(&snapshot), Some(&lane));
-    let planned = crate::harness::plan::plan_supervised_launch(
-        &sup_request,
-        None,
-        lane_ctx,
-        None,
-        &workspace,
+    let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let facts = seat_resolver::ResolveFacts::read(
+        &runtime,
+        &state,
+        &workspace.project_root,
         &machine,
-        effective.clone(),
-        |_| crate::store::writer::LaunchLogin::RoomDefault,
-        &mut Vec::new(),
-        crate::harness::plan::EmbeddedAdmission::None,
+        jiff::Timestamp::now(),
+    );
+    let seat = crate::harness::seat::SeatRequest::for_profile("planner");
+    let knobs = LaunchKnobs::default();
+    let lane_ctx = super::resolve::lane_team_context(Some(&snapshot), Some(&lane));
+    let planned = seat_resolver::resolve_seat(
+        &seat,
+        seat_resolver::SeatContext::Supervised(seat_resolver::SupervisedSeatContext {
+            prompt: "check home cohort role",
+            subagent: false,
+            subagent_profile: false,
+            background: false,
+            team_seat_alone: false,
+            call: None,
+            knobs: &knobs,
+            caller: None,
+            lane: lane_ctx,
+            parent_isolation: None,
+            machine: &machine,
+            effective: &effective,
+            embedded: crate::harness::plan::EmbeddedAdmission::None,
+        }),
+        &facts,
     )
     .expect("supervised bare role in home cohort lane must resolve against home team");
-    let sup_cell = planned
-        .layout
-        .agent_cells()
-        .next()
-        .expect("sup planner cell");
+    let sup_cell = &planned.cell;
     assert_eq!(sup_cell.launch.profile.as_deref(), Some("crew.planner"));
     assert_eq!(planned.team_name.as_deref(), Some("crew"));
     assert_eq!(sup_cell.launch.role.as_deref(), Some("planner"));
@@ -3112,43 +3093,64 @@ fn machine_referrer_prompt_matching_repo_team_does_not_trip_spec_typo_check() {
     let workspace =
         crate::workspace::WorkspaceResolver::resolve_under(project.path(), None, home.path())
             .unwrap();
-    let sup_request = crate::harness::run::SupervisedRunRequest::new(
-        crate::harness::seat::SeatRequest::for_profile("claude"),
-        "deploy".to_owned(),
-        crate::agents::ManagedLaunchState::PendingResolution,
+    let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    let facts = seat_resolver::ResolveFacts::read(
+        &runtime,
+        &state,
+        &workspace.project_root,
+        &machine,
+        jiff::Timestamp::now(),
     );
+    let seat = crate::harness::seat::SeatRequest::for_profile("claude");
+    let knobs = LaunchKnobs::default();
     for admission in [
         crate::harness::plan::EmbeddedAdmission::Machine,
         crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
     ] {
-        crate::harness::plan::plan_supervised_launch(
-            &sup_request,
-            None,
-            None,
-            None,
-            &workspace,
-            &machine,
-            effective.clone(),
-            |_| crate::store::writer::LaunchLogin::RoomDefault,
-            &mut Vec::new(),
-            admission,
+        seat_resolver::resolve_seat(
+            &seat,
+            seat_resolver::SeatContext::Supervised(seat_resolver::SupervisedSeatContext {
+                prompt: "deploy",
+                subagent: false,
+                subagent_profile: false,
+                background: false,
+                team_seat_alone: false,
+                call: None,
+                knobs: &knobs,
+                caller: None,
+                lane: None,
+                parent_isolation: None,
+                machine: &machine,
+                effective: &effective,
+                embedded: admission,
+            }),
+            &facts,
         )
         .expect("supervised machine referrer prompt matching repo-only team must succeed");
     }
 
-    let sup_doorway_err = crate::harness::plan::plan_supervised_launch(
-        &sup_request,
-        None,
-        None,
-        None,
-        &workspace,
-        &machine,
-        effective,
-        |_| crate::store::writer::LaunchLogin::RoomDefault,
-        &mut Vec::new(),
-        crate::harness::plan::EmbeddedAdmission::None,
+    let sup_doorway_err = seat_resolver::resolve_seat(
+        &seat,
+        seat_resolver::SeatContext::Supervised(seat_resolver::SupervisedSeatContext {
+            prompt: "deploy",
+            subagent: false,
+            subagent_profile: false,
+            background: false,
+            team_seat_alone: false,
+            call: None,
+            knobs: &knobs,
+            caller: None,
+            lane: None,
+            parent_isolation: None,
+            machine: &machine,
+            effective: &effective,
+            embedded: crate::harness::plan::EmbeddedAdmission::None,
+        }),
+        &facts,
     )
     .expect_err("supervised doorway prompt matching repo team should still trip spec typo check")
+    .source
     .to_string();
     assert!(
         sup_doorway_err.contains("looks like another spec cell"),
