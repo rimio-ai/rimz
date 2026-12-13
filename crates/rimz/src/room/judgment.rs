@@ -123,6 +123,10 @@ fn judge_with_config_root(
                 "notifications".into(),
                 format!("{error}; fix the enabled notifications table"),
             ),
+            ConfigErr::Worktree { .. } => warn(
+                "agents.worktree.hooks".into(),
+                format!("{error}; fix the worktree hooks configuration"),
+            ),
             _ => warn(
                 error.path().display().to_string(),
                 broken_config_notice(error),

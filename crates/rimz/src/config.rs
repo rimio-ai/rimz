@@ -1304,6 +1304,7 @@ fn broken_machine_files_in(files: &MachineConfigFiles) -> Vec<ConfigErr> {
                     validate_notifications_config(&core.notifications, files.core_path()).err(),
                 );
             }
+            errors.extend(validate_worktree_config(&core.agents.worktree, files.core_path()).err());
         }
         Ok(None) => {}
         Err(error) => errors.push(error),
