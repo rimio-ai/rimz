@@ -276,7 +276,7 @@ impl<'a> TaskFire<'a> {
         Ok(Self { core, effect })
     }
 
-    /// Claim one waiting trigger before the CLI rechecks arming and trust.
+    /// Claim one waiting trigger before the CLI rechecks arming.
     pub fn take_backlog(&mut self) -> Result<bool> {
         self.core.take_backlog()
     }

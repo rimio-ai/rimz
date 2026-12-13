@@ -885,19 +885,17 @@ fn loaded_machine_and_project_tasks_refuse_invalid_overlap_fields() {
 }
 
 #[test]
-fn drain_rechecks_project_trust_and_records_its_refusal() {
+fn drain_leaves_held_project_task_backlog_and_strikes_untouched() {
     let env = fixture("coalesce", None);
     let lock = holder(&env);
     arrive(&env, "a", "b");
     write_loop_config(&env, "");
-    std::fs::create_dir_all(env.project_root.join(".rimz")).unwrap();
-    std::fs::write(
-        env.project_root.join(".rimz/config.toml"),
-        "[tasks.busy]\nargs=['true']\ntimeout='1m'\ncron='0 0 1 1 *'\noverlap='coalesce'\n",
-    )
-    .unwrap();
+    let project_config_path = env.project_root.join(".rimz/config.toml");
+    let project_config =
+        "[tasks.busy]\nargs=['true']\ntimeout='1m'\ncron='0 0 1 1 *'\noverlap='coalesce'\n";
+    std::fs::create_dir_all(project_config_path.parent().unwrap()).unwrap();
+    std::fs::write(&project_config_path, project_config).unwrap();
     loop_ok(&env, &["loop", "enable", "busy"]);
-    // The project row is a task of its own: its waiting trigger is the one the machine row left.
     let machine = task_records(&env)
         .named(&machine_task_key("busy"))
         .unwrap()
@@ -914,23 +912,93 @@ fn drain_rechecks_project_trust_and_records_its_refusal() {
         .unwrap()
         .remove(machine.as_str())
         .unwrap();
-    waiting["tasks"][task_id(&env, "busy").as_str()] = triggers;
+    let project_id = task_id(&env, "busy");
+    waiting["tasks"][project_id.as_str()] = triggers;
     std::fs::write(&backlog, serde_json::to_vec(&waiting).unwrap()).unwrap();
     lock.unlock().unwrap();
-    let output = env
+
+    for _ in 0..4 {
+        let output = env
+            .rimz()
+            .args(["loop", "run", "busy", "--drain"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "draining a held project task exits cleanly: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let rows = read_loop_run_records(&env);
+    assert_eq!(
+        rows.len(),
+        1,
+        "draining a held project task records no error row: {rows:?}"
+    );
+    let record = task_records(&env)
+        .get(&project_id)
+        .expect("project task record")
+        .clone();
+    assert_eq!(record.strikes, 0, "held drain must not record strikes");
+    assert!(
+        record.arming.as_ref().is_some_and(|arming| arming.enabled),
+        "held drain must keep task enabled: {record:?}"
+    );
+    assert_eq!(
+        show(&env, "busy")["backlog"]["triggers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "held drain must keep waiting backlog triggers"
+    );
+
+    loop_ok(&env, &["trust", "grant", "task:busy"]);
+    std::fs::write(&project_config_path, "[tasks.busy\nnot valid toml\n").unwrap();
+    let unreadable_drain = env
         .rimz()
         .args(["loop", "run", "busy", "--drain"])
         .output()
         .unwrap();
-    assert!(!output.status.success());
-    let rows = read_loop_run_records(&env);
-    assert_eq!(
-        rows.len(),
-        2,
-        "a drained trigger refused by trust still gets its gate row"
+    assert!(
+        unreadable_drain.status.success(),
+        "draining an unreadable held project task exits cleanly: {}",
+        String::from_utf8_lossy(&unreadable_drain.stderr)
     );
-    assert_eq!(rows[1].result, LoopRunResult::Errored);
-    assert!(rows[1].error.as_deref().unwrap().contains("trust"));
+    assert_eq!(
+        read_loop_run_records(&env).len(),
+        1,
+        "unreadable held drain records no error row"
+    );
+    let waiting_after_unreadable: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&backlog).unwrap()).unwrap();
+    assert_eq!(
+        waiting_after_unreadable["tasks"][project_id.as_str()]["triggers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "unreadable held drain must keep waiting backlog triggers"
+    );
+
+    std::fs::write(&project_config_path, project_config).unwrap();
+    let granted_drain = env
+        .rimz()
+        .args(["loop", "run", "busy", "--drain"])
+        .output()
+        .unwrap();
+    assert!(
+        granted_drain.status.success(),
+        "draining after readability and grant succeeds: {}",
+        String::from_utf8_lossy(&granted_drain.stderr)
+    );
+    assert_eq!(
+        wait_for_loop_report(&env, "busy").result,
+        LoopRunResult::Completed
+    );
+    let served = wait_for_quiet(&env, 1);
+    assert_eq!(served.task, "busy");
+    assert_eq!(read_loop_run_records(&env).len(), 1);
     assert!(
         show(&env, "busy")["backlog"]["triggers"]
             .as_array()

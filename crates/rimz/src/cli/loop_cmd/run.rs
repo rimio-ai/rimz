@@ -129,6 +129,9 @@ pub(super) fn run_one(
         } else {
             catalog.visible().get(name).cloned()
         };
+        if args.drain && loaded.as_ref().is_some_and(|task| task.held().is_some()) {
+            return Ok(());
+        }
         if args.drain
             && loaded.as_ref().is_none_or(|task| {
                 task.action().is_err()
@@ -159,9 +162,7 @@ pub(super) fn run_one(
         }
         let loaded = loaded
             .ok_or_else(|| anyhow::anyhow!("no loop task named `{name}`; see `rimz loop list`"))?;
-        if !args.drain
-            && let Some(refusal) = loaded.held()
-        {
+        if let Some(refusal) = loaded.held() {
             match project_trust_decision(true, mode, std::io::stdin().is_terminal()) {
                 ProjectTrustDecision::Proceed => {}
                 ProjectTrustDecision::Prompt => {
@@ -232,7 +233,6 @@ pub(super) fn run_one(
             write_signal_notice(&mut ui::out(), loaded.trigger().as_ref().ok(), signal)?;
         }
     }
-    let drain_refusal = loaded.held().cloned();
     let mut fire = rimz::harness::schedule::runner::TaskFire::new(
         name,
         loaded,
@@ -253,10 +253,6 @@ pub(super) fn run_one(
         if ArmState::resolve(arming::load()?.get(&key), source, Timestamp::now()) != ArmState::Live
         {
             return Ok(());
-        }
-        if let Some(refusal) = drain_refusal {
-            return record_task_error(&mut fire, name, &entry, anyhow::Error::new(refusal))
-                .map(|_| ());
         }
     }
     let plan = rimz::launcher::task_fire::prepare(&mut fire, &mut |root| {
