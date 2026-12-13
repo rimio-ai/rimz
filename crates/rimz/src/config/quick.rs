@@ -1,7 +1,12 @@
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use super::keys::bundled_keymap_list;
-use super::{ConfigEditor, DEFAULT_SCHEME, RoomStyle, scheme_swatches};
+use super::color::ThemeMode;
+use super::display::CardDensityMode;
+use super::keys::{bundled_keymap_list, bundled_keymap_names, is_bundled_keymap};
+use super::scheme::validate_explicit_scheme;
+use super::theme::ThemeStyle;
+use super::{ConfigEditor, DEFAULT_SCHEME, MachineConfigFileKind, RoomStyle, scheme_swatches};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickApply {
@@ -240,10 +245,165 @@ impl QuickSetting {
     }
 }
 
+enum LoadedFile {
+    Missing,
+    Parsed(toml::Table),
+    Unreadable { path: PathBuf, reason: String },
+}
+
+fn load_file(path: PathBuf) -> LoadedFile {
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound => return LoadedFile::Missing,
+        Err(err) => {
+            return LoadedFile::Unreadable {
+                path,
+                reason: err.to_string(),
+            };
+        }
+    };
+    match toml::from_str::<toml::Table>(&text) {
+        Ok(table) => LoadedFile::Parsed(table),
+        Err(err) => LoadedFile::Unreadable {
+            path,
+            reason: err.message().to_owned(),
+        },
+    }
+}
+
+enum LeafLookup<'a> {
+    Absent,
+    Present(&'a toml::Value),
+    BadParent { raw: String, reason: String },
+}
+
+fn lookup_leaf<'a>(root: &'a toml::Table, key: &str) -> LeafLookup<'a> {
+    let mut segments = key.split('.').peekable();
+    let mut current = root;
+    while let Some(segment) = segments.next() {
+        let Some(next) = current.get(segment) else {
+            return LeafLookup::Absent;
+        };
+        if segments.peek().is_none() {
+            return LeafLookup::Present(next);
+        }
+        let Some(table) = next.as_table() else {
+            return LeafLookup::BadParent {
+                raw: next.to_string(),
+                reason: format!("expected table for `{segment}`"),
+            };
+        };
+        current = table;
+    }
+    LeafLookup::Absent
+}
+
+fn decode_leaf(key: &str, value: &toml::Value) -> CurrentValue {
+    match key {
+        "theme.scheme" => match value.as_str() {
+            Some(name) => match validate_explicit_scheme(name) {
+                Ok(()) => CurrentValue::Set(name.to_owned()),
+                Err(reason) => CurrentValue::Invalid {
+                    raw: value.to_string(),
+                    reason,
+                },
+            },
+            None => CurrentValue::Invalid {
+                raw: value.to_string(),
+                reason: "theme.scheme must be a string".to_owned(),
+            },
+        },
+        "theme.style" => match value.clone().try_into::<ThemeStyle>() {
+            Ok(ThemeStyle::Default) => CurrentValue::Set("default".to_owned()),
+            Ok(ThemeStyle::Modern) => CurrentValue::Set("modern".to_owned()),
+            Err(err) => CurrentValue::Invalid {
+                raw: value.to_string(),
+                reason: err.message().to_owned(),
+            },
+        },
+        "theme.mode" => match value.clone().try_into::<ThemeMode>() {
+            Ok(ThemeMode::Auto) => CurrentValue::Set("auto".to_owned()),
+            Ok(ThemeMode::Truecolor) => CurrentValue::Set("truecolor".to_owned()),
+            Ok(ThemeMode::Indexed) => CurrentValue::Set("256".to_owned()),
+            Err(err) => CurrentValue::Invalid {
+                raw: value.to_string(),
+                reason: err.message().to_owned(),
+            },
+        },
+        "theme.display.width_percent" => match value.clone().try_into::<u16>() {
+            Ok(percent) => CurrentValue::Set(format!("{percent}%")),
+            Err(err) => CurrentValue::Invalid {
+                raw: value.to_string(),
+                reason: err.message().to_owned(),
+            },
+        },
+        "theme.display.card_density" => match value.clone().try_into::<CardDensityMode>() {
+            Ok(CardDensityMode::Auto) => CurrentValue::Set("auto".to_owned()),
+            Ok(CardDensityMode::Expanded) => CurrentValue::Set("expanded".to_owned()),
+            Ok(CardDensityMode::Compact) => CurrentValue::Set("compact".to_owned()),
+            Err(err) => CurrentValue::Invalid {
+                raw: value.to_string(),
+                reason: err.message().to_owned(),
+            },
+        },
+        "theme.pets.enabled" => match value.as_bool() {
+            Some(true) => CurrentValue::Set("on".to_owned()),
+            Some(false) => CurrentValue::Set("off".to_owned()),
+            None => CurrentValue::Invalid {
+                raw: value.to_string(),
+                reason: "theme.pets.enabled must be a boolean".to_owned(),
+            },
+        },
+        "room.style" => match value.clone().try_into::<RoomStyle>() {
+            Ok(RoomStyle::Native) => CurrentValue::Set("native".to_owned()),
+            Ok(RoomStyle::Rimz) => CurrentValue::Set("rimz".to_owned()),
+            Err(err) => CurrentValue::Invalid {
+                raw: value.to_string(),
+                reason: err.message().to_owned(),
+            },
+        },
+        "keys.keymap" => match value.as_str() {
+            Some(name) if is_bundled_keymap(name) => CurrentValue::Set(name.to_owned()),
+            _ => CurrentValue::Invalid {
+                raw: value.to_string(),
+                reason: format!("keys.keymap must be {}", bundled_keymap_names()),
+            },
+        },
+        _ => CurrentValue::Unset,
+    }
+}
+
+fn read_setting(file: &LoadedFile, key: &str) -> CurrentValue {
+    match file {
+        LoadedFile::Missing => CurrentValue::Unset,
+        LoadedFile::Unreadable { path, reason } => CurrentValue::Unreadable {
+            path: path.clone(),
+            reason: reason.clone(),
+        },
+        LoadedFile::Parsed(table) => match lookup_leaf(table, key) {
+            LeafLookup::Absent => CurrentValue::Unset,
+            LeafLookup::Present(value) => decode_leaf(key, value),
+            LeafLookup::BadParent { raw, reason } => CurrentValue::Invalid { raw, reason },
+        },
+    }
+}
+
 pub fn current(editor: &ConfigEditor) -> Vec<(&'static QuickSetting, CurrentValue)> {
-    let _ = editor;
+    let files = editor.files();
+    let core = load_file(files.path(MachineConfigFileKind::Core));
+    let theme = load_file(files.path(MachineConfigFileKind::Theme));
     QUICK_SETTINGS
         .iter()
-        .map(|setting| (setting, CurrentValue::Unset))
+        .map(|setting| {
+            let file = if setting.key.starts_with("theme.") {
+                &theme
+            } else {
+                &core
+            };
+            (setting, read_setting(file, setting.key))
+        })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;
