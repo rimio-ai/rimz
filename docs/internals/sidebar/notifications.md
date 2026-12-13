@@ -187,10 +187,10 @@ Handler commands and the `title` and `body` templates substitute `{{name}}` from
 | Loader | On an invalid `[notifications]` table |
 | --- | --- |
 | Strict load (`MachineConfig::load`): subagent launches, `rimz teams list`, `rimz accounts add`, and the other commands that propagate its error | Fails with the error, whatever `enabled` says. Room entry calls it too, but warns and continues |
-| Lenient load (`MachineConfig::load_lenient`): the sidebar, `launcher::task_fire` (`loop_disabled`), `notify-test`, the remote supervisor | Logs a warning and uses the built-in defaults, which have no handlers and `enabled = true` |
+| Lenient load (`MachineConfig::load_lenient`): the sidebar, `launcher::task_fire` (`loop_disabled`), `notify-test`, the remote supervisor | Logs a warning and resets to the built-in defaults (no handlers), keeping the parsed `enabled` flag |
 | The per-file health check (`config::broken_machine_files`): room entry and `rimz doctor` | Reports the error, even beside a parse-broken theme file, and room entry opens with a warning. It validates the table only when `enabled = true` |
 
-A disabled table with an invalid template is therefore missing from the health check and `rimz doctor`, yet it fails the commands that load strictly, and the lenient load replaces it with defaults that are enabled.
+A disabled table with an invalid template is therefore missing from the health check and `rimz doctor`, yet it fails the commands that load strictly, while the lenient load resets it to handler-free defaults with `enabled = false`.
 
 ### Environment
 
