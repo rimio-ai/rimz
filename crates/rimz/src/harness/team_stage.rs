@@ -289,7 +289,8 @@ pub enum CohortFlipErr {
     },
     #[error(transparent)]
     Machine(#[from] crate::config::ConfigErr),
-    /// The room's config failed to load, or refuses the team while the project is untrusted.
+    /// The room's config failed to load, or refuses the team while the team item or its reach is
+    /// held.
     #[error(transparent)]
     Config(#[from] crate::config::effective::EffectiveConfigErr),
     #[error("{0}")]
@@ -324,8 +325,8 @@ pub fn refuse_shared_board(
 }
 
 /// Flip the cohort's board under the team as the room's config now defines it, refused while
-/// the project is untrusted, with the flipping member's hand-off compaction, then settle the
-/// team run for the flip (and its `TEAM_REPORT` when the team reports to its launcher), also
+/// the team item or its reach is held, with the flipping member's hand-off compaction, then settle
+/// the team run for the flip (and its `TEAM_REPORT` when the team reports to its launcher), also
 /// when it failed after its board write.
 pub fn flip_cohort(request: CohortFlipRequest<'_>) -> Result<CohortFlip, CohortFlipErr> {
     let cohort = request.cohort;

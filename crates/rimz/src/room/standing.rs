@@ -64,7 +64,7 @@ impl Scopes {
 pub enum Deciding {
     /// The room recorded at the position; `rimz accounts use` moves it.
     Room,
-    /// The trusted project's `[accounts]`.
+    /// The granted project `[accounts]` item.
     Project,
     /// The machine's `[accounts.use]`, or `default` when it names nothing;
     /// `rimz accounts use --global` moves it.

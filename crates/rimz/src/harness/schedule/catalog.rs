@@ -67,7 +67,7 @@ pub fn discover_task_roots(strict_machine: bool) -> Result<TaskRootSet> {
     let granted_project_roots: BTreeSet<PathBuf> = match crate::trust::granted_roots() {
         Ok(roots) => roots.into_iter().collect(),
         Err(err) => {
-            tracing::warn!(error = %err, "loop task discovery could not enumerate trusted project roots");
+            tracing::warn!(error = %err, "loop task discovery could not enumerate granted project task roots");
             BTreeSet::new()
         }
     };

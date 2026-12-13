@@ -1885,7 +1885,7 @@ pub(super) fn runnable_tasks_for(
     tasks
 }
 
-/// The workspace's runnable tasks, untrusted project tasks included.
+/// The workspace's visible tasks, held project tasks included.
 pub(super) fn workspace_runnable_tasks(
     runtime: &RuntimePaths,
     project_root: Option<&Path>,

@@ -1090,7 +1090,7 @@ impl From<RoomLogins> for RoomAccounts {
     }
 }
 
-/// Resolve the pin, trusted project, machine, then provider default per kind.
+/// Resolve the pin, granted project account item, machine, then provider default per kind.
 pub fn resolve_room_accounts(
     pins: &RoomLogins,
     project_root: &Path,
