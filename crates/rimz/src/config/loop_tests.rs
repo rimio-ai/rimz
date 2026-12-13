@@ -287,7 +287,6 @@ fn only_a_team_bindings_shape_fires_on_a_signal() {
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value::<TaskEntry>(row).unwrap()
     };
-    // A binding's row has `team` and no action of its own, with its `wait` or after losing it.
     for binding in [
         serde_json::json!({
             "wait": {"kind": "claude", "session": "s1", "handle": "@lead"},
@@ -295,7 +294,11 @@ fn only_a_team_bindings_shape_fires_on_a_signal() {
         }),
         serde_json::json!({}),
     ] {
-        assert_eq!(row(binding.clone()).refused, None, "{binding}");
+        assert_eq!(
+            row(binding.clone()).refused,
+            None,
+            "a binding row has team and no action of its own, with or without wait: {binding}"
+        );
     }
     for action in [
         serde_json::json!({"args": ["true"], "timeout": "1m"}),

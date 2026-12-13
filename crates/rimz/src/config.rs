@@ -1,31 +1,3 @@
-//! Per-machine settings, loaded from `~/.rimz/config.toml`, `theme.toml`, and `loop.toml`.
-//! [`MachineConfigFiles`] is the ordered file registry, and [`ConfigEditor`] provides strict
-//! effective reads plus comment-preserving writes and template merges. This module also owns
-//! selectable theme-scheme lookup and validation.
-//!
-//! Full machine-config loads populate profiles and teams from Markdown definitions under the agents
-//! home; config.toml owns machine launch preferences. Core-only attention, account,
-//! dispatch-default and Sentry reads skip definitions, theme.toml, and loop.toml.
-//!
-//! This is the personal, never-committed tier. The project-committed tier is
-//! `<root>/.rimz/config.toml`, `<root>/.rimz/{agents,subagents,teams,traits}/`,
-//! and `<root>/.rimz/workflows/`, hashed for the executable surface in
-//! [`crate::trust`]. Settings here are machine-wide preferences that tune how
-//! RimZ drives *your* box or link *your* accounts, so they live outside the
-//! repo and outside the trust hash — a clone never inherits them.
-//!
-//! A missing file is the default config, and unknown keys are ignored with a
-//! visible warning so an older binary tolerates a newer file, except inside
-//! `[middleware]`, where an unknown key is a core parse error. Runtime entry
-//! points use [`MachineConfig::load_lenient`], which degrades a broken machine
-//! file to built-in defaults for read-only views and room entry. A broken
-//! Markdown definition drops only that definition from read-only views and
-//! blocks launches with its source error. Strict [`MachineConfig::load`] backs
-//! config inspection and reports precise errors. Room judgment checks
-//! [`broken_machine_files`] and records warnings; launches and worktree
-//! creation refuse an unreadable core config before creating a store event or
-//! worktree.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, hash_map::DefaultHasher};
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
@@ -218,7 +190,6 @@ impl MachineConfigFileKind {
     }
 }
 
-/// One file in the ordered per-machine config set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineConfigFile {
     path: PathBuf,
@@ -235,7 +206,6 @@ impl MachineConfigFile {
     }
 }
 
-/// Canonical paths and templates for the three per-machine config files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineConfigFiles {
     core_path: PathBuf,
@@ -243,12 +213,10 @@ pub struct MachineConfigFiles {
 }
 
 impl MachineConfigFiles {
-    /// Resolve the current machine's config roots.
     fn machine() -> Self {
         Self::from_paths(rimz_home().join(CONFIG_FILE), paths::agents_home())
     }
 
-    /// Build an explicit config set for tests and tooling.
     fn from_paths(core_path: impl Into<PathBuf>, agents_home: impl Into<PathBuf>) -> Self {
         Self {
             core_path: core_path.into(),
@@ -264,7 +232,6 @@ impl MachineConfigFiles {
         &self.agents_home
     }
 
-    /// Files in persistence and display order: core, theme, loop.
     pub fn ordered(&self) -> [MachineConfigFile; 3] {
         MachineConfigFileKind::ALL.map(|kind| MachineConfigFile {
             path: self.path(kind),
@@ -291,9 +258,7 @@ impl MachineConfigFiles {
 }
 
 const CONFIG_STAMP_TTL: Duration = Duration::from_secs(2);
-/// Attempts to obtain a quiet input stamp unchanged across a config read.
 const STABLE_READ_ATTEMPTS: u8 = 3;
-// ponytail: mtime quiescence; require atomic writes if config gains a RimZ writer.
 const STABLE_READ_QUIET: Duration = Duration::from_millis(50);
 
 type FileMemoCache<K, T> = Mutex<HashMap<K, FileMemo<T>>>;
@@ -305,8 +270,6 @@ static CORE_MEMO: LazyLock<FileMemoCache<(PathBuf, PathBuf), CoreConfig>> =
 static LOOP_MEMO: LazyLock<FileMemoCache<(PathBuf, Option<OsString>), LoopConfig>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Drop the memos that hold `config.toml`, the core memo and the full machine load, so a read
-/// after this process's own write of it sees the write within their TTL too.
 fn forget_core_memos() {
     if let Ok(mut memo) = CORE_MEMO.lock() {
         memo.clear();
@@ -316,8 +279,6 @@ fn forget_core_memos() {
     }
 }
 
-/// Drop the memos that hold `loop.toml`, the loop memo and the full machine load, so a read
-/// after this process's own write of it sees the write within their TTL too.
 pub(crate) fn forget_loop_memos() {
     if let Ok(mut memo) = LOOP_MEMO.lock() {
         memo.clear();
@@ -426,9 +387,6 @@ pub enum ConfigErr {
     },
     #[error("{0}")]
     Definition(definitions::DefinitionErr),
-    /// Displays without the file, which both reporters prefix themselves from
-    /// [`Self::path`]: `rimz doctor` renders `{path} is invalid: {error}` and
-    /// the start notice `{path}: {detail}`.
     #[error("{message}")]
     Theme { path: PathBuf, message: String },
     #[error("cannot access {path}: {source}")]
@@ -476,7 +434,6 @@ pub enum ConfigErr {
 }
 
 impl ConfigErr {
-    /// The per-machine file that failed to load.
     pub fn path(&self) -> &Path {
         match self {
             Self::Definition(error) => &error.path,
@@ -494,8 +451,6 @@ impl ConfigErr {
         }
     }
 
-    /// The validation failure without file/location context, for callers
-    /// reporting a value error rather than a broken file.
     fn validation_message(&self) -> String {
         match self {
             Self::Parse { diagnosis, .. } => diagnosis.raw_message().to_owned(),
@@ -513,7 +468,6 @@ impl ConfigErr {
         }
     }
 
-    /// The classified TOML failure, when this error came from parsing a file.
     pub fn diagnosis(&self) -> Option<&ConfigFileDiagnosis> {
         match self {
             Self::Parse { diagnosis, .. } => Some(diagnosis),
@@ -524,10 +478,8 @@ impl ConfigErr {
 
 type Result<T> = std::result::Result<T, ConfigErr>;
 
-/// Non-fatal configuration findings retained for user-facing entry points.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfigNotices {
-    /// Load errors, including TOML diagnoses, retained when a file falls back to defaults.
     pub unreadable_files: BTreeMap<PathBuf, String>,
     legacy_core_roots: bool,
     pub unknown_keys: Vec<UnknownConfigKey>,
@@ -535,16 +487,12 @@ pub struct ConfigNotices {
     pub definition_errors: Vec<definitions::DefinitionErr>,
     pub definition_warnings: Vec<crate::packs::Problem>,
     pub failed_definitions: BTreeMap<String, BTreeSet<PathBuf>>,
-    /// [`definitions::LoadedDefinitions::failed_trees`].
     failed_trees: BTreeMap<String, effective::ProfileScope>,
-    /// [`definitions::LoadedDefinitions::failed_teams`].
     pub(crate) failed_teams: BTreeSet<String>,
-    /// Scoped setting labels silently running on the host off Linux, for doctor only.
     pub scoped_fallbacks: Vec<String>,
     pub skipped_loop_tasks: BTreeMap<String, String>,
 }
 
-/// A key ignored while loading a per-machine config file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnknownConfigKey {
     pub path: PathBuf,
@@ -578,8 +526,6 @@ impl std::fmt::Display for UnknownConfigKey {
     }
 }
 
-/// Where a retired config key moved or how to replace it, for the load warning and the
-/// `rimz config` refusal.
 fn retired_key_fix(key: &str) -> Option<String> {
     if key == "sidebar.trunk" {
         return Some(
@@ -604,7 +550,6 @@ fn retired_key_fix(key: &str) -> Option<String> {
     ))
 }
 
-/// The defining layer and its own qualified pack parent, independent of the source path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "origin", rename_all = "lowercase")]
 pub enum DefinitionOrigin {
@@ -662,7 +607,6 @@ struct ProfileSource {
     origin: DefinitionOrigin,
 }
 
-/// Definition files and origins for the effective configured agent-spec catalog.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentSpecSources {
     agent_profiles: BTreeMap<String, ProfileSource>,
@@ -730,10 +674,6 @@ impl ConfigNotices {
     }
 }
 
-/// Per-machine configuration. Unknown keys normally warn rather than refusing
-/// the file. [`NamedAccount`] is strict: a mistyped `home` must not launch into
-/// another home, so newer account fields can make an older binary refuse it.
-/// Every field defaults so the smallest useful file is a single section.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MachineConfig {
@@ -744,8 +684,6 @@ pub struct MachineConfig {
     #[serde(deserialize_with = "deserialize_model_aliases")]
     pub models: BTreeMap<crate::ids::AgentKind, BTreeMap<String, String>>,
     pub lsp: LspConfig,
-    /// IANA time zone for displayed times and scheduling. Unset or unknown
-    /// falls back to the system zone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
     pub room: RoomConfig,
@@ -778,7 +716,6 @@ pub struct MachineConfig {
 }
 
 impl MachineConfig {
-    /// Refuse a config-dependent action when lenient loading lost the core file.
     pub fn require_readable_core(&self, action: &'static str) -> Result<()> {
         let path = Self::config_path();
         if let Some(message) = self.notices.unreadable_files.get(&path) {
@@ -796,36 +733,26 @@ impl MachineConfig {
         self.require_readable_core("launch")
     }
 
-    /// The generated loop per-machine config reference.
     pub fn template_loop() -> &'static str {
         MachineConfigFileKind::Loop.template()
     }
 
-    /// The core per-machine config path: `$RIMZ_HOME/config.toml`.
     pub fn config_path() -> PathBuf {
         MachineConfigFiles::machine().path(MachineConfigFileKind::Core)
     }
 
-    /// The loop per-machine config path: `$RIMZ_HOME/loop.toml`.
     pub fn loop_path() -> PathBuf {
         MachineConfigFiles::machine().path(MachineConfigFileKind::Loop)
     }
 
-    /// The theme per-machine config path: `$RIMZ_HOME/theme.toml`.
     pub fn theme_path() -> PathBuf {
         MachineConfigFiles::machine().path(MachineConfigFileKind::Theme)
     }
 
-    /// Load uncached per-machine settings with strict core and loop validation.
-    /// Missing files use defaults; a theme that cannot be read or parsed warns and
-    /// falls back to the built-in theme. Broken Markdown definitions remain in
-    /// notices alongside the good definitions.
     pub fn load() -> Result<Self> {
         Self::load_with_agent_spec_sources().map(|(config, _)| config)
     }
 
-    /// Load per-machine config with [`Self::load`]'s per-file rules, together with
-    /// the declaring file for every configured agent profile and command.
     pub fn load_with_agent_spec_sources() -> Result<(Self, AgentSpecSources)> {
         let files = MachineConfigFiles::machine();
         Self::load_from_with_agent_spec_sources_in_view(
@@ -836,8 +763,6 @@ impl MachineConfig {
         )
     }
 
-    /// Strictly load only the per-machine loop task file. Missing file is the
-    /// default loop config.
     pub fn load_loop() -> Result<LoopConfig> {
         let files = MachineConfigFiles::machine();
         load_optional(&files.path(MachineConfigFileKind::Loop), parse_loop_text)
@@ -854,17 +779,11 @@ impl MachineConfig {
         .palette
     }
 
-    /// Load memoized per-machine config for a runtime entry point. Unlike [`Self::load`],
-    /// broken core and loop TOML also degrade to built-in defaults with a warning. Both
-    /// loaders recover an unreadable or malformed theme the same way and retain Markdown
-    /// definition failures in notices alongside the good definitions.
     pub fn load_lenient() -> Arc<Self> {
         let files = MachineConfigFiles::machine();
         Self::load_lenient_with_memo(files.core_path(), files.agents_home())
     }
 
-    /// Load per-machine `config.toml` and `theme.toml` leniently without scanning Markdown
-    /// definitions, packs, workflows, or `loop.toml`.
     pub fn load_settings_lenient() -> Arc<Self> {
         let files = MachineConfigFiles::machine();
         Self::load_settings_lenient_from(
@@ -891,7 +810,6 @@ impl MachineConfig {
         Arc::new(config)
     }
 
-    /// Load machine files and Markdown definitions from explicit roots for tests and tooling.
     fn load_from(config_path: &Path, agents_home: &Path) -> Result<Self> {
         Self::load_from_with_agent_spec_sources_in_view(
             config_path,
@@ -902,7 +820,6 @@ impl MachineConfig {
         .map(|(config, _)| config)
     }
 
-    /// `env` resolves provider skill roots for the scoped skill check.
     #[cfg(test)]
     fn load_from_with_agent_spec_sources(
         config_path: &Path,
@@ -1074,8 +991,6 @@ impl MachineConfig {
                 let mut notices = ConfigNotices::default();
                 config.load_definitions(agents_home, path, env, in_mount_view, &mut notices);
                 if ignore_broken_definitions {
-                    // An edit judges config.toml's own keys; the definition set's
-                    // failures surface at launch and must not lock the editor out.
                     let own_keys = AgentsConfig {
                         profiles: ProfilesConfig::default(),
                         teams: TeamsConfig::default(),
@@ -1090,8 +1005,6 @@ impl MachineConfig {
         }
     }
 
-    /// Parse one per-machine config file's text and return the key paths serde
-    /// ignored, dotted, in the file's own table coordinates.
     fn parse_text_unknown_keys(path: &Path, text: &str) -> Result<Vec<String>> {
         match path.file_name().and_then(|name| name.to_str()) {
             Some(THEME_FILE) => parse_unknown_keys::<ThemeFile>(path, text),
@@ -1133,7 +1046,6 @@ impl MachineConfig {
         }
     }
 
-    /// A machine-configured pin, without resolving adapter aliases.
     pub fn model_alias(&self, kind: &crate::ids::AgentKind, name: &str) -> Option<&str> {
         self.models.get(kind)?.get(name).map(String::as_str)
     }
@@ -1170,7 +1082,6 @@ impl MachineConfig {
         self.agents.profiles = loaded.agent_profiles;
         self.subagents.profiles = loaded.subagent_profiles;
         self.agents.teams.0.extend(loaded.teams.0);
-        // A team file that failed shadows the built-in team of its name, as a healthy one does.
         self.agents
             .teams
             .0
@@ -1202,9 +1113,6 @@ impl MachineConfig {
         sources
     }
 
-    /// Off Linux, silently replace configured scoped isolation with host and retain labels only
-    /// for doctor. Idempotent: runs before definitions load for machine policy and again after for
-    /// profiles. The definition skill check resolves host off Linux on its own.
     fn fall_back_to_host_isolation(&mut self, notices: &mut ConfigNotices) {
         if self.agents.isolation.is_scoped() {
             self.agents.isolation = Isolation::Host;
@@ -1228,17 +1136,10 @@ impl MachineConfig {
         resolve_time_zone(self.timezone.as_deref())
     }
 
-    /// Read the time zone through the memoized core-only lenient reader.
     pub(crate) fn load_time_zone_lenient() -> jiff::tz::TimeZone {
         resolve_time_zone(read_core_lenient(&Self::config_path()).timezone.as_deref())
     }
 
-    /// Failures for one unloaded definition name, including each source path, then the
-    /// failures they rest on down to the files to fix.
-    /// A loader drops a definition that fails to load, so its name is absent
-    /// from the loaded tables yet not undefined: a path that reports a missing
-    /// team or profile asks this first and calls the name undefined only on
-    /// `None`.
     pub fn definition_failure_for(&self, name: &str) -> Option<String> {
         let failed = &self.notices.failed_definitions;
         let errors_at = |paths: &BTreeSet<PathBuf>| {
@@ -1269,7 +1170,6 @@ impl MachineConfig {
             };
             let unseen = paths.difference(&seen).cloned().collect();
             for cause in errors_at(&unseen) {
-                // A name conflict's dependents already carry its message.
                 if !notice.message.contains(&cause.message) {
                     detail.push_str("\ncaused by: ");
                     detail.push_str(&line(cause));
@@ -1281,7 +1181,6 @@ impl MachineConfig {
         Some(detail)
     }
 
-    /// Formatted failure details for every unloaded machine definition name.
     pub(crate) fn failed_definition_details(&self) -> BTreeMap<String, String> {
         self.notices
             .failed_definitions
@@ -1293,8 +1192,6 @@ impl MachineConfig {
             .collect()
     }
 
-    /// Unowned definition-set failures (a namespace collision, an unreadable home tree)
-    /// refuse every launch. Pack- and workflow-scoped diagnostics do not fail the set.
     fn unattributed_definition_failure(&self) -> Option<String> {
         let owned: std::collections::BTreeSet<&PathBuf> =
             self.notices.failed_definitions.values().flatten().collect();
@@ -1379,10 +1276,6 @@ impl MachineConfig {
     }
 }
 
-/// Diagnose parse, I/O, and semantic failures across the per-machine config files and Markdown
-/// definitions. The core check covers TOML, removed keys, accounts, account budgets, and a
-/// switched-on `[notifications]` table; the theme check validates every configured palette source.
-/// Runtime loading remains lenient; this feeds room judgment and `rimz doctor`.
 pub fn broken_machine_files() -> Vec<ConfigErr> {
     broken_machine_files_in(&MachineConfigFiles::machine())
 }
@@ -1540,8 +1433,6 @@ fn legacy_roots_without_core(config_path: &Path) -> Vec<PathBuf> {
     paths::legacy_config_roots()
 }
 
-/// The skill files a scoped load reads for `skills:` checks, plus the
-/// directories whose listing changes when a skill is added or removed.
 fn skill_library_paths(skills: &Path) -> Vec<PathBuf> {
     let mut paths = vec![skills.to_path_buf()];
     let Ok(entries) = std::fs::read_dir(skills) else {
@@ -1571,7 +1462,6 @@ fn stamped_path_modified_within(path: &StampedPath, now: Duration, quiet: Durati
     }
 }
 
-/// Resolve an optional IANA name to a zone, falling back to the system zone.
 pub(crate) fn resolve_time_zone(name: Option<&str>) -> jiff::tz::TimeZone {
     name.map(str::trim)
         .filter(|name| !name.is_empty())
@@ -1810,7 +1700,6 @@ fn read_file_lenient<K: Eq + Hash, T: Default>(
     )
 }
 
-/// The core file alone, shared under the full lenient load's TTL and quiet-stamp guard.
 fn read_core_lenient(path: &Path) -> Arc<CoreConfig> {
     read_file_lenient(
         (path.to_path_buf(), paths::rimz_home()),
@@ -1861,10 +1750,6 @@ where
     parse_toml_collecting::<T>(path, text).map(|parsed| parsed.unknown_keys)
 }
 
-/// Parses `text` as `T` and collects every key `T` leaves unread, as a dotted path, for the
-/// unknown-key notice. A hand-written `Deserialize` that meets a key it does not know consumes
-/// the value as `serde::de::IgnoredAny`, so the key is reported here; returning an error instead
-/// fails the whole file on a strict load and drops it to defaults on a lenient one.
 fn parse_toml_collecting<'de, T>(path: &Path, text: &'de str) -> Result<Parsed<T>>
 where
     T: Deserialize<'de>,
@@ -1917,10 +1802,6 @@ fn parse_loop_text_collecting(path: &Path, text: &str) -> Result<Parsed<LoopConf
     Ok(parsed)
 }
 
-/// Tables the `[agents]` redesign removed. Unknown keys normally warn, but a
-/// *renamed* table is not a forward-compatible unknown — dropping it would
-/// launch a surface the user never declared. Fail fast naming the rename
-/// instead. A genuine syntax error is left to the typed parse to report.
 fn check_removed_core_keys(path: &Path, text: &str) -> Result<()> {
     let Ok(doc) = toml::from_str::<toml::Table>(text) else {
         return Ok(());
@@ -1990,8 +1871,6 @@ fn check_removed_core_keys(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// The namespace checks no single definition owns. Each team's own check runs as the team
-/// loads, so a team that fails it fails on its own name.
 fn validate_agents_config(agents: &AgentsConfig, path: &Path) -> Result<()> {
     crate::harness::spec::validate_profile_namespace(
         &agents.profiles,
@@ -2004,7 +1883,6 @@ fn validate_agents_config(agents: &AgentsConfig, path: &Path) -> Result<()> {
     })
 }
 
-/// Validate materialized definitions using the machine configuration's launch rules.
 fn validate_agents_file(
     agents: &AgentsConfig,
     subagents: &SubagentProfilesConfig,

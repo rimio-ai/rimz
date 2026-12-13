@@ -109,19 +109,19 @@ fn template_covers_serialized_default_leaves() {
         );
     }
 
-    let allowed_template_only = BTreeSet::from([
+    let mut allowed_template_only = BTreeSet::from([
         "web.auth_header".to_owned(),
         "web.auth_users".to_owned(),
         "web.base_url".to_owned(),
         "web.font_source".to_owned(),
         "web.share_base_url".to_owned(),
         "web.trusted_proxies".to_owned(),
-        // The throttle block contains user-selected examples, not defaults.
-        "throttle.max-parallel-agents".to_owned(),
-        "throttle.max-parallel-automation".to_owned(),
-        "throttle.stagger".to_owned(),
-        "throttle.min-memory".to_owned(),
     ]);
+    allowed_template_only.extend(
+        THROTTLE_EXAMPLE_KEYS
+            .iter()
+            .map(|key| format!("throttle.{key}")),
+    );
     for path in template.difference(&expected) {
         assert!(
             allowed_template_only.contains(path),
@@ -131,8 +131,6 @@ fn template_covers_serialized_default_leaves() {
 }
 
 fn template_comparison_defaults(mut config: MachineConfig) -> MachineConfig {
-    // Scheduled runs apply this effective default only at execution time so a
-    // missing value can still participate correctly in layered config.
     config.r#loop.default_timeout =
         Some(crate::harness::schedule::shell_task::SCHEDULED_RUN_DEFAULT_TIMEOUT_LABEL.to_owned());
     config
@@ -333,8 +331,6 @@ fn template_lists_every_glyph_role_in_both_sets() {
     }
 }
 
-/// Every `[header]` a template declares, commented (`## [header]`) or not, with
-/// the optional keys shown as `## key = …` beneath it, all in file order.
 fn template_optional_sections(template: &str) -> Vec<(String, Vec<String>)> {
     let mut sections: Vec<(String, Vec<String>)> = Vec::new();
     for line in template.lines() {
@@ -376,6 +372,13 @@ fn all_template_default_paths() -> BTreeSet<String> {
     out
 }
 
+const THROTTLE_EXAMPLE_KEYS: &[&str] = &[
+    "max-parallel-agents",
+    "max-parallel-automation",
+    "stagger",
+    "min-memory",
+];
+
 fn uncomment_default_lines(template: &str) -> String {
     let mut out = String::new();
     let mut section = "";
@@ -389,17 +392,8 @@ fn uncomment_default_lines(template: &str) -> String {
         {
             section = header;
         }
-        // These mandated example values intentionally differ from defaults.
         if section == "throttle"
-            && commented_default_key(line).is_some_and(|key| {
-                [
-                    "max-parallel-agents",
-                    "max-parallel-automation",
-                    "stagger",
-                    "min-memory",
-                ]
-                .contains(&key)
-            })
+            && commented_default_key(line).is_some_and(|key| THROTTLE_EXAMPLE_KEYS.contains(&key))
         {
             out.push_str(line);
             out.push('\n');
