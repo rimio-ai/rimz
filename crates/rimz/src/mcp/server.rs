@@ -23,6 +23,7 @@ const INVALID_PARAMS: i64 = -32602;
 const FOLLOWED_ENV: &str = "RIMZ_MCP_FOLLOWED";
 
 const QUIET_POLL: Duration = Duration::from_millis(50);
+const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 const EXIT_OUT_WAIT: Duration = Duration::from_secs(1);
 const EXIT_OUT_POLL: Duration = Duration::from_millis(5);
 
@@ -172,25 +173,23 @@ fn null_stdin() -> io::Result<()> {
 }
 
 fn read_requests(server: &Arc<Server>) -> Result<(), ServeErr> {
+    read_requests_with_limit(server, MAX_REQUEST_BYTES)
+}
+
+fn read_requests_with_limit(
+    server: &Arc<Server>,
+    max_request_bytes: usize,
+) -> Result<(), ServeErr> {
     let mut stdin = &server.input;
     let runner = server.runner.as_ref();
     let mut unread = Vec::new();
-    let mut newline_free_prefix = 0;
+    let mut discarding_oversized = false;
     let mut chunk = [0; 8192];
     let mut build_moved = false;
+    let oversized_error = format!("request exceeds {max_request_bytes} bytes");
     loop {
-        while let Some(end) = unread[newline_free_prefix..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|at| newline_free_prefix + at)
-        {
-            let line: Vec<u8> = unread.drain(..=end).collect();
-            newline_free_prefix = 0;
-            handle_line(&line, server);
-        }
-        newline_free_prefix = unread.len();
         build_moved |= runner.poll_build(Instant::now()).is_some();
-        if build_moved && unread.is_empty() && server.calls.idle() {
+        if build_moved && !discarding_oversized && unread.is_empty() && server.calls.idle() {
             build_moved = false;
             if let Some(target) = runner.recheck_build() {
                 let err = server.replace(&target);
@@ -213,10 +212,45 @@ fn read_requests(server: &Arc<Server>) -> Result<(), ServeErr> {
             Err(err) => return Err(ServeErr::Read(err)),
         };
         if read == 0 {
-            handle_line(&unread, server);
+            if discarding_oversized {
+                server.send_error(&Value::Null, INVALID_REQUEST, &oversized_error);
+            } else {
+                handle_line(&unread, server);
+            }
             return Ok(());
         }
-        unread.extend_from_slice(&chunk[..read]);
+        let mut rest = &chunk[..read];
+        while !rest.is_empty() {
+            if discarding_oversized {
+                match rest.iter().position(|byte| *byte == b'\n') {
+                    Some(end) => {
+                        discarding_oversized = false;
+                        server.send_error(&Value::Null, INVALID_REQUEST, &oversized_error);
+                        rest = &rest[end + 1..];
+                    }
+                    None => break,
+                }
+            } else if let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                if unread.len().saturating_add(end) > max_request_bytes {
+                    unread = Vec::new();
+                    server.send_error(&Value::Null, INVALID_REQUEST, &oversized_error);
+                } else if unread.is_empty() {
+                    handle_line(&rest[..end], server);
+                } else {
+                    unread.extend_from_slice(&rest[..end]);
+                    handle_line(&unread, server);
+                    unread = Vec::new();
+                }
+                rest = &rest[end + 1..];
+            } else if unread.len().saturating_add(rest.len()) > max_request_bytes {
+                unread = Vec::new();
+                discarding_oversized = true;
+                break;
+            } else {
+                unread.extend_from_slice(rest);
+                break;
+            }
+        }
     }
 }
 
