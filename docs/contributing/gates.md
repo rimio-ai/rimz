@@ -55,7 +55,7 @@ Escalate when the change touches the matching surface:
 
 After a change to the presence plugin, run `cargo xtask plugin-refresh` before a live Zellij verification. The `backend::zellij::presence::` tests that load `presence_wasm_artifact` read the vendored `crates/rimz/presence/rimz-presence-zellij.wasm`. `cargo xtask build-plugin` compiles the plugin and leaves that file as it is.
 
-`cargo xtask support-report` regenerates the checked-in adapter support report and appends new keys to its baseline; when to run it and how to accept a loss live in [agent-adapters.md](./agent-adapters.md#coverage-and-conformance). The drift and loss tests run in `cargo xtask gate` (`agents::support_report`).
+`cargo xtask support-report` regenerates the checked-in adapter support report and appends new keys to its baseline; when to run it and how to accept a loss live in [agent-adapters.md](./agent-adapters.md#coverage-and-conformance). The drift and loss tests run in `cargo xtask gate` (`agents::support_report`), alongside the sample `trim_stamp` check (`checked_in_samples_carry_valid_trim_stamps`), which rejects checked-in samples added or edited without `cargo xtask sample-trim`. Run `cargo xtask sample-trim --check [<adapter>[/<version>]]` for the full delete-and-replay no-op check.
 
 ## Run budgets
 
@@ -65,13 +65,13 @@ Every task carries a budget armed at startup ([xtask/src/deadline.rs](../../xtas
 
 | Budget | Tasks |
 | --- | --- |
-| 45 minutes | `atlas`, `ci`, `checks`, `cross-check`, `lint`, `test`, `stress`, `test-archive`, `coverage`, `perf`, `semver`, `dist`, `install`, `install-dev`, `install-system`, `stage-install`, `profile-build` |
+| 45 minutes | `atlas`, `ci`, `checks`, `cross-check`, `lint`, `test`, `stress`, `test-archive`, `coverage`, `perf`, `semver`, `dist`, `install`, `install-dev`, `install-system`, `stage-install`, `profile-build`, `sample-trim` |
 | None | `sandbox`, `screenshot` (the operator drives them) |
 | 15 minutes | Every other task, `gate` included |
 
 On overrun the running child gets `SIGTERM`, then `SIGKILL` five seconds later, and the task fails naming the command and its elapsed time. A captured step also prints the trimmed output it collected. `RIMZ_XTASK_TIMEOUT` sets the budget for one run: `45m`, `900s`, a bare `900` for seconds, or `off` to lift it. Use it when a cold tree needs a full compile inside the gate. External `SIGINT`, `SIGTERM`, and `SIGHUP` sent to a test-running task forward to its isolated session's process group instead ([the test runner](./running-gates.md#the-test-runner)).
 
-One test is bounded by `slow-timeout` in [.config/nextest.toml](../../.config/nextest.toml), which warns every two minutes and terminates the test at six. A hung test then fails by name in the run summary. In the `gate` and `live` profiles it counts toward the three-failure stop like any other failure. The suite's slowest legitimate waits are the live spawn and lock deadlines, at 150 s and 120 s.
+One test is bounded by `slow-timeout` in [.config/nextest.toml](../../.config/nextest.toml), which warns every two minutes and terminates the test at six, except `agents::support_report::trim_tests::checked_in_samples_are_minimal`, whose override warns every 600 s and terminates after six periods (one hour) so `cargo xtask sample-trim` can minimize the whole corpus in one test. A hung test then fails by name in the run summary. In the `gate` and `live` profiles it counts toward the three-failure stop like any other failure. The suite's slowest legitimate waits are the live spawn and lock deadlines, at 150 s and 120 s.
 
 ## Individual gates
 

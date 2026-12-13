@@ -24,6 +24,10 @@
 //! - `permission_mode` (optional [`PermissionMode`]): launch permission mode (`auto`,
 //!   `auto-approve`, `ask`, `yolo`, `plan`) staged as capture metadata through the launch event
 //!   constructor when present.
+//! - `trim_stamp` (optional 16-character lowercase hex string): SHA-256 prefix over the canonical
+//!   pretty-printed JSON of the sample without `trim_stamp`, written by `cargo xtask sample-trim`
+//!   once delete-and-replay minimization reaches a fixed point. Every checked-in corpus sample
+//!   carries a matching stamp verified in `cargo xtask gate` (`agents::support_report`).
 //! - `steps`: ordered `input` (`offset_ms: u32`, `channel`) and `checkpoint` entries from a fresh
 //!   agent, with at least one of each and non-decreasing `offset_ms`.
 //!
@@ -334,10 +338,11 @@
 //!
 //! # Sanitization
 //!
-//! Minimize payloads to what upstream emits and the scenario tests. Strip credentials, emails,
-//! real prompts, host home and scratch paths (`/home/`, `/Users/`, `C:\`, `/tmp/`), and real
-//! session ids, replacing them with deterministic synthetic values while preserving cross-step
-//! joins, ordering, and clock offsets.
+//! Run `cargo xtask sample-trim [<adapter>[/<version>]]` to minimize sample payloads to what
+//! replay needs and write each file's `trim_stamp`; never hand-trim payload fields. Strip
+//! credentials, emails, real prompts, host home and scratch paths (`/home/`, `/Users/`, `C:\`,
+//! `/tmp/`), and real session ids, replacing them with deterministic synthetic values while
+//! preserving cross-step joins, ordering, and clock offsets.
 //!
 //! `sqlite` steps:
 //!

@@ -2813,6 +2813,30 @@ fn checked_in_samples_are_minimal() {
     }
 }
 
+#[test]
+fn checked_in_samples_carry_valid_trim_stamps() {
+    let loaded = corpus().unwrap_or_else(|err| panic!("loading corpus: {err}"));
+    let mut failures = Vec::new();
+    for entry in loaded {
+        let rel = relative_sample_path(&entry.path);
+        match fs::read_to_string(&entry.path) {
+            Ok(raw) => {
+                if let Err(reason) = verify_trim_stamp(&raw) {
+                    failures.push(format!("  {rel}: {reason}"));
+                }
+            }
+            Err(err) => failures.push(format!("  {rel}: reading: {err}")),
+        }
+    }
+    failures.sort();
+    assert!(
+        failures.is_empty(),
+        "{} checked-in sample(s) have a missing or stale trim_stamp:\n{}\nrun `cargo xtask sample-trim` (or `cargo xtask sample-trim <adapter>/<version>`) to rewrite and stamp",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
 fn synthetic_claude_sample() -> &'static str {
     r#"{
   "adapter": "claude",
