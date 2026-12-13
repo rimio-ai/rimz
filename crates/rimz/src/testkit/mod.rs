@@ -73,6 +73,7 @@ pub struct WorkCounters {
     pub machine_config_loads: std::sync::atomic::AtomicU64,
     pub marker_reads: std::sync::atomic::AtomicU64,
     pub spending_fleet_folds: std::sync::atomic::AtomicU64,
+    pub spending_discoveries: std::sync::atomic::AtomicU64,
 }
 
 pub static WORK_COUNTERS: std::sync::LazyLock<WorkCounters> =
