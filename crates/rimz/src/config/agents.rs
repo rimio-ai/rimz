@@ -121,17 +121,21 @@ impl Default for AgentsConfig {
 }
 
 impl AgentsConfig {
-    pub fn startup_relaunch_wait(&self) -> Result<Duration, StartupRelaunchWaitErr> {
+    pub(super) fn parse_startup_relaunch_wait(
+        value: &str,
+    ) -> Result<Duration, StartupRelaunchWaitErr> {
         const CEILING: Duration = Duration::from_secs(24 * 60 * 60);
+        parse_duration_under(value, CEILING, "24h").map_err(|reason| StartupRelaunchWaitErr {
+            value: value.to_owned(),
+            reason,
+        })
+    }
+
+    pub fn startup_relaunch_wait(&self) -> Result<Duration, StartupRelaunchWaitErr> {
         if self.startup_relaunches == 0 {
             return Ok(Duration::ZERO);
         }
-        parse_duration_under(&self.startup_relaunch_wait, CEILING, "24h").map_err(|reason| {
-            StartupRelaunchWaitErr {
-                value: self.startup_relaunch_wait.clone(),
-                reason,
-            }
-        })
+        Self::parse_startup_relaunch_wait(&self.startup_relaunch_wait)
     }
 }
 
@@ -235,18 +239,20 @@ impl HibernateConfig {
         Self::parse_unload_after(&self.unload_after)
     }
 
+    pub(super) fn parse_swap_duration(
+        key: &'static str,
+        value: &str,
+    ) -> Result<Duration, HibernateScheduleErr> {
+        parse_duration_under(value, SWAP_CEILING, "24h").map_err(|reason| HibernateScheduleErr {
+            key,
+            value: value.into(),
+            reason,
+        })
+    }
+
     pub fn swap_schedule(&self) -> Result<Schedule, HibernateScheduleErr> {
-        let parse = |key, value: &str| {
-            parse_duration_under(value, SWAP_CEILING, "24h").map_err(|reason| {
-                HibernateScheduleErr {
-                    key,
-                    value: value.into(),
-                    reason,
-                }
-            })
-        };
-        let after = parse("after", &self.after)?;
-        let deep_after = parse("deep_after", &self.deep_after)?;
+        let after = Self::parse_swap_duration("after", &self.after)?;
+        let deep_after = Self::parse_swap_duration("deep_after", &self.deep_after)?;
         if deep_after < after {
             return Err(HibernateScheduleErr {
                 key: "deep_after",

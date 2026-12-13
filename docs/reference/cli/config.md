@@ -139,7 +139,9 @@ These keys always take a string: a value that parses as another TOML type is wri
 | `gc.tmp_floor_min` | a byte size (`B`, `KB`, `KiB`, `MB`, `MiB`, `GB`, `GiB`, or decimal `K`/`M`/`G`); default `10GiB` |
 | `remote.paste_max` | a byte size, as `gc.tmp_floor_min`; default `1GiB`, the largest total of one `rimz remote connect` upload |
 | `throttle.min-memory`, `throttle.min-disk` | a positive byte size, as `gc.tmp_floor_min`; unset by default; see [agent start limits](../../guide/configuration.md#agent-start-limits) |
+| `agents.hibernate.after`, `agents.hibernate.deep_after` | a duration from `0s` through `24h` (`s`, `m`, `h`, `d`) with `deep_after >= after`; defaults `30m` and `120m`; see [agent hibernation](../../guide/configuration.md#agent-hibernation) |
 | `agents.hibernate.unload_after` | `off` or a duration from `0s` through `30d` (`s`, `m`, `h`, `d`); default `6h`; see [agent hibernation](../../guide/configuration.md#agent-hibernation) |
+| `agents.startup-relaunch-wait` | a duration from `0s` through `24h` (`s`, `m`, `h`, `d`); default `3s`; see [startup relaunches](../../guide/configuration.md#startup-relaunches) |
 
 The two shorthands write the full key: `rimz config set theme <name>` sets `theme.scheme`, and `rimz config set theme.glyphs <set>` sets `theme.glyphs.set`. Each refuses a value that is not a string.
 
