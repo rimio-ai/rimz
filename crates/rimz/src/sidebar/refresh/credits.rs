@@ -23,7 +23,7 @@ use crate::sidebar::timing::{
     ACCOUNT_USAGE_CLAIM_TTL, IDLE_OAUTH_USAGE_TTL, OAUTH_USAGE_FAILURE_MAX_TTL,
     OAUTH_USAGE_SETTLED_TTL, OAUTH_USAGE_TTL,
 };
-use crate::store::snapshot::SidebarSnapshot;
+use crate::store::snapshot::{SidebarProviderPanel, SidebarSnapshot};
 use crate::utils::time::unix_now_ms;
 
 impl ProviderCreditsEntry {
@@ -821,13 +821,23 @@ pub(in crate::sidebar) fn apply_credits_cache(
     accounts: &AccountsConfig,
     logins: &RoomLoginSet,
 ) {
-    if snapshot.providers.is_empty() {
+    apply_credits_cache_panels(&mut snapshot.providers, runtime, accounts, logins);
+}
+
+pub(super) fn apply_credits_cache_panels(
+    providers: &mut [SidebarProviderPanel],
+    runtime: &RuntimePaths,
+    accounts: &AccountsConfig,
+    logins: &RoomLoginSet,
+) {
+    if providers.is_empty() {
         return;
     }
     let cache = read_credits_cache(&runtime.shared_credits_path());
-    apply_credits_cache_with(snapshot, &cache, accounts, logins, unix_now_ms());
+    apply_credits_cache_panels_with(providers, &cache, accounts, logins, unix_now_ms());
 }
 
+#[cfg(test)]
 fn apply_credits_cache_with(
     snapshot: &mut SidebarSnapshot,
     cache: &CreditsCache,
@@ -835,8 +845,18 @@ fn apply_credits_cache_with(
     logins: &RoomLoginSet,
     now_ms: u64,
 ) {
+    apply_credits_cache_panels_with(&mut snapshot.providers, cache, accounts, logins, now_ms);
+}
+
+fn apply_credits_cache_panels_with(
+    providers: &mut [SidebarProviderPanel],
+    cache: &CreditsCache,
+    accounts: &AccountsConfig,
+    logins: &RoomLoginSet,
+    now_ms: u64,
+) {
     let in_use = logins.keys_in_use();
-    for panel in &mut snapshot.providers {
+    for panel in providers {
         panel.for_each_credential_mut(|panel| {
             let scoped_entry = in_use
                 .contains(&panel.login_key())

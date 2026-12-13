@@ -1342,6 +1342,66 @@ pub(super) enum PanelScope {
     InUse,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "machine and room remote-control policy stay separate inputs to the badge"
+)]
+pub(super) fn build_provider_panels_with(
+    snapshot: &SidebarSnapshot,
+    config: &crate::config::MachineConfig,
+    accounts: &BTreeMap<crate::ids::LoginKey, crate::agents::AgentAccount>,
+    provider_spending: &BTreeMap<crate::ids::LoginKey, crate::agents::SpendTally>,
+    remote_control_health: RemoteControlServerHealth,
+    room_remote_control: &crate::config::RemoteControlConfig,
+    logins: &crate::agents::RoomLoginSet,
+    scope: PanelScope,
+) -> Vec<SidebarProviderPanel> {
+    let mut remote_control_flags: BTreeMap<String, RemoteControlBadge> = BTreeMap::new();
+    for adapter in crate::agents::all_definitions() {
+        let definition = adapter.spec();
+        let machine_toggle = config.remote_control.enabled_for(definition.kind);
+        let config_toggle = room_remote_control.enabled_for(definition.kind);
+        let pane_auto = definition.capabilities.remote_control.pane_sessions
+            && logins.default_login(definition.kind).is_some_and(|login| {
+                adapter
+                    .remote_control_status(accounts.get(&login.key()), &logins.env(&login))
+                    .pane_auto
+            });
+        remote_control_flags.insert(
+            definition.kind.to_owned(),
+            remote_control_badge(
+                machine_toggle && !config_toggle,
+                config_toggle,
+                pane_auto,
+                remote_control_health.for_kind(definition.kind),
+            ),
+        );
+    }
+
+    let shown = match scope {
+        PanelScope::Current => logins.current_keys(),
+        PanelScope::InUse => logins.keys_in_use(),
+    };
+    let spending = shown
+        .iter()
+        .filter_map(|key| {
+            Some((
+                key.clone(),
+                provider_spending.get(&logins.pool(key))?.clone(),
+            ))
+        })
+        .collect();
+    snapshot.build_provider_panels(
+        &config.theme,
+        matches!(scope, PanelScope::InUse),
+        &config.accounts,
+        accounts,
+        &remote_control_flags,
+        &spending,
+        &shown,
+    )
+}
+
 /// Apply the resolved config and already-resolved accounts onto the snapshot:
 /// the per-provider `⇅ rc` flags, the dashboard aggregates for `scope`'s
 /// logins, and each agent row's context-severity verdict.
@@ -1401,11 +1461,6 @@ fn fold_machine_config_after_apply(
         }
     }
 
-    if matches!(scope, PanelScope::InUse) {
-        // Producer work covers every in-use login, regardless of dashboard layout.
-        snapshot.theme.display.provider_list = vec!["all".to_owned()];
-    }
-
     // Stamp each agent row's context-severity verdict now that the
     // `[theme.display.context_meter]` bands are known — classified once here, on both the
     // producer and consumer fold, so the renderer's color ramp and any future
@@ -1415,52 +1470,17 @@ fn fold_machine_config_after_apply(
         &config.theme.display.context_meter,
     );
 
-    // The `⇅ rc` flag per provider comes from either RimZ's auto-launch toggle
-    // or the provider's own pane-session auto-enable setting.
-    let mut remote_control_flags: BTreeMap<String, RemoteControlBadge> = BTreeMap::new();
-    for adapter in crate::agents::all_definitions() {
-        let definition = adapter.spec();
-        let machine_toggle = config.remote_control.enabled_for(definition.kind);
-        let config_toggle = room_remote_control.enabled_for(definition.kind);
-        // A kind whose room account cannot be resolved reads no provider setting.
-        let pane_auto = definition.capabilities.remote_control.pane_sessions
-            && logins.default_login(definition.kind).is_some_and(|login| {
-                adapter
-                    .remote_control_status(accounts.get(&login.key()), &logins.env(&login))
-                    .pane_auto
-            });
-        remote_control_flags.insert(
-            definition.kind.to_owned(),
-            remote_control_badge(
-                machine_toggle && !config_toggle,
-                config_toggle,
-                pane_auto,
-                remote_control_health.for_kind(definition.kind),
-            ),
-        );
-    }
-
-    let shown = match scope {
-        PanelScope::Current => logins.current_keys(),
-        PanelScope::InUse => logins.keys_in_use(),
-    };
-    // A panel is one account; its spend is its history pool's.
-    let spending = shown
-        .iter()
-        .filter_map(|key| {
-            Some((
-                key.clone(),
-                provider_spending.get(&logins.pool(key))?.clone(),
-            ))
-        })
-        .collect();
-    snapshot.with_provider_aggregates(
-        &config.accounts,
+    snapshot.providers = build_provider_panels_with(
+        &snapshot,
+        config,
         &accounts,
-        &remote_control_flags,
-        &spending,
-        &shown,
-    )
+        provider_spending,
+        remote_control_health,
+        room_remote_control,
+        logins,
+        scope,
+    );
+    snapshot
 }
 
 /// Derive the rc badge from enablement and the managed-server probe. An absent

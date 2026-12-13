@@ -27,7 +27,7 @@ impl SidebarSnapshot {
     /// the login's fused record in `accounts.json` that every reading (probe, live session,
     /// usage read) merges into; no live context is read here, and windows stay
     /// empty until the rate-limit cache projects them (the producer gathers
-    /// live windows with [`SidebarSnapshot::gather_live_windows`] first). A
+    /// live windows with [`SidebarSnapshot::gather_live_windows_into`] first). A
     /// kind whose only signal is a qualifying probed account still earns a block;
     /// `remote_control` carries the per-kind `⇅ rc` visibility and managed-server
     /// health. Styling (emblem, color, name) and the definition-declared empty
@@ -45,8 +45,7 @@ impl SidebarSnapshot {
     /// This rank order, or `provider_list` order when it is set, is the
     /// snapshot order a stacked dashboard paints and the tab rail leads from:
     /// the rail paints the focused provider first and the rest in this order.
-    /// The machine-config fold calls this on producer and consumer alike; the
-    /// pure reducer leaves `providers` empty.
+    #[cfg(test)]
     pub(crate) fn with_provider_aggregates(
         mut self,
         accounts: &crate::config::AccountsConfig,
@@ -55,6 +54,32 @@ impl SidebarSnapshot {
         provider_spending: &BTreeMap<LoginKey, SpendTally>,
         logins: &BTreeSet<LoginKey>,
     ) -> Self {
+        self.providers = self.build_provider_panels(
+            &self.theme,
+            false,
+            accounts,
+            probed_accounts,
+            remote_control,
+            provider_spending,
+            logins,
+        );
+        self
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "theme, scope override, accounts, probes, remote-control badges, spending, and shown logins stay separate inputs"
+    )]
+    pub(crate) fn build_provider_panels(
+        &self,
+        theme: &crate::config::ThemeConfig,
+        all_providers: bool,
+        accounts: &crate::config::AccountsConfig,
+        probed_accounts: &BTreeMap<LoginKey, AgentAccount>,
+        remote_control: &BTreeMap<String, RemoteControlBadge>,
+        provider_spending: &BTreeMap<LoginKey, SpendTally>,
+        logins: &BTreeSet<LoginKey>,
+    ) -> Vec<SidebarProviderPanel> {
         let mut panels = Vec::new();
         for key in logins.iter().cloned() {
             let kind = key.kind.to_string();
@@ -127,7 +152,7 @@ impl SidebarSnapshot {
                         .and_then(|account| account.plan_name.clone()),
                 });
 
-            let identity = resolve_provider_identity(&kind, &self.theme.providers);
+            let identity = resolve_provider_identity(&kind, &theme.providers);
             let (color, color_rgb, color_role) = match identity.brand {
                 BrandColor::Role(role) => (
                     resolve_provider_brand(&kind, &BTreeMap::new()).indexed(),
@@ -236,13 +261,16 @@ impl SidebarSnapshot {
             panels.push((panel, rank));
         }
 
-        self.providers = resolve_provider_panels(
+        let all = all_providers.then(|| "all".to_owned());
+        let provider_list = all
+            .as_ref()
+            .map_or(theme.display.provider_list.as_slice(), std::slice::from_ref);
+        resolve_provider_panels(
             panels,
-            &self.theme.display.provider_list,
-            self.theme.display.max_provider_blocks,
-            self.theme.display.provider_tabs,
-        );
-        self
+            provider_list,
+            theme.display.max_provider_blocks,
+            theme.display.provider_tabs,
+        )
     }
 
     /// Gather each panel's live rate-limit windows from the sessions on its
@@ -258,10 +286,21 @@ impl SidebarSnapshot {
     /// in `floors` describes the previous account and is dropped before that
     /// ranking, so it cannot outrank a newer one. An undecided panel gathers
     /// none.
+    #[cfg(test)]
     pub(crate) fn gather_live_windows(&mut self, floors: &BTreeMap<LoginKey, Timestamp>) {
+        let mut providers = std::mem::take(&mut self.providers);
+        self.gather_live_windows_into(&mut providers, floors);
+        self.providers = providers;
+    }
+
+    pub(crate) fn gather_live_windows_into(
+        &self,
+        providers: &mut [SidebarProviderPanel],
+        floors: &BTreeMap<LoginKey, Timestamp>,
+    ) {
         let now = self.now;
         let agents = &self.agents;
-        for panel in &mut self.providers {
+        for panel in providers {
             let key = panel.login_key();
             let floor = floors.get(&key).copied();
             let sessions: Vec<&AgentState> = agents

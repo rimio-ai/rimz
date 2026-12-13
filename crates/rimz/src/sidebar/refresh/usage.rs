@@ -20,6 +20,8 @@ use crate::agents::{
     RoomLoginSet,
 };
 use crate::ids::{LoginKey, WorkspaceId};
+use crate::store::snapshot::SidebarProviderPanel;
+#[cfg(test)]
 use crate::store::snapshot::SidebarSnapshot;
 
 use super::accounts::{cached_account_usage_hint, map_by_kind, merge_usage_plan};
@@ -68,15 +70,25 @@ pub struct AccountUsageRefreshRequest {
 /// Claim and spawn each metered credential's direct account-usage refresh, then
 /// each idle account's.
 pub(super) fn refresh_account_usage(
-    snapshot: &SidebarSnapshot,
+    providers: &[SidebarProviderPanel],
     runtime: &RuntimePaths,
     logins: &RoomLoginSet,
 ) {
-    refresh_account_usage_with(snapshot, runtime, logins, spawn_usage_refresh);
+    refresh_account_usage_panels_with(providers, runtime, logins, spawn_usage_refresh);
 }
 
+#[cfg(test)]
 fn refresh_account_usage_with(
     snapshot: &SidebarSnapshot,
+    runtime: &RuntimePaths,
+    logins: &RoomLoginSet,
+    spawn: impl FnMut(&RuntimePaths, &LoginKey, Uuid, Option<&str>) -> bool,
+) {
+    refresh_account_usage_panels_with(&snapshot.providers, runtime, logins, spawn);
+}
+
+fn refresh_account_usage_panels_with(
+    providers: &[SidebarProviderPanel],
     runtime: &RuntimePaths,
     logins: &RoomLoginSet,
     mut spawn: impl FnMut(&RuntimePaths, &LoginKey, Uuid, Option<&str>) -> bool,
@@ -84,8 +96,7 @@ fn refresh_account_usage_with(
     if crate::agents::credits::oauth_usage_offline() {
         return;
     }
-    for panel in snapshot
-        .providers
+    for panel in providers
         .iter()
         .flat_map(|panel| std::iter::once(panel).chain(&panel.alternates))
     {
