@@ -12863,3 +12863,70 @@ fn pack_team_errors_preserve_depends_on_failed_and_attach_exclusion_fix() {
     );
     drop((pack, other));
 }
+
+#[test]
+fn customize_set_with_copy_distinguishes_inheritable_from_copy_only_items() {
+    let root = tempfile::tempdir().unwrap();
+    let pack = linked_pack(root.path(), "crew");
+    definition(
+        pack.path(),
+        "agents/worker.md",
+        "harness: pi",
+        "Pack worker.",
+    );
+    write(pack.path(), "traits/craft.md", "Craft.");
+    write(
+        pack.path(),
+        "agents/pi.md",
+        "---\ndescription: Pack pi base\n---\nBase.",
+    );
+    let loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        Some(272_000),
+    );
+    let item_for = |kind: crate::packs::ItemType, name: &str| {
+        loaded
+            .pack_items
+            .iter()
+            .find(|item| item.kind == kind && item.name == name)
+            .unwrap()
+    };
+    let fields = [("model".to_owned(), "x".to_owned())];
+
+    let worker = item_for(crate::packs::ItemType::Agents, "worker");
+    let worker_err = customization::customize(root.path(), &[worker], true, &fields)
+        .expect_err("copy + set on inheritable agent must fail")
+        .to_string();
+    assert_eq!(
+        worker_err,
+        "`--set` needs an inheriting override and cannot be used with `--copy`; \
+         run `rimz packs customize crew:worker --type agents` without `--copy`, \
+         or `rimz packs customize crew:worker --type agents --copy` without `--set`"
+    );
+
+    for (kind, name) in [
+        (crate::packs::ItemType::Traits, "craft"),
+        (crate::packs::ItemType::Agents, "pi"),
+    ] {
+        let item = item_for(kind, name);
+        let expected = format!(
+            "`--set` needs an inheriting override, and this item supports only a copy; \
+             run `rimz packs customize crew:{name} --type {} --copy` without `--set`",
+            kind.as_str()
+        );
+        for copy in [false, true] {
+            let err = customization::customize(root.path(), &[item], copy, &fields)
+                .expect_err("set on copy-only item must fail")
+                .to_string();
+            assert_eq!(err, expected);
+        }
+    }
+    assert!(!root.path().join("agents/worker.md").exists());
+    assert!(!root.path().join("traits/craft.md").exists());
+    assert!(!root.path().join("agents/pi.md").exists());
+    drop(pack);
+}
