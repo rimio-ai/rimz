@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ █                                                       17
+ NEEDS YOU                                               3
+▶? @explore-3      claude  waiting for input            6m
+ ? @level-kernel   claude  Bash: cargo xtask check -…   4m
+ ! @witty-lens     claude  API Error: 529 overloaded    9m
+ UNREAD                                                  3
+ ✓ @sure-vista     codex   m2 anchors                  18m
+ ✓ @even-glyph     codex   m1 anchors                  25m
+ ⏸︎ @kind-cloud     claude  usage limit; resets 14:00    6m
+ ⑂ main ✓
+ ⢿ @ux-palette-r4  claude  palette UX round 4
+ ✓ @early-flare    claude  palette pop-up brief         1h
+ ○ @open-river     claude  stage the file split         2h ↓
+ ? 6m question · waiting for input
+ $ rimz pane focus @explore-3       ⏎ go to pane  ⇥ actions

@@ -25,8 +25,8 @@ use rimz::launcher::answer_channel::{
 use rimz::launcher::{Interaction, Notice as LauncherNotice};
 use rimz::store::snapshot::{
     AgentCard, ProcessCard, ProcessState, RowCard, SidebarInactive, SidebarPlace, SidebarRow,
-    SidebarSnapshot, SidebarWorktreeGroup, SidebarWorktreeKind, WorktreeCi, WorktreePrState,
-    WorktreeTrunkSync,
+    SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup, SidebarWorktreeKind, WorktreeCi,
+    WorktreePrState, WorktreeTrunkSync,
 };
 use rimz::workspace::{ResolvedWorkspace, RootClass};
 use rimz::{RuntimePaths, StatePaths};
@@ -315,6 +315,18 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_agents_inbox_opener_waits,
+    },
+    PaletteFixture {
+        name: "agents.inbox-child-asks",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_inbox_child_asks,
+    },
+    PaletteFixture {
+        name: "agents.landed-fresh-lane",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_agents_landed_fresh_lane,
     },
     PaletteFixture {
         name: "agents.closed-seat",
@@ -1444,6 +1456,7 @@ fn agent_card(
         id: format!("card-{num}"),
         pane: Some(pane(num)),
         target: format!("{handle}#{worktree}"),
+        focus_target: None,
         agent: true,
         compact: true,
         label: handle.to_owned(),
@@ -1636,6 +1649,7 @@ fn room16() -> Vec<Candidate> {
             id: "proc-16".to_owned(),
             pane: Some(pane(16)),
             target: "tmux:%16".to_owned(),
+            focus_target: None,
             agent: false,
             compact: false,
             label: "sh".to_owned(),
@@ -3084,6 +3098,310 @@ fn build_agents_inbox_opener_waits() -> PaletteState {
     let now = inbox_fixture_now();
     let snap = inbox_room_snapshot(now);
     inbox_state(&snap, Some(pane(10)), now)
+}
+
+fn build_agents_inbox_child_asks() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut snap = inbox_room_snapshot(now);
+    let wt_engine = PathBuf::from("/workspace/worktrees/engine-dedup");
+    let child_ask_at = inbox_mins_ago(now, 6);
+
+    let (_, mut explore_agent) = inbox_fixture_agent(
+        "explore-3",
+        16,
+        "claude",
+        "explore-3",
+        AgentStatus::Waiting,
+        false,
+        child_ask_at,
+        AgentCard::default(),
+    );
+    explore_agent.parent_agent_id = Some("tidy-valley".into());
+    explore_agent.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    explore_agent.launch_depth = Some(1);
+    explore_agent.worktree_path = Some(wt_engine.display().to_string());
+    explore_agent.worktree_branch = Some("engine-dedup".to_owned());
+    explore_agent.description = Some("map cli engine callers".to_owned());
+    explore_agent.model = Some("Opus 5.5".to_owned());
+    explore_agent.effort = Some("high".to_owned());
+    explore_agent.registered_at = Some(inbox_mins_ago(now, 14));
+    explore_agent.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::Question,
+        detail: Some("waiting for input".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: child_ask_at,
+    });
+    std::sync::Arc::make_mut(&mut snap.agents).push(explore_agent);
+
+    let explore_sub = SidebarSubAgent {
+        id: "explore-3".to_owned(),
+        kind: AgentKind::new_unchecked("claude"),
+        pane: Some(pane(16)),
+        prior_turn: false,
+        reopenable: false,
+        name: "explore-3".to_owned(),
+        petname: Some("explore-3".to_owned()),
+        provider_native: false,
+        status: AgentStatus::Waiting,
+        stalled: false,
+        compacting: false,
+        phase: rimz::agents::TurnPhase::Idle,
+        turn_error_label: None,
+        task: None,
+        first_prompt: None,
+        profile: None,
+        lane: None,
+        model: Some("Opus 5.5".to_owned()),
+        fast: false,
+        effort: Some("high".to_owned()),
+        description: Some("map cli engine callers".to_owned()),
+        tokens: None,
+        context_window: None,
+        compaction_count: 0,
+        cost_usd: None,
+        elapsed_secs: None,
+        started_at: Some(inbox_mins_ago(now, 14)),
+        finished_at: None,
+        rested_at: None,
+        last_activity: child_ask_at,
+        quiet_since: None,
+        registered_at: Some(inbox_mins_ago(now, 14)),
+    };
+
+    for group in std::sync::Arc::make_mut(&mut snap.worktree_groups) {
+        if group.key == "channel:engine-dedup" {
+            for row in std::sync::Arc::make_mut(&mut group.rows) {
+                if row.id == "tidy-valley"
+                    && let Some(card) = row.as_agent_mut()
+                {
+                    card.delegated_wait = Some(DelegatedWait {
+                        child_id: "explore-3".to_owned(),
+                        kind: AgentKind::new_unchecked("claude"),
+                        handle: "explore-3".to_owned(),
+                        pane: Some(pane(16)),
+                        start: DelegatedWaitStart::Fixed(child_ask_at),
+                        detail: Some("waiting for input".to_owned()),
+                        own_turn_running: false,
+                    });
+                    card.sub_agents.push(explore_sub.clone());
+                }
+            }
+        }
+    }
+
+    inbox_state(&snap, Some(pane(1)), now)
+}
+
+fn build_agents_landed_fresh_lane() -> PaletteState {
+    let now = inbox_fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_fresh = PathBuf::from("/workspace/worktrees/fresh-lane");
+    let wt_lane_a = PathBuf::from("/workspace/worktrees/lane-a");
+    let wt_old = PathBuf::from("/workspace/worktrees/lane-old");
+    let wt_merged = PathBuf::from("/workspace/worktrees/account-facts");
+
+    let (mut spare_row, mut spare_agent) = inbox_fixture_agent(
+        "spare-agent",
+        1,
+        "claude",
+        "spare-agent",
+        AgentStatus::Idle,
+        false,
+        inbox_mins_ago(now, 1),
+        AgentCard {
+            description: Some("spare live agent for actions".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 12)),
+            ..Default::default()
+        },
+    );
+    spare_row.worktree_branch = Some("main".to_owned());
+    spare_agent.worktree_path = Some(root.display().to_string());
+
+    let (mut fresh_row, mut fresh_agent) = inbox_fixture_agent(
+        "work-b",
+        2,
+        "claude",
+        "work-b",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("working in fresh-lane".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 4)),
+            ..Default::default()
+        },
+    );
+    fresh_row.worktree_path = Some(wt_fresh.display().to_string());
+    fresh_row.worktree_branch = Some("fresh-lane".to_owned());
+    fresh_agent.worktree_path = Some(wt_fresh.display().to_string());
+
+    let (mut lane_a_row, mut lane_a_agent) = inbox_fixture_agent(
+        "work-a",
+        3,
+        "claude",
+        "work-a",
+        AgentStatus::Running,
+        false,
+        now,
+        AgentCard {
+            description: Some("working in lane-a".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 9)),
+            ..Default::default()
+        },
+    );
+    lane_a_row.worktree_path = Some(wt_lane_a.display().to_string());
+    lane_a_row.worktree_branch = Some("lane-a".to_owned());
+    lane_a_agent.worktree_path = Some(wt_lane_a.display().to_string());
+
+    let (mut old_row, mut old_agent) = inbox_fixture_agent(
+        "quiet-pine",
+        4,
+        "codex",
+        "quiet-pine",
+        AgentStatus::Idle,
+        false,
+        inbox_hours_ago(now, 2),
+        AgentCard {
+            description: Some("closed prototype".to_owned()),
+            ..Default::default()
+        },
+    );
+    old_row.worktree_path = Some(wt_old.display().to_string());
+    old_row.worktree_branch = Some("lane-old".to_owned());
+    old_agent.worktree_path = Some(wt_old.display().to_string());
+
+    let (mut hardy_row, mut hardy_agent) = inbox_fixture_agent(
+        "hardy-cedar",
+        5,
+        "codex",
+        "hardy-cedar",
+        AgentStatus::Success,
+        false,
+        inbox_hours_ago(now, 3),
+        AgentCard {
+            description: Some("account facts split".to_owned()),
+            ..Default::default()
+        },
+    );
+    hardy_row.worktree_path = Some(wt_merged.display().to_string());
+    hardy_row.worktree_branch = Some("account-facts".to_owned());
+    hardy_agent.worktree_path = Some(wt_merged.display().to_string());
+
+    let mut g_main = inbox_fixture_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![spare_row],
+    );
+    g_main.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+    g_main.landed = Some(true);
+    g_main.trunk_sync = Some(WorktreeTrunkSync::Pristine);
+
+    let mut g_fresh = inbox_fixture_group(
+        "channel:fresh-lane",
+        "fresh-lane",
+        Some("fresh-lane"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![fresh_row],
+    );
+    g_fresh.place = Some(SidebarPlace {
+        path: wt_fresh.clone(),
+        foreign: false,
+    });
+    g_fresh.landed = Some(true);
+    g_fresh.trunk_sync = Some(WorktreeTrunkSync::Pristine);
+
+    let mut g_lane_a = inbox_fixture_group(
+        "channel:lane-a",
+        "lane-a",
+        Some("lane-a"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![lane_a_row],
+    );
+    g_lane_a.place = Some(SidebarPlace {
+        path: wt_lane_a.clone(),
+        foreign: false,
+    });
+    g_lane_a.landed = Some(true);
+    g_lane_a.trunk_sync = Some(WorktreeTrunkSync::Diverged);
+
+    let mut g_old = inbox_fixture_group(
+        "channel:lane-old",
+        "lane-old",
+        Some("lane-old"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![old_row],
+    );
+    g_old.place = Some(SidebarPlace {
+        path: wt_old.clone(),
+        foreign: false,
+    });
+    g_old.inactive = Some(SidebarInactive::Landed);
+    g_old.landed = Some(true);
+    g_old.trunk_sync = Some(WorktreeTrunkSync::Pristine);
+    g_old.pr_number = Some(2141);
+    g_old.pr_state = Some(WorktreePrState::Closed);
+
+    let mut g_merged = inbox_fixture_group(
+        "channel:account-facts",
+        "account-facts",
+        Some("account-facts"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![hardy_row],
+    );
+    g_merged.place = Some(SidebarPlace {
+        path: wt_merged.clone(),
+        foreign: false,
+    });
+    g_merged.inactive = Some(SidebarInactive::Landed);
+    g_merged.landed = Some(true);
+    g_merged.trunk_sync = Some(WorktreeTrunkSync::Merged);
+    g_merged.ci = Some(WorktreeCi::Passing);
+    g_merged.pr_number = Some(2140);
+    g_merged.pr_state = Some(WorktreePrState::Merged);
+
+    let mut channels = BTreeMap::new();
+    channels.insert(wt_fresh, "fresh-lane".to_owned());
+    channels.insert(wt_lane_a, "lane-a".to_owned());
+    channels.insert(wt_old, "lane-old".to_owned());
+    channels.insert(wt_merged, "account-facts".to_owned());
+
+    let ws = WorkspaceId::from_project_root(&root);
+    let mut snap = SidebarSnapshot::build_with_agents(
+        ws,
+        vec![
+            spare_agent,
+            fresh_agent,
+            lane_a_agent,
+            old_agent,
+            hardy_agent,
+        ],
+        now,
+    );
+    snap.project_root = Some(root);
+    snap.worktree_channels = channels;
+    snap.worktree_groups = vec![g_main, g_fresh, g_lane_a, g_old, g_merged].into();
+    let mut state = inbox_state(&snap, Some(pane(1)), now);
+    select_label(&mut state, "@work-b");
+    state
 }
 
 fn closed_fixture_agent(

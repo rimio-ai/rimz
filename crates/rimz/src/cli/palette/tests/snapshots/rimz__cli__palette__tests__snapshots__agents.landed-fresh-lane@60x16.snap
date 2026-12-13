@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                     rimz-7552
+ █                                                        5
+ NEEDS YOU                                               0
+ ⑂ main
+ ○ @spare-agent    claude  spare live agent for acti…   1m
+ ⑂ fresh-lane
+▶⢿ @work-b         claude  working in fresh-lane
+ ⑂ lane-a
+ ⢿ @work-a         claude  working in lane-a
+ INACTIVE
+ ⑂ lane-old #2141                                        ✕
+ ○ @quiet-pine     codex   closed prototype             2h
+ ↩ account-facts ✓ #2140                                 ✓
+ ✓ @hardy-cedar    codex   account facts split          3h
+ ⢿ working · #fresh-lane · branch fresh-lane
+ $ rimz pane focus @work-b          ⏎ go to pane  ⇥ actions

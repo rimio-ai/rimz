@@ -235,7 +235,7 @@ impl SidebarRow {
     /// receipts: the marked waiting subagent's live pane when a pane-backed
     /// child turned this parent row to `waiting`, otherwise the row's own pane.
     /// Ordinary card focus keeps using the row pane.
-    pub(crate) fn attention_pane(&self) -> Option<&PaneId> {
+    pub fn attention_pane(&self) -> Option<&PaneId> {
         if let Some(pane) = self.delegated_wait().and_then(|wait| wait.pane.as_ref()) {
             return Some(pane);
         }

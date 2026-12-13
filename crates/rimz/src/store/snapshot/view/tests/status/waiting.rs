@@ -420,3 +420,46 @@ fn promoted_unanswered_wait_stays_waiting() {
         );
     }
 }
+
+#[test]
+fn parent_own_ask_and_pane_backed_child_ask_stay_separate() {
+    let mut parent = agent("claude", "parent", AgentStatus::Waiting, 0)
+        .worktree("/repo/main")
+        .active_ago(120);
+    parent.waiting_since = Some(ago(120));
+    parent.open_ask = Some(crate::agents::OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: crate::agents::AskKind::Question,
+        detail: Some("approve merge?".to_owned()),
+        native_key: None,
+        since: ago(120),
+        granted_mode: None,
+    });
+
+    let mut child = child_state("parent", "child", AgentStatus::Waiting, 60).in_pane("%9");
+    child.kind = AgentKind::new_unchecked("claude");
+    child.launch_depth = Some(1);
+    child.waiting_since = Some(ago(60));
+    child.open_ask = Some(crate::agents::OpenAsk {
+        extra_questions: 0,
+        id: crate::ids::AskId::new(),
+        kind: crate::agents::AskKind::Question,
+        detail: Some("which module?".to_owned()),
+        native_key: None,
+        since: ago(60),
+        granted_mode: None,
+    });
+
+    let snapshot = room_with_agent_panes(vec![parent, child]);
+    let parent_row = row(&snapshot, "parent");
+    assert_eq!(parent_row.attention_status(), Some(AgentStatus::Waiting));
+    assert!(parent_row.delegated_wait().is_none());
+    assert_eq!(
+        parent_row.attention_pane(),
+        parent_row.pane.as_ref().map(|pane| &pane.pane_id)
+    );
+    assert_eq!(parent_row.sub_agents().len(), 1);
+    assert_eq!(parent_row.sub_agents()[0].status, AgentStatus::Waiting);
+    assert!(parent_row.sub_agents()[0].pane.is_some());
+}

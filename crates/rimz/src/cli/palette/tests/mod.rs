@@ -135,6 +135,7 @@ fn cards() -> Vec<Candidate> {
             id: pane(id).to_string(),
             pane: Some(pane(id)),
             target: format!("@{name}#feature"),
+            focus_target: None,
             agent: true,
             compact: true,
             label: format!("@{name}#feature"),
@@ -5465,6 +5466,7 @@ fn picker_test_state(opener: Option<PaneId>, history: FoldedHistory) -> PaletteS
                 format!("%{pane_num}"),
             )),
             target: format!("{handle}#{wt}"),
+            focus_target: None,
             agent,
             compact: agent,
             label: handle.to_owned(),
@@ -6226,6 +6228,7 @@ fn repeat_launch_selects_matching_row_when_data_lands() {
             id: "c3".to_owned(),
             pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3")),
             target: "@a-one#engine-dedup".to_owned(),
+            focus_target: None,
             agent: true,
             compact: true,
             label: "@a-one".to_owned(),
@@ -6350,6 +6353,7 @@ fn repeat_retry_keeps_channel_record_verbatim_from_unmanaged_opener() {
             id: "c9".to_owned(),
             pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%9")),
             target: "@other#ext".to_owned(),
+            focus_target: None,
             agent: true,
             compact: true,
             label: "@other".to_owned(),
@@ -6487,6 +6491,7 @@ fn repeat_retry_keeps_root_record_when_opener_card_lands_after_prepare_repeat() 
         id: "c3".to_owned(),
         pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3")),
         target: "@a-one#engine-dedup".to_owned(),
+        focus_target: None,
         agent: true,
         compact: true,
         label: "@a-one".to_owned(),
@@ -6661,6 +6666,7 @@ fn repeat_pin_drops_on_query_edit_and_row_move_returning_to_normal_resolution() 
                 id: "c3".to_owned(),
                 pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%3")),
                 target: "@a-one#engine-dedup".to_owned(),
+                focus_target: None,
                 agent: true,
                 compact: true,
                 label: "@a-one".to_owned(),
@@ -7530,6 +7536,7 @@ fn root_lane_cards_and_reserved_root_name_follow_trunk_rename() {
                 format!("%{pane_num}"),
             )),
             target: format!("@agent-{pane_num}#{worktree}"),
+            focus_target: None,
             agent: true,
             compact: true,
             label: format!("@agent-{pane_num}"),
@@ -9709,6 +9716,7 @@ fn idle_poll_ticks_skip_redraw_while_state_changes_and_events_redraw() {
         id: "c2".to_owned(),
         pane: Some(PaneId::from_parts(rimz::MuxName::Tmux, "%2")),
         target: "@level-kernel#root".to_owned(),
+        focus_target: None,
         agent: true,
         compact: true,
         label: "@level-kernel".to_owned(),
@@ -11245,6 +11253,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                 id: "c5".to_owned(),
                 pane: Some(pane(5)),
                 target: "@tree#account-facts".to_owned(),
+                focus_target: None,
                 agent: true,
                 compact: true,
                 label: "@tree".to_owned(),
@@ -17274,6 +17283,7 @@ fn actions_test_card(
         id: id.to_owned(),
         pane: Some(pane(pane_num)),
         target: format!("{label}#{worktree}"),
+        focus_target: None,
         agent: true,
         compact: true,
         label: label.to_owned(),
@@ -20526,6 +20536,7 @@ fn team_cohort_card(pane_num: u32, team: &str, lane: &str, role: &str) -> Candid
         id: format!("{team}-{lane}-{role}"),
         pane: Some(pane(pane_num)),
         target: format!("@{role}#{lane}"),
+        focus_target: None,
         agent: true,
         compact: true,
         label: format!("@{role}"),
@@ -27543,6 +27554,7 @@ fn closed_test_live_card(
         id: id.to_owned(),
         pane: Some(pane(pane_num)),
         target: label.to_owned(),
+        focus_target: None,
         agent: true,
         compact: true,
         label: label.to_owned(),
@@ -30436,5 +30448,907 @@ fn preview_error_shows_plan_hint_and_team_seat_shortens_default_with_effort() {
     assert!(
         rendered.contains("reviewer  opus · high"),
         "team seat with explicit model and effort must keep model · effort:\n{rendered}"
+    );
+}
+
+fn strip_ansi_sequences(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            } else if chars.peek() == Some(&']') {
+                chars.next();
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.peek() == Some(&'\\')) {
+                        if c == '\x1b' {
+                            chars.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn header_prefix_before_label(rendered: &str, label: &str) -> Option<char> {
+    let needle = format!(" {label}");
+    for line in rendered.lines() {
+        let left = line.split('│').next().unwrap_or(line);
+        let Some(pos) = left.find(&needle) else {
+            continue;
+        };
+        let before = left[..pos].trim_start_matches([' ', '▌', '┃', '│', '▎']);
+        let last = before.chars().last();
+        if matches!(last, Some('⑂' | '↩' | '#')) {
+            return last;
+        }
+        if before.is_empty() {
+            return None;
+        }
+    }
+    panic!("header label {label:?} not found in:\n{rendered}");
+}
+
+#[test]
+fn palette_and_sidebar_agree_on_worktree_header_glyph_and_strip_landed_rule() {
+    use rimz::store::snapshot::{
+        SidebarInactive, SidebarPlace, SidebarWorktreeKind, WorktreePrState, WorktreeTrunkSync,
+    };
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_fresh = PathBuf::from("/workspace/worktrees/fresh-lane");
+    let wt_active = PathBuf::from("/workspace/worktrees/active-lane");
+    let wt_closed = PathBuf::from("/workspace/worktrees/closed-pr");
+    let wt_trunk_merged = PathBuf::from("/workspace/worktrees/trunk-merged");
+    let wt_pr_merged = PathBuf::from("/workspace/worktrees/pr-merged");
+    let wt_chan = PathBuf::from("/workspace/worktrees/wt-chan");
+
+    let make_agent = |id: &str, p: u32, path: Option<&Path>, branch: Option<&str>| {
+        let (mut row, mut agent) = inbox_agent_row(
+            id,
+            p,
+            "claude",
+            AgentStatus::Idle,
+            false,
+            inbox_sub_mins(now, 5),
+            AgentCard::default(),
+        );
+        row.worktree_path = path.map(|dir| dir.display().to_string());
+        row.worktree_branch = branch.map(str::to_owned);
+        agent.worktree_path = row.worktree_path.clone();
+        agent.worktree_branch = row.worktree_branch.clone();
+        (row, agent)
+    };
+
+    let (r_main, a_main) = make_agent("main-agent", 1, Some(&root), Some("main"));
+    let (r_fresh, a_fresh) = make_agent("fresh-agent", 2, Some(&wt_fresh), Some("fresh-lane"));
+    let (r_active, a_active) = make_agent("active-agent", 3, Some(&wt_active), Some("active-lane"));
+    let (r_closed, a_closed) = make_agent("closed-agent", 4, Some(&wt_closed), Some("closed-pr"));
+    let (r_tmerged, a_tmerged) = make_agent(
+        "tmerged-agent",
+        5,
+        Some(&wt_trunk_merged),
+        Some("trunk-merged"),
+    );
+    let (r_pmerged, a_pmerged) =
+        make_agent("pmerged-agent", 6, Some(&wt_pr_merged), Some("pr-merged"));
+    let (r_plain, a_plain) = make_agent("plain-agent", 7, None, None);
+    let (r_wtchan, a_wtchan) = make_agent("wtchan-agent", 8, Some(&wt_chan), Some("wt-chan"));
+
+    let mut g_main = inbox_group(
+        "root",
+        "main",
+        Some("main"),
+        SidebarWorktreeKind::Worktree,
+        true,
+        vec![r_main],
+    );
+    g_main.place = Some(SidebarPlace {
+        path: root.clone(),
+        foreign: false,
+    });
+    g_main.landed = Some(true);
+    g_main.trunk_sync = Some(WorktreeTrunkSync::Pristine);
+
+    let mut g_fresh = inbox_group(
+        "channel:fresh-lane",
+        "fresh-lane",
+        Some("fresh-lane"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![r_fresh],
+    );
+    g_fresh.place = Some(SidebarPlace {
+        path: wt_fresh.clone(),
+        foreign: false,
+    });
+    g_fresh.landed = Some(true);
+    g_fresh.trunk_sync = Some(WorktreeTrunkSync::Pristine);
+
+    let mut g_active = inbox_group(
+        "channel:active-lane",
+        "active-lane",
+        Some("active-lane"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![r_active],
+    );
+    g_active.place = Some(SidebarPlace {
+        path: wt_active.clone(),
+        foreign: false,
+    });
+    g_active.landed = Some(true);
+    g_active.trunk_sync = Some(WorktreeTrunkSync::Diverged);
+
+    let mut g_closed = inbox_group(
+        "channel:closed-pr",
+        "closed-pr",
+        Some("closed-pr"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![r_closed],
+    );
+    g_closed.place = Some(SidebarPlace {
+        path: wt_closed.clone(),
+        foreign: false,
+    });
+    g_closed.landed = Some(true);
+    g_closed.trunk_sync = Some(WorktreeTrunkSync::Pristine);
+    g_closed.pr_number = Some(101);
+    g_closed.pr_state = Some(WorktreePrState::Closed);
+    g_closed.inactive = Some(SidebarInactive::Landed);
+
+    let mut g_tmerged = inbox_group(
+        "channel:trunk-merged",
+        "trunk-merged",
+        Some("trunk-merged"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![r_tmerged],
+    );
+    g_tmerged.place = Some(SidebarPlace {
+        path: wt_trunk_merged.clone(),
+        foreign: false,
+    });
+    g_tmerged.landed = Some(true);
+    g_tmerged.trunk_sync = Some(WorktreeTrunkSync::Merged);
+    g_tmerged.inactive = Some(SidebarInactive::Landed);
+
+    let mut g_pmerged = inbox_group(
+        "channel:pr-merged",
+        "pr-merged",
+        Some("pr-merged"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![r_pmerged],
+    );
+    g_pmerged.place = Some(SidebarPlace {
+        path: wt_pr_merged.clone(),
+        foreign: false,
+    });
+    g_pmerged.landed = None;
+    g_pmerged.trunk_sync = Some(WorktreeTrunkSync::Diverged);
+    g_pmerged.pr_number = Some(102);
+    g_pmerged.pr_state = Some(WorktreePrState::Merged);
+    g_pmerged.inactive = Some(SidebarInactive::Landed);
+
+    let mut g_plain = inbox_group(
+        "channel:plain-chan",
+        "plain-chan",
+        None,
+        SidebarWorktreeKind::Channel,
+        false,
+        vec![r_plain],
+    );
+    g_plain.landed = Some(true);
+    g_plain.trunk_sync = None;
+
+    let mut g_wtchan = inbox_group(
+        "channel:wt-chan",
+        "wt-chan",
+        Some("wt-chan"),
+        SidebarWorktreeKind::Channel,
+        false,
+        vec![r_wtchan],
+    );
+    g_wtchan.place = Some(SidebarPlace {
+        path: wt_chan.clone(),
+        foreign: false,
+    });
+    g_wtchan.landed = Some(true);
+    g_wtchan.trunk_sync = Some(WorktreeTrunkSync::Pristine);
+
+    let mut channels = std::collections::BTreeMap::new();
+    channels.insert(wt_fresh, "fresh-lane".to_owned());
+    channels.insert(wt_active, "active-lane".to_owned());
+    channels.insert(wt_closed, "closed-pr".to_owned());
+    channels.insert(wt_trunk_merged, "trunk-merged".to_owned());
+    channels.insert(wt_pr_merged, "pr-merged".to_owned());
+    channels.insert(wt_chan, "wt-chan".to_owned());
+
+    let snap = inbox_snapshot(
+        root,
+        channels,
+        vec![
+            a_main, a_fresh, a_active, a_closed, a_tmerged, a_pmerged, a_plain, a_wtchan,
+        ],
+        vec![
+            g_main, g_fresh, g_active, g_closed, g_tmerged, g_pmerged, g_plain, g_wtchan,
+        ],
+        now,
+    );
+
+    let mut sidebar_raw = Vec::new();
+    rimz::sidebar_pane::render::render_expanded_line_ansi(&mut sidebar_raw, &snap, 60)
+        .expect("render sidebar");
+    let sidebar_frame = strip_ansi_sequences(&String::from_utf8(sidebar_raw).expect("utf8"));
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    let palette_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 40, true));
+
+    for (label, expected) in [
+        ("main", Some('⑂')),
+        ("fresh-lane", Some('⑂')),
+        ("active-lane", Some('⑂')),
+        ("closed-pr", Some('⑂')),
+        ("trunk-merged", Some('↩')),
+        ("pr-merged", Some('↩')),
+        ("plain-chan", Some('#')),
+        ("wt-chan", Some('⑂')),
+    ] {
+        let sidebar_glyph = header_prefix_before_label(&sidebar_frame, label);
+        let palette_glyph = header_prefix_before_label(&palette_frame, label);
+        assert_eq!(
+            sidebar_glyph, expected,
+            "sidebar glyph mismatch for {label}:\n{sidebar_frame}"
+        );
+        assert_eq!(
+            palette_glyph, sidebar_glyph,
+            "palette and sidebar disagree on header glyph for {label}\nsidebar:\n{sidebar_frame}\npalette:\n{palette_frame}"
+        );
+    }
+
+    let strip_for = |state: &mut PaletteState, id: &str| {
+        let idx = state
+            .entries()
+            .iter()
+            .position(|entry| entry.id == id)
+            .unwrap_or_else(|| panic!("missing entry {id}"));
+        state.selected = idx;
+        let frame = fixtures::buffer_text(&fixtures::render_state_buffer(state, 60, 16, true));
+        frame
+            .lines()
+            .rev()
+            .nth(1)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    let fresh_strip = strip_for(&mut state, "fresh-agent");
+    assert!(
+        !fresh_strip.contains("↩ landed") && fresh_strip.contains("branch fresh-lane"),
+        "fresh lane with raw landed: Some(true) must not claim landed in strip: {fresh_strip:?}"
+    );
+    let merged_strip = strip_for(&mut state, "tmerged-agent");
+    assert!(
+        merged_strip.contains("↩ landed"),
+        "trunk-merged lane strip must show landed: {merged_strip:?}"
+    );
+}
+
+#[test]
+fn pane_backed_asking_child_is_sole_needs_you_row_and_enter_targets_child_pane() {
+    use rimz::agents::{AskKind, DelegatedWait, DelegatedWaitStart, OpenAsk};
+    use rimz::ids::{AgentKind, AskId};
+    use rimz::store::snapshot::{SidebarPlace, SidebarSubAgent, SidebarWorktreeKind};
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_engine = PathBuf::from("/workspace/worktrees/engine-dedup");
+
+    for parent_unread in [false, true] {
+        let (mut ux_row, mut ux_agent) = inbox_agent_row(
+            "ux-palette-r4",
+            1,
+            "claude",
+            AgentStatus::Running,
+            false,
+            now,
+            AgentCard {
+                description: Some("palette UX".to_owned()),
+                ..Default::default()
+            },
+        );
+        ux_row.worktree_branch = Some("main".to_owned());
+        ux_agent.worktree_path = Some(root.display().to_string());
+
+        let (mut level_row, mut level_agent) = inbox_agent_row(
+            "level-kernel",
+            2,
+            "claude",
+            AgentStatus::Waiting,
+            true,
+            inbox_sub_mins(now, 4),
+            AgentCard {
+                ask_detail: Some("Bash: cargo xtask check --all".to_owned()),
+                ..Default::default()
+            },
+        );
+        level_row.worktree_branch = Some("main".to_owned());
+        level_agent.worktree_path = Some(root.display().to_string());
+        level_agent.open_ask = Some(OpenAsk {
+            id: AskId::new(),
+            kind: AskKind::Permission,
+            detail: Some("Bash: cargo xtask check --all".to_owned()),
+            extra_questions: 0,
+            native_key: None,
+            granted_mode: None,
+            since: inbox_sub_mins(now, 4),
+        });
+
+        let child_ask_at = inbox_sub_mins(now, 6);
+        let (_, mut explore_agent) = inbox_agent_row(
+            "explore-3",
+            16,
+            "claude",
+            AgentStatus::Waiting,
+            false,
+            child_ask_at,
+            AgentCard::default(),
+        );
+        explore_agent.parent_agent_id = Some("tidy-valley".into());
+        explore_agent.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+        explore_agent.launch_depth = Some(1);
+        explore_agent.worktree_path = Some(wt_engine.display().to_string());
+        explore_agent.worktree_branch = Some("engine-dedup".to_owned());
+        explore_agent.open_ask = Some(OpenAsk {
+            id: AskId::new(),
+            kind: AskKind::Question,
+            detail: Some("waiting for input".to_owned()),
+            extra_questions: 0,
+            native_key: None,
+            granted_mode: None,
+            since: child_ask_at,
+        });
+
+        let explore_sub = SidebarSubAgent {
+            id: "explore-3".to_owned(),
+            kind: AgentKind::new_unchecked("claude"),
+            pane: Some(pane(16)),
+            prior_turn: false,
+            reopenable: false,
+            name: "explore-3".to_owned(),
+            petname: Some("explore-3".to_owned()),
+            provider_native: false,
+            status: AgentStatus::Waiting,
+            stalled: false,
+            compacting: false,
+            phase: rimz::agents::TurnPhase::Idle,
+            turn_error_label: None,
+            task: None,
+            first_prompt: None,
+            profile: None,
+            lane: None,
+            model: Some("Opus 5.5".to_owned()),
+            fast: false,
+            effort: Some("high".to_owned()),
+            description: Some("map cli engine callers".to_owned()),
+            tokens: None,
+            context_window: None,
+            compaction_count: 0,
+            cost_usd: None,
+            elapsed_secs: None,
+            started_at: Some(inbox_sub_mins(now, 14)),
+            finished_at: None,
+            rested_at: None,
+            last_activity: child_ask_at,
+            quiet_since: None,
+            registered_at: Some(inbox_sub_mins(now, 14)),
+        };
+
+        let (mut tidy_row, mut tidy_agent) = inbox_agent_row(
+            "tidy-valley",
+            10,
+            "claude",
+            AgentStatus::Waiting,
+            parent_unread,
+            inbox_sub_mins(now, 11),
+            AgentCard {
+                description: Some("cli engine debt".to_owned()),
+                delegated_wait: Some(DelegatedWait {
+                    child_id: "explore-3".to_owned(),
+                    kind: AgentKind::new_unchecked("claude"),
+                    handle: "explore-3".to_owned(),
+                    pane: Some(pane(16)),
+                    start: DelegatedWaitStart::Fixed(child_ask_at),
+                    detail: Some("waiting for input".to_owned()),
+                    own_turn_running: false,
+                }),
+                sub_agents: vec![explore_sub],
+                ..Default::default()
+            },
+        );
+        tidy_row.worktree_path = Some(wt_engine.display().to_string());
+        tidy_row.worktree_branch = Some("engine-dedup".to_owned());
+        tidy_agent.worktree_path = Some(wt_engine.display().to_string());
+
+        let mut g_main = inbox_group(
+            "root",
+            "main",
+            Some("main"),
+            SidebarWorktreeKind::Worktree,
+            true,
+            vec![ux_row, level_row],
+        );
+        g_main.place = Some(SidebarPlace {
+            path: root.clone(),
+            foreign: false,
+        });
+        let mut g_engine = inbox_group(
+            "channel:engine-dedup",
+            "engine-dedup",
+            Some("engine-dedup"),
+            SidebarWorktreeKind::Worktree,
+            false,
+            vec![tidy_row],
+        );
+        g_engine.place = Some(SidebarPlace {
+            path: wt_engine.clone(),
+            foreign: false,
+        });
+        let mut channels = std::collections::BTreeMap::new();
+        channels.insert(wt_engine.clone(), "engine-dedup".to_owned());
+
+        let snap = inbox_snapshot(
+            root.clone(),
+            channels,
+            vec![ux_agent, level_agent, tidy_agent, explore_agent],
+            vec![g_main, g_engine],
+            now,
+        );
+
+        let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), "rimz-7552");
+        state.refresh_room_at(
+            room_roster_with_root(&snap, snap.project_root.as_deref()),
+            true,
+            now,
+        );
+
+        let ids: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(
+            ids,
+            vec!["explore-3", "level-kernel", "ux-palette-r4", "tidy-valley"],
+            "parent_unread={parent_unread}: pane-backed asking child must be sole NEEDS YOU row and parent must stay in worktree group"
+        );
+        assert_eq!(state.entries()[state.selected].id, "explore-3");
+        assert_eq!(state.footer(), "$ rimz pane focus @explore-3");
+        assert_eq!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Activate
+        );
+        assert_eq!(
+            state.selected_action(),
+            Some(Action {
+                args: vec![
+                    "pane".to_owned(),
+                    "focus".to_owned(),
+                    "@explore-3".to_owned(),
+                ],
+                effect: Effect::Act,
+            })
+        );
+
+        let frame =
+            fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+        let needs_header = frame
+            .lines()
+            .find(|line| line.contains("NEEDS YOU"))
+            .unwrap_or_else(|| panic!("NEEDS YOU header missing:\n{frame}"));
+        let needs_left = needs_header.split('│').next().unwrap_or(needs_header);
+        assert!(
+            needs_left.trim_end().ends_with(" 2"),
+            "NEEDS YOU must count the ask once (2, not 3):\n{frame}"
+        );
+        assert!(
+            !frame.contains("UNREAD"),
+            "parent_unread={parent_unread}: demoted delegated parent must not enter UNREAD:\n{frame}"
+        );
+        let engine_header = frame
+            .lines()
+            .find(|line| line.contains("⑂ engine-dedup"))
+            .unwrap_or_else(|| panic!("engine-dedup header missing:\n{frame}"));
+        assert!(
+            !engine_header.contains("above"),
+            "engine-dedup header must not show `1 above`:\n{frame}"
+        );
+        assert!(
+            frame.contains("? @tidy-valley") && frame.contains("@explore-3: waiting for"),
+            "lifted parent in group must keep ? glyph and delegated description:\n{frame}"
+        );
+
+        let tidy_idx = state
+            .entries()
+            .iter()
+            .position(|entry| entry.id == "tidy-valley")
+            .expect("tidy-valley entry");
+        state.selected = tidy_idx;
+        assert_eq!(state.footer(), "$ rimz pane focus @tidy-valley");
+        assert_eq!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::Activate
+        );
+        assert_eq!(
+            state.selected_action(),
+            Some(Action {
+                args: vec![
+                    "pane".to_owned(),
+                    "focus".to_owned(),
+                    "@tidy-valley".to_owned(),
+                ],
+                effect: Effect::Act,
+            })
+        );
+    }
+}
+
+#[test]
+fn paneless_asking_child_keeps_parent_in_needs_you_targeting_attention_pane() {
+    use rimz::agents::{DelegatedWait, DelegatedWaitStart};
+    use rimz::ids::AgentKind;
+    use rimz::store::snapshot::{SidebarPlace, SidebarSubAgent, SidebarWorktreeKind};
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_engine = PathBuf::from("/workspace/worktrees/engine-dedup");
+
+    let native_sub = SidebarSubAgent {
+        id: "explore-native".to_owned(),
+        kind: AgentKind::new_unchecked("claude"),
+        pane: None,
+        prior_turn: false,
+        reopenable: false,
+        name: "explore-native".to_owned(),
+        petname: None,
+        provider_native: true,
+        status: AgentStatus::Waiting,
+        stalled: false,
+        compacting: false,
+        phase: rimz::agents::TurnPhase::Idle,
+        turn_error_label: None,
+        task: None,
+        first_prompt: None,
+        profile: None,
+        lane: None,
+        model: None,
+        fast: false,
+        effort: None,
+        description: None,
+        tokens: None,
+        context_window: None,
+        compaction_count: 0,
+        cost_usd: None,
+        elapsed_secs: None,
+        started_at: None,
+        finished_at: None,
+        rested_at: None,
+        last_activity: inbox_sub_mins(now, 6),
+        quiet_since: None,
+        registered_at: None,
+    };
+
+    let (mut tidy_row, mut tidy_agent) = inbox_agent_row(
+        "tidy-valley",
+        10,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        inbox_sub_mins(now, 11),
+        AgentCard {
+            delegated_wait: Some(DelegatedWait {
+                child_id: "explore-native".to_owned(),
+                kind: AgentKind::new_unchecked("claude"),
+                handle: "explore-native".to_owned(),
+                pane: None,
+                start: DelegatedWaitStart::Unknown,
+                detail: None,
+                own_turn_running: false,
+            }),
+            sub_agents: vec![native_sub],
+            ..Default::default()
+        },
+    );
+    tidy_row.worktree_path = Some(wt_engine.display().to_string());
+    tidy_row.worktree_branch = Some("engine-dedup".to_owned());
+    tidy_agent.worktree_path = Some(wt_engine.display().to_string());
+
+    let mut g_engine = inbox_group(
+        "channel:engine-dedup",
+        "engine-dedup",
+        Some("engine-dedup"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![tidy_row],
+    );
+    g_engine.place = Some(SidebarPlace {
+        path: wt_engine.clone(),
+        foreign: false,
+    });
+    let mut channels = std::collections::BTreeMap::new();
+    channels.insert(wt_engine.clone(), "engine-dedup".to_owned());
+
+    let snap = inbox_snapshot(
+        root.clone(),
+        channels.clone(),
+        vec![tidy_agent.clone()],
+        vec![g_engine.clone()],
+        now,
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    assert_eq!(
+        state
+            .entries()
+            .into_iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec!["tidy-valley"]
+    );
+    assert_eq!(state.footer(), "$ rimz pane focus @tidy-valley");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert_eq!(
+        state.selected_action(),
+        Some(Action {
+            args: vec![
+                "pane".to_owned(),
+                "focus".to_owned(),
+                "@tidy-valley".to_owned(),
+            ],
+            effect: Effect::Act,
+        })
+    );
+
+    let mut orphan_row = g_engine.rows[0].clone();
+    let card = orphan_row.as_agent_mut().expect("agent card");
+    card.sub_agents.clear();
+    card.delegated_wait.as_mut().expect("delegated wait").pane = Some(pane(16));
+    let mut g_orphan = g_engine;
+    g_orphan.rows = vec![orphan_row].into();
+    let orphan_snap = inbox_snapshot(root, channels, vec![tidy_agent], vec![g_orphan], now);
+    let mut orphan_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    orphan_state.refresh_room_at(
+        room_roster_with_root(&orphan_snap, orphan_snap.project_root.as_deref()),
+        true,
+        now,
+    );
+    assert_eq!(
+        orphan_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert_eq!(
+        orphan_state.selected_action(),
+        Some(Action {
+            args: vec!["pane".to_owned(), "focus".to_owned(), pane(16).to_string()],
+            effect: Effect::Act,
+        })
+    );
+    assert_eq!(
+        orphan_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        orphan_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert_eq!(
+        orphan_state.selected_action(),
+        Some(Action {
+            args: vec!["pane".to_owned(), "focus".to_owned(), pane(16).to_string()],
+            effect: Effect::Act,
+        })
+    );
+}
+
+#[test]
+fn parent_own_ask_and_pane_backed_child_ask_both_stay_in_needs_you() {
+    use rimz::agents::{AskKind, OpenAsk};
+    use rimz::ids::{AgentKind, AskId};
+    use rimz::store::snapshot::{SidebarPlace, SidebarSubAgent, SidebarWorktreeKind};
+
+    let now = fixtures::fixture_now();
+    let root = PathBuf::from("/workspace/main");
+    let wt_engine = PathBuf::from("/workspace/worktrees/engine-dedup");
+
+    let parent_ask_at = inbox_sub_mins(now, 8);
+    let child_ask_at = inbox_sub_mins(now, 3);
+
+    let (_, mut child_agent) = inbox_agent_row(
+        "explore-3",
+        16,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        child_ask_at,
+        AgentCard::default(),
+    );
+    child_agent.parent_agent_id = Some("tidy-valley".into());
+    child_agent.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    child_agent.launch_depth = Some(1);
+    child_agent.worktree_path = Some(wt_engine.display().to_string());
+    child_agent.worktree_branch = Some("engine-dedup".to_owned());
+    child_agent.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::Question,
+        detail: Some("which module?".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: child_ask_at,
+    });
+
+    let child_sub = SidebarSubAgent {
+        id: "explore-3".to_owned(),
+        kind: AgentKind::new_unchecked("claude"),
+        pane: Some(pane(16)),
+        prior_turn: false,
+        reopenable: false,
+        name: "explore-3".to_owned(),
+        petname: Some("explore-3".to_owned()),
+        provider_native: false,
+        status: AgentStatus::Waiting,
+        stalled: false,
+        compacting: false,
+        phase: rimz::agents::TurnPhase::Idle,
+        turn_error_label: None,
+        task: None,
+        first_prompt: None,
+        profile: None,
+        lane: None,
+        model: None,
+        fast: false,
+        effort: None,
+        description: None,
+        tokens: None,
+        context_window: None,
+        compaction_count: 0,
+        cost_usd: None,
+        elapsed_secs: None,
+        started_at: None,
+        finished_at: None,
+        rested_at: None,
+        last_activity: child_ask_at,
+        quiet_since: None,
+        registered_at: None,
+    };
+
+    let (mut parent_row, mut parent_agent) = inbox_agent_row(
+        "tidy-valley",
+        10,
+        "claude",
+        AgentStatus::Waiting,
+        false,
+        parent_ask_at,
+        AgentCard {
+            ask_detail: Some("approve merge?".to_owned()),
+            delegated_wait: None,
+            sub_agents: vec![child_sub],
+            ..Default::default()
+        },
+    );
+    parent_row.worktree_path = Some(wt_engine.display().to_string());
+    parent_row.worktree_branch = Some("engine-dedup".to_owned());
+    parent_agent.worktree_path = Some(wt_engine.display().to_string());
+    parent_agent.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::Question,
+        detail: Some("approve merge?".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: parent_ask_at,
+    });
+
+    let mut g_engine = inbox_group(
+        "channel:engine-dedup",
+        "engine-dedup",
+        Some("engine-dedup"),
+        SidebarWorktreeKind::Worktree,
+        false,
+        vec![parent_row],
+    );
+    g_engine.place = Some(SidebarPlace {
+        path: wt_engine.clone(),
+        foreign: false,
+    });
+    let mut channels = std::collections::BTreeMap::new();
+    channels.insert(wt_engine, "engine-dedup".to_owned());
+
+    let snap = inbox_snapshot(
+        root,
+        channels,
+        vec![parent_agent, child_agent],
+        vec![g_engine],
+        now,
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        room_roster_with_root(&snap, snap.project_root.as_deref()),
+        true,
+        now,
+    );
+
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    let needs_header = frame
+        .lines()
+        .find(|line| line.contains("NEEDS YOU"))
+        .unwrap_or_else(|| panic!("NEEDS YOU missing:\n{frame}"));
+    let needs_left = needs_header.split('│').next().unwrap_or(needs_header);
+    assert!(
+        needs_left.trim_end().ends_with(" 2"),
+        "both parent's own ask and pane-backed child's ask must count in NEEDS YOU:\n{frame}"
+    );
+    assert_eq!(
+        state
+            .entries()
+            .into_iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec!["tidy-valley", "explore-3"]
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert_eq!(
+        state.selected_action(),
+        Some(Action {
+            args: vec![
+                "pane".to_owned(),
+                "focus".to_owned(),
+                "@tidy-valley".to_owned(),
+            ],
+            effect: Effect::Act,
+        })
+    );
+    state.selected = 1;
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Activate
+    );
+    assert_eq!(
+        state.selected_action(),
+        Some(Action {
+            args: vec![
+                "pane".to_owned(),
+                "focus".to_owned(),
+                "@explore-3".to_owned(),
+            ],
+            effect: Effect::Act,
+        })
     );
 }
