@@ -735,11 +735,7 @@ fn roster(
         name,
         &consensus,
         &stages,
-        |path| {
-            read_text(path)
-                .map(|text| text.to_string())
-                .map_err(|error| error.to_string())
-        },
+        read_text,
     )
     .map_err(|message| DefinitionErr::new(path, message))?;
     let texts = pieces.sources.iter().filter_map(|source| match source {
