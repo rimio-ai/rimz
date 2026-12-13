@@ -405,7 +405,7 @@ surface-budget = 723
 [[module]]
 path = "crates/rimz/src/theme"
 upward-dependencies = ["agents"]
-surface-budget = 59
+surface-budget = 54
 
 [[module]]
 path = "crates/rimz/src/transcript.rs"
@@ -413,7 +413,7 @@ surface-budget = 32
 
 [[module]]
 path = "crates/rimz/src/trust.rs"
-surface-budget = 40
+surface-budget = 37
 
 [[module]]
 path = "crates/rimz/src/tui.rs"
@@ -1800,7 +1800,7 @@ reason = "Private rusqlite-to-io error adapter used as map_err(sqlite_io) at sev
 [[verdict]]
 kind = "item"
 key = "trust::executable_surface_hash"
-reason = "No production caller, but the integration crate names it to prove the hash moves with every executable-surface field; the binary and integration crates see only pub items (pass 22b)."
+reason = "No production caller, but the integration crate names it to pin that a config without the retired prompt field keeps its legacy surface hash; the binary and integration crates see only pub items (90853bc107; pass 22b, reaffirmed pass r1-006)."
 
 [[verdict]]
 kind = "item"
@@ -2336,3 +2336,8 @@ reason = "Kept as a transient (home, item) handle rather than free functions: 13
 kind = "item"
 key = "config::definitions::agent::finish_profile"
 reason = "Keeps its 13-parameter signature (with the redundant subagents parameter dropped) rather than wrapping them in a params struct that moves names sideways: called directly from DefinitionSourceInner::build_with_craft and kind_base as the single lowering boundary for four paths (initial load, team seats, harness bases, and on-demand rebuilds through DefinitionSource::build) (pass r1-008)."
+
+[[verdict]]
+kind = "item"
+key = "trust::grant_with_roots"
+reason = "Production trust::grant is its sole non-test caller so inspect proposes private, while 97 test sites across 20 files in other modules use it as the config-root seam without mutating global config (90853bc107; pass r1-006)."
