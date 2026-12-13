@@ -50,9 +50,11 @@ pub enum TrustErr {
         source: serde_json::Error,
     },
     #[error("serializing trust record: {0}")]
-    RecordSerialize(#[from] toml::ser::Error),
+    RecordSerialize(#[source] toml::ser::Error),
     #[error("serializing birth prompt dismissal: {0}")]
-    BirthPromptSerialize(toml::ser::Error),
+    BirthPromptSerialize(#[source] toml::ser::Error),
+    #[error("serializing folder trust dismissal: {0}")]
+    FolderTrustSerialize(#[source] toml::ser::Error),
     #[error(transparent)]
     Atomic(#[from] atomic::AtomicErr),
 }
@@ -336,7 +338,8 @@ fn write_folder_trust_dismissal(
         &WorkspaceId::from_project_root(project_root),
         FOLDER_TRUST_PROMPT_FILE,
     );
-    write_bytes_atomically(&path, toml::to_string_pretty(&record)?.as_bytes())?;
+    let text = toml::to_string_pretty(&record).map_err(TrustErr::FolderTrustSerialize)?;
+    write_bytes_atomically(&path, text.as_bytes())?;
     Ok(())
 }
 
@@ -469,7 +472,7 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
         surface_json: current_surface.json.clone(),
         granted_at,
     };
-    let text = toml::to_string_pretty(&record)?;
+    let text = toml::to_string_pretty(&record).map_err(TrustErr::RecordSerialize)?;
     write_bytes_atomically(&record_path, text.as_bytes())?;
     remove_birth_prompt_dismissal(&birth_prompt_path(config_root, &workspace_id));
 

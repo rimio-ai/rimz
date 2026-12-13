@@ -110,6 +110,35 @@ fn folder_trust_dismissals_accumulate_kinds_and_survive_project_regrant() {
 }
 
 #[test]
+fn serialize_errors_distinguish_trust_record_and_dismissals() {
+    let ser_err = || toml::to_string_pretty(&()).expect_err("unit cannot serialize as TOML root");
+    let source_msg = ser_err().to_string();
+
+    let folder = TrustErr::FolderTrustSerialize(ser_err());
+    assert_eq!(
+        folder.to_string(),
+        format!("serializing folder trust dismissal: {source_msg}")
+    );
+    assert!(!folder.to_string().contains("trust record"));
+    assert!(std::error::Error::source(&folder).is_some());
+
+    let birth = TrustErr::BirthPromptSerialize(ser_err());
+    assert_eq!(
+        birth.to_string(),
+        format!("serializing birth prompt dismissal: {source_msg}")
+    );
+    assert!(!birth.to_string().contains("trust record"));
+    assert!(std::error::Error::source(&birth).is_some());
+
+    let record = TrustErr::RecordSerialize(ser_err());
+    assert_eq!(
+        record.to_string(),
+        format!("serializing trust record: {source_msg}")
+    );
+    assert!(std::error::Error::source(&record).is_some());
+}
+
+#[test]
 fn fresh_config_reports_untrusted() {
     let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let config = tempdir().expect("config root");
