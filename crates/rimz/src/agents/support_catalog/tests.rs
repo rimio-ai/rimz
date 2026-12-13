@@ -3917,8 +3917,47 @@ mod reference_docs {
     use std::sync::OnceLock;
 
     use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
+    use serde::Deserialize;
 
     use super::{BUILTINS, OBSERVATION_ELEMENTS, ObservationElement, samples};
+
+    const UNTESTED_CATEGORIES: &[&str] = &[
+        "login ruling",
+        "no working credential",
+        "no trigger",
+        "reader gap",
+        "not captured",
+    ];
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ScenarioCell<'a> {
+        Empty,
+        Slug(&'a str),
+        Untested(&'a str),
+    }
+
+    #[derive(Deserialize)]
+    struct ReportSnapshot {
+        adapters: Vec<ReportAdapter>,
+    }
+
+    #[derive(Deserialize)]
+    struct ReportAdapter {
+        kind: String,
+        tested_version: Option<String>,
+        versions: Vec<ReportVersion>,
+    }
+
+    #[derive(Deserialize)]
+    struct ReportVersion {
+        version: String,
+        elements: BTreeMap<String, ReportElementState>,
+    }
+
+    #[derive(Deserialize)]
+    struct ReportElementState {
+        state: String,
+    }
 
     #[derive(Debug)]
     enum CellPart {
@@ -3953,6 +3992,44 @@ mod reference_docs {
                     .insert(entry.sample.scenario);
             }
             map
+        })
+    }
+
+    fn observed_elements_from_snapshot(
+        snapshot: &ReportSnapshot,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for adapter in &snapshot.adapters {
+            let entry = map.entry(adapter.kind.clone()).or_default();
+            let Some(tested_version) = adapter.tested_version.as_deref() else {
+                continue;
+            };
+            let Some(version) = adapter
+                .versions
+                .iter()
+                .find(|entry| entry.version == tested_version)
+            else {
+                continue;
+            };
+            for (element_id, status) in &version.elements {
+                if status.state == "observed" {
+                    entry.insert(element_id.clone());
+                }
+            }
+        }
+        map
+    }
+
+    fn observed_elements_by_adapter() -> &'static BTreeMap<String, BTreeSet<String>> {
+        static BY_ADAPTER: OnceLock<BTreeMap<String, BTreeSet<String>>> = OnceLock::new();
+        BY_ADAPTER.get_or_init(|| {
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents/support_report/report.json");
+            let raw = fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+            let snapshot: ReportSnapshot = serde_json::from_str(&raw)
+                .unwrap_or_else(|err| panic!("failed to parse {}: {err}", path.display()));
+            observed_elements_from_snapshot(&snapshot)
         })
     }
 
@@ -4133,6 +4210,66 @@ mod reference_docs {
         Ok(code_span)
     }
 
+    fn parse_scenario_cell(parts: &[CellPart]) -> Result<ScenarioCell<'_>, String> {
+        if let Ok(code_span) = parse_single_backtick_cell(parts) {
+            return Ok(match code_span {
+                Some(slug) => ScenarioCell::Slug(slug),
+                None => ScenarioCell::Empty,
+            });
+        }
+        let invalid_shape = || {
+            "Scenario cell must be empty, a single backtick-wrapped scenario slug, or `untested: <category>` (with optional ` (<detail>)`)"
+                .to_owned()
+        };
+        let [CellPart::Text(raw)] = parts else {
+            return Err(invalid_shape());
+        };
+        let trimmed = raw.trim();
+        let Some(after_colon) = trimmed.strip_prefix("untested:") else {
+            return Err(invalid_shape());
+        };
+        if after_colon.trim().is_empty() {
+            return Err("Scenario cell `untested:` must name a reason category".to_owned());
+        }
+        let Some(rest) = after_colon.strip_prefix(' ') else {
+            return Err(
+                "Scenario cell `untested:` must be followed by a space and a reason category"
+                    .to_owned(),
+            );
+        };
+        let category = if let Some((cat, detail_with_close)) = rest.split_once(" (") {
+            let Some(detail) = detail_with_close.strip_suffix(')') else {
+                return Err(format!(
+                    "Scenario cell `{trimmed}` has malformed detail; expected `untested: <category> (<detail>)`"
+                ));
+            };
+            if detail.trim().is_empty() {
+                return Err(format!(
+                    "Scenario cell `{trimmed}` detail in parentheses must not be empty"
+                ));
+            }
+            if detail.contains('(') || detail.contains(')') {
+                return Err(format!(
+                    "Scenario cell `{trimmed}` has malformed detail; expected `untested: <category> (<detail>)`"
+                ));
+            }
+            cat
+        } else if rest.contains('(') || rest.contains(')') {
+            return Err(format!(
+                "Scenario cell `{trimmed}` has malformed detail; expected `untested: <category> (<detail>)`"
+            ));
+        } else {
+            rest
+        };
+        if !UNTESTED_CATEGORIES.contains(&category) {
+            return Err(format!(
+                "Scenario cell has unknown untested category `{category}`; expected one of: {}",
+                UNTESTED_CATEGORIES.join(", ")
+            ));
+        }
+        Ok(ScenarioCell::Untested(trimmed))
+    }
+
     fn starts_with_no_upstream_surface(parts: &[CellPart]) -> bool {
         let Some(first) = parts.iter().find(|part| match part {
             CellPart::Text(text) => !text.trim().is_empty(),
@@ -4210,7 +4347,11 @@ mod reference_docs {
         }
     }
 
-    fn check_reference_doc_element_sources(kind: &str, markdown: &str) -> Result<(), String> {
+    fn check_reference_doc_element_sources(
+        kind: &str,
+        markdown: &str,
+        observed_elements: &BTreeSet<String>,
+    ) -> Result<(), String> {
         let doc = format!("docs/externals/agent-adapter/{kind}-reference.md");
         let (section_count, tables) = extract_element_sources_tables(markdown);
         if section_count == 0 {
@@ -4315,13 +4456,11 @@ mod reference_docs {
                 violations.push(format!("{doc}: row {row_num} ({row_label}): {reason}"));
             }
 
-            match parse_single_backtick_cell(&row[2]) {
-                Err(()) => {
-                    violations.push(format!(
-                        "{doc}: row {row_num} ({row_label}): Scenario cell must be empty or a single backtick-wrapped scenario slug"
-                    ));
+            match parse_scenario_cell(&row[2]) {
+                Err(reason) => {
+                    violations.push(format!("{doc}: row {row_num} ({row_label}): {reason}"));
                 }
-                Ok(Some(slug)) => {
+                Ok(ScenarioCell::Slug(slug)) => {
                     if !registered_scenarios.contains(slug) {
                         violations.push(format!(
                             "{doc}: row {row_num} ({row_label}): scenario `{slug}` is missing from samples::SCENARIOS"
@@ -4338,8 +4477,14 @@ mod reference_docs {
                                     check.scenario, obs.id
                                 ));
                             }
-                            Some(_) => {
-                                referenced_scenarios.insert(slug.to_owned());
+                            Some(check) => {
+                                referenced_scenarios.insert(check.scenario.to_owned());
+                                if !observed_elements.contains(obs.id) {
+                                    violations.push(format!(
+                                        "{doc}: row {row_num} ({row_label}): element `{}` is not observed in support_report/report.json for `{kind}`, so Scenario cell must use `untested: <category>` instead of `{slug}`",
+                                        obs.id
+                                    ));
+                                }
                             }
                             None => {
                                 violations.push(format!(
@@ -4350,15 +4495,47 @@ mod reference_docs {
                         }
                     }
                 }
-                Ok(None) => {
+                Ok(ScenarioCell::Untested(raw)) => {
+                    if matches!(surface, Ok(UpstreamSurface::NoUpstreamSurface)) {
+                        violations.push(format!(
+                            "{doc}: row {row_num} ({row_label}): Scenario cell must be empty for `no upstream surface`, got `{raw}`"
+                        ));
+                    } else if let Some(obs) = element {
+                        match obs.check {
+                            Some(check) => {
+                                referenced_scenarios.insert(check.scenario.to_owned());
+                                if observed_elements.contains(obs.id) {
+                                    violations.push(format!(
+                                        "{doc}: row {row_num} ({row_label}): element `{}` is observed in support_report/report.json for `{kind}`, so Scenario cell must be `{}` instead of `{raw}`",
+                                        obs.id, check.scenario
+                                    ));
+                                }
+                            }
+                            None => {
+                                violations.push(format!(
+                                    "{doc}: row {row_num} ({row_label}): element `{}` has no catalog check, so Scenario cell must be empty, got `{raw}`",
+                                    obs.id
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(ScenarioCell::Empty) => {
                     if matches!(surface, Ok(UpstreamSurface::Anchored))
                         && let Some(obs) = element
                         && let Some(check) = obs.check
                     {
-                        violations.push(format!(
-                            "{doc}: row {row_num} ({row_label}): Scenario cell is empty, expected `{}` for `{}`",
-                            check.scenario, obs.id
-                        ));
+                        if observed_elements.contains(obs.id) {
+                            violations.push(format!(
+                                "{doc}: row {row_num} ({row_label}): Scenario cell is empty, expected `{}` for `{}`",
+                                check.scenario, obs.id
+                            ));
+                        } else {
+                            violations.push(format!(
+                                "{doc}: row {row_num} ({row_label}): Scenario cell is empty, expected `untested: <category>` for unobserved `{}`",
+                                obs.id
+                            ));
+                        }
                     }
                 }
             }
@@ -4385,7 +4562,10 @@ mod reference_docs {
         covered_rows: Vec<(String, &'static str, String)>,
         extra_checked_for_no_surface: &'static ObservationElement,
         extra_checked_for_mutation: &'static ObservationElement,
+        extra_checked_unobserved_in_base: &'static ObservationElement,
+        extra_checked_for_unobserved_mutation: &'static ObservationElement,
         excepted_for_claude: &'static ObservationElement,
+        observed_elements: BTreeSet<String>,
     }
 
     fn claude_fixture_parts() -> ClaudeFixtureParts {
@@ -4393,12 +4573,13 @@ mod reference_docs {
             .get("claude")
             .expect("claude has checked-in samples");
         assert!(
-            !scenarios.is_empty(),
-            "claude must have at least one checked-in sample scenario"
+            scenarios.len() >= 2,
+            "claude must have at least two checked-in sample scenarios"
         );
 
         let mut used_ids = BTreeSet::new();
         let mut covered_rows = Vec::new();
+        let mut observed_elements = BTreeSet::new();
         for (idx, scenario) in scenarios.iter().enumerate() {
             let element = OBSERVATION_ELEMENTS
                 .iter()
@@ -4408,6 +4589,9 @@ mod reference_docs {
                 })
                 .unwrap_or_else(|| panic!("no catalog element checks scenario `{scenario}`"));
             used_ids.insert(element.id);
+            if idx != 1 {
+                observed_elements.insert(element.id.to_owned());
+            }
             let surface = if idx == 0 {
                 "[Hooks](#hooks), [Statusline](#statusline)".to_owned()
             } else {
@@ -4427,6 +4611,13 @@ mod reference_docs {
         let extra_checked_for_mutation = extra_checked
             .next()
             .expect("at least two extra checked elements exist");
+        let extra_checked_unobserved_in_base = extra_checked
+            .next()
+            .expect("at least three extra checked elements exist");
+        let extra_checked_for_unobserved_mutation = extra_checked
+            .next()
+            .expect("at least four extra checked elements exist");
+        observed_elements.insert(extra_checked_for_mutation.id.to_owned());
         let excepted_for_claude = OBSERVATION_ELEMENTS
             .iter()
             .find(|obs| obs.applicability.excepts("claude"))
@@ -4436,7 +4627,10 @@ mod reference_docs {
             covered_rows,
             extra_checked_for_no_surface,
             extra_checked_for_mutation,
+            extra_checked_unobserved_in_base,
+            extra_checked_for_unobserved_mutation,
             excepted_for_claude,
+            observed_elements,
         }
     }
 
@@ -4470,7 +4664,13 @@ mod reference_docs {
         let mut rows: Vec<String> = parts
             .covered_rows
             .iter()
-            .map(|(scenario, id, surface)| format!("| `{id}` | {surface} | `{scenario}` |"))
+            .map(|(scenario, id, surface)| {
+                if parts.observed_elements.contains(*id) {
+                    format!("| `{id}` | {surface} | `{scenario}` |")
+                } else {
+                    format!("| `{id}` | {surface} | untested: not captured |")
+                }
+            })
             .collect();
         rows.push("| `state.hand_started_session` | [Sessions](#sessions) | |".to_owned());
         rows.push(
@@ -4484,6 +4684,10 @@ mod reference_docs {
             "| `{}` | no upstream surface ([Claude hooks](https://code.claude.com/docs/en/hooks)) | |",
             parts.extra_checked_for_no_surface.id
         ));
+        rows.push(format!(
+            "| `{}` | [Hooks](#hooks) | untested: no trigger (synthetic fixture detail) |",
+            parts.extra_checked_unobserved_in_base.id
+        ));
         rows
     }
 
@@ -4492,7 +4696,7 @@ mod reference_docs {
         let parts = claude_fixture_parts();
         let valid = build_doc_with_rows(&valid_claude_rows(&parts));
         assert_eq!(
-            check_reference_doc_element_sources("claude", &valid),
+            check_reference_doc_element_sources("claude", &valid, &parts.observed_elements),
             Ok(())
         );
 
@@ -4504,7 +4708,11 @@ mod reference_docs {
              | x | y |\n\
              ```\n";
         assert_eq!(
-            check_reference_doc_element_sources("claude", absent_with_fenced_example),
+            check_reference_doc_element_sources(
+                "claude",
+                absent_with_fenced_example,
+                &parts.observed_elements,
+            ),
             Ok(())
         );
     }
@@ -4518,6 +4726,11 @@ mod reference_docs {
         let mutate_scenario = mutate_obs
             .check
             .expect("mutation element carries check")
+            .scenario;
+        let unobs = parts.extra_checked_for_unobserved_mutation;
+        let unobs_scenario = unobs
+            .check
+            .expect("unobserved mutation element carries check")
             .scenario;
         let other_scenario = samples::SCENARIOS
             .iter()
@@ -4740,8 +4953,121 @@ mod reference_docs {
                     mutate_obs.id
                 )),
                 format!(
-                    "{doc_path}: row {extra_row_num} ({}): Scenario cell must be empty or a single backtick-wrapped scenario slug",
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell must be empty, a single backtick-wrapped scenario slug, or `untested: <category>` (with optional ` (<detail>)`)",
                     mutate_obs.id
+                ),
+            ),
+            (
+                "untested reason for observed checked element",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | untested: not captured |",
+                    mutate_obs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): element `{}` is observed in support_report/report.json for `claude`, so Scenario cell must be `{mutate_scenario}` instead of `untested: not captured`",
+                    mutate_obs.id, mutate_obs.id
+                ),
+            ),
+            (
+                "scenario slug for unobserved checked element",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | `{unobs_scenario}` |",
+                    unobs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): element `{}` is not observed in support_report/report.json for `claude`, so Scenario cell must use `untested: <category>` instead of `{unobs_scenario}`",
+                    unobs.id, unobs.id
+                ),
+            ),
+            (
+                "empty scenario for unobserved checked element",
+                with_extra(format!("| `{}` | [Hooks](#hooks) | |", unobs.id)),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell is empty, expected `untested: <category>` for unobserved `{}`",
+                    unobs.id, unobs.id
+                ),
+            ),
+            (
+                "untested reason with unknown category",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | untested: bogus reason |",
+                    unobs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell has unknown untested category `bogus reason`; expected one of: login ruling, no working credential, no trigger, reader gap, not captured",
+                    unobs.id
+                ),
+            ),
+            (
+                "untested reason with empty category",
+                with_extra(format!("| `{}` | [Hooks](#hooks) | untested: |", unobs.id)),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell `untested:` must name a reason category",
+                    unobs.id
+                ),
+            ),
+            (
+                "untested reason missing space after colon",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | untested:no trigger |",
+                    unobs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell `untested:` must be followed by a space and a reason category",
+                    unobs.id
+                ),
+            ),
+            (
+                "untested reason with empty parenthesized detail",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | untested: no trigger () |",
+                    unobs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell `untested: no trigger ()` detail in parentheses must not be empty",
+                    unobs.id
+                ),
+            ),
+            (
+                "untested reason with malformed parenthesized detail",
+                with_extra(format!(
+                    "| `{}` | [Hooks](#hooks) | untested: no trigger (unclosed |",
+                    unobs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell `untested: no trigger (unclosed` has malformed detail; expected `untested: <category> (<detail>)`",
+                    unobs.id
+                ),
+            ),
+            (
+                "untested reason for no upstream surface",
+                with_extra(format!(
+                    "| `{}` | no upstream surface (<https://code.claude.com/docs/en/hooks>) | untested: not captured |",
+                    unobs.id
+                )),
+                format!(
+                    "{doc_path}: row {extra_row_num} ({}): Scenario cell must be empty for `no upstream surface`, got `untested: not captured`",
+                    unobs.id
+                ),
+            ),
+            (
+                "untested reason for element without check",
+                build_doc_with_rows(
+                    &base_rows
+                        .iter()
+                        .map(|row| {
+                            if row.starts_with("| `state.hand_started_session` |") {
+                                "| `state.hand_started_session` | [Sessions](#sessions) | untested: not captured |"
+                                    .to_owned()
+                            } else {
+                                row.clone()
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                format!(
+                    "{doc_path}: row {} (state.hand_started_session): element `state.hand_started_session` has no catalog check, so Scenario cell must be empty, got `untested: not captured`",
+                    parts.covered_rows.len() + 1
                 ),
             ),
             (
@@ -4775,7 +5101,11 @@ mod reference_docs {
             .map(|(name, markdown, _)| {
                 (
                     *name,
-                    check_reference_doc_element_sources("claude", markdown),
+                    check_reference_doc_element_sources(
+                        "claude",
+                        markdown,
+                        &parts.observed_elements,
+                    ),
                 )
             })
             .collect();
@@ -4795,6 +5125,8 @@ mod reference_docs {
             .collect();
         entries.sort_by_key(|entry| entry.file_name());
 
+        let observed_by_adapter = observed_elements_by_adapter();
+        let empty_observed = BTreeSet::new();
         let mut seen_kinds = BTreeSet::new();
         let mut failures = Vec::new();
         for entry in entries {
@@ -4808,7 +5140,8 @@ mod reference_docs {
             let markdown = fs::read_to_string(&path)
                 .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
             seen_kinds.insert(kind.to_owned());
-            if let Err(err) = check_reference_doc_element_sources(kind, &markdown) {
+            let observed = observed_by_adapter.get(kind).unwrap_or(&empty_observed);
+            if let Err(err) = check_reference_doc_element_sources(kind, &markdown, observed) {
                 failures.push(err);
             }
         }
@@ -4825,5 +5158,56 @@ mod reference_docs {
             "reference-doc element sources check failed:\n{}",
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn observed_elements_reads_only_tested_version() {
+        let snapshot: ReportSnapshot = serde_json::from_value(serde_json::json!({
+            "adapters": [
+                {
+                    "kind": "antigravity",
+                    "tested_version": "1.5.29",
+                    "versions": [
+                        {
+                            "version": "1.5.25",
+                            "elements": {
+                                "state.older_only": { "state": "observed" },
+                                "state.both": { "state": "observed" }
+                            }
+                        },
+                        {
+                            "version": "1.5.29",
+                            "elements": {
+                                "state.older_only": { "state": "untested" },
+                                "state.both": { "state": "observed" },
+                                "state.newer_only": { "state": "observed" }
+                            }
+                        }
+                    ]
+                },
+                {
+                    "kind": "untested_agent",
+                    "tested_version": null,
+                    "versions": [
+                        {
+                            "version": "0.1.0",
+                            "elements": {
+                                "state.older_only": { "state": "observed" }
+                            }
+                        }
+                    ]
+                }
+            ]
+        }))
+        .expect("synthetic report snapshot parses");
+        let observed = observed_elements_from_snapshot(&snapshot);
+        assert_eq!(
+            observed.get("antigravity"),
+            Some(&BTreeSet::from([
+                "state.both".to_owned(),
+                "state.newer_only".to_owned(),
+            ]))
+        );
+        assert_eq!(observed.get("untested_agent"), Some(&BTreeSet::new()));
     }
 }

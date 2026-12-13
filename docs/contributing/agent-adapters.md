@@ -26,9 +26,16 @@ Once a program's captured samples land, its `docs/externals/agent-adapter/<kind>
 
 - `Element`: the catalog observation element id in backticks from [`OBSERVATION_ELEMENTS`](../../crates/rimz/src/agents/support_catalog.rs).
 - `Upstream surface`: one or more inline links to a heading anchor in the same reference doc (for example `[Hooks](#hooks)`), or the words `no upstream surface` followed by a cited source link (an inline link or autolink) when the program cannot produce that surface and carries no sample for it. Judge the surface over every native event that can produce the scenario's frames: a frame RimZ cannot read or key yet is a reader gap, not `no upstream surface`.
-- `Scenario`: the scenario slug in backticks from [`SCENARIOS`](../../crates/rimz/src/agents/samples/scenarios.rs) matching the element's catalog check; empty when the row states `no upstream surface` or when the element has no catalog check.
+- `Scenario`: empty when the row states `no upstream surface` or when the element has no catalog check; otherwise governed both ways by [`report.json`](../../crates/rimz/src/agents/support_report/report.json) for `<kind>`:
+  - when `report.json` observes the element (`state: "observed"` in `<kind>`'s `tested_version`), the scenario slug in backticks from [`SCENARIOS`](../../crates/rimz/src/agents/samples/scenarios.rs) matching the element's catalog check;
+  - when `report.json` does not observe the element (`untested` or `unsupported`), `untested: <category>` optionally followed by ` (<detail>)`, where `<category>` is one of:
+    - `login ruling`: capturing is waiting on a user ruling for which login or account state may be exercised.
+    - `no working credential`: capturing requires an active credential or plan unavailable in the capture environment.
+    - `no trigger`: the upstream surface exists, but no reliable capture trigger reproduced it at `tested_version`.
+    - `reader gap`: upstream emits the data, but RimZ's adapter does not yet read or key that frame.
+    - `not captured`: the surface is reachable and supported, but no sample has been captured yet at `tested_version`.
 
-Every scenario with a checked-in sample for `<kind>` appears in at least one row. The unit test in [`support_catalog/tests.rs`](../../crates/rimz/src/agents/support_catalog/tests.rs) checks element ids, upstream-surface links, scenario slugs, and checked-in sample coverage for every reference doc carrying the section, and `cargo xtask docs-links` checks that every same-doc `#anchor` resolves.
+Every scenario with a checked-in sample for `<kind>` matches the catalog check scenario of at least one anchored row in the table, whether that row's `Scenario` cell carries the slug or `untested: <category>`. The unit test in [`support_catalog/tests.rs`](../../crates/rimz/src/agents/support_catalog/tests.rs) checks element ids, upstream-surface links, both directions of the `Scenario` cell against `report.json`, and checked-in sample coverage for every reference doc carrying the section, and `cargo xtask docs-links` checks that every same-doc `#anchor` resolves.
 
 ## Step 2 — Map the protocol onto the model
 
