@@ -1,7 +1,3 @@
-//! Which side gets a RimZ capability whose native tool a definition's lists also claim: a named
-//! native tool outranks a blanket RimZ grant, and two named entries refuse the definition
-//! (`crate::agents::contest`). Each message names the file of the chain that holds each entry.
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -11,16 +7,13 @@ use crate::mcp::catalog::Capability;
 
 use super::frontmatter::{self, AgentFrontmatter};
 
-/// A capability a definition leaves to the provider's own tool, with the warning that says so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeWin {
     pub capability: Capability,
     pub message: String,
-    /// The definition's own file, which a check reports the warning against.
     pub path: PathBuf,
 }
 
-/// Where a layer of a definition's chain comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Origin {
     File(PathBuf),
@@ -68,8 +61,6 @@ impl Layer {
     }
 }
 
-/// The layers of a definition's chain that may write a list, nearest first, so a message can
-/// name the file whose own list holds an entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct ListWriters(Vec<Layer>);
 
@@ -82,7 +73,6 @@ impl ListWriters {
         self.0.extend(parent.0.iter().cloned());
     }
 
-    /// These layers above the harness base `base`, from `path` or, with none, built in.
     pub(super) fn above_base(
         &self,
         kind: &str,
@@ -98,10 +88,6 @@ impl ListWriters {
         writers
     }
 
-    /// The nearest layer whose own `key` list holds an entry `names` matches, walking down
-    /// through `+` lists; a plain list ends the walk, as does a layer that writes `capabilities`
-    /// while walking for `tools`, since `tools` and `capabilities` fill as one choice. A
-    /// `subagents` list is held by the nearest layer that writes one.
     fn holder(&self, key: &str, names: impl Fn(&str) -> bool) -> Option<&Layer> {
         for layer in &self.0 {
             let Some(list) = layer.list(key) else {
@@ -120,7 +106,6 @@ impl ListWriters {
         None
     }
 
-    /// Every file of the chain, for a message whose entry no single layer holds.
     fn files(&self) -> String {
         let mut files: Vec<String> = Vec::new();
         for layer in &self.0 {
@@ -133,8 +118,6 @@ impl ListWriters {
     }
 }
 
-/// The lowering inputs one contest reads: the definition's merged lists, after its harness base,
-/// `+` settling, and seat edits, and the layers that wrote them.
 pub(super) struct Contested<'a> {
     pub kind: &'a str,
     pub namespace: &'a str,
@@ -143,8 +126,6 @@ pub(super) struct Contested<'a> {
     pub writers: &'a ListWriters,
 }
 
-/// One claim of a contest: each entry of its list that makes it, from the layer whose own list
-/// holds them where one does, else from the merged list.
 struct Entry<'a> {
     key: &'static str,
     texts: Vec<String>,
@@ -152,7 +133,6 @@ struct Entry<'a> {
 }
 
 impl Contested<'_> {
-    /// The claim `merged`'s entries that `names` matches make, where any does.
     fn entry(
         &self,
         key: &'static str,
@@ -185,7 +165,6 @@ impl Contested<'_> {
             .is_some_and(|layer| layer.origin == Origin::File(self.own.to_path_buf()))
     }
 
-    /// " of <file>" for an entry outside the definition's own file.
     fn of(&self, entry: &Entry<'_>) -> String {
         if self.is_own(entry) {
             String::new()
@@ -194,10 +173,6 @@ impl Contested<'_> {
         }
     }
 
-    /// The edit that drops `entry`'s claim in its file: remove every entry of the list that
-    /// makes it, or delete the `key:` line where a `+` list would be left empty, since `key: []`
-    /// would replace what the chain below writes. With `literal`, a list in the definition's own
-    /// file shows itself before and after.
     fn fix(&self, entry: &Entry<'_>, literal: bool) -> String {
         let (key, file) = (entry.key, self.file(entry));
         let remove = format!("remove {} from `{key}:` in {file}", quoted(&entry.texts));
@@ -225,10 +200,6 @@ impl Contested<'_> {
         format!("{remove} ({} becomes {})", render(&before), render(&after))
     }
 
-    /// The entry that names the native tool `capability` stands in for, where the `tools:` list
-    /// names it (`crate::agents::native_claim`). A `capabilities:` list lowers only its five
-    /// words, none of which names a paired native tool, and returns early so it never falls
-    /// through to an inherited `tools:` list.
     fn native(&self, capability: Capability) -> Option<Entry<'_>> {
         if self.fm.capabilities.is_some() {
             return None;
@@ -241,8 +212,6 @@ impl Contested<'_> {
         })
     }
 
-    /// How the RimZ lists reach `capability`: a named entry before a blanket one, which is `*`
-    /// or `rimz` in `mcps`, or no `mcps` at all (no entry).
     fn rimz(&self, capability: Capability) -> Option<(RimzClaim, Option<Entry<'_>>)> {
         let name = capability.name();
         let find = |key: &'static str, list: Option<&[String]>, names: &dyn Fn(&str) -> bool| {
@@ -275,9 +244,6 @@ impl Contested<'_> {
     }
 }
 
-/// Refuses two named entries that claim one capability; returns each capability a named native
-/// tool takes from a blanket grant, none on a subagent definition, which keeps no native
-/// delegation at launch.
 pub(super) fn settle(contested: &Contested<'_>) -> Result<Vec<NativeWin>, String> {
     let mut wins = Vec::new();
     for capability in Capability::LISTED {
@@ -364,7 +330,6 @@ fn refusal(contested: &Contested<'_>, native: &Entry<'_>, listed: &Entry<'_>) ->
     )
 }
 
-/// `texts` as a message names them: each in backticks, joined by `and`.
 fn quoted(texts: &[String]) -> String {
     let quoted: Vec<String> = texts.iter().map(|text| format!("`{text}`")).collect();
     match quoted.split_last() {
@@ -373,11 +338,6 @@ fn quoted(texts: &[String]) -> String {
     }
 }
 
-/// The warning for a launch that leaves `capability` to the native tool where no loaded
-/// definition's own lists say so, as when a launch pairs one layer's lists with another's
-/// `mcps`. It points at the profile's own file and chain where a definition stands behind the
-/// launch, and at the harness base, by its `base` file where it has one. `source` names the blanket
-/// grant RimZ reaches the capability through.
 pub(crate) fn launch_warning(
     kind: &str,
     capability: Capability,
