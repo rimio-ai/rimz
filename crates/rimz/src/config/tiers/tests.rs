@@ -533,7 +533,6 @@ fn variant_entries_infer_family_from_base_and_stay_distinct_from_base() {
     )
     .unwrap();
 
-    // `opus` and `opus[1m]` stay distinct names while both resolve under `claude`.
     assert_eq!(
         table.tier_for_model("claude", "opus[1m]"),
         Some(ModelTier::Senior)
@@ -545,7 +544,6 @@ fn variant_entries_infer_family_from_base_and_stay_distinct_from_base() {
     assert_eq!(table.tier_for_model("claude", "opus[2m]"), None);
     assert_eq!(table.tier_for_model("codex", "opus[1m]"), None);
 
-    // Separate rows keep distinct tier lookups.
     let split: TierConfig = toml::from_str(
         "principal = ['opus[1m]']\nsenior = ['astra', 'opus']\njunior = []\nintern = []",
     )
@@ -559,7 +557,6 @@ fn variant_entries_infer_family_from_base_and_stay_distinct_from_base() {
         Some(ModelTier::Senior)
     );
 
-    // `entries` reports the inferred kind while preserving the exact written spelling.
     let entries: Vec<_> = split.entries(ModelTier::Senior).collect();
     assert_eq!(
         entries,
@@ -570,8 +567,6 @@ fn variant_entries_infer_family_from_base_and_stay_distinct_from_base() {
         ]
     );
 
-    // Unpinned `walk` routes `opus[1m]` to `claude`, family preference prefers it for `claude`,
-    // and exact model preference keeps `opus` and `opus[1m]` distinct.
     let unpinned = split
         .walk(
             ModelTier::Principal,

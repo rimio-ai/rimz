@@ -1,5 +1,3 @@
-//! Machine model-tier bindings and the shared definition/launch resolver.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -55,7 +53,6 @@ pub(super) fn relative_effort(effort: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TierProvenance {
     pub tier: ModelTier,
-    /// A higher tier supplied the model.
     pub fell_back: bool,
 }
 
@@ -239,9 +236,6 @@ impl TierConfig {
         })
     }
 
-    /// Pick the first buildable, available model at `tier` or above. When `pinned` is `Some`,
-    /// only entries `pinned` owns or keeps ([`agents::Runtime::runs_tier_model`]) qualify and they
-    /// are keyed to `pinned`'s kind. A failed walk names why each kind it tried could not build.
     pub(super) fn walk<'a, R>(
         &self,
         tier: ModelTier,
