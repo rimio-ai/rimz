@@ -3952,6 +3952,81 @@ fn gemini_models_route_to_antigravity_and_claude_ids_follow_an_explicit_agent() 
 }
 
 #[test]
+fn grok_models_route_to_grok_and_preserve_model_clients() {
+    let root = fixture();
+    for (name, fields) in [
+        ("direct", "model: grok-4.7"),
+        ("older", "model: grok-4.6"),
+        ("variant", "model: grok-4.7[fast]"),
+        ("explicit-grok", "harness: grok\nmodel: grok-4.7"),
+        (
+            "codex-parent",
+            "harness: codex\nmodel: astra\ntools: [Read]",
+        ),
+        ("grok-child", "extends: codex-parent\nmodel: grok-4.7"),
+        ("pi-grok", "harness: pi\nmodel: grok-4.7"),
+        ("opencode-grok", "harness: opencode\nmodel: grok-4.7"),
+    ] {
+        definition(root.path(), &format!("agents/{name}.md"), fields, "");
+    }
+    team_definition(
+        root.path(),
+        TEAM_STAGES,
+        "  - profile: codex-parent\n    role: lead\n    model: grok-4.7\n    owns: [Plan, Implement]\n  - profile: pi-grok\n    role: judge\n    model: grok-4.6\n    owns: [Review]",
+        "Pipeline.",
+    );
+    let loaded = clean(root.path());
+    let roles = &loaded.teams.0["probe"].roles;
+    let kinds = [
+        "direct",
+        "older",
+        "variant",
+        "explicit-grok",
+        "grok-child",
+        "pi-grok",
+        "opencode-grok",
+        roles[0].profile.as_str(),
+        roles[1].profile.as_str(),
+    ]
+    .map(|name| loaded.agent_profiles.0[name].agent.as_str());
+    assert_eq!(
+        kinds,
+        [
+            "grok", "grok", "grok", "grok", "grok", "pi", "opencode", "grok", "pi"
+        ]
+    );
+    assert_eq!(
+        loaded.agent_profiles.0["direct"].model.as_deref(),
+        Some("grok-4.7")
+    );
+    assert_eq!(loaded.agent_profiles.0["direct"].effort, None);
+
+    let bad_codex = fixture();
+    definition(
+        bad_codex.path(),
+        "agents/mismatch.md",
+        "harness: codex\nmodel: grok-4.7\ntools: [Read]",
+        "",
+    );
+    error(
+        bad_codex.path(),
+        "runs on 'codex' but model 'grok-4.7' runs on 'grok'",
+    );
+
+    let bad_grok = fixture();
+    definition(
+        bad_grok.path(),
+        "agents/foreign.md",
+        "harness: grok\nmodel: claude-opus-4-6",
+        "",
+    );
+    error(
+        bad_grok.path(),
+        "runs on 'grok' but model 'claude-opus-4-6' runs on 'claude'",
+    );
+}
+
+#[test]
 fn crafts_on_non_prompt_kinds_refuse_the_body_not_a_missing_base() {
     let mut actual = Vec::new();
     let mut expected = Vec::new();

@@ -145,6 +145,7 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
     thread_key: ThreadKey::PerFile,
     launch: super::LaunchSpec {
         definitions: crate::agents::definition::DefinitionSpec {
+            prefixes: &["grok-"],
             home_series: Some("Grok"),
             tools: crate::agents::definition::DefinitionTools::Optional(
                 permissions::render_definition_tools,
