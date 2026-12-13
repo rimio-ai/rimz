@@ -361,6 +361,7 @@ impl ConfigEditor {
                 table_at_mut(&mut doc, &key)?;
             }
         }
+        let mut applied_field = false;
         for (field, value) in fields {
             let Some(value) = value else { continue };
             apply_logical_key(
@@ -370,9 +371,13 @@ impl ConfigEditor {
                 Value::from(value),
                 self.files.agents_home(),
             )?;
+            applied_field = true;
         }
-        if label == Some("") {
+        let cleared_label = label == Some("");
+        if cleared_label {
             table_at_mut(&mut doc, &key)?.remove("label");
+        }
+        if cleared_label || !applied_field {
             validate_merged_text(file.path(), &doc.to_string(), self.files.agents_home())?;
         }
         Ok(doc.to_string())
