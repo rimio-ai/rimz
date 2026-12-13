@@ -565,11 +565,119 @@ fn takes_effect_carries_pets_and_room_style_caveats() {
     };
 
     assert_eq!(
-        setting("theme.pets.enabled").takes_effect,
-        "every sidebar updates within 2 s; turning on can download the pet's images once, and with width on auto the sidebar grows to 30%"
+        vec![
+            (
+                "theme.display.width_percent",
+                setting("theme.display.width_percent").takes_effect
+            ),
+            (
+                "theme.pets.enabled",
+                setting("theme.pets.enabled").takes_effect
+            ),
+            ("room.style", setting("room.style").takes_effect),
+            ("keys.keymap", setting("keys.keymap").takes_effect),
+        ],
+        vec![
+            (
+                "theme.display.width_percent",
+                "new sidebars; press = in an open sidebar to resize it, which also drops a width you dragged",
+            ),
+            (
+                "theme.pets.enabled",
+                "every sidebar updates within 2 s; turning on can download the pet's images once, and with width on auto the sidebar grows to 30%",
+            ),
+            (
+                "room.style",
+                "new rooms; open rooms rebind on reload (on Zellij, going back to native restores your own keys only after you detach and reattach)",
+            ),
+            (
+                "keys.keymap",
+                "new rooms; open rooms rebind on reload; used only while room.style is rimz",
+            ),
+        ]
     );
+}
+
+#[test]
+fn current_reports_dangling_symlink_as_unreadable() {
+    let theme_keys = [
+        "theme.scheme",
+        "theme.style",
+        "theme.mode",
+        "theme.display.width_percent",
+        "theme.display.card_density",
+        "theme.pets.enabled",
+    ];
+    let core_keys = ["room.style", "keys.keymap"];
+
+    let theme_dir = tempfile::tempdir().unwrap();
+    let theme_editor = editor_in(&theme_dir);
+    let theme_core_path = theme_editor.files().core_path().to_path_buf();
+    let dangling_theme_path = theme_editor.files().path(Kind::Theme);
+    std::fs::write(
+        &theme_core_path,
+        "[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"vim\"\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        dangling_theme_path.with_file_name("missing-theme.toml"),
+        &dangling_theme_path,
+    )
+    .unwrap();
+    let theme_rows = current_map(&theme_editor);
+
+    let core_dir = tempfile::tempdir().unwrap();
+    let core_editor = editor_in(&core_dir);
+    let dangling_core_path = core_editor.files().core_path().to_path_buf();
+    let core_theme_path = core_editor.files().path(Kind::Theme);
+    std::fs::write(&core_theme_path, "[theme]\nstyle = \"modern\"\n").unwrap();
+    std::os::unix::fs::symlink(
+        dangling_core_path.with_file_name("missing-core.toml"),
+        &dangling_core_path,
+    )
+    .unwrap();
+    let core_rows = current_map(&core_editor);
+
+    let is_unreadable_at = |value: &CurrentValue, expected_path: &std::path::Path| {
+        matches!(
+            value,
+            CurrentValue::Unreadable { path, reason } if path == expected_path && !reason.is_empty()
+        )
+    };
     assert_eq!(
-        setting("room.style").takes_effect,
-        "new rooms; open rooms rebind on reload (on Zellij, going back to native restores your own keys only after you detach and reattach)"
+        vec![
+            (
+                "dangling theme.toml",
+                theme_keys
+                    .iter()
+                    .map(|&key| (
+                        key,
+                        is_unreadable_at(&theme_rows[key], &dangling_theme_path)
+                    ))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "dangling config.toml",
+                core_keys
+                    .iter()
+                    .map(|&key| (key, is_unreadable_at(&core_rows[key], &dangling_core_path)))
+                    .collect::<Vec<_>>(),
+            ),
+        ],
+        vec![
+            (
+                "dangling theme.toml",
+                theme_keys.iter().map(|&key| (key, true)).collect(),
+            ),
+            (
+                "dangling config.toml",
+                core_keys.iter().map(|&key| (key, true)).collect(),
+            ),
+        ],
+        "theme_rows={theme_rows:?}\ncore_rows={core_rows:?}"
     );
+    assert_eq!(theme_rows["room.style"], CurrentValue::Set("rimz".into()));
+    assert_eq!(theme_rows["keys.keymap"], CurrentValue::Set("vim".into()));
+    assert_eq!(core_rows["theme.style"], CurrentValue::Set("modern".into()));
+    assert_eq!(core_rows["theme.mode"], CurrentValue::Unset);
 }

@@ -95,7 +95,7 @@ pub const QUICK_SETTINGS: &[QuickSetting] = &[
         summary: "Target sidebar pane width as a percentage of the room.",
         default_display: "auto",
         apply: QuickApply::NewSidebars,
-        takes_effect: "new sidebars; press = in an open sidebar to resize it",
+        takes_effect: "new sidebars; press = in an open sidebar to resize it, which also drops a width you dragged",
     },
     QuickSetting {
         kind: QuickSettingKind::CardDensity,
@@ -131,7 +131,7 @@ pub const QUICK_SETTINGS: &[QuickSetting] = &[
         summary: "Bundled keymap preset used when room style is rimz.",
         default_display: "rimz",
         apply: QuickApply::NewRoomsOrReload,
-        takes_effect: "new rooms; open rooms rebind on reload",
+        takes_effect: "new rooms; open rooms rebind on reload; used only while room.style is rimz",
     },
 ];
 
@@ -272,7 +272,12 @@ enum LoadedFile {
 fn load_file(path: PathBuf) -> LoadedFile {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return LoadedFile::Missing,
+        Err(err)
+            if err.kind() == ErrorKind::NotFound
+                && !crate::disk::entry_exists(&path).unwrap_or(true) =>
+        {
+            return LoadedFile::Missing;
+        }
         Err(err) => {
             return LoadedFile::Unreadable {
                 path,
