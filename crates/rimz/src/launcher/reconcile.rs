@@ -68,9 +68,7 @@ pub(super) fn reconcile_inputs<'a>(
     } else {
         leader.ok()
     };
-    let spec_display = qualified_spec
-        .or(launch.spec.as_deref())
-        .unwrap_or("<spec>");
+    let spec_display = qualified_spec.or(launch.ask.spec()).unwrap_or("<spec>");
     let workflow_step = leader_run.is_some_and(|run| run.workflow_step.is_some());
     let loop_task = leader_run.is_some_and(|run| run.loop_task.is_some());
     let allow_readd = !workflow_step && !loop_task && launch.loop_fire.is_none();
@@ -570,7 +568,10 @@ mod tests {
         };
 
         let plain = LayoutLaunch {
-            spec: Some("builder".into()),
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("builder"),
+                LaunchKnobs::default(),
+            ),
             ..Default::default()
         };
         let qualified = reconcile_inputs(&plain, None, &one_agent, Some("duo.builder")).unwrap();
@@ -596,7 +597,10 @@ mod tests {
 
         let fire = crate::ids::FireId::new(&crate::ids::TaskId::new());
         let with_launch_fire = LayoutLaunch {
-            spec: Some("duo.builder".into()),
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("duo.builder"),
+                LaunchKnobs::default(),
+            ),
             loop_fire: Some(fire.clone()),
             ..Default::default()
         };

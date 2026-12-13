@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 423
+surface-budget = 425
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1483
+surface-budget = 1490
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -278,7 +278,7 @@ surface-budget = 78
 
 [[module]]
 path = "crates/rimz/src/launcher"
-surface-budget = 282
+surface-budget = 287
 
 [[module]]
 path = "crates/rimz/src/main.rs"
@@ -716,6 +716,8 @@ allowed-dependencies = [
     "harness::launch",
     "harness::prompt_compose",
     "harness::run",
+    # Supervised launch planning reads fresh seat choices through SeatRequest's conversion and re-exports preset normalization.
+    "harness::seat",
     "harness::spec",
     # Launch availability reads each login's step from the shared spend ladder.
     "harness::spend_ladder",
@@ -732,7 +734,7 @@ allowed-dependencies = [
     "theme::fmt",
     "workspace",
 ]
-surface-budget = 71
+surface-budget = 70
 
 [[module]]
 path = "crates/rimz/src/harness/resume.rs"
@@ -747,6 +749,8 @@ allowed-dependencies = [
     "harness::plan",
     "harness::resume_preflight",
     "harness::scratch",
+    # Fresh team refill and --fresh lane seats build SeatRequest and read overrides through its conversion.
+    "harness::seat",
     "harness::spec",
     "harness::team_notes",
     "address",
@@ -856,6 +860,8 @@ allowed-dependencies = [
     "harness::owed",
     # A limit failure stores the sentence park_notice composes beside its typed cause.
     "harness::park_notice",
+    # SupervisedRunRequest carries all fresh seat choices in one SeatRequest.
+    "harness::seat",
     # The wake spawns the pass on the argv the run engine owns.
     "harness::workflow_run",
     "ids",

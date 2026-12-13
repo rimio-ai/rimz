@@ -2,13 +2,14 @@ use super::*;
 use crate::agents::{FolderTrust, HookInstallOptions, LaunchParams, account::AccountsCache};
 use crate::config::MachineConfig;
 use crate::harness::run::SupervisedRunRequest;
+use crate::harness::seat::{LaunchKnobs, LaunchOverrides};
 use crate::harness::workflow_run::{Admit, Launched, Room};
 use crate::ids::{AgentKind, AgentSessionId, FireId, LoginName, TaskId, WorkflowRunId};
 use crate::launcher::execute::{PreparedState, RunCompletion, SupervisedContext};
 use crate::launcher::workflow_host::WorkflowRoom;
 use crate::launcher::{
-    CohortRequest, Interaction, LaunchContext, LaunchOverrides, LayoutLaunch, LayoutRequest,
-    Notice, Preparation, RoomEntry, Selection, Starter, prepare_layout, prepare_supervised,
+    CohortRequest, Interaction, LaunchContext, LayoutAsk, LayoutLaunch, LayoutRequest, Notice,
+    Preparation, RoomEntry, Starter, prepare_layout, prepare_supervised,
 };
 use crate::store::writer::{AgentLaunchName, AgentLaunchRequest, AgentLaunchScope, LaunchLogin};
 use std::collections::BTreeMap;
@@ -475,7 +476,10 @@ fn agent_started_and_loop_fired_launches_take_a_turn_and_pass_task() {
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 loop_task: Some("nightly".into()),
                 loop_fire: Some(fire.clone()),
                 ..Default::default()
@@ -495,9 +499,8 @@ fn agent_started_and_loop_fired_launches_take_a_turn_and_pass_task() {
     );
 
     let mut sup_req = SupervisedRunRequest::new(
-        "claude".into(),
+        crate::harness::seat::SeatRequest::for_profile("claude"),
         "work".into(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     sup_req.loop_task = Some("nightly".into());
@@ -575,7 +578,10 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_and_respects_automation_c
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 ..Default::default()
             },
         ),
@@ -586,7 +592,10 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_and_respects_automation_c
     drop(prepared);
     assert!(queue_tickets().is_empty());
 
-    let sub_req = SupervisedRunRequest::subagent("claude".into(), "check".into());
+    let sub_req = SupervisedRunRequest::subagent(
+        crate::harness::seat::SeatRequest::for_profile("claude"),
+        "check".into(),
+    );
     let prepared_sub = prepare_supervised(
         &sub_req,
         room.supervised_context(machine.clone()),
@@ -603,7 +612,10 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_and_respects_automation_c
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 loop_task: Some("nightly".into()),
                 loop_fire: Some(loop_fire.clone()),
                 ..Default::default()
@@ -622,7 +634,10 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_and_respects_automation_c
         room.layout_request(
             machine,
             LayoutLaunch {
-                spec: Some("claude,claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude,claude"),
+                    LaunchKnobs::default(),
+                ),
                 loop_task: Some("nightly".into()),
                 loop_fire: Some(loop_fire.clone()),
                 ..Default::default()
@@ -643,7 +658,10 @@ fn agent_caller_takes_a_turn_inherits_caller_loop_task_and_respects_automation_c
         room.layout_request(
             machine_roomy,
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 loop_task: Some("nightly".into()),
                 loop_fire: Some(loop_fire),
                 ..Default::default()
@@ -699,7 +717,10 @@ fn held_automated_launch_times_out_naming_hold_before_side_effects() {
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 cohort: CohortRequest {
                     worktree: Some("wt-should-not-exist".into()),
                     ..Default::default()
@@ -728,9 +749,8 @@ fn held_automated_launch_times_out_naming_hold_before_side_effects() {
     );
 
     let mut sup_req = SupervisedRunRequest::new(
-        "claude".into(),
+        crate::harness::seat::SeatRequest::for_profile("claude"),
         "work".into(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     sup_req.worktree = Some("wt-sup-should-not-exist".into());
@@ -827,12 +847,15 @@ fn multi_provider_account_refuses_before_gate_and_workflow_team_step_gates_once(
         room.layout_request(
             machine,
             LayoutLaunch {
-                spec: Some("duo".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest {
+                        profile: Some("duo".into()),
+                        account: Some("work".parse().unwrap()),
+                        ..Default::default()
+                    },
+                    LaunchKnobs::default(),
+                ),
                 loop_fire: Some(FireId::new(&TaskId::new())),
-                overrides: LaunchOverrides {
-                    login: Some("work".parse().unwrap()),
-                    ..Default::default()
-                },
                 ..Default::default()
             },
         ),
@@ -932,13 +955,23 @@ fn non_fresh_command_only_and_workflow_shell_launches_follow_gate_rules() {
     room.setup_provider("claude", "default", &machine);
 
     let blocker = write_live_admitted_ticket(&room.repo);
-    for selection in [Selection::Picker, Selection::Cohort] {
+    for ask in [
+        LayoutAsk::Picker {
+            spec: Some("claude".into()),
+            overrides: LaunchOverrides::default(),
+            max_turns: None,
+        },
+        LayoutAsk::Continue {
+            spec: Some("claude".into()),
+            overrides: LaunchOverrides::default(),
+            max_turns: None,
+        },
+    ] {
         let _ = prepare_layout(
             room.layout_request(
                 machine.clone(),
                 LayoutLaunch {
-                    spec: Some("claude".into()),
-                    selection,
+                    ask,
                     loop_fire: Some(FireId::new(&TaskId::new())),
                     ..Default::default()
                 },
@@ -957,7 +990,10 @@ fn non_fresh_command_only_and_workflow_shell_launches_follow_gate_rules() {
         room.layout_request(
             machine,
             LayoutLaunch {
-                spec: Some("term".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("term"),
+                    LaunchKnobs::default(),
+                ),
                 loop_fire: Some(FireId::new(&TaskId::new())),
                 ..Default::default()
             },
@@ -997,7 +1033,10 @@ fn workflow_shell_step_command_is_automated_and_takes_a_turn() {
         room.layout_request(
             machine,
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 ..Default::default()
             },
         ),
@@ -1028,9 +1067,8 @@ fn verify_retry_reuses_turn_and_never_queues_again() {
     room.setup_provider("claude", "default", &machine);
 
     let mut sup_req = SupervisedRunRequest::new(
-        "claude".into(),
+        crate::harness::seat::SeatRequest::for_profile("claude"),
         "initial work".into(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     sup_req.loop_task = Some("nightly".into());
@@ -1164,7 +1202,10 @@ fn waiting_automated_team_launch_reads_fresh_room_state_and_refuses_team_hold() 
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("team-a".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("team-a"),
+                    LaunchKnobs::default(),
+                ),
                 cohort: CohortRequest {
                     worktree: Some("shared".into()),
                     ..Default::default()
@@ -1185,7 +1226,10 @@ fn waiting_automated_team_launch_reads_fresh_room_state_and_refuses_team_hold() 
     let req_b = room.layout_request(
         machine.clone(),
         LayoutLaunch {
-            spec: Some("team-b".into()),
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("team-b"),
+                LaunchKnobs::default(),
+            ),
             cohort: CohortRequest {
                 worktree: Some("shared".into()),
                 ..Default::default()
@@ -1249,9 +1293,8 @@ fn waiting_automated_team_launch_reads_fresh_room_state_and_refuses_team_hold() 
     let sup_waiting = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sup_waiting_thread = Arc::clone(&sup_waiting);
     let mut sup_req = SupervisedRunRequest::new(
-        "claude".into(),
+        crate::harness::seat::SeatRequest::for_profile("claude"),
         "do work".into(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     sup_req.worktree = Some("busy-chan".into());
@@ -1395,7 +1438,10 @@ fn reconcile_only_cohort_launch_skips_start_gate_when_capacity_is_full() {
     let mut req = room.layout_request(
         machine.clone(),
         LayoutLaunch {
-            spec: Some("duo".into()),
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("duo"),
+                LaunchKnobs::default(),
+            ),
             prompt: Some("continue work".into()),
             cohort: CohortRequest {
                 worktree: Some("wt-live".into()),
@@ -1463,7 +1509,10 @@ fn reconcile_only_cohort_launch_skips_start_gate_when_capacity_is_full() {
     let mut readd_req = room.layout_request(
         machine,
         LayoutLaunch {
-            spec: Some("duo.builder".into()),
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("duo.builder"),
+                LaunchKnobs::default(),
+            ),
             cohort: CohortRequest {
                 worktree: Some("wt-readd".into()),
                 ..Default::default()
@@ -1511,7 +1560,10 @@ fn existing_worktree_target_feeds_gate_checkout_and_disk_floor() {
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 loop_fire: Some(fire.clone()),
                 cohort: CohortRequest {
                     worktree: Some("existing-wt".into()),
@@ -1531,9 +1583,8 @@ fn existing_worktree_target_feeds_gate_checkout_and_disk_floor() {
     assert!(queue_tickets().is_empty());
 
     let mut sup_req = SupervisedRunRequest::new(
-        "claude".into(),
+        crate::harness::seat::SeatRequest::for_profile("claude"),
         "work".into(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     sup_req.worktree = Some("existing-wt".into());
@@ -1572,7 +1623,10 @@ fn production_execute_reports_layout_turn_and_writes_stagger_stamp() {
         room.layout_request(
             machine,
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 loop_task: Some("nightly".into()),
                 loop_fire: Some(FireId::new(&TaskId::new())),
                 ..Default::default()
@@ -1706,7 +1760,10 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("duo.builder".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo.builder"),
+                    LaunchKnobs::default(),
+                ),
                 cohort: CohortRequest {
                     worktree: Some("wt-fire-env".into()),
                     ..Default::default()
@@ -1729,7 +1786,10 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("duo.builder".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo.builder"),
+                    LaunchKnobs::default(),
+                ),
                 cohort: CohortRequest {
                     worktree: Some("wt-fire-env".into()),
                     ..Default::default()
@@ -1780,7 +1840,10 @@ fn fire_env_readd_launch_agrees_before_and_after_start_gate() {
         room.layout_request(
             machine,
             LayoutLaunch {
-                spec: Some("duo.builder".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo.builder"),
+                    LaunchKnobs::default(),
+                ),
                 cohort: CohortRequest {
                     worktree: Some("wt-fire-stamped".into()),
                     ..Default::default()
@@ -1838,7 +1901,10 @@ fn typed_launch_never_gates() {
         room.layout_request(
             machine.clone(),
             LayoutLaunch {
-                spec: Some("claude".into()),
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
                 ..Default::default()
             },
         ),
@@ -1847,9 +1913,8 @@ fn typed_launch_never_gates() {
     .expect("typed layout launch must not enter the start gate");
 
     let sup_req = SupervisedRunRequest::new(
-        "claude".into(),
+        crate::harness::seat::SeatRequest::for_profile("claude"),
         "work".into(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     let mut sup_interaction = RecordingInteraction::default();
@@ -1931,7 +1996,10 @@ fn repo_caller_bare_subagent_forecasts_repo_cell_kind() {
         },
     );
 
-    let sub_req = SupervisedRunRequest::subagent("scout".into(), "inspect".into());
+    let sub_req = SupervisedRunRequest::subagent(
+        crate::harness::seat::SeatRequest::for_profile("scout"),
+        "inspect".into(),
+    );
     let mut interaction = RecordingInteraction::default();
     let Preparation::Prepared(prepared_sub) = prepare_supervised(
         &sub_req,
@@ -1998,7 +2066,10 @@ fn teams_scene_resolves_team_ahead_of_repo_agent_and_refuses_non_teams() {
     let team_req = room.layout_request(
         Arc::clone(&machine),
         LayoutLaunch {
-            spec: Some("forge".to_owned()),
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("forge"),
+                LaunchKnobs::default(),
+            ),
             prompt: Some("build it".to_owned()),
             teams_scene: true,
             ..LayoutLaunch::default()
@@ -2028,7 +2099,10 @@ fn teams_scene_resolves_team_ahead_of_repo_agent_and_refuses_non_teams() {
     let mut non_team_req = room.layout_request(
         Arc::clone(&machine),
         LayoutLaunch {
-            spec: Some("solo".to_owned()),
+            ask: LayoutAsk::fresh(
+                crate::harness::seat::SeatRequest::for_profile("solo"),
+                LaunchKnobs::default(),
+            ),
             prompt: Some("run solo".to_owned()),
             teams_scene: true,
             ..LayoutLaunch::default()

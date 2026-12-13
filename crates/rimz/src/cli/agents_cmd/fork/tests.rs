@@ -1032,3 +1032,48 @@ fn fork_preserves_stamped_auto_approve_mode() {
     super::apply_fork_posture(&mut fork_seed, &posture);
     assert_eq!(fork_seed.launch.mode, Some(AutoApprove));
 }
+
+#[test]
+fn fork_seat_request_carries_profile_account_and_isolation_override() {
+    use rimz::config::Isolation;
+    use rimz::harness::seat::SeatRequest;
+
+    let mut agent = source("session-iso");
+    agent.name = Some("x".to_owned());
+    agent.profile = Some("coder".to_owned());
+    agent.login = Some("work".parse().unwrap());
+    agent.isolation = Some(Isolation::Scoped);
+
+    let fork_seed =
+        validate_fork_source(&agent, None, &codex_accounts("shared"), |_| true, |_| true)
+            .expect("fork seed");
+    assert_eq!(
+        fork_seat_request(&fork_seed, None),
+        SeatRequest {
+            profile: Some("coder".to_owned()),
+            account: Some("work".parse().unwrap()),
+            isolation: Some(Isolation::Scoped),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        fork_seat_request(&fork_seed, Some(Isolation::Sandbox)),
+        SeatRequest {
+            profile: Some("coder".to_owned()),
+            account: Some("work".parse().unwrap()),
+            isolation: Some(Isolation::Sandbox),
+            ..Default::default()
+        }
+    );
+
+    let bare_seed = seed("codex", None, None);
+    assert_eq!(
+        fork_seat_request(&bare_seed, Some(Isolation::Host)),
+        SeatRequest {
+            profile: Some("codex".to_owned()),
+            account: Some(rimz::ids::LoginName::default()),
+            isolation: Some(Isolation::Host),
+            ..Default::default()
+        }
+    );
+}

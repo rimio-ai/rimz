@@ -16,24 +16,22 @@ use crate::harness::block::{Agent, Stay, Team};
 use crate::harness::call::CallSpec;
 use crate::harness::plan::ResolveLaunchError;
 use crate::harness::run::SupervisedRunRequest;
+use crate::harness::seat::{LaunchKnobs, SeatChoices, SeatRequest};
 use crate::harness::spec::{LayoutErr, SpecCandidate, SpecKind, UnknownSpec};
 use crate::launcher::context::resolve_caller;
 use crate::launcher::{
-    BackgroundLaunchOutcome, CohortRequest, LaunchOutcome, LaunchOverrides, LayoutEntry,
-    LayoutLaunch, LayoutRoom, OpenedLayout, RunCompletion, SupervisedContext,
+    BackgroundLaunchOutcome, CohortRequest, LaunchOutcome, LayoutAsk, LayoutEntry, LayoutLaunch,
+    LayoutRoom, OpenedLayout, RunCompletion, SupervisedContext,
 };
 use crate::mcp::{Answer, Failure};
 use crate::store::run::ReportTo;
 
 /// What the two tools launch, as values the command would have parsed from its flags.
 struct Launch {
-    spec: String,
+    seat: SeatRequest,
     prompt: String,
     description: Option<String>,
     name: Option<String>,
-    harness: Option<crate::agents::Runtime>,
-    model: Option<String>,
-    effort: Option<String>,
     worktree: Option<String>,
     cwd: Option<PathBuf>,
     existing: bool,
@@ -41,6 +39,89 @@ struct Launch {
     report: Option<bool>,
     report_to: ReportTo,
     call: CallSpec,
+}
+
+fn agent_seat_request(spec: &str, args: &Agent) -> Result<SeatRequest, Failure> {
+    let harness = crate::agents::resolve_optional_harness(args.harness.as_deref())
+        .map_err(|err| Failure::new(err.to_string()))?;
+    SeatRequest::from_choices(SeatChoices {
+        profile: Some(spec.to_owned()),
+        harness,
+        model: args.model.clone(),
+        effort: args.effort.clone(),
+        ..Default::default()
+    })
+    .map_err(|err| Failure::from(anyhow::Error::from(err)))
+}
+
+fn build_agent_worker_request(
+    spec: &str,
+    args: &Agent,
+    cwd: Option<PathBuf>,
+    call: CallSpec,
+    report_to: ReportTo,
+) -> Result<SupervisedRunRequest, Failure> {
+    let seat = agent_seat_request(spec, args)?;
+    let mut request = SupervisedRunRequest::new(
+        seat,
+        args.prompt.clone(),
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    request.background = true;
+    request.self_cleanup_on_completion = true;
+    request.force_new_tab = true;
+    request.report = args.report;
+    request.report_to = report_to;
+    request.cwd = cwd;
+    request.worktree.clone_from(&args.worktree);
+    request.existing = args.existing;
+    request.name.clone_from(&args.name);
+    request.description.clone_from(&args.description);
+    request.call = Some(call);
+    Ok(request)
+}
+
+fn build_agent_launch(
+    spec: &str,
+    args: &Agent,
+    cwd: Option<PathBuf>,
+    call: CallSpec,
+    report_to: ReportTo,
+) -> Result<Launch, Failure> {
+    let seat = agent_seat_request(spec, args)?;
+    Ok(Launch {
+        seat,
+        prompt: args.prompt.clone(),
+        description: args.description.clone(),
+        name: args.name.clone(),
+        worktree: args.worktree.clone(),
+        cwd,
+        existing: args.existing,
+        teams_scene: false,
+        report: args.report,
+        report_to,
+        call,
+    })
+}
+
+fn build_team_launch(team: &str, args: &Team, report_to: ReportTo) -> Result<Launch, Failure> {
+    Ok(Launch {
+        seat: SeatRequest::for_profile(team),
+        prompt: args.prompt.clone(),
+        description: args.description.clone(),
+        name: None,
+        worktree: Some(args.worktree.clone()),
+        cwd: None,
+        existing: args.existing,
+        teams_scene: true,
+        report: args.report,
+        report_to,
+        call: CallSpec {
+            stay: Stay::UntilStopped,
+            schema: None,
+            timeout: timeout(args.timeout.as_deref())?,
+        },
+    })
 }
 
 /// Launch one agent in a new background tab, started by the caller: a persistent peer, or with
@@ -68,8 +149,6 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
     if let Some(name) = args.name.as_deref() {
         crate::harness::plan::validate_agent_name(name)?;
     }
-    let harness = crate::agents::resolve_optional_harness(args.harness.as_deref())
-        .map_err(|err| Failure::new(err.to_string()))?;
     let call = CallSpec {
         stay: args.stay,
         schema: args.schema.clone(),
@@ -78,48 +157,11 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
     let timed = call.timeout.is_some();
     let report_to = ReportTo::resolve(args.report, false, args.stay == Stay::TurnEnd);
     if args.stay == Stay::TurnEnd {
-        let mut request = SupervisedRunRequest::new(
-            spec.to_owned(),
-            args.prompt.clone(),
-            None,
-            crate::agents::ManagedLaunchState::PendingResolution,
-        );
-        request.background = true;
-        request.self_cleanup_on_completion = true;
-        request.force_new_tab = true;
-        request.report = args.report;
-        request.report_to = report_to;
-        request.cwd = cwd;
-        request.worktree.clone_from(&args.worktree);
-        request.existing = args.existing;
-        request.name.clone_from(&args.name);
-        request.description.clone_from(&args.description);
-        request.harness = harness;
-        request.model.clone_from(&args.model);
-        request.effort.clone_from(&args.effort);
-        request.call = Some(call);
+        let request = build_agent_worker_request(spec, args, cwd, call, report_to)?;
         return launch_worker(&room, machine, &request);
     }
-    let (opened, warnings) = open(
-        &room,
-        machine,
-        Launch {
-            spec: spec.to_owned(),
-            prompt: args.prompt.clone(),
-            description: args.description.clone(),
-            name: args.name.clone(),
-            harness,
-            model: args.model.clone(),
-            effort: args.effort.clone(),
-            worktree: args.worktree.clone(),
-            cwd,
-            existing: args.existing,
-            teams_scene: false,
-            report: args.report,
-            report_to,
-            call,
-        },
-    )?;
+    let launch = build_agent_launch(spec, args, cwd, call, report_to)?;
+    let (opened, warnings) = open(&room, machine, launch)?;
     let seat = opened
         .identities
         .get(opened.leader_index.unwrap_or(0))
@@ -145,30 +187,8 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
     let team = args.team.trim();
     require_team(&effective, &machine.agents.commands, team)?;
     let report_to = ReportTo::resolve(args.report, false, false);
-    let (opened, warnings) = open(
-        &room,
-        machine,
-        Launch {
-            spec: team.to_owned(),
-            prompt: args.prompt.clone(),
-            description: args.description.clone(),
-            name: None,
-            harness: None,
-            model: None,
-            effort: None,
-            worktree: Some(args.worktree.clone()),
-            cwd: None,
-            existing: args.existing,
-            teams_scene: true,
-            report: args.report,
-            report_to,
-            call: CallSpec {
-                stay: Stay::UntilStopped,
-                schema: None,
-                timeout: timeout(args.timeout.as_deref())?,
-            },
-        },
-    )?;
+    let launch = build_team_launch(team, args, report_to)?;
+    let (opened, warnings) = open(&room, machine, launch)?;
     Ok(Answer::data(&Start {
         warnings,
         ..Start::running(
@@ -434,7 +454,7 @@ fn with_worktree_entry_hint(err: anyhow::Error, tool: TaskKind) -> Failure {
 
 fn layout_launch_of(launch: Launch) -> LayoutLaunch {
     LayoutLaunch {
-        spec: Some(launch.spec),
+        ask: LayoutAsk::fresh(launch.seat, LaunchKnobs::default()),
         prompt: Some(launch.prompt),
         name: launch.name,
         cwd: launch.cwd,
@@ -445,15 +465,6 @@ fn layout_launch_of(launch: Launch) -> LayoutLaunch {
             bg: true,
             new_tab: true,
             ..CohortRequest::default()
-        },
-        overrides: LaunchOverrides {
-            harness: launch.harness,
-            preset: crate::agents::LaunchPreset {
-                model: crate::harness::plan::normalized_preset_value(launch.model.as_deref()),
-                effort: crate::harness::plan::normalized_preset_value(launch.effort.as_deref()),
-                ..Default::default()
-            },
-            ..LaunchOverrides::default()
         },
         teams_scene: launch.teams_scene,
         one_seat: !launch.teams_scene,
@@ -785,8 +796,8 @@ mod tests {
     #[test]
     fn layout_launch_of_normalizes_padded_and_blank_model_and_effort() {
         let build = |model: Option<&str>, effort: Option<&str>| {
-            layout_launch_of(Launch {
-                spec: "opus".to_owned(),
+            let args = Agent {
+                profile: "opus".to_owned(),
                 prompt: "work".to_owned(),
                 description: None,
                 name: None,
@@ -796,24 +807,137 @@ mod tests {
                 worktree: None,
                 cwd: None,
                 existing: false,
-                teams_scene: false,
                 report: None,
-                report_to: ReportTo::Nobody,
-                call: CallSpec {
-                    stay: Stay::UntilStopped,
-                    schema: None,
-                    timeout: None,
-                },
-            })
+                stay: Stay::UntilStopped,
+                schema: None,
+                timeout: None,
+                _agent: (),
+            };
+            layout_launch_of(
+                build_agent_launch(
+                    "opus",
+                    &args,
+                    None,
+                    CallSpec {
+                        stay: Stay::UntilStopped,
+                        schema: None,
+                        timeout: None,
+                    },
+                    ReportTo::Nobody,
+                )
+                .unwrap(),
+            )
         };
 
         let padded = build(Some(" opus "), Some(" high "));
-        assert_eq!(padded.overrides.preset.model.as_deref(), Some("opus"));
-        assert_eq!(padded.overrides.preset.effort.as_deref(), Some("high"));
+        let LayoutAsk::Fresh { seat, .. } = padded.ask else {
+            panic!("expected fresh layout ask");
+        };
+        assert_eq!(seat.profile.as_deref(), Some("opus"));
+        assert_eq!(seat.model.as_deref(), Some("opus"));
+        assert_eq!(seat.effort.as_deref(), Some("high"));
 
         let blank = build(Some("   "), Some("\t "));
-        assert_eq!(blank.overrides.preset.model, None);
-        assert_eq!(blank.overrides.preset.effort, None);
+        let LayoutAsk::Fresh { seat, .. } = blank.ask else {
+            panic!("expected fresh layout ask");
+        };
+        assert_eq!(seat.model, None);
+        assert_eq!(seat.effort, None);
+    }
+
+    #[test]
+    fn mcp_layout_builders_build_seat_requests_and_refuse_tier_in_model() {
+        let worker_args = Agent {
+            profile: "opus".to_owned(),
+            prompt: "work".to_owned(),
+            description: None,
+            name: None,
+            harness: Some("claude".to_owned()),
+            model: Some(" opus ".to_owned()),
+            effort: Some(" high ".to_owned()),
+            worktree: None,
+            cwd: None,
+            existing: false,
+            report: None,
+            stay: Stay::TurnEnd,
+            schema: None,
+            timeout: None,
+            _agent: (),
+        };
+        let worker = build_agent_worker_request(
+            "opus",
+            &worker_args,
+            None,
+            CallSpec {
+                stay: Stay::TurnEnd,
+                schema: None,
+                timeout: None,
+            },
+            ReportTo::Launcher,
+        )
+        .unwrap();
+        assert_eq!(
+            worker.seat,
+            SeatRequest {
+                profile: Some("opus".to_owned()),
+                harness: Some(crate::agents::resolve_harness("claude").unwrap()),
+                model: Some("opus".to_owned()),
+                effort: Some("high".to_owned()),
+                ..Default::default()
+            }
+        );
+
+        let tier_args = Agent {
+            profile: "opus".to_owned(),
+            prompt: "work".to_owned(),
+            description: None,
+            name: None,
+            harness: Some("claude".to_owned()),
+            model: Some(" senior ".to_owned()),
+            effort: Some(" high ".to_owned()),
+            worktree: None,
+            cwd: None,
+            existing: false,
+            report: None,
+            stay: Stay::TurnEnd,
+            schema: None,
+            timeout: None,
+            _agent: (),
+        };
+        let tier_err = build_agent_worker_request(
+            "opus",
+            &tier_args,
+            None,
+            CallSpec {
+                stay: Stay::TurnEnd,
+                schema: None,
+                timeout: None,
+            },
+            ReportTo::Launcher,
+        )
+        .unwrap_err();
+        assert!(
+            tier_err.error.contains("use `--tier senior`"),
+            "{}",
+            tier_err.error
+        );
+
+        let team_args = Team {
+            team: "crew".to_owned(),
+            prompt: "ship".to_owned(),
+            worktree: "feat".to_owned(),
+            description: None,
+            existing: false,
+            report: None,
+            timeout: None,
+        };
+        let team_layout =
+            layout_launch_of(build_team_launch("crew", &team_args, ReportTo::Nobody).unwrap());
+        let LayoutAsk::Fresh { seat, knobs } = team_layout.ask else {
+            panic!("expected fresh layout ask for team");
+        };
+        assert_eq!(seat, SeatRequest::for_profile("crew"));
+        assert_eq!(knobs, LaunchKnobs::default());
     }
 
     #[test]

@@ -15,8 +15,8 @@ use rimz::store::snapshot::SidebarSnapshot;
 
 pub(super) fn typed_overrides(
     overrides: &LaunchOverrideArgs,
-) -> Result<rimz::launcher::LaunchOverrides> {
-    Ok(rimz::launcher::LaunchOverrides {
+) -> Result<rimz::harness::seat::LaunchOverrides> {
+    Ok(rimz::harness::seat::LaunchOverrides {
         login: overrides.account.clone(),
         mode: interactive_permission_mode_from_flags(
             overrides.ask,
@@ -26,8 +26,8 @@ pub(super) fn typed_overrides(
         tier: overrides.tier,
         harness: overrides.harness,
         preset: rimz::agents::LaunchPreset {
-            model: rimz::harness::plan::normalized_preset_value(overrides.model.as_deref()),
-            effort: rimz::harness::plan::normalized_preset_value(overrides.effort.as_deref()),
+            model: rimz::harness::seat::normalized_preset_value(overrides.model.as_deref()),
+            effort: rimz::harness::seat::normalized_preset_value(overrides.effort.as_deref()),
             fast: overrides.fast_override(),
             auto_compact: None,
             system_prompt_file: overrides.system_prompt_file.clone(),

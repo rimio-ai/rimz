@@ -1026,7 +1026,7 @@ impl<'a> ExplainReport<'a> {
         );
         let fallback = (resolved_scope == ProfileScope::Subagents).then_some(&effective.profiles);
         let override_target =
-            rimz::harness::plan::normalized_preset_value(args.overrides.model.as_deref()).is_some()
+            rimz::harness::seat::normalized_preset_value(args.overrides.model.as_deref()).is_some()
                 || args.overrides.harness.is_some()
                 || params
                     .record

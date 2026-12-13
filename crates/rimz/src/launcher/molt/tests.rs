@@ -1275,3 +1275,92 @@ fn molt_repo_cohort_member_refuses_home_fallback_when_repo_team_is_held_or_remov
         "expected missing repository team refusal, got: {gone_err}"
     );
 }
+
+#[test]
+fn override_molt_builds_seat_request_and_preserves_harness_refusal() {
+    use crate::config::{HarnessRefusal, Isolation};
+    use crate::harness::seat::{SeatRequest, SeatRequestError};
+
+    let (_dir, machine, effective) = loaded_molt_fixture(
+        &[(
+            "agents/worker.md",
+            "---\ndescription: Worker\nharness: claude\nmodel: opus\neffort: high\n---\n",
+        )],
+        &[],
+    );
+    let mut agent = crate::testkit::agent_state("claude", "molt-1", jiff::Timestamp::UNIX_EPOCH);
+    agent.profile = Some("worker".into());
+    agent.mode = Some(PermissionMode::AutoApprove);
+    agent.isolation = Some(Isolation::Sandbox);
+
+    let overrides = MoltOverrides {
+        harness: Some(agents::resolve_harness("codex").unwrap()),
+        model: Some(" gpt-6.1-sol ".into()),
+        effort: Some(" low ".into()),
+    };
+    let seat = replacement_seat_request("worker".to_owned(), &agent, &overrides).unwrap();
+    assert_eq!(
+        seat,
+        SeatRequest {
+            profile: Some("worker".to_owned()),
+            harness: Some(agents::resolve_harness("codex").unwrap()),
+            model: Some("gpt-6.1-sol".to_owned()),
+            effort: Some("low".to_owned()),
+            account: None,
+            mode: Some(PermissionMode::AutoApprove),
+            isolation: Some(Isolation::Sandbox),
+            budget: None,
+            timeout: None,
+            max_turns: None,
+            fast: None,
+        }
+    );
+
+    let tier_err = replacement_posture(
+        &agent,
+        &[],
+        &machine,
+        &effective,
+        &MoltOverrides {
+            model: Some("senior".into()),
+            ..Default::default()
+        },
+        None,
+        &mut |_| Ok(()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(tier_err.contains("use `--tier senior`"), "{tier_err}");
+
+    let droid_err = replacement_posture(
+        &agent,
+        &[],
+        &machine,
+        &effective,
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("droid").unwrap()),
+            model: Some("senior".into()),
+            ..Default::default()
+        },
+        None,
+        &mut |_| Ok(()),
+    )
+    .unwrap_err();
+    let MoltErr::Other(inner) = droid_err else {
+        panic!("expected MoltErr::Other, got {droid_err:?}");
+    };
+    assert!(
+        inner.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<SeatRequestError>(),
+                Some(SeatRequestError::Harness(
+                    HarnessRefusal::NoModelSupport { .. }
+                ))
+            ) || matches!(
+                cause.downcast_ref::<HarnessRefusal>(),
+                Some(HarnessRefusal::NoModelSupport { .. })
+            )
+        }),
+        "{inner:#}"
+    );
+}

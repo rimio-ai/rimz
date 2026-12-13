@@ -1598,14 +1598,6 @@ fn validate_agent_prompt_files(
     Ok(())
 }
 
-/// Normalize an optional launch preset override, dropping blank values.
-pub fn normalized_preset_value(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-}
-
 /// Reject a likely comma-separated spec typo parsed as a supervised prompt.
 pub fn reject_prompt_that_looks_like_spec(
     spec: Option<&str>,
@@ -1723,6 +1715,8 @@ fn resolve_supervised_cell<'a>(
     embedded: EmbeddedAdmission<'a>,
     availability: Option<LaunchAvailability>,
 ) -> Result<ResolvedSupervisedCell<'a>> {
+    let seat = request.seat.to_seat_inputs();
+    let raw_spec = seat.spec.as_deref().unwrap_or_default();
     let scope = if request.subagent || request.subagent_profile {
         crate::config::effective::ProfileScope::Subagents
     } else {
@@ -1730,21 +1724,15 @@ fn resolve_supervised_cell<'a>(
     };
     let commands = &machine_config.agents.commands;
     if request.subagent_profile {
-        check_subagent_profile_spec(effective, commands, Some(&request.spec), embedded)?;
+        check_subagent_profile_spec(effective, commands, Some(raw_spec), embedded)?;
     }
-    let mut spec = Cow::Borrowed(request.spec.as_str());
+    let mut spec = Cow::Owned(raw_spec.to_owned());
     let mut inferred_lane = None;
     let mut resolve_embedded = embedded;
     // --subagent-profile already names one profile, so a lane's team role never claims it.
     if let Some(lane_ctx) = lane.filter(|_| !request.subagent_profile) {
-        let (qualified, inferred, next_embedded) = qualify_spec_in_lane(
-            &request.spec,
-            lane_ctx,
-            effective,
-            scope,
-            commands,
-            embedded,
-        )?;
+        let (qualified, inferred, next_embedded) =
+            qualify_spec_in_lane(raw_spec, lane_ctx, effective, scope, commands, embedded)?;
         if let Cow::Owned(qualified) = qualified {
             spec = Cow::Owned(qualified);
             inferred_lane = inferred;
@@ -1773,9 +1761,9 @@ fn resolve_supervised_cell<'a>(
         }
     });
     let mut selection = crate::config::Selection::new(&machine_config.tiers)
-        .harness(request.harness)
-        .model(request.model.as_deref())
-        .tier(request.tier)
+        .harness(seat.overrides.harness)
+        .model(seat.overrides.preset.model.as_deref())
+        .tier(seat.overrides.tier)
         .parent(parent_engine);
     if let Some(availability) = availability {
         selection =
@@ -1901,13 +1889,20 @@ pub fn plan_supervised_launch(
     warnings: &mut Vec<LaunchFinalizeWarning>,
     embedded: EmbeddedAdmission<'_>,
 ) -> Result<SupervisedLaunch> {
-    let isolation = request.isolation.or_else(|| {
+    let knobs = crate::harness::seat::LaunchKnobs {
+        auto_compact: None,
+        system_prompt_file: request.system_prompt_file.clone(),
+        append_system_prompt_files: request.append_system_prompt_files.clone(),
+        passthrough: request.passthrough.clone(),
+    };
+    let seat = request.seat.to_seat_inputs_with_knobs(Some(&knobs));
+    let isolation = seat.overrides.isolation.or_else(|| {
         caller
             .filter(|_| request.subagent)
             .and_then(|caller| caller.isolation)
     });
     // An explicit account pin binds the provider too, without availability fallback.
-    let availability = if matches!(request.login, crate::store::writer::LaunchLogin::Pinned(_)) {
+    let availability = if seat.overrides.login.is_some() {
         None
     } else {
         let state = StatePaths::for_project_root(&workspace.project_root)?;
@@ -1957,18 +1952,10 @@ pub fn plan_supervised_launch(
     let (permission_mode, permission_clamp) = cap_child_permission(
         &cell.kind,
         caller.filter(|_| request.subagent),
-        request.permission_mode,
+        seat.overrides.mode,
         cell.launch.mode,
         source,
     )?;
-    let preset = crate::agents::LaunchPreset {
-        model: normalized_preset_value(request.model.as_deref()),
-        effort: normalized_preset_value(request.effort.as_deref()),
-        auto_compact: None,
-        system_prompt_file: request.system_prompt_file.clone(),
-        append_system_prompt_files: request.append_system_prompt_files.clone(),
-        fast: request.fast,
-    };
     let finalized = finalize_launch_layout(
         &mut resolved.layout,
         LaunchFinalizeOptions {
@@ -1978,13 +1965,13 @@ pub fn plan_supervised_launch(
                 scope,
                 resolved.team_name.as_deref(),
             )),
-            harness: request.harness,
+            harness: seat.overrides.harness,
             permission_mode: Some(permission_mode),
             isolation,
-            preset: &preset,
-            passthrough: &request.passthrough,
-            budget: request.budget,
-            max_turns: request.max_turns,
+            preset: &seat.overrides.preset,
+            passthrough: &seat.overrides.passthrough,
+            budget: seat.budget,
+            max_turns: seat.max_turns,
             machine_config: Some(machine_config),
         },
     );

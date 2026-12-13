@@ -2211,3 +2211,76 @@ fn an_each_worktree_row_that_fires_once_is_refused_with_the_fix() {
         );
     }
 }
+
+#[test]
+fn loop_fire_argv_reaches_cli_agent_and_team_launch_rows() {
+    let agent_entry = TaskEntry {
+        kind: Some(LaunchKind::Agent),
+        target: Some("coder".into()),
+        worktree: Some("feat".into()),
+        args: vec![
+            "ship".into(),
+            "--harness".into(),
+            "claude".into(),
+            "--tier".into(),
+            "senior".into(),
+            "--effort".into(),
+            "high".into(),
+            "--account".into(),
+            "work".into(),
+            "--isolation".into(),
+            "sandbox".into(),
+            "--fast".into(),
+        ],
+        ..TaskEntry::default()
+    };
+    let TaskAction::Launch(agent_launch) = TaskAction::from_entry("nightly", &agent_entry).unwrap()
+    else {
+        panic!("expected agent launch action");
+    };
+    assert_eq!(
+        agent_launch.argv(),
+        [
+            "agents",
+            "coder",
+            "-w",
+            "feat",
+            "ship",
+            "--harness",
+            "claude",
+            "--tier",
+            "senior",
+            "--effort",
+            "high",
+            "--account",
+            "work",
+            "--isolation",
+            "sandbox",
+            "--fast",
+        ]
+    );
+
+    let team_entry = TaskEntry {
+        kind: Some(LaunchKind::Team),
+        target: Some("forge".into()),
+        worktree: Some("feat".into()),
+        args: vec!["--isolation".into(), "scoped".into()],
+        ..TaskEntry::default()
+    };
+    let TaskAction::Launch(team_launch) = TaskAction::from_entry("nightly", &team_entry).unwrap()
+    else {
+        panic!("expected team launch action");
+    };
+    assert_eq!(
+        team_launch.argv(),
+        [
+            "teams",
+            "launch",
+            "forge",
+            "-w",
+            "feat",
+            "--isolation",
+            "scoped"
+        ]
+    );
+}

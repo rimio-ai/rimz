@@ -70,7 +70,7 @@ The durable stamp is the login of the agent's latest process. Each launch path s
 
 | Path | Login |
 | --- | --- |
-| a fresh launch: peer, team member, loop, interactive | `LaunchLogin::RoomDefault`, resolved as pin-or-live under the launch batch's workspace lock, unless `LaunchOverrides::login` (`rimz agents --account`) or `SupervisedRunRequest::login` pins one |
+| a fresh launch: peer, team member, loop, interactive | `LaunchLogin::RoomDefault`, resolved as pin-or-live under the launch batch's workspace lock, unless `SeatRequest::account` (`rimz agents --account`) pins one |
 | a `rimz subagents` child of its parent's kind | `Pinned` on the parent's stamp. An unstamped parent counts as `default` |
 | a `rimz subagents` child of another kind | the room default for its own kind |
 | restart, resume, fork, same-kind molt, subagent follow-up, lane, team, and crash recovery | the session's own recorded stamp (absent stamp means `default`), resolved by [`harness::resume::relaunch_login`](../../../crates/rimz/src/harness/resume.rs), or an explicit `--account` override on `restart`, `resume @<ref>`, or single-provider `--continue` (which checks the history pool when resuming). Fresh refills under `--continue --account` take that named account; no-flag fresh seats in a team or lane restore take the room default; a cross-kind molt takes the room default for the replacement kind |

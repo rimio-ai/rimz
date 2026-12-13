@@ -472,7 +472,10 @@ fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
                     ..fixture.fresh.context.clone()
                 },
                 launch: crate::launcher::LayoutLaunch {
-                    spec: Some(spec.to_owned()),
+                    ask: crate::launcher::LayoutAsk::fresh(
+                        crate::harness::seat::SeatRequest::for_profile(spec),
+                        crate::harness::seat::LaunchKnobs::default(),
+                    ),
                     ..Default::default()
                 },
                 cwd: None,
@@ -828,9 +831,8 @@ fn termination_slot_is_armed_before_the_pending_record_is_written() {
 fn a_definition_timeout_reaches_the_subagent_run_record() {
     let fixture = Fixture::new();
     let mut request = crate::harness::run::SupervisedRunRequest::new(
-        "worker".into(),
+        crate::harness::seat::SeatRequest::for_profile("worker"),
         "Read the brief.".into(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     request.subagent = true;

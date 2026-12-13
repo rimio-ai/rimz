@@ -10,8 +10,9 @@ use crate::config::{
 use crate::harness::ancestry::LaunchAncestry;
 use crate::harness::plan::{
     EmbeddedAdmission, LaunchCompactPolicy, LaunchFinalizeOptions, finalize_launch_layout,
-    normalized_preset_value, resolve_launch,
+    resolve_launch,
 };
+use crate::harness::seat::normalized_preset_value;
 use crate::harness::spec::{AgentCell, Cell, LayoutSpec};
 use crate::ids::FireId;
 use crate::launch_history::LaunchOrigin;

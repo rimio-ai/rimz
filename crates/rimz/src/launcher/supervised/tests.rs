@@ -175,14 +175,14 @@ fn ladder_request(
     warn: Option<Vec<Duration>>,
     grace: Option<Duration>,
 ) -> SupervisedRunRequest {
+    let mut seat = crate::harness::seat::SeatRequest::for_profile("worker");
+    seat.timeout = timeout;
     let mut request = SupervisedRunRequest::new(
-        "worker".into(),
+        seat,
         "Read the brief.".into(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     request.subagent = true;
-    request.timeout = timeout;
     request.warn = warn;
     request.grace = grace;
     request

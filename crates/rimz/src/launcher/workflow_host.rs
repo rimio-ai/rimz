@@ -65,7 +65,7 @@ fn seats(
             let agent: block::Agent =
                 block::parse(object.clone(), Caller::Script).map_err(anyhow::Error::msg)?;
             let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())?;
-            let model = crate::harness::plan::normalized_preset_value(agent.model.as_deref());
+            let model = crate::harness::seat::normalized_preset_value(agent.model.as_deref());
             (harness, model)
         }
         _ => (None, None),
@@ -1137,8 +1137,18 @@ fn layout_launch(
                 .map_or_else(|| base.to_owned(), |cwd| base.join(cwd));
             let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())
                 .map_err(|err| err.to_string())?;
+            let seat = crate::harness::seat::SeatRequest::from_choices(
+                crate::harness::seat::SeatChoices {
+                    profile: Some(raw_profile.to_owned()),
+                    harness,
+                    model: agent.model,
+                    effort: agent.effort,
+                    ..Default::default()
+                },
+            )
+            .map_err(|err| err.to_string())?;
             super::LayoutLaunch {
-                spec: Some(raw_profile.to_owned()),
+                ask: super::LayoutAsk::fresh(seat, crate::harness::seat::LaunchKnobs::default()),
                 prompt: Some(agent.prompt),
                 name: agent.name,
                 cwd: agent.worktree.is_none().then_some(cwd),
@@ -1148,19 +1158,6 @@ fn layout_launch(
                     existing: true,
                     bg: true,
                     new_tab: true,
-                    ..Default::default()
-                },
-                overrides: super::LaunchOverrides {
-                    harness,
-                    preset: crate::agents::LaunchPreset {
-                        model: crate::harness::plan::normalized_preset_value(
-                            agent.model.as_deref(),
-                        ),
-                        effort: crate::harness::plan::normalized_preset_value(
-                            agent.effort.as_deref(),
-                        ),
-                        ..Default::default()
-                    },
                     ..Default::default()
                 },
                 one_seat: true,
@@ -1176,7 +1173,10 @@ fn layout_launch(
         BlockName::Team => {
             let team: block::Team = block::parse(object.clone(), Caller::Script)?;
             super::LayoutLaunch {
-                spec: Some(team.team.trim().to_owned()),
+                ask: super::LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile(team.team.trim()),
+                    crate::harness::seat::LaunchKnobs::default(),
+                ),
                 prompt: Some(team.prompt),
                 cohort: super::CohortRequest {
                     worktree: Some(team.worktree),

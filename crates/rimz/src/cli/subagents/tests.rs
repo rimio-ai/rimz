@@ -2162,3 +2162,85 @@ fn fanout_preflight_admits_workflow_embedded_profile_in_layout_spec() {
         "{rendered}"
     );
 }
+
+#[test]
+fn subagents_launch_and_fanout_populate_agent_launch_args() {
+    use rimz::config::Isolation;
+
+    let args = parse(&[
+        "rimz",
+        "launch",
+        "scout",
+        "check tests",
+        "--harness",
+        "claude",
+        "--tier",
+        "junior",
+        "--effort",
+        " low ",
+        "--fast",
+        "--isolation",
+        "sandbox",
+        "--auto-approve",
+        "--timeout",
+        "12m",
+        "--max-turns",
+        "5",
+    ]);
+    let Some(SubagentsSubcmd::Launch(launch)) = args.command else {
+        panic!("expected launch subcmd");
+    };
+    let agent_launch = launch.launch.into_agent_launch().unwrap();
+    assert!(agent_launch.subagent);
+    assert_eq!(agent_launch.spec.as_deref(), Some("scout"));
+    assert_eq!(agent_launch.prompt(), Some("check tests"));
+    assert_eq!(
+        agent_launch.overrides.harness,
+        Some(rimz::agents::resolve_harness("claude").unwrap())
+    );
+    assert_eq!(
+        agent_launch.overrides.tier,
+        Some(rimz::config::tiers::ModelTier::Junior)
+    );
+    assert_eq!(agent_launch.overrides.effort.as_deref(), Some(" low "));
+    assert!(agent_launch.overrides.fast);
+    assert!(!agent_launch.overrides.no_fast);
+    assert_eq!(agent_launch.overrides.isolation, Some(Isolation::Sandbox));
+    assert!(agent_launch.overrides.auto_approve);
+    assert_eq!(agent_launch.timeout, Some(Duration::from_secs(12 * 60)));
+    assert_eq!(agent_launch.max_turns, Some(5));
+
+    let Some(SubagentsSubcmd::Fanout(fanout)) =
+        parse(&["rimz", "fanout", "--timeout", "10m"]).command
+    else {
+        panic!("expected fanout subcmd");
+    };
+    let launches = parse_fanout_launches(
+        r#"[{
+            "profile": "scout",
+            "prompt": "inspect",
+            "harness": "claude",
+            "model": " opus ",
+            "effort": " high ",
+            "fast": false,
+            "timeout": "7m",
+            "max_turns": 3
+        }]"#,
+        &fanout,
+    )
+    .unwrap();
+    let fanout_launch = launches.into_iter().next().unwrap();
+    assert!(fanout_launch.subagent);
+    assert_eq!(fanout_launch.spec.as_deref(), Some("scout"));
+    assert_eq!(fanout_launch.prompt(), Some("inspect"));
+    assert_eq!(
+        fanout_launch.overrides.harness,
+        Some(rimz::agents::resolve_harness("claude").unwrap())
+    );
+    assert_eq!(fanout_launch.overrides.model.as_deref(), Some(" opus "));
+    assert_eq!(fanout_launch.overrides.effort.as_deref(), Some(" high "));
+    assert!(!fanout_launch.overrides.fast);
+    assert!(fanout_launch.overrides.no_fast);
+    assert_eq!(fanout_launch.timeout, Some(Duration::from_secs(7 * 60)));
+    assert_eq!(fanout_launch.max_turns, Some(3));
+}

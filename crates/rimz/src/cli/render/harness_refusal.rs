@@ -10,6 +10,7 @@
 use rimz::config::{HarnessRefusal, HarnessRefusalSurface};
 use rimz::harness::plan::{LaunchFinalizeError, ResolveLaunchError};
 use rimz::harness::resume::PostureDegrade;
+use rimz::harness::seat::SeatRequestError;
 use rimz::harness::spec::LayoutErr;
 
 pub(super) const CLI_SURFACE: HarnessRefusalSurface = HarnessRefusalSurface {
@@ -57,6 +58,9 @@ pub(super) fn find_refusal(error: &anyhow::Error) -> Option<&HarnessRefusal> {
         if let Some(PostureDegrade::IncompatibleHarness(refusal)) =
             cause.downcast_ref::<PostureDegrade>()
         {
+            return Some(refusal);
+        }
+        if let Some(SeatRequestError::Harness(refusal)) = cause.downcast_ref::<SeatRequestError>() {
             return Some(refusal);
         }
         None
@@ -313,6 +317,10 @@ mod tests {
             (
                 "posture_degrade",
                 anyhow::Error::from(PostureDegrade::IncompatibleHarness(refusal.clone())),
+            ),
+            (
+                "seat_request",
+                anyhow::Error::from(SeatRequestError::Harness(refusal.clone())),
             ),
         ];
 

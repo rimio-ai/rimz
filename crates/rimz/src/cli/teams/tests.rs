@@ -740,3 +740,45 @@ fn teams_resume_and_restart_lack_account_flag() {
         );
     }
 }
+
+#[test]
+fn teams_launch_populates_agent_launch_args() {
+    use rimz::config::Isolation;
+    use rimz::harness::budget::BudgetSpec;
+
+    let Some(TeamsSubcmd::Launch(args)) = parse_teams(&[
+        "rimz",
+        "launch",
+        "peer#feat",
+        "ship it",
+        "--isolation",
+        "sandbox",
+        "--budget",
+        "5",
+        "--timeout",
+        "15m",
+    ])
+    .command
+    else {
+        panic!("expected teams launch");
+    };
+    let (name, worktree) = launch_place(args.name, &args.launch).unwrap();
+    let mut launch = args.launch;
+    launch.worktree = worktree;
+    let agent_launch = team_launch_args(name, args.prompt, launch, args.isolation, args.timeout);
+    assert_eq!(agent_launch.spec.as_deref(), Some("peer"));
+    assert_eq!(agent_launch.prompt(), Some("ship it"));
+    assert!(agent_launch.teams_scene);
+    assert!(!agent_launch.cohort.continue_cohort);
+    assert!(agent_launch.resume.is_none());
+    assert_eq!(agent_launch.overrides.isolation, Some(Isolation::Sandbox));
+    assert_eq!(
+        agent_launch.cohort.budget,
+        Some("5".parse::<BudgetSpec>().unwrap())
+    );
+    assert_eq!(agent_launch.cohort.worktree.as_deref(), Some("feat"));
+    assert_eq!(
+        agent_launch.timeout,
+        Some(std::time::Duration::from_secs(15 * 60))
+    );
+}

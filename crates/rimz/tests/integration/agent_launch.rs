@@ -14301,6 +14301,70 @@ fn supervised_cross_repo_worktree_refuses_non_terminal_input() {
 
 #[cfg(unix)]
 #[test]
+fn supervised_print_and_stay_false_seat_refusals_exit_2_with_rimz_prefix() {
+    let env = Env::new();
+    for (args, expected) in [
+        (
+            vec!["agents", "claude", "do the task", "-p", "--model", "senior"],
+            "use `--tier senior`",
+        ),
+        (
+            vec![
+                "agents",
+                "claude",
+                "do the task",
+                "--stay",
+                "false",
+                "--model",
+                "senior",
+            ],
+            "use `--tier senior`",
+        ),
+        (
+            vec![
+                "agents",
+                "claude",
+                "do the task",
+                "-p",
+                "--harness",
+                "droid",
+                "--model",
+                "x",
+            ],
+            "droid",
+        ),
+        (
+            vec![
+                "agents",
+                "claude",
+                "do the task",
+                "--stay",
+                "false",
+                "--harness",
+                "droid",
+                "--model",
+                "x",
+            ],
+            "droid",
+        ),
+    ] {
+        let output = env
+            .rimz()
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run rimz");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: stderr={stderr}");
+        assert!(
+            stderr.starts_with("rimz: ") && stderr.contains(expected),
+            "{args:?}: stderr={stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn ambiguous_prompt_leader_refuses_before_side_effects() {
     let env = Env::new();
     env.record(&env.project_root);
