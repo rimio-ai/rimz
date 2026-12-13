@@ -1,8 +1,5 @@
-//! Terminal-color data resolved independently of a renderer.
-
 use crate::config::{ColorDepth, nearest_xterm_index};
 
-/// A color ready for a renderer edge to translate into its native carrier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Indexed(u8),

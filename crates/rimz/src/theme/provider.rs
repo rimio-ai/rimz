@@ -1,5 +1,3 @@
-//! Provider display identity resolved once for every human renderer.
-
 use std::collections::BTreeMap;
 
 use crate::agents::{EmblemTint, emblem_for, shipped_logo, spec_by_kind};
@@ -20,11 +18,7 @@ pub enum BrandColor {
     Role(PaletteRole),
     Indexed(u8),
     Rgb(u8, u8, u8),
-    /// A registered definition's hand-tuned xterm index and truecolor tone.
-    Brand {
-        index: u8,
-        rgb: (u8, u8, u8),
-    },
+    Brand { index: u8, rgb: (u8, u8, u8) },
 }
 
 fn builtin_provider_brand(kind: &str) -> BrandColor {
@@ -42,7 +36,6 @@ fn configured_brand(color: ThemeColor) -> BrandColor {
     }
 }
 
-/// Resolve only provider color, without allocating its name or emblem.
 pub fn resolve_provider_brand(
     kind: &str,
     styles: &BTreeMap<String, ThemeProviderStyle>,
@@ -109,19 +102,12 @@ pub fn resolve_provider_identity(
     resolved
 }
 
-/// One source of a provider's pixel logo.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum ProviderLogo {
-    /// The user's `[theme.providers.<kind>] logo` path, as configured.
     File(String),
-    /// The SVG shipped for a built-in kind.
     Shipped(&'static str),
 }
 
-/// A provider's pixel logos in the order the dashboard tries them: the user's
-/// `logo` file, then the shipped logo unless the user set `ascii_art`, which
-/// outranks a shipped logo. A source that is loading or failed passes to the
-/// next; past the last, the block keeps its text emblem.
 pub(crate) fn resolve_provider_logos(
     kind: &str,
     styles: &BTreeMap<String, ThemeProviderStyle>,
@@ -140,7 +126,6 @@ pub(crate) fn resolve_provider_logos(
     file.into_iter().chain(shipped).collect()
 }
 
-/// Title-case a `-`/`_`/space-delimited token.
 pub(crate) fn provider_title_case(value: &str) -> String {
     value
         .split(['-', '_', ' '])

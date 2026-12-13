@@ -134,10 +134,6 @@ fn ceiling_tick_resolves_in_both_sets_and_accepts_overrides() {
     );
 }
 
-/// One walk of the catalog pinning every per-row invariant: the table is
-/// indexed by [`GlyphRole`] discriminant, both presets fit their cell
-/// budget, role names round-trip, and a curated Nerd Font icon is a real
-/// override rather than a copy of the Unicode glyph it replaces.
 #[test]
 fn catalog_rows_are_ordered_complete_and_renderable() {
     assert_eq!(
@@ -196,9 +192,6 @@ fn catalog_rows_are_ordered_complete_and_renderable() {
             "{name} maps back to the same role"
         );
 
-        // Most shipped glyphs are one cell. The presence badge's Unicode
-        // sleep cue deliberately uses a two-cell "zᶻ" cluster in footer
-        // chrome, where the layout measures the whole badge span.
         let unicode = unicode_glyph(role);
         if role == GlyphRole::ChromePresenceAway {
             assert!(
@@ -224,9 +217,6 @@ fn catalog_rows_are_ordered_complete_and_renderable() {
     }
 }
 
-/// CI carries no fonts, so coverage is pinned by Unicode block: every
-/// non-ASCII Unicode-set glyph sits in a block that stock fallback fonts
-/// (DejaVu, FreeFont, Apple Symbols) carry, or in a justified exception.
 #[test]
 fn unicode_glyphs_stay_in_fallback_covered_blocks() {
     const COVERED_BLOCKS: &[(&str, std::ops::RangeInclusive<char>)] = &[
@@ -288,12 +278,6 @@ fn unicode_glyphs_stay_in_fallback_covered_blocks() {
 
 #[test]
 fn nerd_font_falls_back_to_unicode_for_drawn_and_spinner_roles() {
-    // The Nerd Font preset is the Unicode base plus a curated icon overlay;
-    // every other role returns `None` and keeps its Unicode shape. The drawn
-    // gauges/spines, the dotted seal, and the wave must keep falling back so
-    // they render on the terminal grid, not as a stray tile. The spinner heads
-    // keep their Unicode frames in `animation.rs`, and the per-quarter clock
-    // roles defer to the elapsed-time slice series in `labels::glyphs`.
     const FALLBACK_ROLES: &[GlyphRole] = &[
         GlyphRole::StatusWorking,
         GlyphRole::StatusThinking,

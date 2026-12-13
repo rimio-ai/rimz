@@ -1,22 +1,9 @@
-//! Perceptual color math in the OKLab space, shared by scheme derivation, CLI
-//! rendering, and the sidebar renderer. Blending, lightness lifts, and the
-//! chroma-preserving mutes that back derived semantic and component tones all
-//! happen here, so every generated tone steps evenly to the eye instead of in
-//! raw sRGB.
-//!
-//! Inputs and outputs are 8-bit sRGB tuples ([`Rgb`]); the OKLab/OKLCH forms
-//! stay internal. Conversions use Björn Ottosson's coefficients; round-trips
-//! clamp per channel back into sRGB gamut.
-
 pub(super) type Rgb = (u8, u8, u8);
 
 pub(super) fn lightness(rgb: Rgb) -> f32 {
     Oklab::from_rgb(rgb).l
 }
 
-/// Perceptually-even interpolation between two sRGB colors: `amount` of `0.0`
-/// returns `left`, `1.0` returns `right`, blended in OKLab so the midpoint
-/// reads as the visual midpoint.
 pub(super) fn blend(left: Rgb, right: Rgb, amount: f32) -> Rgb {
     let left = Oklab::from_rgb(left);
     let right = Oklab::from_rgb(right);
@@ -28,12 +15,6 @@ pub(super) fn blend(left: Rgb, right: Rgb, amount: f32) -> Rgb {
     .to_rgb()
 }
 
-/// Shift a color's OKLab lightness by `delta`, holding its hue. A brightening
-/// lift can push a saturated tone past the sRGB ceiling, where a per-channel
-/// clamp would skew the hue (red → pink, blue → cyan); there, chroma eases
-/// toward neutral just enough to fit, so the tone keeps its color and only loses
-/// saturation as it nears white. A dimming lift stays a plain lightness drop —
-/// it does not overshoot the ceiling, so its hue holds without easing chroma.
 pub(crate) fn lift_lightness(rgb: Rgb, delta: f32) -> Rgb {
     let mut color = Oklab::from_rgb(rgb);
     color.l = (color.l + delta).clamp(0.0, 1.0);
@@ -43,14 +24,6 @@ pub(crate) fn lift_lightness(rgb: Rgb, delta: f32) -> Rgb {
     color.to_rgb()
 }
 
-/// Warm `base` toward `target`'s hue while enriching chroma, holding `base`'s
-/// lightness. Unlike [`blend`] — which desaturates through the midpoint and
-/// drifts toward the target's lightness — this keeps the source vivid: a gold
-/// `yellow` rotated a fraction toward a rose `red` and saturated lands on a true
-/// amber-orange, not a washed-out coral. `rotate` is the fraction of the
-/// shortest-path hue swing toward `target` (`0.0` holds `base`'s hue), and
-/// `chroma_scale` multiplies chroma (`1.0` holds it). Chroma eases back into the
-/// sRGB gamut if the enriched tone overshoots.
 pub(super) fn warm_toward(base: Rgb, target: Rgb, rotate: f32, chroma_scale: f32) -> Rgb {
     use std::f32::consts::{PI, TAU};
     let base = Oklab::from_rgb(base);
@@ -75,34 +48,25 @@ pub(super) fn warm_toward(base: Rgb, target: Rgb, rotate: f32, chroma_scale: f32
     .to_rgb()
 }
 
-/// Distance in OKLab's a-b plane, lightness ignored: how far apart two colors' hue and
-/// chroma sit. Unlike a hue angle, it stays defined for achromatic colors.
 pub(super) fn chromatic_distance(left: Rgb, right: Rgb) -> f32 {
     let left = Oklab::from_rgb(left);
     let right = Oklab::from_rgb(right);
     (left.a - right.a).hypot(left.b - right.b)
 }
 
-/// Test-only: the OKLab hue angle (radians) of an sRGB color, so a derived tone
-/// can be asserted to land on the intended arc between two hues rather than only
-/// passing per-channel inequalities a darker off-hue tone might also satisfy.
 #[cfg(test)]
 pub(crate) fn hue_angle(rgb: Rgb) -> f32 {
     let color = Oklab::from_rgb(rgb);
     color.b.atan2(color.a)
 }
 
-/// Test-only: perceptual chroma for assertions on derived tones.
 #[cfg(test)]
 pub(crate) fn chroma(rgb: Rgb) -> f32 {
     let color = Oklab::from_rgb(rgb);
     color.a.hypot(color.b)
 }
 
-/// Iterations of the chroma-fit bisection: 16 resolves the scale to 1/65536,
-/// far finer than 8-bit sRGB can show.
 const GAMUT_FIT_ITERS: usize = 16;
-/// Linear-channel tolerance when testing sRGB-gamut membership.
 const GAMUT_EPS: f32 = 1e-4;
 
 fn lerp(left: f32, right: f32, amount: f32) -> f32 {
@@ -137,8 +101,6 @@ impl Oklab {
         }
     }
 
-    /// Linear sRGB channels before the per-channel encode and clamp, so gamut
-    /// tests see the true out-of-range values.
     fn to_linear(self) -> (f32, f32, f32) {
         let l_ = self.l + 0.396_337_78 * self.a + 0.215_803_76 * self.b;
         let m_ = self.l - 0.105_561_346 * self.a - 0.063_854_17 * self.b;
@@ -164,18 +126,12 @@ impl Oklab {
         )
     }
 
-    /// Whether the tone sits inside the sRGB gamut: every linear channel within
-    /// `[0, 1]`, give or take [`GAMUT_EPS`].
     fn in_gamut(self) -> bool {
         let (red, green, blue) = self.to_linear();
         let within = |value: f32| (-GAMUT_EPS..=1.0 + GAMUT_EPS).contains(&value);
         within(red) && within(green) && within(blue)
     }
 
-    /// Ease chroma toward the neutral axis just until the tone fits the sRGB
-    /// gamut, holding lightness and hue. Scaling `a` and `b` by one factor keeps
-    /// the hue angle fixed, so only saturation gives way. A no-op when already in
-    /// gamut, so an in-range lift is returned unchanged.
     fn fit_to_gamut(self) -> Self {
         if self.in_gamut() {
             return self;
@@ -211,7 +167,6 @@ fn srgb_to_linear(value: u8) -> f32 {
     }
 }
 
-/// WCAG 2.x contrast between emitted sRGB colors, from their relative luminance.
 pub(super) fn contrast_ratio(left: Rgb, right: Rgb) -> f32 {
     let luminance = |(red, green, blue)| {
         0.2126 * srgb_to_linear(red)
@@ -259,9 +214,6 @@ mod tests {
 
     #[test]
     fn clipping_lift_holds_hue_by_easing_chroma() {
-        // A saturated tone lifted hard would clip per-channel and skew its hue
-        // (red → pink, blue → cyan); the chroma-fit must hold the hue angle and
-        // give up only saturation instead.
         let base = Oklab::from_rgb((0xf7, 0x76, 0x8e));
         let lifted = Oklab::from_rgb(lift_lightness((0xf7, 0x76, 0x8e), 0.10));
         let hue = |c: Oklab| c.b.atan2(c.a);
@@ -286,10 +238,6 @@ mod tests {
 
     #[test]
     fn warm_toward_lands_a_vivid_orange_not_a_coral() {
-        // Tokyo Night gold warmed toward its rose-red. A linear blend desaturates
-        // into coral (blue rises toward the rose red); warming the hue and
-        // enriching chroma instead lands a true amber-orange — its blue channel
-        // falls *below* the source gold's, the signature of orange over coral.
         let yellow = (0xe0, 0xaf, 0x68);
         let red = (0xf7, 0x76, 0x8e);
         let amber = warm_toward(yellow, red, 0.22, 1.35);
@@ -308,7 +256,6 @@ mod tests {
     fn warm_toward_zero_rotation_and_unit_chroma_holds_the_source() {
         let gold = (0xe0, 0xaf, 0x68);
         let held = warm_toward(gold, (0xf7, 0x76, 0x8e), 0.0, 1.0);
-        // Round-trip through OKLab is lossless to within a channel step.
         assert!(held.0.abs_diff(gold.0) <= 1);
         assert!(held.1.abs_diff(gold.1) <= 1);
         assert!(held.2.abs_diff(gold.2) <= 1);

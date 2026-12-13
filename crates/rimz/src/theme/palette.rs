@@ -1,10 +1,3 @@
-//! Layer 2 — palette resolution: the scheme's raw tones (Layer 1) derived
-//! into the depth-resolved semantic slots the renderer paints, plus the
-//! heat/calm ramps and the derived expense, fast-mode, expired-cache, and
-//! exhausted-budget tones. Component tokens (Layer 3) and the Theme facade
-//! read these slots; this is the one place depth quantization and slot
-//! overrides are applied.
-
 use crate::agents::context::PaceReading;
 use crate::config::{
     AnimationColor, BudgetBarConfig, BudgetBurnRateConfig, ColorDepth, PaletteRole, ThemeColor,
@@ -14,51 +7,16 @@ use crate::config::{
 use super::raw::RawPalette;
 use super::{BrandColor, Identity, Tone, oklab};
 
-/// Stops on the context **health** ramp, ordered calm → alarm:
-/// `[good, warn, caution, alarm]` — green → gold → orange → rose-red. Prepending
-/// the scheme's green to the warm trio widens the visible range so a filling
-/// context reads as a health sweep at a glance, while every stop stays
-/// scheme-tunable through its existing slot. [`Theme::heat_tone`] interpolates
-/// across these in OKLab.
 const HEAT_RAMP_STOPS: usize = 4;
-
-/// Where the warm tail (`warn`) sits on the full ramp: the second of four stops,
-/// i.e. one third of the way along. Scales whose "low" should read warm rather
-/// than healthy-green — idle age, where fifteen minutes is stale, not optimal —
-/// map their amount into `[HEAT_RAMP_WARM_START, 1.0]` via
-/// [`Theme::warm_heat_tone`], reproducing the legacy warn → caution → alarm
-/// sweep.
 const HEAT_RAMP_WARM_START: f32 = 1.0 / (HEAT_RAMP_STOPS as f32 - 1.0);
-
-/// The fresh-input "expense" tone is the reddest marker in the sidebar: it sits
-/// past the ramp's `alarm` stop, so the input read always reads redder than the
-/// context bar's scaled-to-red cache-read run — even at a near-full window, where
-/// that run reaches `alarm`. Take `alarm` (`heat_ramp[3]`, the ramp's reddest
-/// stop) directly, enrich its chroma toward the gamut edge, and deepen its
-/// lightness: a deep, hot red that holds alarm's hue but burns hotter than the
-/// lighter rose. The deepen step also carries the separation at indexed depth —
-/// without it a tone only a touch off the rose collapses into alarm's xterm cell.
-/// Levers: `CHROMA` enriches where a scheme leaves gamut room; `DEEPEN` makes it
-/// read hotter and lands its own indexed cell. Tuned against a rendered frame.
 const INPUT_EXPENSE_CHROMA: f32 = 1.30;
 const INPUT_EXPENSE_DEEPEN: f32 = -0.09;
-
-/// Pull `alarm` halfway to `muted`: a dull, greyed red for an expired prompt
-/// cache, not the full bar's live red.
 const CACHE_EXPIRED_GREY: f32 = 0.5;
-
-/// Pull `alarm` a little past halfway toward the background: an empty strip
-/// tinted a muted red for a fully spent budget bar, well below a red fill.
 const BUDGET_EXHAUSTED_DIM: f32 = 0.55;
-
-/// Step the fast-mode amber away from the background to separate it from `warn`.
-/// `LIGHTNESS_STEP` is the first step; the shared readability floor then checks
-/// the emitted color, truecolor or indexed cell, against the background.
 const FAST_MODE_LIGHTNESS_STEP: f32 = 0.04;
 const READABLE_CONTRAST_STEP: f32 = 0.01;
 const MIN_READABLE_CONTRAST: f32 = 3.0;
 
-/// The active palette, one named slot per semantic tone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub(crate) depth: ColorDepth,
@@ -69,20 +27,10 @@ pub struct Palette {
     pub warn: Tone,
     pub(crate) caution: Tone,
     pub alarm: Tone,
-    /// The fresh-input cost tone — `alarm` deepened a step past the ramp's red
-    /// stop into the reddest marker on screen, so the costliest read always reads
-    /// hotter than the bar's scaled-to-red health run. Derived like `heat_ramp`,
-    /// not a tunable slot.
     pub(crate) expense: Tone,
-    /// The context meter's fixed expired-cache tone, also worn by its age clock
-    /// and the stale line's age; derived, not a tunable slot.
     pub(crate) cache_expired: Tone,
-    /// The pixel budget bar's fully spent strip, `alarm` dimmed toward the
-    /// background; derived, not a tunable slot.
     pub(crate) budget_exhausted: Tone,
     pub accent: Tone,
-    /// The fast-mode bolt's amber, derived from `warn` and kept readable against
-    /// the scheme background at the emitted depth; not a tunable slot.
     pub fast_mode: Tone,
     pub cool: Tone,
     pub meta: Tone,
@@ -94,13 +42,9 @@ pub struct Palette {
     pub selection_bg: Tone,
 }
 
-/// Suppress cool underspend until enough of the window has elapsed.
 const COOL_PACE_MIN_ELAPSED: f64 = 0.4;
 
 impl Palette {
-    /// Pace tone under the configured burn-rate bands; no tone at rest.
-    /// Warm overburn is immediate; cool underspend waits for a meaningful
-    /// elapsed share. Misordered bands degrade toward the more visible tone.
     pub fn pace_tone(&self, reading: PaceReading, pace: &BudgetBurnRateConfig) -> Option<Tone> {
         let pace_pct = (reading.ratio * 100.0).max(0.0).round() as u64;
         warm_band_amount(
@@ -141,10 +85,6 @@ impl Palette {
             derived_rgb_slot(theme.body, tones.body, &raw),
             derived_rgb_slot(theme.good, tones.good, &raw),
         ];
-        // `alarm` (stop 3) is the ramp's reddest tone; the input read must read
-        // redder still. Take it directly, enrich its chroma in place (a rotation
-        // of zero holds the hue), then deepen its lightness — a hotter red on the
-        // same hue that lands its own cell at any depth.
         let expense = Tone::from_rgb(
             oklab::lift_lightness(
                 oklab::warm_toward(heat_ramp[3], heat_ramp[3], 0.0, INPUT_EXPENSE_CHROMA),
@@ -192,14 +132,10 @@ impl Palette {
         }
     }
 
-    /// Resolve an external-identity tone at the palette's depth. The base hue is
-    /// fixed; only the truecolor-vs-indexed emission differs.
     pub fn identity(&self, id: Identity) -> Tone {
         self.rgb_tone(id.base_rgb())
     }
 
-    /// A palette-role tone at the palette's depth — a provider brand pinned to a
-    /// scheme role tracks the active palette.
     pub(crate) fn role_tone(&self, role: PaletteRole) -> Tone {
         self.rgb_tone(self.raw.role_rgb(role))
     }
@@ -223,16 +159,6 @@ impl Palette {
         }
     }
 
-    /// The tone of a budget with `remaining_pct` left: a full green→red drain
-    /// across the heat ramp, anchored green at `100%`, with the
-    /// `[theme.display.budget_bar]` zones as the warm stops the remaining
-    /// figure falls through — `100 → 0.0` green, `yellow → ⅓` warn, `amber → ⅔`
-    /// caution, `red`/below `→ 1.0` alarm — so the tone warms continuously as
-    /// the budget empties. Each zone names the exclusive upper bound of
-    /// remaining budget where its tier is reached ([`BudgetBarConfig`]);
-    /// checked worst-first, so a misordered user config degrades to the worse
-    /// tier. The sidebar's mana bar and the `rimz accounts` percentages both
-    /// read it.
     pub fn budget_tone(&self, remaining_pct: u8, zones: &BudgetBarConfig) -> Tone {
         let remaining = u64::from(remaining_pct.min(100));
         let yellow = u64::from(zones.yellow);
@@ -267,12 +193,6 @@ impl Palette {
         Tone::from_rgb(rgb, self.depth)
     }
 
-    /// Assign readable model tones in rank order, reserving each brand for its own models.
-    /// Scheme hues nearest the brand are used before a second tier blended toward foreground.
-    /// Colliding hues and second-tier candidates search blends from halfway to foreground,
-    /// then below halfway toward the source, keeping the first unused emitted color.
-    /// Emitted colors stay distinct until the eligible candidates in both tiers are exhausted.
-    /// Reused tones first avoid models marked co-visible by the index predicate. Muted is reserved.
     pub fn model_tones(
         &self,
         brands: &[BrandColor],
@@ -392,8 +312,6 @@ impl Palette {
         tones
     }
 
-    /// Fade a model tone toward the scheme background for projected spend. Start halfway;
-    /// advance when depth quantization would erase the distinction or increase its contrast.
     pub fn forecast_tone(&self, tone: Tone) -> Tone {
         let base = emitted_rgb(tone);
         let background = oklab::lightness(self.raw.background);
@@ -427,7 +345,6 @@ fn readable_rgb(mut rgb: (u8, u8, u8), depth: ColorDepth, background: (u8, u8, u
     let direction = contrast_direction(background);
     let mut step = READABLE_CONTRAST_STEP;
     let mut tone = Tone::from_rgb(rgb, depth);
-    // At most one unit of lightness: lift_lightness clamps at either endpoint.
     for _ in 0..100 {
         if oklab::contrast_ratio(emitted_rgb(tone), background) >= MIN_READABLE_CONTRAST {
             break;
@@ -444,12 +361,6 @@ fn readable_rgb(mut rgb: (u8, u8, u8), depth: ColorDepth, background: (u8, u8, u
     tone
 }
 
-/// Position along the warm tail (`warn → caution → alarm`) for a value crossing
-/// three escalating thresholds `yellow < amber < red`. `None` at or below
-/// `yellow` so the caller keeps its resting tone; then `0.0` just past `yellow`,
-/// `0.5` at `amber`, and `1.0` at `red` and beyond — the sweep
-/// the warm heat ramp renders. Checked worst-first, so a misordered
-/// config degrades to the worse tier.
 fn warm_band_amount(value: u64, yellow: u64, amber: u64, red: u64) -> Option<f32> {
     if value > red {
         Some(1.0)
@@ -462,11 +373,6 @@ fn warm_band_amount(value: u64, yellow: u64, amber: u64, red: u64) -> Option<f32
     }
 }
 
-/// Position along the cool tail (`body → good`) for a value crossing two
-/// descending thresholds `green > deep_green`. `None` at or above `green` so
-/// the caller keeps its resting tone; then the amount climbs toward `1.0` at
-/// `deep_green` and below. Checked greenest-first, so a misordered config
-/// degrades to the more visible signal.
 fn cool_band_amount(value: u64, green: u64, deep_green: u64) -> Option<f32> {
     if value <= deep_green {
         Some(1.0)
@@ -515,7 +421,6 @@ fn derived_rgb_slot(
     }
 }
 
-/// The RGB a terminal shows for `tone`: an indexed cell's xterm value.
 pub(super) fn emitted_rgb(tone: Tone) -> oklab::Rgb {
     const ANSI: [oklab::Rgb; 16] = [
         (0x00, 0x00, 0x00),
@@ -542,8 +447,6 @@ pub(super) fn emitted_rgb(tone: Tone) -> oklab::Rgb {
     }
 }
 
-/// Where `value` sits between `start` and `end`, mapped onto `[low, high]`
-/// and clamped; an empty span reads `high`.
 pub(crate) fn interpolate_heat(value: u64, start: u64, end: u64, low: f32, high: f32) -> f32 {
     if end <= start {
         return high;
@@ -552,10 +455,6 @@ pub(crate) fn interpolate_heat(value: u64, start: u64, end: u64, low: f32, high:
     low + (high - low) * position.clamp(0.0, 1.0)
 }
 
-/// Piecewise OKLab interpolation across an N-stop ramp: `amount` ∈ `[0, 1]` maps
-/// across the `N - 1` segments, blending within the active one. Endpoints clamp,
-/// so `0.0` is the first stop and `1.0` the last. One blend regardless of stop
-/// count — the ramp can grow or shrink without touching the math.
 pub(super) fn ramp_tone(ramp: &[(u8, u8, u8)], amount: f32) -> (u8, u8, u8) {
     match ramp {
         [] => (0, 0, 0),
@@ -900,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn pace_tone_walks_both_ramps_and_follows_configured_bands() {
+    fn pace_tone_walks_both_ramps_follows_bands_and_degrades_misordered_to_more_visible() {
         for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
             let palette = Palette::resolve(&ThemeConfig::default(), depth);
             let warm = |amount| {
@@ -984,7 +883,6 @@ mod tests {
                     "{remaining}% left under {zones:?} at {depth:?}"
                 );
             }
-            // Between two stops the tone is blended, not snapped to either.
             assert_eq!(
                 palette.budget_tone(75, &BudgetBarConfig::default()),
                 stop(1.0 / 6.0)
