@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::LazyLock;
 
@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::{MachineConfig, SidebarConfig, mux::RoomStyle};
 
+pub mod registry;
 pub mod sidebar;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -229,6 +230,7 @@ pub enum KeyPaletteMode {
     Cards,
     Commands,
     NewAgent,
+    Keys,
 }
 
 impl KeyPaletteMode {
@@ -237,6 +239,7 @@ impl KeyPaletteMode {
             Self::Cards => "cards",
             Self::Commands => "commands",
             Self::NewAgent => "new",
+            Self::Keys => "keys",
         }
     }
 
@@ -427,6 +430,7 @@ impl fmt::Display for KeyActionName {
             Self::Palette(KeyPaletteMode::Cards) => formatter.write_str("palette.cards"),
             Self::Palette(KeyPaletteMode::Commands) => formatter.write_str("palette.commands"),
             Self::Palette(KeyPaletteMode::NewAgent) => formatter.write_str("palette.new_agent"),
+            Self::Palette(KeyPaletteMode::Keys) => formatter.write_str("palette.keys"),
         }
     }
 }
@@ -453,6 +457,8 @@ impl fmt::Display for KeyAction {
 pub struct RoomKeymap {
     pub modes: BTreeMap<KeyMode, BTreeMap<KeyChord, KeyAction>>,
     pub style: Option<RoomKeyStyle>,
+    keymap_name: Option<&'static str>,
+    user_bindings: BTreeSet<(KeyMode, KeyChord)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,14 +514,16 @@ impl MachineConfig {
             return RoomKeymap {
                 modes: BTreeMap::from([(KeyMode::Normal, normal)]),
                 style: None,
+                keymap_name: None,
+                user_bindings: BTreeSet::new(),
             };
         }
 
-        let keymap = self
+        let (keymap_name, keymap) = self
             .keys
             .keymap
             .as_str()
-            .and_then(bundled_keymap)
+            .and_then(bundled_keymap_entry)
             .unwrap_or_else(|| {
                 notices.insert(
                     "keys.keymap".into(),
@@ -524,7 +532,7 @@ impl MachineConfig {
                         bundled_keymap_names()
                     ),
                 );
-                bundled_keymap("rimz").expect("the rimz keymap is bundled")
+                bundled_keymap_entry("rimz").expect("the rimz keymap is bundled")
             });
         let prefix = if self.keys.prefix.is_null() {
             keymap.default_prefix
@@ -552,6 +560,8 @@ impl MachineConfig {
                 prefix,
                 scrollback: keymap.scrollback,
             }),
+            keymap_name: Some(keymap_name),
+            user_bindings: BTreeSet::new(),
         };
         for (&mode, bindings) in &keymap.modes {
             let resolved = map.modes.entry(mode).or_default();
@@ -580,6 +590,7 @@ impl MachineConfig {
                             .expect("embedded prefix actions are pinned by tests"),
                     ),
                 );
+                map.user_bindings.remove(&(mode, prefix));
             }
         }
         map
@@ -620,11 +631,15 @@ static BUNDLED_KEYMAPS: LazyLock<Vec<(&str, BundledKeymap)>> = LazyLock::new(|| 
         .collect()
 });
 
-fn bundled_keymap(name: &str) -> Option<&'static BundledKeymap> {
+fn bundled_keymap_entry(name: &str) -> Option<(&'static str, &'static BundledKeymap)> {
     BUNDLED_KEYMAPS
         .iter()
         .find(|(candidate, _)| *candidate == name)
-        .map(|(_, keymap)| keymap)
+        .map(|(name, keymap)| (*name, keymap))
+}
+
+pub(super) fn bundled_keymap_list() -> impl Iterator<Item = &'static str> {
+    BUNDLED_KEYMAP_FILES.iter().map(|(name, _)| *name)
 }
 
 pub(super) fn is_bundled_keymap(name: &str) -> bool {
@@ -675,9 +690,11 @@ fn overlay(map: &mut RoomKeymap, user: &Value, notices: &mut BTreeMap<String, St
             match binding(mode, key, value) {
                 Ok((key, Some(action))) => {
                     map.modes.entry(mode).or_default().insert(key, action);
+                    map.user_bindings.insert((mode, key));
                 }
                 Ok((key, None)) => {
                     map.modes.entry(mode).or_default().remove(&key);
+                    map.user_bindings.remove(&(mode, key));
                 }
                 Err(reason) => {
                     notices.insert(path.clone(), format!("{path}: {reason}; binding ignored"));
