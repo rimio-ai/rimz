@@ -102,6 +102,18 @@ fn refusals_name_clause_position_and_fix() {
             "line 2, column 16: cost must be a finite non-negative dollar amount",
         ),
         (
+            "agent @a claude\n0s @a set call 0/0/0/100",
+            "line 2, column 16: call must be fresh/cache_write/cache_read/output with nonzero input",
+        ),
+        (
+            "agent @a claude\n0s @a set call 10/20/30",
+            "line 2, column 16: call must be fresh/cache_write/cache_read/output with nonzero input",
+        ),
+        (
+            "agent @a claude\n0s @a set call 10/20/30/40/50",
+            "line 2, column 16: call must be fresh/cache_write/cache_read/output with nonzero input",
+        ),
+        (
             "agent @a claude\n0s @a idle extra",
             "line 2, column 12: unexpected argument",
         ),
@@ -441,6 +453,7 @@ fn defaults_and_malformed_boundaries() {
         "agent @a claude\n1e6s @a idle",
         "agent @a claude\n999999999999999999999999m @a idle",
         "agent @a claude\n0s @a set tokens -1",
+        "agent @a claude\n0s @a set call -1/0/10/0",
         "agent @a claude\n0s @a set cost $-1",
         "agent @a claude\n0s @a spawns @a codex",
         "agent @a claude\n0s ui select @missing",
@@ -460,11 +473,13 @@ fn scenario_context_and_tokens_reachability_pins_every_builtin() {
 
     let mut context_refused = Vec::new();
     let mut tokens_refused = Vec::new();
+    let mut call_refused = Vec::new();
     for definition in builtins {
         let kind = definition.spec().kind;
         for (field, value, bucket) in [
             ("context", "50%", &mut context_refused),
             ("tokens", "1000", &mut tokens_refused),
+            ("call", "100/200/700/50", &mut call_refused),
         ] {
             let script = format!("agent @a {kind}\n0s @a set {field} {value}");
             if let Err(err) = Scenario::parse("test", &script) {
@@ -479,11 +494,17 @@ fn scenario_context_and_tokens_reachability_pins_every_builtin() {
     }
     context_refused.sort_unstable();
     tokens_refused.sort_unstable();
+    call_refused.sort_unstable();
     assert_eq!(context_refused, ["amp", "minimax", "muse", "qoder"]);
     assert_eq!(tokens_refused, ["amp", "minimax", "muse", "qoder"]);
+    assert_eq!(call_refused, ["amp", "minimax", "muse", "qoder"]);
 
     let _plugins = crate::agents::registry::overlay_standard_test_plugins();
-    for (field, value) in [("context", "50%"), ("tokens", "1000")] {
+    for (field, value) in [
+        ("context", "50%"),
+        ("tokens", "1000"),
+        ("call", "100/200/700/50"),
+    ] {
         let full_script = format!("agent @a testbot\n0s @a set {field} {value}");
         assert!(
             Scenario::parse("test", &full_script).is_ok(),
@@ -609,4 +630,101 @@ fn scenario_cost_reachability_pins_every_builtin_and_plugins() {
             .contains("cost is not reachable for kind minimalbot"),
         "unexpected error for minimalbot cost: {err}"
     );
+}
+
+#[test]
+fn set_call_keeps_derived_window_and_provider_divergence_coherent() {
+    use crate::agents::context::reading::{CallSplit, ContextFill, ContextReading, ReadingBody};
+
+    let expected_call = CallSplit::new(Some(21_000), Some(12_000), Some(82_000), Some(2_000))
+        .expect("nonzero call split");
+
+    for (label, script) in [
+        (
+            "tokens then call then context",
+            "agent @agy antigravity\n0s @agy set tokens 160000\n0s @agy set call 21000/12000/82000/2000\n0s @agy set context 16%",
+        ),
+        (
+            "call then tokens then context",
+            "agent @agy antigravity\n0s @agy set call 21000/12000/82000/2000\n0s @agy set tokens 160000\n0s @agy set context 16%",
+        ),
+        (
+            "context then tokens then call",
+            "agent @agy antigravity\n0s @agy set context 16%\n0s @agy set tokens 160000\n0s @agy set call 21000/12000/82000/2000",
+        ),
+    ] {
+        let snapshot = parse(script).at(Duration::ZERO);
+        let card = snapshot.rows().next().unwrap().as_agent().unwrap();
+        let reading = card.usage.reading().expect(label);
+        assert!(
+            matches!(reading.body(), ReadingBody::ProviderAndCall { .. }),
+            "{label}: {reading:?}"
+        );
+        assert_eq!(reading.occupancy_tokens(), Some(160_000), "{label}");
+        assert_eq!(reading.call(), Some(expected_call), "{label}");
+        assert_eq!(card.usage.context_window, Some(1_000_000), "{label}");
+        assert_eq!(
+            card.context_fill().and_then(ContextFill::display_percent),
+            Some(16),
+            "{label}"
+        );
+    }
+
+    let call_only = parse(
+        "agent @a claude\n0s @a set context 20%\n0s @a set call 20000/10000/70000/500\n1s @a set call 40000/20000/140000/1000",
+    );
+    let at_zero = call_only.at(Duration::ZERO);
+    let card_zero = at_zero.rows().next().unwrap().as_agent().unwrap();
+    assert!(matches!(
+        card_zero.usage.reading().map(ContextReading::body),
+        Some(ReadingBody::Call(_))
+    ));
+    assert_eq!(card_zero.usage.context_window, Some(500_000));
+    assert_eq!(
+        card_zero
+            .context_fill()
+            .and_then(ContextFill::display_percent),
+        Some(20)
+    );
+    let at_one = call_only.at(Duration::from_secs(1));
+    let card_one = at_one.rows().next().unwrap().as_agent().unwrap();
+    assert!(matches!(
+        card_one.usage.reading().map(ContextReading::body),
+        Some(ReadingBody::Call(_))
+    ));
+    assert_eq!(card_one.usage.reading_tokens(), Some(200_000));
+    assert_eq!(card_one.usage.context_window, Some(500_000));
+    assert_eq!(
+        card_one
+            .context_fill()
+            .and_then(ContextFill::display_percent),
+        Some(40)
+    );
+}
+
+#[test]
+fn set_context_preserves_exact_percent_and_zero_clears_stale_severity() {
+    use crate::agents::ContextSeverity;
+    use crate::agents::context::reading::ContextFill;
+
+    let pct_snapshot =
+        parse("agent @a claude\n0s @a set tokens 1000\n0s @a set context 60%").at(Duration::ZERO);
+    let pct_card = pct_snapshot.rows().next().unwrap().as_agent().unwrap();
+    assert_eq!(
+        pct_card
+            .context_fill()
+            .and_then(ContextFill::display_percent),
+        Some(60)
+    );
+
+    let zero_snapshot =
+        parse("agent @a claude\n0s @a set tokens 180000\n0s @a set context 0%").at(Duration::ZERO);
+    let zero_card = zero_snapshot.rows().next().unwrap().as_agent().unwrap();
+    assert_eq!(
+        zero_card
+            .context_fill()
+            .and_then(ContextFill::display_percent),
+        Some(0)
+    );
+    assert_eq!(zero_card.context_severity, Some(ContextSeverity::Calm));
 }

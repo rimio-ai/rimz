@@ -14,6 +14,7 @@ fn scenario_snapshot(
         "focus" => include_str!("../../../../scenarios/focus.scn"),
         "economy" => include_str!("../../../../scenarios/economy.scn"),
         "reach" => include_str!("../../../../scenarios/reach.scn"),
+        "reading" => include_str!("../../../../scenarios/reading.scn"),
         "redeem" => include_str!("../../../../scenarios/redeem.scn"),
         "clocks" => include_str!("../../../../scenarios/clocks.scn"),
         "clocks-done" => include_str!("../../../../scenarios/clocks-done.scn"),
@@ -97,6 +98,7 @@ fn fixture_frames_are_deterministic() {
         ("focus", "focus_fixture_frame"),
         ("economy", "economy_fixture_frame"),
         ("reach", "reach_fixture_frame"),
+        ("reading", "reading_fixture_frame"),
         ("redeem", "redeem_fixture_frame"),
         ("clocks", "clocks_fixture_frame"),
         ("clocks-done", "clocks_done_fixture_frame"),
@@ -107,6 +109,30 @@ fn fixture_frames_are_deterministic() {
         ),
     ] {
         assert_fixture_frame_snapshot(state, snapshot_name);
+    }
+}
+
+#[test]
+fn reading_scenario_shows_divergent_provider_occupancy_and_call_parts() {
+    let snapshot = scenario_snapshot("reading").unwrap();
+    let card = snapshot
+        .rows()
+        .next()
+        .expect("antigravity row")
+        .as_agent()
+        .expect("agent card");
+    let reading = card.usage.reading().expect("paired reading");
+    let call = reading.call().expect("call split");
+    assert_eq!(reading.occupancy_tokens(), Some(160_000));
+    assert_eq!(call.input_tokens(), 115_000);
+    assert_ne!(reading.occupancy_tokens(), Some(call.input_tokens()));
+    assert_eq!(card.usage.context_window, Some(1_000_000));
+
+    let mut ansi = Vec::new();
+    crate::sidebar_pane::render::render_fixed_line_ansi(&mut ansi, &snapshot, 54, 34).unwrap();
+    let frame = strip_sgr(&ansi);
+    for marker in ["16.0%", "▤ 160k", "◌ 82k", "◍ 12k", "↘ 21k", "↗ 2k", "╺"] {
+        assert!(frame.contains(marker), "{marker} absent:\n{frame}");
     }
 }
 
