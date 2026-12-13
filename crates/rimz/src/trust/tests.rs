@@ -2602,3 +2602,105 @@ fn never_granted_unreadable_workflow_stales_trust_while_refused_link_keeps_hash(
         "error text must not enter stored surface json: {record_text}"
     );
 }
+
+#[track_caller]
+fn assert_parse_contract(err: TrustErr, expected_path: &Path) {
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "cannot load {} — the file has a TOML error",
+            expected_path.display()
+        )
+    );
+    assert!(err.diagnosis().is_some(), "{err:?}");
+    assert!(std::error::Error::source(&err).is_some(), "{err:?}");
+}
+
+#[test]
+fn toml_syntax_errors_in_trust_files_share_display_diagnosis_and_source() {
+    let bad_config = project_with("[accounts\n");
+    let home_config = tempdir().expect("config home");
+    let config_err = status_with_roots(bad_config.path(), home_config.path())
+        .expect_err("broken project config must fail");
+    assert_parse_contract(config_err, &bad_config.path().join(CONFIG_REL));
+
+    let bad_record_project = project_with("[accounts]\nclaude = \"work\"\n");
+    let home_record = tempdir().expect("record home");
+    let record_ws = WorkspaceId::from_project_root(bad_record_project.path());
+    let record_path = trust_record_path(home_record.path(), &record_ws);
+    write_bytes_atomically(&record_path, b"surface_hash = [broken\n").expect("write bad record");
+    let record_err = status_with_roots(bad_record_project.path(), home_record.path())
+        .expect_err("broken trust record must fail");
+    assert_parse_contract(record_err, &record_path);
+
+    let bad_birth_project = project_with("[accounts]\nclaude = \"work\"\n");
+    let home_birth = tempdir().expect("birth home");
+    let birth_ws = WorkspaceId::from_project_root(bad_birth_project.path());
+    let birth_path = birth_prompt_path(home_birth.path(), &birth_ws);
+    write_bytes_atomically(&birth_path, b"dismissed_hash = [broken\n").expect("write bad birth");
+    let birth_err = birth_prompt_with_roots(bad_birth_project.path(), home_birth.path())
+        .expect_err("broken birth prompt must fail");
+    assert_parse_contract(birth_err, &birth_path);
+}
+
+#[test]
+fn removing_absent_trust_record_or_folder_dismissal_succeeds() {
+    let project = project_with("[accounts]\nclaude = \"work\"\n");
+    let home = tempdir().expect("home");
+    let revoked = revoke_with_roots(project.path(), home.path()).expect("revoke without record");
+    assert_eq!(revoked.state, TrustState::Untrusted);
+    assert!(!revoked.record_path.exists());
+
+    let empty = tempdir().expect("empty");
+    let revoked_empty = revoke_with_roots(empty.path(), home.path()).expect("revoke empty");
+    assert_eq!(revoked_empty.state, TrustState::NoConfig);
+    assert!(!revoked_empty.record_path.exists());
+
+    remove_folder_trust_dismissal(project.path(), home.path())
+        .expect("remove absent folder trust dismissal");
+}
+
+#[cfg(unix)]
+#[test]
+fn contained_symlink_workflow_handles_unclaimed_and_unreadable_targets() {
+    use std::os::unix::fs::symlink;
+
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    let wf_dir = project.path().join(".rimz/workflows");
+    let shared_notes = project.path().join(".rimz/shared-wf/notes");
+    let shared_broken = project.path().join(".rimz/shared-wf/broken");
+    std::fs::create_dir_all(&wf_dir).expect("mkdir workflows");
+    std::fs::create_dir_all(&shared_notes).expect("mkdir shared notes");
+    std::fs::create_dir_all(&shared_broken).expect("mkdir shared broken");
+    std::fs::write(shared_notes.join("README.md"), "not a workflow").expect("write readme");
+    symlink("workflow.js", shared_broken.join("workflow.js")).expect("self-looping workflow.js");
+
+    let notes_link = wf_dir.join("notes_link");
+    let broken_link = wf_dir.join("broken_link");
+    symlink("../shared-wf/notes", &notes_link).expect("symlink notes");
+    symlink("../shared-wf/broken", &broken_link).expect("symlink broken");
+
+    let listed = repo_workflows_with_roots(project.path(), home.path()).expect("repo workflows");
+    assert!(listed.folders.is_empty(), "{listed:?}");
+    assert!(!listed.refused.contains_key("notes_link"), "{listed:?}");
+    let reason = listed
+        .refused
+        .get("broken_link")
+        .expect("unreadable symlinked workflow must be refused");
+    let loop_err = std::fs::metadata(shared_broken.join("workflow.js"))
+        .expect_err("self-looping workflow.js must not resolve");
+    assert_eq!(
+        reason,
+        &format!("cannot read {}: {loop_err}", broken_link.display())
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    assert!(report.workflows.is_empty(), "{report:?}");
+    assert_eq!(report.unreadable_files.len(), 1, "{report:?}");
+    assert_eq!(report.unreadable_files[0].path, broken_link);
+    assert_eq!(
+        report.unreadable_files[0].workflow.as_deref(),
+        Some("broken_link")
+    );
+}

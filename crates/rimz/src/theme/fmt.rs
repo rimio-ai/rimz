@@ -532,6 +532,20 @@ mod tests {
     }
 
     #[test]
+    fn dollars_cap_formats_non_whole_amounts_with_cents() {
+        assert_eq!(dollars_cap(49.5), "$49.50");
+        assert_eq!(dollars_cap(1_240.5), "$1,240.50");
+    }
+
+    #[test]
+    fn active_duration_covers_each_unit_branch() {
+        assert_eq!(active_duration(45), "45s");
+        assert_eq!(active_duration(2_460), "41m");
+        assert_eq!(active_duration(22_320), "6h12m");
+        assert_eq!(active_duration(97_200), "1d03h");
+    }
+
+    #[test]
     fn currency_formatters_preserve_symbol_sign_and_sidebar_width() {
         for (currency, amount, expected_full, expected_compact) in [
             ("CNY", 0.0, "¥0.00", "¥0"),

@@ -212,6 +212,24 @@ fn heat_tone_walks_good_to_alarm_across_stops() {
 }
 
 #[test]
+fn warm_heat_and_calm_tones_pin_indexed_and_truecolor_stops() {
+    let indexed = Theme::fixed(false);
+    assert_eq!(indexed.warm_heat_tone(-0.1), Color::Indexed(179));
+    assert_eq!(indexed.warm_heat_tone(0.0), Color::Indexed(179));
+    assert_eq!(indexed.warm_heat_tone(0.5), Color::Indexed(215));
+    assert_eq!(indexed.warm_heat_tone(1.0), Color::Indexed(210));
+    assert_eq!(indexed.warm_heat_tone(1.1), Color::Indexed(210));
+
+    assert_eq!(indexed.calm_tone(0.0), Color::Indexed(146));
+    assert_eq!(indexed.calm_tone(0.5), Color::Indexed(248));
+    assert_eq!(indexed.calm_tone(1.0), Color::Indexed(149));
+
+    let truecolor = truecolor_default();
+    assert_eq!(truecolor.warm_heat_tone(0.5), Color::Rgb(250, 161, 79));
+    assert_eq!(truecolor.calm_tone(0.5), Color::Rgb(158, 188, 161));
+}
+
+#[test]
 fn breathe_emits_color_depth_fallbacks() {
     let trough = BreathSample::new(
         0,
