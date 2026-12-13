@@ -26,7 +26,7 @@ use super::{
     arming::{self, ArmState, Arming},
     catalog::{LoadedTask, TaskCatalog},
     run_log::{self, LoopRunMode, LoopRunRecord, LoopRunResult},
-    task_record::{self, ConditionLatch, TaskRecords},
+    task_record::{self, ConditionLatch, FireMark, TaskRecords},
     task_record_store,
 };
 use crate::RuntimePaths;
@@ -448,12 +448,28 @@ pub(super) fn stamped<'a, T>(
         })
 }
 
+struct ScopedTasks {
+    active: BTreeMap<String, ScopedTask>,
+    held_cron: BTreeMap<String, ScopedTask>,
+}
+
+fn is_cron_task(task: &LoadedTask) -> bool {
+    task.trigger().as_ref().is_ok_and(|parsed| {
+        matches!(
+            parsed.trigger,
+            Trigger::Schedule(ref schedule)
+                if matches!(schedule.schedule, super::Schedule::Cron(_))
+        )
+    })
+}
+
 fn scoped_tasks(
     tasks: &BTreeMap<String, LoadedTask>,
     records: &TaskRecords,
     owned: &[PathBuf],
-) -> BTreeMap<String, ScopedTask> {
-    let mut scoped = BTreeMap::new();
+) -> ScopedTasks {
+    let mut active = BTreeMap::new();
+    let mut held_cron = BTreeMap::new();
     for (name, task) in tasks {
         let entry = task.entry();
         let key = task.key(name);
@@ -467,20 +483,29 @@ fn scoped_tasks(
         };
         for checkout in checkouts {
             let launched_in = checkout.clone().unwrap_or_else(|| entry.run_dir());
-            if records.launched(entry, &key, &launched_in).is_some() {
-                continue;
+            let scope_key = stamp_key(records, task, name, checkout.as_deref());
+            let scope = ScopedTask {
+                name: name.clone(),
+                checkout,
+                task: task.clone(),
+            };
+            if let Some(mark) = records.launched(entry, &key, &launched_in) {
+                if !is_cron_task(task) {
+                    continue;
+                }
+                if planner_holds(mark) {
+                    held_cron.insert(scope_key, scope);
+                    continue;
+                }
             }
-            scoped.insert(
-                stamp_key(records, task, name, checkout.as_deref()),
-                ScopedTask {
-                    name: name.clone(),
-                    checkout,
-                    task: task.clone(),
-                },
-            );
+            active.insert(scope_key, scope);
         }
     }
-    scoped
+    ScopedTasks { active, held_cron }
+}
+
+fn planner_holds(mark: &FireMark) -> bool {
+    mark.result.is_some() || mark.run.is_some() || mark.launching()
 }
 
 /// Whether a launch actually put a runner on the host. A `NotStarted` launch
@@ -782,7 +807,10 @@ fn fire_tasks(
             }
         }
     }
-    let scoped = scoped_tasks(&tasks, &records, &owned);
+    let ScopedTasks {
+        active: scoped,
+        held_cron,
+    } = scoped_tasks(&tasks, &records, &owned);
     let stamps = read_state(&path);
     let stored_when = last_when_states(runtime);
     let stored_check_ins: BTreeMap<String, Timestamp> =
@@ -915,6 +943,17 @@ fn fire_tasks(
         &verdicts,
         &lost_runners,
     );
+    for (key, scope) in &held_cron {
+        if let Some(stamp) = stamped(
+            &stamps,
+            &records,
+            &scope.task,
+            &scope.name,
+            scope.checkout.as_deref(),
+        ) {
+            next_state.insert(key.clone(), *stamp);
+        }
+    }
     let mut next_watch_recoveries = watch_recoveries;
     let mut paced_recoveries = BTreeSet::new();
     for (name, action) in &actions {
@@ -2006,7 +2045,7 @@ fn recorded_launch(task: &LoadedTask, name: &str, checkout: Option<&Path>) -> bo
         && task_record::load().is_ok_and(|records| {
             records
                 .launched(entry, &task.key(name), &checkout)
-                .is_some()
+                .is_some_and(planner_holds)
         })
 }
 

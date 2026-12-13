@@ -100,9 +100,9 @@ pub(super) fn run_one(
     // The task's runs that ended uncollected are collected, and the room's dead fires settled,
     // before the fire decides, so it reads the strikes, the consumed `--until` row and the launch
     // memory they leave.
+    let cwd = args.cwd.map(|path| rimz::sandbox::map_caller_path(&path));
     if let Some(task) = catalog.for_run(name)
-        && (rimz::launcher::task_fire::collect_task_runs(&task.entry().resolved_root(), name)
-            | (rimz::launcher::task_fire::settle_open_fires(&task.entry().resolved_root()) > 0))
+        && rimz::launcher::task_fire::settle_for_run(task, name, cwd.as_deref())
     {
         catalog = task_catalog(globals)?;
     }
@@ -138,7 +138,6 @@ pub(super) fn run_one(
     let loaded = loaded
         .ok_or_else(|| anyhow::anyhow!("no loop task named `{name}`; see `rimz loop list`"))?;
     let entry = loaded.entry().clone();
-    let cwd = args.cwd.map(|path| rimz::sandbox::map_caller_path(&path));
     let checkout = resident_checkout(&entry, mode, cwd)?;
     let source = loaded.source();
     if !args.drain {

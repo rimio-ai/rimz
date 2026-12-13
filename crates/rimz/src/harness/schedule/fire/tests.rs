@@ -180,7 +180,7 @@ fn worktree_tasks(
 fn worktree_scopes_normalize_marker_components() {
     let (root, tasks, _) = worktree_tasks(None);
     let owned = vec![root.path().join("b/../a")];
-    let scoped = scoped_tasks(&tasks, &Default::default(), &owned);
+    let scoped = scoped_tasks(&tasks, &Default::default(), &owned).active;
     let scope = scoped.values().next().unwrap();
     assert_eq!(
         scope.checkout.as_deref(),
@@ -208,7 +208,7 @@ fn holding(task: &LoadedTask, checkout: &Path, scope: ScopeKind) -> TaskRecords 
             kind: None,
             target: None,
             manual: false,
-            opener: None,
+            opener: Some(super::super::task_record::ProcessMark::current()),
             child: None,
         },
     );
@@ -222,11 +222,15 @@ fn an_open_fire_holds_a_checkout_only_for_a_remembering_task() {
     let (_root, tasks, owned) = worktree_tasks(None);
     let records = holding(&tasks[NAME], &owned[0], ScopeKind::Worktree);
     let mut entry = tasks[NAME].entry().clone();
-    let stay = scoped_tasks(&one(loaded(entry.clone())), &records, &owned).len();
+    let stay = scoped_tasks(&one(loaded(entry.clone())), &records, &owned)
+        .active
+        .len();
     entry.once_per_checkout = None;
     entry.when = None;
     entry.cron = Some("0 * * * *".into());
-    let scheduled = scoped_tasks(&one(loaded(entry)), &records, &owned).len();
+    let scheduled = scoped_tasks(&one(loaded(entry)), &records, &owned)
+        .active
+        .len();
     assert_eq!((stay, scheduled), (1, 2));
 }
 
@@ -259,7 +263,11 @@ fn condition_workflow_scopes_use_only_fire_marks_and_project_marks_cover_all() {
             ScopeKind::Worktree
         };
         let records = holding(&tasks[NAME], &key, scope);
-        results.push(scoped_tasks(&one(loaded(entry)), &records, &owned).len());
+        results.push(
+            scoped_tasks(&one(loaded(entry)), &records, &owned)
+                .active
+                .len(),
+        );
     }
     // Only a `once-per-checkout` row reads its fire marks, whatever its trigger.
     assert_eq!(results, vec![1, 0, 0, 2, 1]);
@@ -342,7 +350,7 @@ fn worktree_conditions_select_the_checkout_and_skip_ledgered_edges() {
             )
             .unwrap();
         }
-        let scoped = scoped_tasks(&tasks, &records, &owned);
+        let scoped = scoped_tasks(&tasks, &records, &owned).active;
         assert_eq!(scoped.len(), if records.tasks.is_empty() { 2 } else { 1 });
         let planned: BTreeMap<_, _> = scoped
             .iter()
@@ -406,7 +414,7 @@ fn worktree_conditions_select_the_checkout_and_skip_ledgered_edges() {
 fn worktree_retries_use_each_checkouts_last_fire() {
     let (_root, tasks, owned) = worktree_tasks(None);
     let now = zdt(2026, 6, 24, 8, 5, 0);
-    let scoped = scoped_tasks(&tasks, &Default::default(), &owned);
+    let scoped = scoped_tasks(&tasks, &Default::default(), &owned).active;
     let planned = scoped
         .iter()
         .map(|(key, scope)| (key.clone(), scope.task.clone()))
@@ -472,7 +480,7 @@ fn worktree_retries_use_each_checkouts_last_fire() {
 fn worktree_holds_have_independent_clocks() {
     let (_root, tasks, owned) = worktree_tasks(Some("30m"));
     let now = zdt(2026, 6, 24, 8, 0, 0);
-    let scoped = scoped_tasks(&tasks, &Default::default(), &owned);
+    let scoped = scoped_tasks(&tasks, &Default::default(), &owned).active;
     assert_eq!(scoped.len(), 2);
     let planned: BTreeMap<_, _> = scoped
         .iter()
@@ -3292,7 +3300,7 @@ fn a_held_fire_at_waits_unstamped_and_fires_once_cleared() {
     let paths = StatePaths::for_project_root(root.path()).unwrap();
     let runtime = RuntimePaths::for_state(&paths).unwrap();
     let now = zdt(2026, 6, 24, 9, 0, 0);
-    let stamp = seconds_before(now.timestamp(), 600);
+    let stamp = seconds_before(now.timestamp(), 60);
     let tasks = one(loaded(TaskEntry {
         args: vec!["true".to_owned()],
         timeout: Some("1m".to_owned()),
@@ -3334,6 +3342,92 @@ fn a_held_fire_at_waits_unstamped_and_fires_once_cleared() {
         "it fires on first live sight once cleared"
     );
     assert_eq!(last_stamps(&runtime)[NAME], now.timestamp());
+}
+
+#[test]
+fn a_dead_mark_fire_at_waits_unstamped_and_fires_once_settled() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::a_dead_mark_fire_at_waits_unstamped_and_fires_once_settled",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let paths = StatePaths::for_project_root(&root).unwrap();
+    let runtime = RuntimePaths::for_state(&paths).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&root, None).unwrap();
+    crate::Store::open(paths.clone(), runtime.clone())
+        .unwrap()
+        .record_workspace(&workspace)
+        .unwrap();
+    let now = zdt(2026, 6, 24, 9, 0, 0);
+    let stamp = seconds_before(now.timestamp(), 60);
+    let entry = TaskEntry {
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        root: root.clone(),
+        once_per_checkout: Some(true),
+        fire_at: Some(seconds_before(stamp, 60)),
+        ..TaskEntry::default()
+    };
+    super::super::instances::insert(&paths, NAME, &entry).unwrap();
+    let task = loaded_from(entry, super::super::catalog::TaskSource::Instance);
+    let binding = task.binding(NAME);
+    let task_id = super::super::task_record_store::mutate(|records| {
+        let (id, record) = records.bind(&binding);
+        let mut mark = super::super::test_homes::dead_mark(FireId::new(&id), false);
+        mark.once = true;
+        mark.opener = Some(dead_process_mark());
+        record.marks.insert(root.clone(), mark);
+        id
+    })
+    .unwrap();
+    let key = task_id.to_string();
+    write_temp_then_rename_cache(
+        &state_path(&runtime),
+        &BTreeMap::from([(key.clone(), stamp)]),
+    )
+    .unwrap();
+
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(&root),
+            one(task.clone()),
+            &now,
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty()
+    );
+    let stamps_while_held = last_stamps(&runtime);
+    assert!(
+        !stamps_while_held.contains_key(&key) && !stamps_while_held.contains_key(NAME),
+        "dead mark must keep holding fire-at and drop its stamp: {stamps_while_held:?}"
+    );
+
+    assert_eq!(
+        super::super::run_log::settle_open_fires(&root, &mut |_, _, _| {}),
+        1
+    );
+    let later = zdt(2026, 6, 24, 9, 10, 0);
+    assert_eq!(
+        fire_tasks(
+            &runtime,
+            Some(&root),
+            one(task),
+            &later,
+            LoopRunHost::Detached,
+            None,
+        ),
+        vec![NAME],
+        "fire-at must fire on first live sight once its dead mark settles as errored"
+    );
+    assert_eq!(
+        last_stamps(&runtime).get(&key).copied(),
+        Some(later.timestamp())
+    );
 }
 
 #[test]
@@ -5694,4 +5788,512 @@ fn durable_latch_upgrade_backfills_carried_fired_entries_when_not_live_or_unknow
         .is_empty(),
         "resumed task must not fire a second time after reboot"
     );
+}
+
+fn dead_process_mark() -> super::super::task_record::ProcessMark {
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let start = crate::proc::process_start_token(pid).unwrap_or_else(|| "0".to_owned());
+    let _ = child.wait();
+    super::super::task_record::ProcessMark {
+        pid,
+        start: Some(start),
+    }
+}
+
+#[test]
+fn scoped_tasks_holds_only_closed_published_or_live_marks() {
+    let (_root, tasks, owned) = worktree_tasks(None);
+    let mut entry = tasks[NAME].entry().clone();
+    entry.when = None;
+    entry.cron = Some("* * * * *".into());
+    entry.each_worktree = false;
+    let task = loaded(entry);
+    let checkout = task.entry().run_dir();
+    let one_task = one(task.clone());
+
+    let records_with = |configure: &dyn Fn(&mut super::super::task_record::FireMark)| {
+        let id = TaskId::new();
+        let mut record = TaskRecord::new(task.binding(NAME));
+        let mut mark = super::super::test_homes::dead_mark(FireId::new(&id), false);
+        mark.once = true;
+        configure(&mut mark);
+        record.marks.insert(checkout.clone(), mark);
+        let mut records = TaskRecords::empty();
+        records.tasks.insert(id, record);
+        records
+    };
+
+    let live_opener = records_with(&|mark| {
+        mark.opener = Some(super::super::task_record::ProcessMark::current());
+    });
+    let scoped = scoped_tasks(&one_task, &live_opener, &owned);
+    assert!(scoped.active.is_empty());
+    assert_eq!(scoped.held_cron.len(), 1);
+
+    let live_child = records_with(&|mark| {
+        mark.child = Some(super::super::task_record::ProcessMark::current());
+    });
+    let scoped = scoped_tasks(&one_task, &live_child, &owned);
+    assert!(scoped.active.is_empty());
+    assert_eq!(scoped.held_cron.len(), 1);
+
+    let published_run = records_with(&|mark| {
+        mark.run = Some(crate::ids::WorkflowRunId::new());
+    });
+    let scoped = scoped_tasks(&one_task, &published_run, &owned);
+    assert!(scoped.active.is_empty());
+    assert_eq!(scoped.held_cron.len(), 1);
+
+    for result in [
+        LoopRunResult::Completed,
+        LoopRunResult::Launched,
+        LoopRunResult::Delivered,
+    ] {
+        let closed = records_with(&|mark| {
+            mark.result = Some(result);
+        });
+        let scoped = scoped_tasks(&one_task, &closed, &owned);
+        assert!(
+            scoped.active.is_empty(),
+            "closed {result:?} must still hold"
+        );
+        assert_eq!(scoped.held_cron.len(), 1);
+    }
+
+    let dead_empty = records_with(&|_| {});
+    let scoped = scoped_tasks(&one_task, &dead_empty, &owned);
+    assert_eq!(scoped.active.len(), 1);
+    assert!(scoped.held_cron.is_empty());
+
+    let dead_unverified_child = records_with(&|mark| {
+        mark.child = Some(super::super::task_record::ProcessMark {
+            pid: 1,
+            start: None,
+        });
+    });
+    assert_eq!(
+        scoped_tasks(&one_task, &dead_unverified_child, &owned)
+            .active
+            .len(),
+        1
+    );
+
+    let dead_exited = records_with(&|mark| {
+        mark.opener = Some(dead_process_mark());
+    });
+    assert_eq!(
+        scoped_tasks(&one_task, &dead_exited, &owned).active.len(),
+        1
+    );
+
+    for result in [
+        LoopRunResult::Errored,
+        LoopRunResult::Failed,
+        LoopRunResult::Canceled,
+    ] {
+        let failed = records_with(&|mark| {
+            mark.result = Some(result);
+        });
+        assert_eq!(
+            scoped_tasks(&one_task, &failed, &owned).active.len(),
+            1,
+            "closed {result:?} must not hold"
+        );
+    }
+
+    let non_cron_entries = [
+        (
+            "fire-at",
+            TaskEntry {
+                cron: None,
+                fire_at: Some(zdt(2026, 6, 24, 8, 0, 0).timestamp()),
+                ..task.entry().clone()
+            },
+        ),
+        (
+            "condition",
+            TaskEntry {
+                cron: None,
+                when: Some(vec!["team.stage=Done".into()]),
+                ..task.entry().clone()
+            },
+        ),
+        (
+            "signal",
+            TaskEntry {
+                cron: None,
+                signal: Some("agent.idle".into()),
+                ..task.entry().clone()
+            },
+        ),
+        (
+            "watch",
+            TaskEntry {
+                cron: None,
+                watch: Some(crate::config::WatchSpec::Command("true".into())),
+                ..task.entry().clone()
+            },
+        ),
+    ];
+    for (label, non_cron_entry) in non_cron_entries {
+        let non_cron = loaded(non_cron_entry);
+        let scoped = scoped_tasks(&one(non_cron), &dead_exited, &owned);
+        assert!(
+            scoped.active.is_empty(),
+            "dead open mark must still hold non-cron {label} row"
+        );
+        assert!(
+            scoped.held_cron.is_empty(),
+            "non-cron {label} row must not carry a held cron stamp"
+        );
+    }
+}
+
+#[test]
+fn dead_open_mark_keeps_once_per_checkout_cron_stamp_and_fires_next_occurrence() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::dead_open_mark_keeps_once_per_checkout_cron_stamp_and_fires_next_occurrence",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let paths = StatePaths::for_project_root(&root).unwrap();
+    let runtime = RuntimePaths::for_state(&paths).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&root, None).unwrap();
+    crate::Store::open(paths.clone(), runtime.clone())
+        .unwrap()
+        .record_workspace(&workspace)
+        .unwrap();
+    let entry = TaskEntry {
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        root: root.clone(),
+        once_per_checkout: Some(true),
+        cron: Some("* * * * *".to_owned()),
+        ..TaskEntry::default()
+    };
+    super::super::instances::insert(&paths, NAME, &entry).unwrap();
+    let task = loaded_from(entry.clone(), super::super::catalog::TaskSource::Instance);
+    let binding = task.binding(NAME);
+    let task_id = super::super::task_record_store::mutate(|records| {
+        let (id, record) = records.bind(&binding);
+        let mut mark = super::super::test_homes::dead_mark(FireId::new(&id), true);
+        mark.once = true;
+        mark.opener = Some(super::super::task_record::ProcessMark::current());
+        record.marks.insert(root.clone(), mark);
+        id
+    })
+    .unwrap();
+    let key = task_id.to_string();
+    let t0 = zdt(2026, 6, 24, 8, 0, 0).timestamp();
+    let t1 = zdt(2026, 6, 24, 8, 1, 0);
+    let t2 = zdt(2026, 6, 24, 8, 2, 0);
+    let settle_at = zdt(2026, 6, 24, 8, 1, 30).timestamp();
+
+    write_temp_then_rename_cache(
+        &state_path(&runtime),
+        &BTreeMap::from([(NAME.to_owned(), t0)]),
+    )
+    .unwrap();
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(&root),
+            one(task.clone()),
+            &t1,
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty(),
+        "live open mark must hold at M+1"
+    );
+    assert_eq!(
+        last_stamps(&runtime).get(&key).copied(),
+        Some(t0),
+        "live hold on recurring cron must carry and rekey the stored stamp"
+    );
+
+    let dead = dead_process_mark();
+    super::super::task_record_store::mutate(|records| {
+        records
+            .get_mut(&task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap()
+            .opener = Some(dead);
+    })
+    .unwrap();
+    assert_eq!(
+        fire_tasks(
+            &runtime,
+            Some(&root),
+            one(task.clone()),
+            &t2,
+            LoopRunHost::Detached,
+            None,
+        ),
+        vec![NAME],
+        "dead mark after a live-held tick must still fire at M+2"
+    );
+    assert_eq!(
+        last_stamps(&runtime).get(&key).copied(),
+        Some(t2.timestamp())
+    );
+
+    super::super::task_record_store::mutate(|records| {
+        records
+            .get_mut(&task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap()
+            .opener = Some(super::super::task_record::ProcessMark::current());
+    })
+    .unwrap();
+    write_temp_then_rename_cache(&state_path(&runtime), &BTreeMap::from([(key.clone(), t0)]))
+        .unwrap();
+    fire_due_tasks(&runtime, Some(&root), &t1, LoopRunHost::Detached, None);
+    assert_eq!(
+        last_stamps(&runtime).get(&key).copied(),
+        Some(t0),
+        "fire_due_tasks must keep the cron stamp while held at M+1"
+    );
+    let dead = dead_process_mark();
+    super::super::task_record_store::mutate(|records| {
+        records
+            .get_mut(&task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap()
+            .opener = Some(dead);
+    })
+    .unwrap();
+    write_temp_then_rename_cache(&runtime.lane_path("loop-settle.json"), &Some(settle_at)).unwrap();
+    fire_due_tasks(&runtime, Some(&root), &t2, LoopRunHost::Detached, None);
+    assert_eq!(
+        last_stamps(&runtime).get(&key).copied(),
+        Some(t2.timestamp()),
+        "fire_due_tasks must fire at M+2 once dead before settle pace elapses"
+    );
+    let settled_pace: Option<Timestamp> =
+        crate::disk::atomic::read_json_cache(&runtime.lane_path("loop-settle.json"));
+    assert_eq!(
+        settled_pace,
+        Some(settle_at),
+        "fire_due_tasks must leave settle pace untouched"
+    );
+
+    let sparse_task = loaded_from(
+        TaskEntry {
+            cron: Some("*/5 * * * *".to_owned()),
+            ..entry
+        },
+        super::super::catalog::TaskSource::Instance,
+    );
+    super::super::task_record_store::mutate(|records| {
+        records
+            .get_mut(&task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap()
+            .opener = Some(super::super::task_record::ProcessMark::current());
+    })
+    .unwrap();
+    write_temp_then_rename_cache(&state_path(&runtime), &BTreeMap::from([(key.clone(), t0)]))
+        .unwrap();
+    let t5 = zdt(2026, 6, 24, 8, 5, 0);
+    let t6 = zdt(2026, 6, 24, 8, 6, 0);
+    let t10 = zdt(2026, 6, 24, 8, 10, 0);
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(&root),
+            one(sparse_task.clone()),
+            &t5,
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty()
+    );
+    assert_eq!(last_stamps(&runtime).get(&key).copied(), Some(t0));
+    let dead = dead_process_mark();
+    super::super::task_record_store::mutate(|records| {
+        records
+            .get_mut(&task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap()
+            .opener = Some(dead);
+    })
+    .unwrap();
+    assert!(
+        fire_tasks(
+            &runtime,
+            Some(&root),
+            one(sparse_task.clone()),
+            &t6,
+            LoopRunHost::Detached,
+            None,
+        )
+        .is_empty(),
+        "releasing a cron hold after a skipped minute must not replay it"
+    );
+    assert_eq!(last_stamps(&runtime).get(&key).copied(), Some(t0));
+    assert_eq!(
+        fire_tasks(
+            &runtime,
+            Some(&root),
+            one(sparse_task),
+            &t10,
+            LoopRunHost::Detached,
+            None,
+        ),
+        vec![NAME],
+        "next matching minute after release must fire"
+    );
+    assert_eq!(
+        last_stamps(&runtime).get(&key).copied(),
+        Some(t10.timestamp())
+    );
+}
+
+#[test]
+fn fire_due_tasks_pass_cost_keeps_idle_free_and_liveness_local() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::fire::tests::fire_due_tasks_pass_cost_keeps_idle_free_and_liveness_local",
+    ) {
+        return;
+    }
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let paths = StatePaths::for_project_root(&root).unwrap();
+    let runtime = RuntimePaths::for_state(&paths).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(&root, None).unwrap();
+    crate::Store::open(paths.clone(), runtime.clone())
+        .unwrap()
+        .record_workspace(&workspace)
+        .unwrap();
+
+    let measure = |now: &ZonedDateTime| -> (u64, usize, u64) {
+        let spawns_before = crate::proc::testkit::spawn_count();
+        let (_, decodes_before) = super::super::task_record::testkit::read_counts();
+        let proc_counts = thread_counters();
+        proc_counts.reset();
+        fire_due_tasks(&runtime, Some(&root), now, LoopRunHost::Detached, None);
+        let git_spawns = crate::proc::testkit::spawn_count() - spawns_before;
+        let (_, decodes_after) = super::super::task_record::testkit::read_counts();
+        let proc_stat = proc_counts.get(Counter::ProcStat);
+        (git_spawns, decodes_after - decodes_before, proc_stat)
+    };
+
+    let t0 = zdt(2026, 6, 24, 8, 0, 0);
+    let t1 = zdt(2026, 6, 24, 8, 0, 1);
+    let t_settle = zdt(2026, 6, 24, 8, 1, 5);
+    let t2 = zdt(2026, 6, 24, 8, 1, 6);
+    let t3 = zdt(2026, 6, 24, 8, 1, 7);
+    let t4 = zdt(2026, 6, 24, 8, 1, 8);
+    let t5 = zdt(2026, 6, 24, 8, 1, 9);
+    let t6 = zdt(2026, 6, 24, 8, 1, 10);
+    let t7 = zdt(2026, 6, 24, 8, 1, 11);
+    let t8 = zdt(2026, 6, 24, 8, 1, 12);
+    let t9 = zdt(2026, 6, 24, 8, 1, 13);
+
+    super::super::task_record_store::mutate(|_| {}).unwrap();
+    fire_due_tasks(&runtime, Some(&root), &t0, LoopRunHost::Detached, None);
+    assert_eq!(measure(&t1), (0, 0, 0), "idle paced pass");
+    assert_eq!(measure(&t_settle), (0, 0, 0), "idle settle-elapsed pass");
+
+    let entry = TaskEntry {
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        root: root.clone(),
+        once_per_checkout: Some(true),
+        cron: Some("* * * * *".to_owned()),
+        ..TaskEntry::default()
+    };
+    super::super::instances::insert(&paths, NAME, &entry).unwrap();
+    let task = loaded_from(entry, super::super::catalog::TaskSource::Instance);
+    let binding = task.binding(NAME);
+    let task_id = super::super::task_record_store::mutate(|records| {
+        let (id, record) = records.bind(&binding);
+        let mut mark = super::super::test_homes::dead_mark(FireId::new(&id), false);
+        mark.once = true;
+        mark.opener = Some(super::super::task_record::ProcessMark::current());
+        record.marks.insert(root.clone(), mark);
+        id
+    })
+    .unwrap();
+    fire_due_tasks(&runtime, Some(&root), &t2, LoopRunHost::Detached, None);
+    let (spawns, decodes, proc_stat) = measure(&t3);
+    assert_eq!((spawns, decodes), (0, 0), "live open mark");
+    #[cfg(target_os = "linux")]
+    assert_eq!(proc_stat, 1, "live open mark reads opener liveness once");
+    #[cfg(not(target_os = "linux"))]
+    let _ = proc_stat;
+
+    super::super::task_record_store::mutate(|records| {
+        let mark = records
+            .get_mut(&task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap();
+        mark.opener = None;
+        mark.result = Some(LoopRunResult::Launched);
+    })
+    .unwrap();
+    fire_due_tasks(&runtime, Some(&root), &t4, LoopRunHost::Detached, None);
+    assert_eq!(measure(&t5), (0, 0, 0), "closed holding mark");
+
+    super::super::task_record_store::mutate(|records| {
+        let mark = records
+            .get_mut(&task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap();
+        mark.result = None;
+        mark.run = Some(crate::ids::WorkflowRunId::new());
+    })
+    .unwrap();
+    fire_due_tasks(&runtime, Some(&root), &t6, LoopRunHost::Detached, None);
+    assert_eq!(measure(&t7), (0, 0, 0), "published workflow run mark");
+
+    let dead = dead_process_mark();
+    super::super::task_record_store::mutate(|records| {
+        let mark = records
+            .get_mut(&task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap();
+        mark.run = None;
+        mark.opener = Some(dead);
+    })
+    .unwrap();
+    write_temp_then_rename_cache(
+        &state_path(&runtime),
+        &BTreeMap::from([(task_id.to_string(), t_settle.timestamp())]),
+    )
+    .unwrap();
+    fire_due_tasks(&runtime, Some(&root), &t8, LoopRunHost::Detached, None);
+    let (spawns, decodes, proc_stat) = measure(&t9);
+    assert_eq!((spawns, decodes), (0, 0), "dead open mark mid-minute");
+    #[cfg(target_os = "linux")]
+    assert_eq!(proc_stat, 1, "dead open mark reads opener liveness once");
+    #[cfg(not(target_os = "linux"))]
+    let _ = proc_stat;
 }
