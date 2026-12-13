@@ -1,7 +1,7 @@
 use crate::WorkspaceId;
 use crate::agents::{
-    AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentSessionUsage, AgentState,
-    AgentStatus, AgentTokenUsage, AgentTurnError, RateLimitWindow, TurnErrorClass,
+    AgentContext, AgentCost, AgentRateLimits, AgentSessionUsage, AgentState, AgentStatus,
+    AgentTokenUsage, AgentTurnError, RateLimitWindow, TurnErrorClass,
 };
 use crate::config::{AnimationSpec, GlyphRole, ScrollbarMode};
 use crate::ids::{MuxName, PaneId, ViewKind};
@@ -532,22 +532,22 @@ fn claude_context(now: Timestamp) -> AgentContext {
             total_lines_removed: Some(31),
             ..AgentCost::default()
         }),
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            used_percentage: Some(38),
-            current_context_tokens: None,
-            // A realistic per-call split: cache reads carry the context,
-            // fresh input stays small. The input side sums to 76,500 so
-            // the precise meter still reads 38.2% of the 200k window.
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: Some(1_700),
-                output_tokens: Some(2_300),
-                cache_creation_input_tokens: Some(6_600),
-                cache_read_input_tokens: Some(68_200),
-            }),
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        }),
+        tokens: Some(
+            AgentTokenUsage::from_reading(
+                crate::agents::context::reading::ContextReading::from_call(
+                    crate::agents::context::reading::CallSplit::new(
+                        Some(1_700),
+                        Some(6_600),
+                        Some(68_200),
+                        Some(2_300),
+                    )
+                    .unwrap(),
+                    fixed_now(),
+                )
+                .with_companion_percent(38.0),
+            )
+            .with_context_window(Some(200_000)),
+        ),
         rate_limits: Some(AgentRateLimits {
             windows: vec![
                 RateLimitWindow {

@@ -273,7 +273,7 @@ fn request_context_is_occupancy_not_cumulative_usage() {
         let context = &output.observed_context().expect("request context").context;
         assert_eq!(context.model_id.as_deref(), Some("model"));
         let tokens = context.tokens.as_ref().unwrap();
-        assert_eq!(tokens.current_context_tokens, used);
+        assert_eq!(tokens.reading_tokens(), used);
         assert_eq!(tokens.context_window_size, capacity);
         assert!(context.cost.is_none());
         assert!(!serde_json::to_string(context).unwrap().contains("private"));

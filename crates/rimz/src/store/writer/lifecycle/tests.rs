@@ -1510,10 +1510,8 @@ fn spawned_child_reconciliation_closes_running_then_dedupes_by_metadata() {
         role: Some("coder".to_owned()),
         prompt: Some("child task".to_owned()),
         model: Some(model.to_owned()),
-        usage: crate::agents::AgentUsageSummary {
-            run_total_tokens: Some(total_tokens),
-            ..Default::default()
-        },
+        usage: crate::agents::AgentUsageSummary::default()
+            .with_run_total_tokens(Some(total_tokens)),
         finished: true,
         interrupted: false,
     };
@@ -1554,15 +1552,14 @@ fn spawned_child_reconciliation_closes_running_then_dedupes_by_metadata() {
         .unwrap();
     assert_eq!(state.model.as_deref(), Some("new-model"));
     assert_eq!(state.usage.run_total_tokens, Some(20));
-    assert_eq!(state.usage.total_tokens, None);
+    assert_eq!(state.usage.reading(), None);
     assert_eq!(state.status, AgentStatus::Success);
 
     child.signal = LifecycleSignal::SubagentStopped { errored: false };
     child.launch.model = Some("new-model".to_owned());
     child.usage.run_total_tokens = Some(20);
     child.usage.context_window = Some(100_000);
-    child.usage.fresh_input_tokens = Some(1_000);
-    child.usage.context_pct = Some(77);
+    child.usage.set_call_split(Some(1_000), None, None, None);
     store
         .append_agent_lifecycle(AgentLifecycleIntent {
             session_name: "rimz-test",
@@ -1574,7 +1571,6 @@ fn spawned_child_reconciliation_closes_running_then_dedupes_by_metadata() {
         .unwrap();
     let mut facts = spawned("new-model", 20);
     facts.usage = child.usage.clone();
-    facts.usage.context_pct = None;
     for _ in 0..2 {
         let receipt = store
             .append_agent_lifecycle(AgentLifecycleIntent {
@@ -2090,13 +2086,8 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
 
     let write_sidecar = |store: &Store, kind: &str, agent_id: &str, used: Option<u64>| {
         let mut ctx = AgentContext::new(kind, jiff::Timestamp::now());
-        ctx.tokens = used.map(|tokens| AgentTokenUsage {
-            context_window_size: Some(1_000_000),
-            used_percentage: Some(((tokens * 100) / 1_000_000) as u8),
-            current_context_tokens: Some(tokens),
-            current_usage: None,
-            session_usage: None,
-            ..AgentTokenUsage::default()
+        ctx.tokens = used.map(|tokens| {
+            AgentTokenUsage::from_tokens(tokens).with_context_window(Some(1_000_000))
         });
         agent_context::write(store.runtime_paths(), kind, agent_id, &ctx, None, false).unwrap();
     };
@@ -3756,10 +3747,8 @@ fn opener_captures_two_fact_evidence_for_all_kinds_and_close_activates_without_r
     for kind in ["antigravity", "claude", "kimi", "copilot"] {
         let (_dir, store) = test_store();
         let write_reading = |reading: ContextReading, observed_at: jiff::Timestamp| {
-            let tokens = AgentTokenUsage {
-                context_window_size: Some(1_000_000),
-                ..AgentTokenUsage::from_reading(reading)
-            };
+            let tokens =
+                AgentTokenUsage::from_reading(reading).with_context_window(Some(1_000_000));
             let ctx = AgentContext {
                 tokens: Some(tokens),
                 ..AgentContext::new(kind, observed_at)
@@ -3859,10 +3848,8 @@ fn claude_echo_lowering_bracket_still_activates_opener_evidence_at_post_compact(
     let sess = AgentSessionId::from("sess-claude-order");
     let stale_call = CallSplit::new(Some(4_000), Some(0), Some(60_000), Some(90)).unwrap();
     let t1 = jiff::Timestamp::from_second(1_000).unwrap();
-    let tokens = AgentTokenUsage {
-        context_window_size: Some(200_000),
-        ..AgentTokenUsage::from_reading(ContextReading::from_call(stale_call, t1))
-    };
+    let tokens = AgentTokenUsage::from_reading(ContextReading::from_call(stale_call, t1))
+        .with_context_window(Some(200_000));
     let ctx = AgentContext {
         tokens: Some(tokens),
         ..AgentContext::new("claude", t1)
@@ -3926,10 +3913,10 @@ fn claude_echo_lowering_bracket_still_activates_opener_evidence_at_post_compact(
     let fresh_call = CallSplit::new(Some(2_000), Some(0), Some(10_000), Some(30)).unwrap();
     let t2 = jiff::Timestamp::from_second(1_010).unwrap();
     let fresh_ctx = AgentContext {
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            ..AgentTokenUsage::from_reading(ContextReading::from_call(fresh_call, t2))
-        }),
+        tokens: Some(
+            AgentTokenUsage::from_reading(ContextReading::from_call(fresh_call, t2))
+                .with_context_window(Some(200_000)),
+        ),
         ..AgentContext::new("claude", t2)
     };
     agent_context::write(
@@ -3964,14 +3951,14 @@ fn second_compacting_inside_open_bracket_does_not_resample_sidecar() {
     let write_tokens = |tokens: u64, secs: i64| {
         let at = jiff::Timestamp::from_second(secs).unwrap();
         let ctx = AgentContext {
-            tokens: Some(AgentTokenUsage {
-                context_window_size: Some(200_000),
-                ..AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+            tokens: Some(
+                AgentTokenUsage::from_reading(ContextReading::occupancy_only(
                     Occupancy::tokens(tokens),
                     OccupancyMeasure::ProviderFigure,
                     at,
                 ))
-            }),
+                .with_context_window(Some(200_000)),
+            ),
             ..AgentContext::new("antigravity", at)
         };
         agent_context::write(
@@ -4095,8 +4082,11 @@ fn call_kind_child_bare_total_on_ingress_never_becomes_window_occupancy() {
         },
     );
     codex_child.parent_agent_id = Some(AgentSessionId::from("codex-parent"));
-    codex_child.usage.total_tokens = Some(12_000);
-    codex_child.usage.run_total_tokens = Some(22_116);
+    codex_child.usage = serde_json::from_value(serde_json::json!({
+        "total_tokens": 12_000,
+        "run_total_tokens": 22_116,
+    }))
+    .unwrap();
     store
         .append_agent_lifecycle(AgentLifecycleIntent {
             session_name: "room",

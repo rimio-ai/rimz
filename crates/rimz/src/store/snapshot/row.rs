@@ -1291,7 +1291,10 @@ impl AgentCard {
     }
 
     pub fn has_session_history(&self) -> bool {
-        self.usage.total_tokens.is_some_and(|total| total > 0)
+        self.usage
+            .reading()
+            .is_some_and(crate::agents::context::reading::ContextReading::is_nonzero)
+            || self.usage.run_total_tokens.is_some_and(|total| total > 0)
             || self.compaction_count > 0
             || self.compacted_unmeasured
             || !self.tool_calls.is_empty()

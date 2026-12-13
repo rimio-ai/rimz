@@ -30,7 +30,7 @@ fn fleet(count: usize) -> SidebarSnapshot {
         if index == 0 || index == 3 {
             parent.team = Some("paired".into());
         }
-        parent.usage.context_pct = Some(42);
+        parent.usage.set_percent(42);
         parent.usage.context_window = Some(200_000);
         if index % 5 == 0 {
             parent.pending_waits.push(PendingWait {

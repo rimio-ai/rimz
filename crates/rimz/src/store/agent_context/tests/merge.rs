@@ -19,40 +19,40 @@ fn droid_local_merge_replaces_current_call_and_keeps_session_usage_monotonic() {
         total_cost_usd: Some(1.25),
         ..AgentCost::default()
     });
-    prior.context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(128_000),
-        used_percentage: Some(42),
-        current_context_tokens: None,
-        current_usage: Some(current_usage(10, 2, 3, 40)),
-        session_usage: Some(AgentSessionUsage {
+    prior.context.tokens = Some(
+        AgentTokenUsage::from_reading(
+            crate::agents::context::reading::ContextReading::from_call(
+                call_split(10, 2, 3, 40),
+                observed_at,
+            )
+            .with_companion_percent(42.0),
+        )
+        .with_context_window(Some(128_000))
+        .with_session_usage(Some(AgentSessionUsage {
             input_tokens: Some(100),
             output_tokens: Some(20),
             cache_creation_input_tokens: Some(30),
             cache_read_input_tokens: Some(400),
             thinking_tokens: Some(5),
-        }),
-        ..AgentTokenUsage::default()
-    });
+        })),
+    );
     let refresh = LocalContextRefresh {
         model_context_limits_key: None,
         context: LocalContextPatch {
             model_id: FieldPatch::Set("deepseek-v4-pro".to_owned()),
             model_display_name: FieldPatch::Set("DeepSeek V4 Pro".to_owned()),
             effort: FieldPatch::Set("high".to_owned()),
-            tokens: LocalTokenPatch::ReplaceCurrentPreservingSession(Some(AgentTokenUsage {
-                context_window_size: Some(200_000),
-                used_percentage: None,
-                current_context_tokens: None,
-                current_usage: None,
-                session_usage: Some(AgentSessionUsage {
-                    input_tokens: Some(90),
-                    output_tokens: Some(25),
-                    cache_creation_input_tokens: None,
-                    cache_read_input_tokens: Some(390),
-                    thinking_tokens: Some(7),
-                }),
-                ..AgentTokenUsage::default()
-            })),
+            tokens: LocalTokenPatch::ReplaceCurrentPreservingSession(Some(
+                AgentTokenUsage::default()
+                    .with_context_window(Some(200_000))
+                    .with_session_usage(Some(AgentSessionUsage {
+                        input_tokens: Some(90),
+                        output_tokens: Some(25),
+                        cache_creation_input_tokens: None,
+                        cache_read_input_tokens: Some(390),
+                        thinking_tokens: Some(7),
+                    })),
+            )),
             cost: FieldPatch::Clear,
             settle: FieldPatch::Set(TurnSettle::new(
                 Timestamp::from_second(1_700_000_001).unwrap(),
@@ -70,8 +70,7 @@ fn droid_local_merge_replaces_current_call_and_keeps_session_usage_monotonic() {
     let merged = read_one(&runtime, "droid", "sess-1").unwrap();
     let tokens = merged.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(200_000));
-    assert_eq!(tokens.used_percentage, None);
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading(), None);
     assert_eq!(
         merged.context.settle,
         Some(TurnSettle::new(
@@ -114,8 +113,7 @@ fn droid_local_merge_replaces_current_call_and_keeps_session_usage_monotonic() {
     let unresolved = read_one(&runtime, "droid", "sess-1").unwrap();
     let tokens = unresolved.context.tokens.unwrap();
     assert_eq!(tokens.context_window_size, None);
-    assert_eq!(tokens.used_percentage, None);
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading(), None);
     assert!(tokens.session_usage.is_some());
     assert!(unresolved.context.settle.is_none());
 }
@@ -179,9 +177,9 @@ fn merge_local_context_preserves_prior_fields_by_case() {
             assert: assert_prior_effort,
         },
         MergeCase {
-            name: "fresh Kimi zero usage keeps established usage",
+            name: "window-only Kimi refresh keeps established usage",
             prior: prior_established_kimi_usage,
-            refresh: fresh_zero_kimi_refresh,
+            refresh: window_only_kimi_refresh,
             assert: assert_established_kimi_usage,
         },
         MergeCase {
@@ -665,8 +663,8 @@ fn observed_context_merge_preserves_fields_cost_coverage_and_monotonicity() {
             .context
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.current_usage.as_ref())
-            .and_then(|usage| usage.cache_read_input_tokens),
+            .and_then(|tokens| tokens.reading_call())
+            .and_then(|usage| usage.raw_cache_read()),
         Some(30)
     );
     assert_eq!(
@@ -701,24 +699,16 @@ fn observed_context_merge_preserves_fields_cost_coverage_and_monotonicity() {
     let mut partial_tokens = observed_context();
     partial_tokens.cost = None;
     partial_tokens.rate_limits = None;
-    partial_tokens.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(300_000),
-        used_percentage: None,
-        current_context_tokens: None,
-        current_usage: None,
-        session_usage: None,
-        ..AgentTokenUsage::default()
-    });
+    partial_tokens.tokens = Some(AgentTokenUsage::default().with_context_window(Some(300_000)));
     assert!(merge_observed(&runtime, "pi", "sess-1", partial_tokens).unwrap());
     let merged = read_one(&runtime, "pi", "sess-1").unwrap();
     let tokens = merged.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(300_000));
-    assert_eq!(tokens.used_percentage, Some(42));
+    assert_eq!(tokens.reading_percent(), Some(42));
     assert_eq!(
         tokens
-            .current_usage
-            .as_ref()
-            .and_then(|usage| usage.input_tokens),
+            .reading_call()
+            .and_then(|usage| usage.raw_fresh_input()),
         Some(10),
         "missing token subfields preserve the last known values"
     );
@@ -811,10 +801,9 @@ fn observed_context_merge_replaces_authoritative_scalar_including_zero() {
     let (_dir, runtime) = runtime();
     let observed = |current_context_tokens| {
         let mut context = AgentContext::new("pi", observed_at());
-        context.tokens = Some(AgentTokenUsage {
-            current_context_tokens: Some(current_context_tokens),
-            ..AgentTokenUsage::default()
-        });
+        context.tokens = Some(
+            AgentTokenUsage::from_tokens(current_context_tokens).with_observed_at(observed_at()),
+        );
         context
     };
 
@@ -826,7 +815,7 @@ fn observed_context_merge_replaces_authoritative_scalar_including_zero() {
             .context
             .tokens
             .unwrap()
-            .current_context_tokens,
+            .reading_tokens(),
         Some(0)
     );
 }
@@ -861,7 +850,7 @@ fn prior_cost(observed_at: Timestamp) -> AgentContextRecord {
 
 fn prior_tokens(observed_at: Timestamp) -> AgentContextRecord {
     let mut record = codex_record(observed_at);
-    record.context.tokens = Some(tokens(1_000, 10, 90, None));
+    record.context.tokens = Some(tokens(1_000, 10, None));
     record
 }
 
@@ -877,7 +866,6 @@ fn prior_established_kimi_usage(observed_at: Timestamp) -> AgentContextRecord {
     record.context.tokens = Some(tokens(
         258_400,
         50,
-        50,
         Some(current_usage(9_200, 800, 0, 120_000)),
     ));
     record
@@ -887,7 +875,7 @@ fn prior_exact_kimi_window(observed_at: Timestamp) -> AgentContextRecord {
     let mut record =
         AgentContextRecord::new("kimi", "sess-1", AgentContext::new("kimi", observed_at));
     record.context.model_id = Some("kimi-k2.5".to_owned());
-    record.context.tokens = Some(tokens(258_400, 50, 50, None));
+    record.context.tokens = Some(tokens(258_400, 50, None));
     record
 }
 
@@ -900,7 +888,6 @@ fn full_local_refresh() -> LocalContextRefresh {
             tokens: LocalTokenPatch::PreserveEstablished(Some(tokens(
                 1_000,
                 40,
-                60,
                 Some(AgentCurrentUsage {
                     input_tokens: Some(30),
                     output_tokens: Some(4),
@@ -924,7 +911,7 @@ fn unpriced_refresh() -> LocalContextRefresh {
         context: LocalContextPatch {
             model_id: FieldPatch::Set("gpt-5".to_owned()),
             effort: FieldPatch::Set("high".to_owned()),
-            tokens: LocalTokenPatch::PreserveEstablished(Some(tokens(1_000, 10, 90, None))),
+            tokens: LocalTokenPatch::PreserveEstablished(Some(tokens(1_000, 10, None))),
             turn_error: FieldPatch::Clear,
             ..LocalContextPatch::authoritative_current()
         },
@@ -946,16 +933,14 @@ fn unknown_effort_refresh() -> LocalContextRefresh {
     refresh
 }
 
-fn fresh_zero_kimi_refresh() -> LocalContextRefresh {
+fn window_only_kimi_refresh() -> LocalContextRefresh {
     LocalContextRefresh {
         model_context_limits_key: None,
         context: LocalContextPatch {
             effort: FieldPatch::Set("high".to_owned()),
-            tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-                context_window_size: Some(kimi_default_window()),
-                current_usage: Some(current_usage(0, 0, 0, 0)),
-                ..Default::default()
-            })),
+            tokens: LocalTokenPatch::PreserveEstablished(Some(
+                AgentTokenUsage::default().with_context_window(Some(kimi_default_window())),
+            )),
             turn_error: FieldPatch::Clear,
             ..LocalContextPatch::authoritative_current()
         },
@@ -973,7 +958,6 @@ fn fallback_window_refresh() -> LocalContextRefresh {
             tokens: LocalTokenPatch::PreserveEstablished(Some(tokens(
                 kimi_default_window(),
                 10,
-                90,
                 None,
             ))),
             turn_error: FieldPatch::Clear,
@@ -1053,9 +1037,8 @@ fn assert_established_kimi_usage(merged: &AgentContextRecord, _: Timestamp, _: T
     let tokens = merged.context.tokens.as_ref().unwrap();
     assert_eq!(
         tokens
-            .current_usage
-            .as_ref()
-            .and_then(|usage| usage.cache_read_input_tokens),
+            .reading_call()
+            .and_then(|usage| usage.raw_cache_read()),
         Some(120_000),
         "a fresh zero placeholder must not blink an established Kimi meter to empty",
     );
@@ -1079,26 +1062,51 @@ fn assert_exact_window(merged: &AgentContextRecord, _: Timestamp, _: Timestamp) 
         "an exact configured window cached in the sidecar beats a later fallback",
     );
     assert_eq!(
-        tokens.used_percentage,
+        tokens.reading_percent(),
         Some(10),
         "fresh usage still updates while only the fallback window is replaced",
     );
 }
 
+fn call_split(
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_read_input_tokens: u64,
+) -> crate::agents::context::reading::CallSplit {
+    crate::agents::context::reading::CallSplit::new(
+        Some(input_tokens),
+        Some(cache_creation_input_tokens),
+        Some(cache_read_input_tokens),
+        Some(output_tokens),
+    )
+    .unwrap()
+}
+
 fn tokens(
     context_window_size: u64,
     used_percentage: u8,
-    _remaining_percentage: u8,
     current_usage: Option<AgentCurrentUsage>,
 ) -> AgentTokenUsage {
-    AgentTokenUsage {
-        context_window_size: Some(context_window_size),
-        used_percentage: Some(used_percentage),
-        current_context_tokens: None,
-        current_usage,
-        session_usage: None,
-        ..AgentTokenUsage::default()
-    }
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
+
+    let reading = match current_usage.and_then(|usage| {
+        CallSplit::new(
+            usage.input_tokens,
+            usage.cache_creation_input_tokens,
+            usage.cache_read_input_tokens,
+            usage.output_tokens,
+        )
+    }) {
+        Some(call) => ContextReading::from_call(call, Timestamp::UNIX_EPOCH)
+            .with_companion_percent(f64::from(used_percentage)),
+        None => ContextReading::occupancy_only(
+            Occupancy::percent(f64::from(used_percentage.min(100))).expect("clamped percent"),
+            OccupancyMeasure::ProviderFigure,
+            Timestamp::UNIX_EPOCH,
+        ),
+    };
+    AgentTokenUsage::from_reading(reading).with_context_window(Some(context_window_size))
 }
 
 fn current_usage(
@@ -1136,7 +1144,7 @@ fn used_pct(record: &AgentContextRecord) -> Option<u8> {
         .context
         .tokens
         .as_ref()
-        .and_then(|tokens| tokens.used_percentage)
+        .and_then(|tokens| tokens.reading_percent())
 }
 
 fn total_cost(record: &AgentContextRecord) -> Option<f64> {
@@ -1176,19 +1184,16 @@ fn observed_context() -> AgentContext {
             coverage: crate::agents::CostCoverage::CurrentUsage,
             ..cost(0.5)
         }),
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(272_000),
-            used_percentage: Some(42),
-            current_context_tokens: None,
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: Some(10),
-                output_tokens: Some(2),
-                cache_creation_input_tokens: Some(4),
-                cache_read_input_tokens: Some(30),
-            }),
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        }),
+        tokens: Some(
+            AgentTokenUsage::from_reading(
+                crate::agents::context::reading::ContextReading::from_call(
+                    call_split(10, 2, 4, 30),
+                    observed_at(),
+                )
+                .with_companion_percent(42.0),
+            )
+            .with_context_window(Some(272_000)),
+        ),
         rate_limits: Some(AgentRateLimits {
             windows: vec![RateLimitWindow {
                 used_percentage: Some(72),
@@ -1955,54 +1960,60 @@ fn later_writes_preserve_wait_observed_at_across_write_shapes() {
 
 #[test]
 fn merge_observed_replaces_reading_whole_and_rejects_strictly_older_timestamps() {
-    use crate::agents::context::reading::ReadingShapeMarker;
+    use crate::agents::context::reading::{
+        ContextReading, Occupancy, OccupancyMeasure, ReadingShapeMarker,
+    };
 
     let (_dir, runtime) = runtime();
     let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
 
     let mut first = AgentContext::new("pi", t(20));
-    first.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        used_percentage: Some(10),
-        current_usage: Some(current_usage(100, 10, 50, 20_000)),
-        session_usage: Some(AgentSessionUsage {
+    first.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(
+            call_split(100, 10, 50, 20_000),
+            t(20),
+        ))
+        .with_context_window(Some(200_000))
+        .with_session_usage(Some(AgentSessionUsage {
             input_tokens: Some(500),
             ..AgentSessionUsage::default()
-        }),
-        ..AgentTokenUsage::default()
-    });
+        })),
+    );
     assert!(merge_observed(&runtime, "pi", "sess-order", first).unwrap());
 
     let mut older = AgentContext::new("pi", t(10));
-    older.tokens = Some(AgentTokenUsage {
-        current_usage: Some(current_usage(1, 1, 0, 5)),
-        ..AgentTokenUsage::default()
-    });
+    older.tokens = Some(AgentTokenUsage::from_reading(ContextReading::from_call(
+        call_split(1, 1, 0, 5),
+        t(10),
+    )));
     assert!(!merge_observed(&runtime, "pi", "sess-order", older).unwrap());
     let stored = read_one(&runtime, "pi", "sess-order").unwrap();
     let tokens = stored.context.tokens.as_ref().unwrap();
-    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
-    assert_eq!(tokens.reading_observed_at, Some(t(20)));
+    assert_eq!(tokens.reading_shape(), Some(ReadingShapeMarker::Call));
+    assert_eq!(tokens.reading_observed_at(), Some(t(20)));
     assert_eq!(
         tokens.reading().and_then(|r| r.occupancy_tokens()),
         Some(20_150)
     );
 
     let mut tie_occ_only = AgentContext::new("pi", t(20));
-    tie_occ_only.tokens = Some(AgentTokenUsage {
-        current_context_tokens: Some(9_000),
-        ..AgentTokenUsage::default()
-    });
+    tie_occ_only.tokens = Some(AgentTokenUsage::from_reading(
+        ContextReading::occupancy_only(
+            Occupancy::tokens(9_000),
+            OccupancyMeasure::ProviderFigure,
+            t(20),
+        ),
+    ));
     assert!(merge_observed(&runtime, "pi", "sess-order", tie_occ_only).unwrap());
     let after_tie = read_one(&runtime, "pi", "sess-order").unwrap();
     let tokens = after_tie.context.tokens.as_ref().unwrap();
     assert_eq!(
-        tokens.reading_shape,
+        tokens.reading_shape(),
         Some(ReadingShapeMarker::OccupancyProviderFigure)
     );
-    assert_eq!(tokens.current_context_tokens, Some(9_000));
-    assert_eq!(tokens.current_usage, None);
-    assert_eq!(tokens.used_percentage, None);
+    assert_eq!(tokens.reading_tokens(), Some(9_000));
+    assert_eq!(tokens.reading_call(), None);
+    assert_eq!(tokens.reading_percent(), None);
     assert_eq!(tokens.context_window_size, Some(200_000));
     assert_eq!(
         tokens
@@ -2013,63 +2024,57 @@ fn merge_observed_replaces_reading_whole_and_rejects_strictly_older_timestamps()
     );
 
     let mut newer_call = AgentContext::new("pi", t(30));
-    newer_call.tokens = Some(AgentTokenUsage {
-        current_usage: Some(current_usage(50, 5, 0, 1_000)),
-        ..AgentTokenUsage::default()
-    });
+    newer_call.tokens = Some(AgentTokenUsage::from_reading(ContextReading::from_call(
+        call_split(50, 5, 0, 1_000),
+        t(30),
+    )));
     assert!(merge_observed(&runtime, "pi", "sess-order", newer_call).unwrap());
     let after_call = read_one(&runtime, "pi", "sess-order").unwrap();
     let tokens = after_call.context.tokens.as_ref().unwrap();
-    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
-    assert_eq!(tokens.current_context_tokens, None);
+    assert_eq!(tokens.reading_shape(), Some(ReadingShapeMarker::Call));
     assert_eq!(
         tokens.reading().and_then(|r| r.occupancy_tokens()),
         Some(1_050)
     );
-    assert_eq!(tokens.reading_observed_at, Some(t(30)));
+    assert_eq!(tokens.reading_observed_at(), Some(t(30)));
 }
 
 #[test]
 fn apply_observation_marks_provider_and_call_and_preserves_newer_hook_reading() {
     use crate::agents::context::reading::{
-        CallSplit, ContextReading, Occupancy, ReadingShapeMarker,
+        ContextReading, Occupancy, OccupancyMeasure, ReadingShapeMarker,
     };
 
     let (_dir, runtime) = runtime();
     let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
 
     for (kind, occ, split) in [
-        ("antigravity", 14_383, current_usage(2_052, 14, 0, 8_075)),
-        ("copilot", 48_600, current_usage(8_000, 900, 0, 40_000)),
+        ("antigravity", 14_383, call_split(2_052, 14, 0, 8_075)),
+        ("copilot", 48_600, call_split(8_000, 900, 0, 40_000)),
     ] {
         let mut pushed = AgentContext::new(kind, t(20));
-        pushed.tokens = Some(AgentTokenUsage {
-            context_window_size: Some(1_000_000),
-            used_percentage: Some(5),
-            current_context_tokens: Some(occ),
-            current_usage: Some(split),
-            ..AgentTokenUsage::default()
-        });
+        pushed.tokens = Some(
+            AgentTokenUsage::from_reading(ContextReading::provider_and_call(
+                Occupancy::tokens(occ),
+                split,
+                t(20),
+            ))
+            .with_context_window(Some(1_000_000)),
+        );
         write(&runtime, kind, "sess-pair", &pushed, None, false).unwrap();
         let stored = read_one(&runtime, kind, "sess-pair").unwrap();
         let tokens = stored.context.tokens.as_ref().unwrap();
         assert_eq!(
-            tokens.reading_shape,
+            tokens.reading_shape(),
             Some(ReadingShapeMarker::ProviderAndCall),
             "{kind}"
         );
-        assert_eq!(tokens.reading_observed_at, Some(t(20)), "{kind}");
+        assert_eq!(tokens.reading_observed_at(), Some(t(20)), "{kind}");
         assert_eq!(
             tokens.reading(),
             Some(ContextReading::provider_and_call(
                 Occupancy::tokens(occ),
-                CallSplit::new(
-                    split.input_tokens,
-                    split.cache_creation_input_tokens,
-                    split.cache_read_input_tokens,
-                    split.output_tokens,
-                )
-                .unwrap(),
+                split,
                 t(20),
             )),
             "{kind}"
@@ -2077,21 +2082,26 @@ fn apply_observation_marks_provider_and_call_and_preserves_newer_hook_reading() 
     }
 
     let mut hook_newer = AgentContext::new("antigravity", t(50));
-    hook_newer.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        current_context_tokens: Some(55_000),
-        ..AgentTokenUsage::default()
-    });
+    hook_newer.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(55_000),
+            OccupancyMeasure::ProviderFigure,
+            t(50),
+        ))
+        .with_context_window(Some(1_000_000)),
+    );
     assert!(merge_observed(&runtime, "antigravity", "sess-cross", hook_newer).unwrap());
 
     let mut push_older = AgentContext::new("antigravity", t(30));
     push_older.session_name = Some("older-push-name".to_owned());
-    push_older.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        current_context_tokens: Some(10_000),
-        current_usage: Some(current_usage(1_000, 10, 0, 9_000)),
-        ..AgentTokenUsage::default()
-    });
+    push_older.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::provider_and_call(
+            Occupancy::tokens(10_000),
+            call_split(1_000, 10, 0, 9_000),
+            t(30),
+        ))
+        .with_context_window(Some(1_000_000)),
+    );
     write(
         &runtime,
         "antigravity",
@@ -2107,30 +2117,36 @@ fn apply_observation_marks_provider_and_call_and_preserves_newer_hook_reading() 
         Some("older-push-name")
     );
     let tokens = stored.context.tokens.as_ref().unwrap();
-    assert_eq!(tokens.current_context_tokens, Some(55_000));
-    assert_eq!(tokens.current_usage, None);
-    assert_eq!(tokens.reading_observed_at, Some(t(50)));
+    assert_eq!(tokens.reading_tokens(), Some(55_000));
+    assert_eq!(tokens.reading_call(), None);
+    assert_eq!(tokens.reading_observed_at(), Some(t(50)));
 }
 
 #[test]
 fn rejected_older_observed_frame_leaves_sidecar_window_unchanged() {
+    use crate::agents::context::reading::ContextReading;
+
     let (_dir, runtime) = runtime();
     let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
 
     let mut newer = AgentContext::new("pi", t(20));
-    newer.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_usage: Some(current_usage(20_000, 100, 0, 80_000)),
-        ..AgentTokenUsage::default()
-    });
+    newer.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(
+            call_split(20_000, 100, 0, 80_000),
+            t(20),
+        ))
+        .with_context_window(Some(200_000)),
+    );
     assert!(merge_observed(&runtime, "pi", "sess-a1", newer).unwrap());
 
     let mut older = AgentContext::new("pi", t(10));
-    older.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(100_000),
-        current_usage: Some(current_usage(2_000, 50, 0, 8_000)),
-        ..AgentTokenUsage::default()
-    });
+    older.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(
+            call_split(2_000, 50, 0, 8_000),
+            t(10),
+        ))
+        .with_context_window(Some(100_000)),
+    );
     assert!(!merge_observed(&runtime, "pi", "sess-a1", older).unwrap());
 
     let stored = read_one(&runtime, "pi", "sess-a1").unwrap();
@@ -2142,6 +2158,6 @@ fn rejected_older_observed_frame_leaves_sidecar_window_unchanged() {
             .and_then(|reading| reading.occupancy_tokens()),
         Some(100_000)
     );
-    assert_eq!(tokens.reading_observed_at, Some(t(20)));
+    assert_eq!(tokens.reading_observed_at(), Some(t(20)));
     assert_eq!(stored.context.observed_at, t(20));
 }

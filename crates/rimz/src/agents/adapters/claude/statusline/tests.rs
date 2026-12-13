@@ -86,11 +86,11 @@ fn full_payload_projects_every_field() {
     assert_eq!(tokens.context_window_size, Some(200000));
     assert_eq!(fill.display_percent(), Some(7));
     assert_eq!(fill.tokens(), Some(15_500));
-    let usage = tokens.current_usage.unwrap();
-    assert_eq!(usage.input_tokens, Some(8500));
-    assert_eq!(usage.output_tokens, Some(1200));
-    assert_eq!(usage.cache_creation_input_tokens, Some(5000));
-    assert_eq!(usage.cache_read_input_tokens, Some(2000));
+    let usage = reading.call().unwrap();
+    assert_eq!(usage.raw_fresh_input(), Some(8500));
+    assert_eq!(usage.raw_output(), Some(1200));
+    assert_eq!(usage.raw_cache_write(), Some(5000));
+    assert_eq!(usage.raw_cache_read(), Some(2000));
 
     let rate = ctx.rate_limits.unwrap();
     assert_eq!(rate.windows.len(), 3);
@@ -288,28 +288,28 @@ fn payload_tolerates_sparse_null_unknown_and_clamped_fields() {
         "context_window": { "used_percentage": 12, "current_usage": null }
     }));
     let tokens = ctx.tokens.unwrap();
-    assert_eq!(tokens.used_percentage, Some(12));
-    assert!(tokens.current_usage.is_none());
+    assert_eq!(tokens.reading_percent(), Some(12));
+    assert!(tokens.reading_call().is_none());
 
     // An all-null usage object carries nothing, so it collapses rather than
     // serializing as `{}`.
     let ctx = parse(json!({
         "context_window": { "used_percentage": 5, "current_usage": {} }
     }));
-    assert!(ctx.tokens.unwrap().current_usage.is_none());
+    assert!(ctx.tokens.unwrap().reading_call().is_none());
 
     // Newer Claude reports the same state as explicit zeros.
     let ctx = parse(json!({
         "context_window": { "used_percentage": 5, "current_usage": { "input_tokens": 0 } }
     }));
-    assert!(ctx.tokens.unwrap().current_usage.is_none());
+    assert!(ctx.tokens.unwrap().reading_call().is_none());
 
     // A newer Claude that adds keys must still parse.
     let ctx = parse(json!({ "model": { "id": "m" }, "brand_new_field": { "x": 1 } }));
     assert_eq!(ctx.model_id.as_deref(), Some("m"));
 
     let ctx = parse(json!({ "context_window": { "used_percentage": 250 } }));
-    assert_eq!(ctx.tokens.unwrap().used_percentage, Some(100));
+    assert_eq!(ctx.tokens.unwrap().reading_percent(), Some(100));
 
     // i64::MIN is out of Timestamp's range; the reset drops, the pct stays.
     let ctx = parse(json!({
@@ -888,12 +888,15 @@ fn wrong_typed_fields_and_sections_drop_only_their_own_datum() {
         (None, Some(7))
     );
     let tokens = ctx.tokens.unwrap();
-    let usage = tokens.current_usage.unwrap();
+    let usage = tokens.reading_call().unwrap();
     assert_eq!(
-        (tokens.context_window_size, tokens.used_percentage),
+        (tokens.context_window_size, tokens.reading_percent()),
         (Some(200_000), None)
     );
-    assert_eq!((usage.input_tokens, usage.output_tokens), (Some(12), None));
+    assert_eq!(
+        (usage.raw_fresh_input(), usage.raw_output()),
+        (Some(12), None)
+    );
     let rate = ctx.rate_limits.unwrap();
     assert_eq!(rate.windows.len(), 1);
     let w = &rate.windows[0];

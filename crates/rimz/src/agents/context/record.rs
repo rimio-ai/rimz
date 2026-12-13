@@ -6,7 +6,7 @@ use crate::agents::{
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
-use super::reading::{ReadingChannel, ReadingUpdate, normalize_tokens_with_shim};
+use super::reading::ReadingUpdate;
 use super::{AgentAccount, AgentContext, FieldPatch};
 
 #[cfg(any(test, feature = "testkit"))]
@@ -110,7 +110,7 @@ impl ModReadings {
             return;
         }
         if let Some(stored_tokens) = stored.tokens.as_ref()
-            && (stored_tokens.has_reading() || stored_tokens.reading_observed_at.is_some())
+            && (stored_tokens.has_reading() || stored_tokens.reading_observed_at().is_some())
         {
             let tokens = incoming.tokens.get_or_insert_with(AgentTokenUsage::default);
             tokens.copy_reading_from(stored_tokens);
@@ -209,9 +209,10 @@ impl AgentContextRecord {
         turn_error_observed: bool,
     ) -> bool {
         let fallback_at = self.fallback_reading_observed_at();
-        let incoming_reading = context.tokens.as_mut().and_then(|tokens| {
-            normalize_tokens_with_shim(kind, ReadingChannel::Push, tokens, context.observed_at)
-        });
+        let incoming_reading = context
+            .tokens
+            .as_mut()
+            .and_then(|tokens| tokens.reading_stamped_at(context.observed_at));
         if context
             .tokens
             .as_ref()
@@ -235,7 +236,7 @@ impl AgentContextRecord {
                 tokens.copy_reading_from(stored_tokens);
                 tokens.context_window_size = stored_tokens.context_window_size;
             } else if incoming_reading.is_none()
-                && (stored_tokens.has_reading() || stored_tokens.reading_observed_at.is_some())
+                && (stored_tokens.has_reading() || stored_tokens.reading_observed_at().is_some())
             {
                 context
                     .tokens
@@ -374,19 +375,8 @@ impl AgentContextRecord {
         }
         let observed_at = context.observed_at;
         let fallback_at = self.fallback_reading_observed_at();
-        let legacy_compacted = context.tokens.as_ref().is_some_and(|tokens| {
-            tokens.context_window_size.is_some()
-                && tokens.reading_shape.is_none()
-                && tokens.explicit_clear_at().is_none()
-                && tokens.current_context_tokens.is_none()
-                && tokens.used_percentage.is_none()
-                && tokens.current_usage.is_none()
-        });
-        if legacy_compacted && let Some(tokens) = context.tokens.as_mut() {
-            tokens.clear_reading_at(observed_at);
-        }
         if let Some(tokens) = context.tokens.as_mut() {
-            normalize_tokens_with_shim(kind, ReadingChannel::Mod, tokens, observed_at);
+            tokens.reading_stamped_at(observed_at);
         }
         if let Some(clear_at) = context
             .tokens
@@ -405,7 +395,7 @@ impl AgentContextRecord {
         if carried.model {
             changed |= self.context.model_display_name.take().is_some();
         }
-        self.merge_observed_with_channel(kind, ReadingChannel::Mod, context, observed_at) || changed
+        self.merge_observed(kind, context, observed_at) || changed
     }
 
     /// Stamp an incoming account with the instant its source read it. A re-read
@@ -461,16 +451,6 @@ impl AgentContextRecord {
     pub(crate) fn merge_observed(
         &mut self,
         kind: &str,
-        context: AgentContext,
-        observed_at: Timestamp,
-    ) -> bool {
-        self.merge_observed_with_channel(kind, ReadingChannel::HookObserved, context, observed_at)
-    }
-
-    fn merge_observed_with_channel(
-        &mut self,
-        kind: &str,
-        channel: ReadingChannel,
         mut context: AgentContext,
         observed_at: Timestamp,
     ) -> bool {
@@ -530,14 +510,8 @@ impl AgentContextRecord {
             changed = true;
         }
         if let Some(tokens) = context.tokens {
-            changed |= merge_observed_tokens(
-                kind,
-                channel,
-                &mut self.context.tokens,
-                tokens,
-                observed_at,
-                fallback_at,
-            );
+            changed |=
+                merge_observed_tokens(&mut self.context.tokens, tokens, observed_at, fallback_at);
         }
         if let Some(cost) = context.cost
             && let Some(total_cost_usd) = cost.total_cost_usd
@@ -560,15 +534,12 @@ impl AgentContextRecord {
 }
 
 fn merge_observed_tokens(
-    kind: &str,
-    channel: ReadingChannel,
     prior: &mut Option<AgentTokenUsage>,
     mut incoming: AgentTokenUsage,
     observed_at: Timestamp,
     fallback_at: Timestamp,
 ) -> bool {
-    let legacy_pct = incoming.used_percentage;
-    let incoming_reading = normalize_tokens_with_shim(kind, channel, &mut incoming, observed_at);
+    let incoming_reading = incoming.reading_stamped_at(observed_at);
     if incoming == AgentTokenUsage::default() {
         return false;
     }
@@ -588,7 +559,7 @@ fn merge_observed_tokens(
     if incoming.context_window_size.is_some() {
         target.context_window_size = incoming.context_window_size;
     }
-    target.apply_reading_update_with_legacy(update, fallback_at, legacy_pct);
+    target.apply_reading_update(update, fallback_at);
     super::merge_session_usage(&mut target.session_usage, incoming.session_usage);
     *target != before
 }

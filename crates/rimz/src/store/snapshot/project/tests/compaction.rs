@@ -512,10 +512,7 @@ fn turn_ended() -> serde_json::Value {
 }
 
 fn retired_usage() -> crate::agents::AgentUsageSummary {
-    crate::agents::AgentUsageSummary {
-        context_window: Some(200_000),
-        ..Default::default()
-    }
+    crate::agents::AgentUsageSummary::default().with_context_window(Some(200_000))
 }
 
 #[test]
@@ -532,8 +529,7 @@ fn compaction_preserves_the_published_capacity_beside_its_window() {
     .remove(0);
     assert_eq!(agent.usage.context_window, Some(200_000));
     assert_eq!(agent.usage.context_capacity, Some(400_000));
-    assert_eq!(agent.usage.total_tokens, None);
-    assert_eq!(agent.usage.fresh_input_tokens, None);
+    assert_eq!(agent.usage.reading(), None);
 }
 
 #[test]
@@ -569,7 +565,10 @@ fn codex_estimate_keeps_the_gap_until_a_model_call_reports_its_split() {
     let agent = reduce_agent_states(&events).remove(0);
     assert!(agent.compacted_unmeasured);
     assert_eq!(agent.compaction_count, 1);
-    assert_eq!(agent.usage.context_pct, Some(5));
+    assert_eq!(
+        agent.context_fill().and_then(ContextFill::display_percent),
+        Some(5)
+    );
     assert_eq!(agent.usage.reading().and_then(ContextReading::call), None);
     assert!(agent.compacted_awaiting_prompt.is_some());
 
@@ -580,7 +579,10 @@ fn codex_estimate_keeps_the_gap_until_a_model_call_reports_its_split() {
     ));
     let agent = reduce_agent_states(&events).remove(0);
     assert!(agent.compacted_unmeasured);
-    assert_eq!(agent.usage.context_pct, Some(5));
+    assert_eq!(
+        agent.context_fill().and_then(ContextFill::display_percent),
+        Some(5)
+    );
     assert!(agent.compacted_awaiting_prompt.is_none());
 
     let mut delayed_echo = events.clone();
@@ -596,19 +598,16 @@ fn codex_estimate_keeps_the_gap_until_a_model_call_reports_its_split() {
         Some(16_729),
         "a re-retired estimate keeps the pre-compaction count"
     );
-    assert_eq!(agent.usage.context_pct, Some(5));
+    assert_eq!(
+        agent.context_fill().and_then(ContextFill::display_percent),
+        Some(5)
+    );
     assert_eq!(agent.compaction_count, 1);
-    // Codex's sidecar still holds the reading from before the compaction.
     let mut context = crate::agents::AgentContext::new("codex", epoch());
-    context.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(372_400),
-        used_percentage: Some(4),
-        current_usage: Some(crate::agents::AgentCurrentUsage {
-            input_tokens: Some(16_729),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    context.tokens = Some(
+        crate::agents::AgentTokenUsage::from_call_split(Some(16_729), None, None, None)
+            .with_context_window(Some(372_400)),
+    );
     agent.attach_context(Some(context));
     let card = crate::store::snapshot::row::AgentCard::from_agent(&agent, epoch());
     assert!(card.compacted_unmeasured, "the stale sidecar ends no gap");
@@ -627,7 +626,10 @@ fn codex_estimate_keeps_the_gap_until_a_model_call_reports_its_split() {
     ));
     let agent = reduce_agent_states(&events).remove(0);
     assert!(!agent.compacted_unmeasured);
-    assert_eq!(agent.usage.context_pct, Some(8));
+    assert_eq!(
+        agent.context_fill().and_then(ContextFill::display_percent),
+        Some(8)
+    );
 }
 
 #[test]
@@ -647,8 +649,7 @@ fn claude_compaction_hooks_with_the_same_widened_reading_keep_usage_retired() {
     let agent = reduce_agent_states(&events).remove(0);
     assert!(agent.compacted_unmeasured);
     assert_eq!(agent.retired_context_tokens, Some(100_000));
-    assert_eq!(agent.usage.total_tokens, None);
-    assert_eq!(agent.usage.context_pct, None);
+    assert_eq!(agent.usage.reading(), None);
 }
 
 #[test]
@@ -836,10 +837,14 @@ fn completed_compaction_retires_the_usage_measured_before_it() {
     ));
     let agent = reduce_agent_states(&events).remove(0);
     assert!(!agent.compacted_unmeasured);
-    assert_eq!(agent.usage.fresh_input_tokens, Some(6_000));
-    assert_eq!(agent.usage.cache_read_input_tokens, None);
-    assert_eq!(agent.usage.output_tokens, Some(40));
-    assert_eq!(agent.usage.context_pct, Some(3));
+    let call = agent.usage.reading_call().expect("post-compaction call");
+    assert_eq!(call.raw_fresh_input(), Some(6_000));
+    assert_eq!(call.raw_cache_read(), None);
+    assert_eq!(call.raw_output(), Some(40));
+    assert_eq!(
+        agent.context_fill().and_then(ContextFill::display_percent),
+        Some(3)
+    );
     assert_eq!(agent.retired_context_tokens, Some(85_000));
 }
 
@@ -853,8 +858,14 @@ fn failed_compaction_keeps_the_usage_and_retires_nothing() {
     .remove(0);
 
     assert!(!agent.compacted_unmeasured);
-    assert_eq!(agent.usage.fresh_input_tokens, Some(5_000));
-    assert_eq!(agent.usage.context_pct, Some(42));
+    assert_eq!(
+        agent.usage.reading_call().and_then(|c| c.raw_fresh_input()),
+        Some(5_000)
+    );
+    assert_eq!(
+        agent.context_fill().and_then(ContextFill::display_percent),
+        Some(42)
+    );
     assert_eq!(agent.compaction_count, 0);
     assert_eq!(agent.retired_context_tokens, None);
 }
@@ -894,13 +905,11 @@ fn derived_close_shows_the_reading_its_closing_signal_carries() {
         assert_eq!(agent.compaction_count, 1, "{kind}");
         assert!(agent.compacted_at.is_some(), "{kind}");
         assert_eq!(agent.retired_context_tokens, Some(85_000), "{kind}");
+        assert_eq!(agent.usage.context_window, Some(200_000), "{kind}");
+        assert_eq!(agent.usage.reading_tokens(), Some(7_000), "{kind}");
         assert_eq!(
-            agent.usage,
-            crate::agents::AgentUsageSummary {
-                context_pct: Some(3),
-                total_tokens: Some(7_000),
-                ..retired_usage()
-            },
+            agent.context_fill().and_then(ContextFill::display_percent),
+            Some(3),
             "{kind}"
         );
     }
@@ -932,10 +941,8 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     ])
     .remove(0);
     let mut context = crate::agents::AgentContext::new("claude", epoch());
-    context.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(200_000),
-        ..Default::default()
-    });
+    context.tokens =
+        Some(crate::agents::AgentTokenUsage::default().with_context_window(Some(200_000)));
     agent.attach_context(Some(context));
 
     let row = row_from_agent(&agent, epoch());
@@ -946,7 +953,7 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
     assert!(!crate::store::message::AutoCompact::Tokens(50_000).triggered(&agent));
 
     let tokens = agent.context.as_mut().and_then(|c| c.tokens.as_mut());
-    tokens.expect("sidecar tokens").used_percentage = Some(3);
+    tokens.expect("sidecar tokens").set_percent(3);
     agent.attach_context(agent.context.clone());
     let row = row_from_agent(&agent, epoch());
     assert_eq!(row.context_fill(), None);
@@ -957,10 +964,7 @@ fn card_after_a_completed_compaction_reads_only_the_fresh_sidecar() {
         .as_mut()
         .and_then(|c| c.tokens.as_mut())
         .unwrap();
-    tokens.current_usage = Some(crate::agents::AgentCurrentUsage {
-        input_tokens: Some(6_000),
-        ..Default::default()
-    });
+    tokens.set_call_split(Some(6_000), None, None, None);
     agent.attach_context(agent.context.clone());
     let row = row_from_agent(&agent, epoch());
     assert_eq!(
@@ -990,23 +994,20 @@ fn compacted_reading() -> serde_json::Value {
 
 #[test]
 fn successful_end_without_an_open_bracket_retires_the_usage() {
-    for (label, closing, expected) in [
+    for (label, closing, expected_tokens, expected_pct) in [
         (
             "the close reports the compacted total",
             compacted_reading(),
-            crate::agents::AgentUsageSummary {
-                context_pct: Some(2),
-                total_tokens: Some(5_717),
-                ..retired_usage()
-            },
+            Some(5_717),
+            Some(2),
         ),
         (
             "the close re-reports the old split",
             full_reading(),
-            retired_usage(),
+            None,
+            None,
         ),
     ] {
-        // The `PreCompact` that opens the bracket was lost.
         let agent = reduce_agent_states(&[
             lifecycle_reading("UserPromptSubmit", signal("turn_started"), full_reading()),
             lifecycle_reading(
@@ -1017,7 +1018,13 @@ fn successful_end_without_an_open_bracket_retires_the_usage() {
         ])
         .remove(0);
 
-        assert_eq!(agent.usage, expected, "{label}");
+        assert_eq!(agent.usage.context_window, Some(200_000), "{label}");
+        assert_eq!(agent.usage.reading_tokens(), expected_tokens, "{label}");
+        assert_eq!(
+            agent.context_fill().and_then(ContextFill::display_percent),
+            expected_pct,
+            "{label}"
+        );
         assert!(agent.compacted_unmeasured, "{label}");
         assert_eq!(agent.retired_context_tokens, Some(85_000), "{label}");
         assert_eq!(agent.compaction_count, 1, "{label}");
@@ -1117,7 +1124,10 @@ fn failed_end_without_an_open_bracket_retires_nothing() {
     .remove(0);
 
     assert!(!agent.compacted_unmeasured);
-    assert_eq!(agent.usage.fresh_input_tokens, Some(5_000));
+    assert_eq!(
+        agent.usage.reading_call().and_then(|c| c.raw_fresh_input()),
+        Some(5_000)
+    );
     assert_eq!(agent.retired_context_tokens, None);
     assert_eq!(agent.compaction_count, 0);
 }
@@ -1139,7 +1149,13 @@ fn end_after_an_early_close_keeps_the_retired_value_and_the_count() {
     assert_eq!(lowered.compacted_at, None);
     assert_eq!(lowered.retired_context_tokens, None);
     assert!(!lowered.compacted_unmeasured);
-    assert_eq!(lowered.usage.fresh_input_tokens, Some(5_000));
+    assert_eq!(
+        lowered
+            .usage
+            .reading_call()
+            .and_then(|c| c.raw_fresh_input()),
+        Some(5_000)
+    );
 
     let mut events = before_end.to_vec();
     events.push(lifecycle_reading(
@@ -1173,8 +1189,11 @@ fn second_end_of_one_compaction_keeps_the_fresh_figure() {
 
     assert_eq!(agent.compaction_count, 1);
     assert_eq!(agent.retired_context_tokens, Some(85_000));
-    assert_eq!(agent.usage.total_tokens, Some(5_717));
-    assert_eq!(agent.usage.context_pct, Some(2));
+    assert_eq!(agent.usage.reading_tokens(), Some(5_717));
+    assert_eq!(
+        agent.context_fill().and_then(ContextFill::display_percent),
+        Some(2)
+    );
 }
 
 #[test]
@@ -1225,14 +1244,7 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
 
     let sidecar = |kind: &str, used: u64| {
         let mut ctx = AgentContext::new(kind, jiff::Timestamp::now());
-        ctx.tokens = Some(AgentTokenUsage {
-            context_window_size: Some(1_000_000),
-            used_percentage: Some(((used * 100) / 1_000_000) as u8),
-            current_context_tokens: Some(used),
-            current_usage: None,
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        });
+        ctx.tokens = Some(AgentTokenUsage::from_tokens(used).with_context_window(Some(1_000_000)));
         ctx
     };
     let stamped_event = |source: &str, event_name: &str, sig: serde_json::Value, retired: u64| {
@@ -1456,7 +1468,11 @@ fn native_non_end_signals_lower_head_without_counting_or_retiring() {
         assert_eq!(agent.compacted_at, None, "{label}");
         assert_eq!(agent.retired_context_tokens, None, "{label}");
         assert!(!agent.compacted_unmeasured, "{label}");
-        assert_eq!(agent.usage.fresh_input_tokens, Some(5_000), "{label}");
+        assert_eq!(
+            agent.usage.reading_call().and_then(|c| c.raw_fresh_input()),
+            Some(5_000),
+            "{label}"
+        );
     }
 }
 
@@ -1536,7 +1552,7 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(after_post.turn_ended_at, Some(ts(5)), "{label}");
         assert_eq!(after_post.retired_context_tokens, Some(85_000), "{label}");
         assert!(after_post.compacted_unmeasured, "{label}");
-        assert_eq!(after_post.usage.total_tokens, Some(5_717), "{label}");
+        assert_eq!(after_post.usage.reading_tokens(), Some(5_717), "{label}");
         assert_eq!(
             after_post.compacted_awaiting_prompt,
             at_rest.then_some(ts(5)),
@@ -1568,7 +1584,7 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(adjacent.compaction_count, 1);
         assert_eq!(adjacent.compacted_at, Some(ts(3)));
         assert_eq!(adjacent.retired_context_tokens, Some(85_000));
-        assert_eq!(adjacent.usage.total_tokens, Some(5_717));
+        assert_eq!(adjacent.usage.reading_tokens(), Some(5_717));
 
         let separated = reduce_agent_states(&[
             reading_at(
@@ -1601,7 +1617,13 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(separated.compacted_at, Some(ts(3)));
         assert_eq!(separated.retired_context_tokens, Some(85_000));
         assert!(!separated.compacted_unmeasured);
-        assert_eq!(separated.usage.fresh_input_tokens, Some(6_000));
+        assert_eq!(
+            separated
+                .usage
+                .reading_call()
+                .and_then(|c| c.raw_fresh_input()),
+            Some(6_000)
+        );
         assert_eq!(separated.compacted_awaiting_prompt, None);
     }
 
@@ -1630,7 +1652,7 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(reused.turn_ended_at, Some(ts(3)));
         assert_eq!(reused.compacted_awaiting_prompt, Some(ts(3)));
         assert_eq!(reused.retired_context_tokens, Some(85_000));
-        assert_eq!(reused.usage.total_tokens, Some(5_717));
+        assert_eq!(reused.usage.reading_tokens(), Some(5_717));
     }
 
     // 4. Head lowered early by a tool report, then echo and PostCompact.
@@ -1658,7 +1680,7 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(early_lowered.compaction_count, 1);
         assert_eq!(early_lowered.compacted_at, Some(ts(5)));
         assert_eq!(early_lowered.retired_context_tokens, Some(85_000));
-        assert_eq!(early_lowered.usage.total_tokens, Some(5_717));
+        assert_eq!(early_lowered.usage.reading_tokens(), Some(5_717));
     }
 
     // 5. Legacy unflagged records (echo omitted / false) with adjacent ends in every order.
@@ -1777,7 +1799,7 @@ fn native_compaction_counts_and_retires_once_across_echo_and_legacy_orders() {
         assert_eq!(agent.compaction_count, 1, "{label}");
         assert!(agent.compacted_at.is_some(), "{label}");
         assert_eq!(agent.retired_context_tokens, Some(85_000), "{label}");
-        assert_eq!(agent.usage.total_tokens, Some(5_717), "{label}");
+        assert_eq!(agent.usage.reading_tokens(), Some(5_717), "{label}");
     }
 }
 
@@ -2503,10 +2525,7 @@ fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
     assert_eq!(closed.retired_context_tokens, Some(14_383));
 
     let make_sidecar = |reading: ContextReading| {
-        let tokens = AgentTokenUsage {
-            context_window_size: Some(1_048_576),
-            ..AgentTokenUsage::from_reading(reading)
-        };
+        let tokens = AgentTokenUsage::from_reading(reading).with_context_window(Some(1_048_576));
         AgentContext {
             tokens: Some(tokens),
             ..AgentContext::new("antigravity", now)
@@ -2537,7 +2556,7 @@ fn opener_evidence_activates_on_close_clears_on_lower_and_matches_two_facts() {
             .context
             .as_ref()
             .and_then(|c| c.tokens.as_ref())
-            .and_then(|t| t.current_usage),
+            .and_then(|t| t.reading_call()),
         None
     );
 
@@ -2710,10 +2729,8 @@ fn compaction_close_retires_both_opener_sidecar_and_carried_durable_readings() {
     );
 
     let make_sidecar = |call: CallSplit| {
-        let tokens = AgentTokenUsage {
-            context_window_size: Some(200_000),
-            ..AgentTokenUsage::from_reading(ContextReading::from_call(call, t))
-        };
+        let tokens = AgentTokenUsage::from_reading(ContextReading::from_call(call, t))
+            .with_context_window(Some(200_000));
         AgentContext {
             tokens: Some(tokens),
             ..AgentContext::new("omp", t)
@@ -2799,10 +2816,8 @@ fn claude_echo_before_post_compact_keeps_opener_evidence_without_durable_reading
     assert_eq!(closed.retired_context_tokens, Some(64_000));
 
     let make_sidecar = |call: CallSplit| {
-        let tokens = AgentTokenUsage {
-            context_window_size: Some(200_000),
-            ..AgentTokenUsage::from_reading(ContextReading::from_call(call, t))
-        };
+        let tokens = AgentTokenUsage::from_reading(ContextReading::from_call(call, t))
+            .with_context_window(Some(200_000));
         AgentContext {
             tokens: Some(tokens),
             ..AgentContext::new("claude", t)

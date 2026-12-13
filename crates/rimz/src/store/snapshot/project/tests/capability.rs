@@ -233,11 +233,14 @@ fn lifecycle_carries_stable_fields_forward_when_event_omits_them() {
     // The gauge percentage is derived from the carried window and used split
     // (cache_read + fresh_input = 10_200 of 258_400 ≈ 3%), so it stays
     // consistent with the window label across an event that omits it.
-    assert_eq!(agent.usage.context_pct, Some(3));
-    assert_eq!(agent.usage.total_tokens, Some(12_400));
-    assert_eq!(agent.usage.cache_read_input_tokens, Some(9_000));
-    assert_eq!(agent.usage.fresh_input_tokens, Some(1_200));
-    assert_eq!(agent.usage.output_tokens, Some(800));
+    assert_eq!(
+        agent.context_fill().and_then(|fill| fill.display_percent()),
+        Some(3)
+    );
+    let call = agent.usage.reading_call().unwrap();
+    assert_eq!(call.raw_cache_read(), Some(9_000));
+    assert_eq!(call.raw_fresh_input(), Some(1_200));
+    assert_eq!(call.raw_output(), Some(800));
     assert_eq!(agent.profile.as_deref(), Some("codex-coder"));
     assert_eq!(agent.mode, Some(crate::agents::PermissionMode::Yolo));
     assert_eq!(agent.isolation, Some(crate::config::Isolation::Scoped));
@@ -420,8 +423,11 @@ fn context_gauge_tracks_the_carried_window_across_a_marker_drop() {
     assert_eq!(agents.len(), 1);
     let agent = &agents[0];
     assert_eq!(agent.usage.context_window, Some(1_000_000));
-    assert_eq!(agent.usage.context_pct, Some(16));
-    assert_eq!(agent.usage.total_tokens, Some(164_270));
+    assert_eq!(
+        agent.context_fill().and_then(|fill| fill.display_percent()),
+        Some(16)
+    );
+    assert_eq!(agent.usage.reading_tokens(), Some(164_270));
 }
 
 #[test]
@@ -444,7 +450,10 @@ fn context_gauge_derives_from_the_descriptor_default_when_no_window_reported() {
     assert_eq!(agents.len(), 1);
     let agent = &agents[0];
     assert_eq!(agent.usage.context_window, None);
-    assert_eq!(agent.usage.context_pct, Some(50));
+    assert_eq!(
+        agent.context_fill().and_then(|fill| fill.display_percent()),
+        Some(50)
+    );
 }
 
 #[test]

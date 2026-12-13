@@ -2464,7 +2464,7 @@ fn inbox_room_snapshot(now: Timestamp) -> SidebarSnapshot {
         registered_at: Some(inbox_mins_ago(now, 30)),
         ..Default::default()
     };
-    witty_card.usage.context_pct = Some(17);
+    witty_card.usage = rimz::testkit::usage_percent(17);
     let (mut witty_row, mut witty_agent) = inbox_fixture_agent(
         "witty-lens",
         3,

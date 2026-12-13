@@ -866,10 +866,7 @@ mod tests {
         let at = |ms: i64| jiff::Timestamp::from_millisecond(ms).unwrap();
         let make_snapshot = |tokens: u64, ms: i64| {
             let mut ctx = AgentContext::new("claude", at(ms));
-            ctx.tokens = Some(AgentTokenUsage {
-                current_context_tokens: Some(tokens),
-                ..Default::default()
-            });
+            ctx.tokens = Some(AgentTokenUsage::from_tokens(tokens));
             let row = SidebarRow {
                 id: "sess-a5".to_owned(),
                 name: "claude".to_owned(),

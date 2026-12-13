@@ -793,7 +793,11 @@ fn config_fold_stamps_agent_context_severity() {
     let path = Path::new("/repo/main");
     let agent_row = |pct: Option<u8>| {
         let mut row = activity_row(true, Some(AgentStatus::Running), Timestamp::now(), path);
-        row.as_agent_mut().unwrap().usage.context_pct = pct;
+        if let Some(pct) = pct {
+            row.as_agent_mut().unwrap().usage.set_percent(pct);
+        } else {
+            row.as_agent_mut().unwrap().usage.clear_reading();
+        }
         row
     };
     let mut scaled_row = agent_row(Some(8));

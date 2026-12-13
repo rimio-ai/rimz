@@ -202,54 +202,51 @@ fn local_token_patches_preserve_established_and_replace_current_usage() {
     let exact_window = definition.default_context_window.unwrap() - 1_000;
     let mut context = AgentContext::new("kimi", Timestamp::now());
     context.model_id = Some("kimi-k2.5".to_owned());
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(exact_window),
-        used_percentage: Some(42),
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(100),
-            ..AgentCurrentUsage::default()
-        }),
-        session_usage: Some(AgentSessionUsage {
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+    let call_100 = reading::CallSplit::new(Some(100), None, None, None).unwrap();
+    context.tokens = Some(
+        AgentTokenUsage::from_reading(
+            reading::ContextReading::from_call(call_100, t0).with_companion_percent(42.0),
+        )
+        .with_context_window(Some(exact_window))
+        .with_session_usage(Some(AgentSessionUsage {
             input_tokens: Some(500),
             output_tokens: Some(20),
             ..AgentSessionUsage::default()
-        }),
-        ..AgentTokenUsage::default()
-    });
-
-    LocalContextPatch {
-        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-            context_window_size: definition.default_context_window,
-            current_usage: Some(AgentCurrentUsage::default()),
-            ..AgentTokenUsage::default()
         })),
+    );
+
+    let no_occupancy_refresh: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "context_window_size": definition.default_context_window,
+        "current_usage": {},
+    }))
+    .unwrap();
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(no_occupancy_refresh)),
         ..LocalContextPatch::default()
     }
     .apply(&mut context, definition);
     let preserved = context.tokens.as_ref().unwrap();
-    assert_eq!(preserved.used_percentage, Some(42));
+    assert_eq!(preserved.reading_percent(), Some(42));
     assert_eq!(preserved.context_window_size, Some(exact_window));
 
     LocalContextPatch {
-        tokens: LocalTokenPatch::ReplaceCurrentPreservingSession(Some(AgentTokenUsage {
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: Some(7),
-                ..AgentCurrentUsage::default()
-            }),
-            session_usage: Some(AgentSessionUsage {
-                input_tokens: Some(450),
-                output_tokens: Some(25),
-                ..AgentSessionUsage::default()
-            }),
-            ..AgentTokenUsage::default()
-        })),
+        tokens: LocalTokenPatch::ReplaceCurrentPreservingSession(Some(
+            AgentTokenUsage::from_call_split(Some(7), None, None, None)
+                .with_observed_at(t0)
+                .with_session_usage(Some(AgentSessionUsage {
+                    input_tokens: Some(450),
+                    output_tokens: Some(25),
+                    ..AgentSessionUsage::default()
+                })),
+        )),
         ..LocalContextPatch::default()
     }
     .apply(&mut context, definition);
     let replaced = context.tokens.as_ref().unwrap();
     assert_eq!(replaced.context_window_size, Some(exact_window));
     assert_eq!(
-        replaced.current_usage.as_ref().unwrap().input_tokens,
+        replaced.reading_call().and_then(|c| c.raw_fresh_input()),
         Some(7)
     );
     assert_eq!(
@@ -269,34 +266,38 @@ fn local_token_patches_preserve_established_and_replace_current_usage() {
     .apply(&mut context, definition);
     let cleared = context.tokens.as_ref().unwrap();
     assert_eq!(cleared.context_window_size, None);
-    assert_eq!(cleared.current_usage, None);
+    assert_eq!(cleared.reading(), None);
     assert!(cleared.session_usage.is_some());
 
     let mut session_only = AgentContext {
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            used_percentage: Some(25),
-            current_context_tokens: Some(50_000),
-            ..AgentTokenUsage::default()
-        }),
+        tokens: Some(
+            AgentTokenUsage::from_reading(
+                reading::ContextReading::occupancy_only(
+                    reading::Occupancy::tokens(50_000),
+                    reading::OccupancyMeasure::CallInput,
+                    t0,
+                )
+                .with_companion_percent(25.0),
+            )
+            .with_context_window(Some(200_000)),
+        ),
         ..AgentContext::default()
     };
     LocalContextPatch {
-        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-            session_usage: Some(AgentSessionUsage {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(
+            AgentTokenUsage::default().with_session_usage(Some(AgentSessionUsage {
                 input_tokens: Some(10),
                 cache_read_input_tokens: Some(90),
                 ..AgentSessionUsage::default()
-            }),
-            ..AgentTokenUsage::default()
-        })),
+            })),
+        )),
         ..LocalContextPatch::default()
     }
     .apply(&mut session_only, definition);
     let merged = session_only.tokens.as_ref().unwrap();
     assert_eq!(merged.context_window_size, Some(200_000));
-    assert_eq!(merged.used_percentage, Some(25));
-    assert_eq!(merged.current_context_tokens, Some(50_000));
+    assert_eq!(merged.reading_percent(), Some(25));
+    assert_eq!(merged.reading_tokens(), Some(50_000));
     assert_eq!(
         merged
             .session_usage
@@ -396,10 +397,9 @@ fn local_refresh_derives_monotonic_session_usage_from_spend_fold() {
         "droid",
         "sess-3",
         AgentContext {
-            tokens: Some(AgentTokenUsage {
-                session_usage: Some(adapter_session.clone()),
-                ..AgentTokenUsage::default()
-            }),
+            tokens: Some(
+                AgentTokenUsage::default().with_session_usage(Some(adapter_session.clone())),
+            ),
             ..AgentContext::default()
         },
     );
@@ -410,12 +410,17 @@ fn local_refresh_derives_monotonic_session_usage_from_spend_fold() {
         "claude",
         "sess-4",
         AgentContext {
-            tokens: Some(AgentTokenUsage {
-                context_window_size: Some(200_000),
-                used_percentage: Some(25),
-                current_context_tokens: Some(50_000),
-                ..AgentTokenUsage::default()
-            }),
+            tokens: Some(
+                AgentTokenUsage::from_reading(
+                    reading::ContextReading::occupancy_only(
+                        reading::Occupancy::tokens(50_000),
+                        reading::OccupancyMeasure::CallInput,
+                        Timestamp::UNIX_EPOCH,
+                    )
+                    .with_companion_percent(25.0),
+                )
+                .with_context_window(Some(200_000)),
+            ),
             ..AgentContext::default()
         },
     );
@@ -427,8 +432,8 @@ fn local_refresh_derives_monotonic_session_usage_from_spend_fold() {
     let established_window = established.context.tokens.as_ref().map(|tokens| {
         (
             tokens.context_window_size,
-            tokens.used_percentage,
-            tokens.current_context_tokens,
+            tokens.reading_percent(),
+            tokens.reading_tokens(),
         )
     });
     let established_hit = session_of(&established).and_then(|session| session.cache_hit_percent());
@@ -437,24 +442,18 @@ fn local_refresh_derives_monotonic_session_usage_from_spend_fold() {
         "codex",
         "sess-5",
         AgentContext {
-            tokens: Some(AgentTokenUsage {
-                session_usage: Some(usage(100, 20, 0, 400)),
-                ..AgentTokenUsage::default()
-            }),
+            tokens: Some(
+                AgentTokenUsage::default().with_session_usage(Some(usage(100, 20, 0, 400))),
+            ),
             ..AgentContext::default()
         },
     );
     apply(
         &mut preserved,
-        LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: Some(15),
-                output_tokens: Some(5),
-                ..AgentCurrentUsage::default()
-            }),
-            ..AgentTokenUsage::default()
-        })),
+        LocalTokenPatch::PreserveEstablished(Some(
+            AgentTokenUsage::from_call_split(Some(15), None, None, Some(5))
+                .with_context_window(Some(200_000)),
+        )),
         FieldPatch::Set(LocalSpendFold::default()),
     );
     let preserved_session = session_of(&preserved);
@@ -493,18 +492,17 @@ fn local_refresh_derives_monotonic_session_usage_from_spend_fold() {
 fn authoritative_current_clears_unestablished_tokens_but_preserves_a_real_gauge() {
     let definition = crate::agents::spec_by_kind("kiro").expect("Kiro definition is registered");
     let mut fresh = AgentContext::new("kiro", Timestamp::now());
-    fresh.tokens = Some(AgentTokenUsage {
-        current_usage: Some(AgentCurrentUsage::default()),
-        ..AgentTokenUsage::default()
-    });
+    fresh.tokens = Some(
+        serde_json::from_value(serde_json::json!({
+            "current_usage": {},
+        }))
+        .unwrap(),
+    );
 
     LocalContextPatch::authoritative_current().apply(&mut fresh, definition);
     assert_eq!(fresh.tokens, None);
 
-    let established = AgentTokenUsage {
-        used_percentage: Some(42),
-        ..AgentTokenUsage::default()
-    };
+    let established = AgentTokenUsage::from_percent(42);
     fresh.tokens = Some(established.clone());
     LocalContextPatch::authoritative_current().apply(&mut fresh, definition);
     assert_eq!(fresh.tokens, Some(established));
@@ -517,39 +515,43 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
     // 1. Established push gauge + provider window survives a no-occupancy local refresh
     // carrying a different window and updated session_usage.
     let mut established = AgentContext::new("grok", Timestamp::now());
-    established.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(256_000),
-        used_percentage: Some(8),
-        current_context_tokens: Some(20_345),
-        current_usage: None,
-        session_usage: Some(AgentSessionUsage {
+    established.tokens = Some(
+        AgentTokenUsage::from_reading(
+            reading::ContextReading::occupancy_only(
+                reading::Occupancy::tokens(20_345),
+                reading::OccupancyMeasure::ProviderFigure,
+                Timestamp::UNIX_EPOCH,
+            )
+            .with_companion_percent(8.0),
+        )
+        .with_context_window(Some(256_000))
+        .with_session_usage(Some(AgentSessionUsage {
             input_tokens: Some(17_785),
             output_tokens: Some(30),
             cache_creation_input_tokens: Some(0),
             cache_read_input_tokens: Some(2_560),
             thinking_tokens: None,
-        }),
-        ..AgentTokenUsage::default()
-    });
-    LocalContextPatch {
-        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            session_usage: Some(AgentSessionUsage {
-                input_tokens: Some(20_000),
-                output_tokens: Some(50),
-                cache_creation_input_tokens: Some(500),
-                cache_read_input_tokens: Some(1_000),
-                thinking_tokens: Some(15),
-            }),
-            ..AgentTokenUsage::default()
         })),
+    );
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(
+            AgentTokenUsage::default()
+                .with_context_window(Some(200_000))
+                .with_session_usage(Some(AgentSessionUsage {
+                    input_tokens: Some(20_000),
+                    output_tokens: Some(50),
+                    cache_creation_input_tokens: Some(500),
+                    cache_read_input_tokens: Some(1_000),
+                    thinking_tokens: Some(15),
+                })),
+        )),
         ..LocalContextPatch::default()
     }
     .apply(&mut established, definition);
     let tokens = established.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(256_000));
-    assert_eq!(tokens.used_percentage, Some(8));
-    assert_eq!(tokens.current_context_tokens, Some(20_345));
+    assert_eq!(tokens.reading_percent(), Some(8));
+    assert_eq!(tokens.reading_tokens(), Some(20_345));
     assert_eq!(
         tokens.session_usage,
         Some(AgentSessionUsage {
@@ -563,15 +565,13 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
 
     // 2. With no established prior, a no-occupancy local reading lands whole (window included).
     let mut cold = AgentContext::new("grok", Timestamp::now());
-    let local_reading = AgentTokenUsage {
-        context_window_size: Some(256_000),
-        session_usage: Some(AgentSessionUsage {
+    let local_reading = AgentTokenUsage::default()
+        .with_context_window(Some(256_000))
+        .with_session_usage(Some(AgentSessionUsage {
             input_tokens: Some(5_000),
             output_tokens: Some(20),
             ..AgentSessionUsage::default()
-        }),
-        ..AgentTokenUsage::default()
-    };
+        }));
     LocalContextPatch {
         tokens: LocalTokenPatch::PreserveEstablished(Some(local_reading.clone())),
         ..LocalContextPatch::default()
@@ -582,31 +582,31 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
     // 3. With a prior that holds only session_usage (no occupancy), a newer local window lands
     // while session_usage merges monotonically.
     let mut session_only_prior = AgentContext::new("grok", Timestamp::now());
-    session_only_prior.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(128_000),
-        session_usage: Some(AgentSessionUsage {
-            input_tokens: Some(5_000),
-            output_tokens: Some(20),
-            ..AgentSessionUsage::default()
-        }),
-        ..AgentTokenUsage::default()
-    });
-    LocalContextPatch {
-        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-            context_window_size: Some(256_000),
-            session_usage: Some(AgentSessionUsage {
-                input_tokens: Some(4_000),
-                output_tokens: Some(45),
+    session_only_prior.tokens = Some(
+        AgentTokenUsage::default()
+            .with_context_window(Some(128_000))
+            .with_session_usage(Some(AgentSessionUsage {
+                input_tokens: Some(5_000),
+                output_tokens: Some(20),
                 ..AgentSessionUsage::default()
-            }),
-            ..AgentTokenUsage::default()
-        })),
+            })),
+    );
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(
+            AgentTokenUsage::default()
+                .with_context_window(Some(256_000))
+                .with_session_usage(Some(AgentSessionUsage {
+                    input_tokens: Some(4_000),
+                    output_tokens: Some(45),
+                    ..AgentSessionUsage::default()
+                })),
+        )),
         ..LocalContextPatch::default()
     }
     .apply(&mut session_only_prior, definition);
     let merged = session_only_prior.tokens.as_ref().unwrap();
     assert_eq!(merged.context_window_size, Some(256_000));
-    assert_eq!(merged.used_percentage, None);
+    assert_eq!(merged.reading(), None);
     assert_eq!(
         merged.session_usage.as_ref().unwrap().input_tokens,
         Some(5_000)
@@ -618,46 +618,25 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
 
     // 4. An established gauge with no prior window adopts the local window while keeping fill.
     let mut windowless_prior = AgentContext::new("grok", Timestamp::now());
-    windowless_prior.tokens = Some(AgentTokenUsage {
-        context_window_size: None,
-        used_percentage: Some(15),
-        current_context_tokens: Some(30_000),
-        ..AgentTokenUsage::default()
-    });
+    windowless_prior.tokens = Some(AgentTokenUsage::from_reading(
+        reading::ContextReading::occupancy_only(
+            reading::Occupancy::tokens(30_000),
+            reading::OccupancyMeasure::ProviderFigure,
+            Timestamp::UNIX_EPOCH,
+        )
+        .with_companion_percent(15.0),
+    ));
     LocalContextPatch {
-        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-            context_window_size: Some(256_000),
-            ..AgentTokenUsage::default()
-        })),
+        tokens: LocalTokenPatch::PreserveEstablished(Some(
+            AgentTokenUsage::default().with_context_window(Some(256_000)),
+        )),
         ..LocalContextPatch::default()
     }
     .apply(&mut windowless_prior, definition);
     let filled = windowless_prior.tokens.as_ref().unwrap();
     assert_eq!(filled.context_window_size, Some(256_000));
-    assert_eq!(filled.used_percentage, Some(15));
-    assert_eq!(filled.current_context_tokens, Some(30_000));
-
-    // 5. An established prior with no window plus a fresh-zero sentinel with a window
-    // keeps the prior unchanged (fresh-zero sentinels do not adopt a window).
-    let kimi = crate::agents::spec_by_kind("kimi").expect("Kimi definition is registered");
-    let prior_tokens = AgentTokenUsage {
-        context_window_size: None,
-        used_percentage: Some(42),
-        current_context_tokens: Some(12_000),
-        ..AgentTokenUsage::default()
-    };
-    let mut fresh_zero_prior = AgentContext::new("kimi", Timestamp::now());
-    fresh_zero_prior.tokens = Some(prior_tokens.clone());
-    LocalContextPatch {
-        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-            context_window_size: kimi.default_context_window.or(Some(256_000)),
-            current_usage: Some(AgentCurrentUsage::default()),
-            ..AgentTokenUsage::default()
-        })),
-        ..LocalContextPatch::default()
-    }
-    .apply(&mut fresh_zero_prior, kimi);
-    assert_eq!(fresh_zero_prior.tokens, Some(prior_tokens));
+    assert_eq!(filled.reading_percent(), Some(15));
+    assert_eq!(filled.reading_tokens(), Some(30_000));
 }
 
 #[test]
@@ -1032,23 +1011,14 @@ fn scoped_reset_is_content_staleness_fallback_only_without_a_duration_clock() {
 #[test]
 fn current_usage_token_accounting() {
     assert_eq!(AgentTokenUsage::default().reading(), None);
-    let tokens = AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        used_percentage: Some(30),
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(5_000),
-            output_tokens: Some(9_999),
-            cache_creation_input_tokens: Some(100_000),
-            cache_read_input_tokens: Some(200_000),
-        }),
-        ..AgentTokenUsage::default()
-    };
+    let tokens =
+        AgentTokenUsage::from_call_split(Some(5_000), Some(100_000), Some(200_000), Some(9_999))
+            .with_context_window(Some(1_000_000));
     assert_eq!(
         tokens.reading().and_then(|r| r.occupancy_tokens()),
         Some(305_000)
     );
-    let mut scalar = tokens.clone();
-    scalar.current_context_tokens = Some(42);
+    let scalar = AgentTokenUsage::from_tokens(42).with_context_window(Some(1_000_000));
     assert_eq!(
         scalar.reading().and_then(|r| r.occupancy_tokens()),
         Some(42)
@@ -1060,7 +1030,7 @@ fn current_usage_token_accounting() {
     assert_eq!(
         serde_json::from_value::<AgentTokenUsage>(serde_json::json!({}))
             .unwrap()
-            .current_context_tokens,
+            .reading_tokens(),
         None
     );
 
@@ -2023,200 +1993,69 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
         }
     );
 
-    let empty_split = AgentTokenUsage {
-        current_usage: Some(AgentCurrentUsage::default()),
-        ..AgentTokenUsage::default()
-    };
+    let empty_split: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "current_usage": {},
+    }))
+    .unwrap();
     assert_eq!(
-        empty_split
-            .current_usage
-            .as_ref()
-            .and_then(CallSplit::from_current_usage),
+        CallSplit::from_current_usage(&AgentCurrentUsage::default()),
         None
     );
     assert_eq!(empty_split.reading(), None);
     assert_eq!(empty_split.decode_reading(t(44)), DecodedReading::default());
 
-    let output_only = AgentTokenUsage {
-        current_usage: Some(AgentCurrentUsage {
-            output_tokens: Some(99),
-            ..AgentCurrentUsage::default()
-        }),
-        ..AgentTokenUsage::default()
+    let output_only_usage = AgentCurrentUsage {
+        output_tokens: Some(99),
+        ..AgentCurrentUsage::default()
     };
-    assert_eq!(
-        output_only
-            .current_usage
-            .as_ref()
-            .and_then(CallSplit::from_current_usage),
-        None
-    );
+    let output_only: AgentTokenUsage = serde_json::from_value(serde_json::json!({
+        "current_usage": output_only_usage,
+    }))
+    .unwrap();
+    assert_eq!(CallSplit::from_current_usage(&output_only_usage), None);
     assert_eq!(output_only.reading(), None);
     assert_eq!(output_only.decode_reading(t(45)), DecodedReading::default());
 
     let mut slot = agy.clone();
     assert_eq!(
-        slot.apply_reading_update(ReadingUpdate::Keep),
+        slot.apply_reading_update(ReadingUpdate::Keep, t(10)),
         reading::ReadingUpdateOutcome::Unchanged
     );
     assert_eq!(
-        slot.apply_reading_update(ReadingUpdate::Replace(ContextReading::occupancy_only(
-            Occupancy::tokens(1),
-            OccupancyMeasure::ProviderFigure,
-            t(5),
-        ))),
+        slot.apply_reading_update(
+            ReadingUpdate::Replace(ContextReading::occupancy_only(
+                Occupancy::tokens(1),
+                OccupancyMeasure::ProviderFigure,
+                t(5),
+            )),
+            t(10),
+        ),
         reading::ReadingUpdateOutcome::Rejected
     );
     assert_eq!(
-        slot.reading_shape,
+        slot.reading_shape(),
         Some(ReadingShapeMarker::ProviderAndCall)
     );
     assert_eq!(
-        slot.apply_reading_update(ReadingUpdate::Replace(ContextReading::occupancy_only(
-            Occupancy::tokens(9_000),
-            OccupancyMeasure::ProviderFigure,
+        slot.apply_reading_update(
+            ReadingUpdate::Replace(ContextReading::occupancy_only(
+                Occupancy::tokens(9_000),
+                OccupancyMeasure::ProviderFigure,
+                t(10),
+            )),
             t(10),
-        ))),
+        ),
         reading::ReadingUpdateOutcome::Applied
     );
-    assert_eq!(slot.current_usage, None);
-    assert_eq!(slot.current_context_tokens, Some(9_000));
+    assert_eq!(slot.reading_call(), None);
+    assert_eq!(slot.reading_tokens(), Some(9_000));
     assert_eq!(slot.context_window_size, Some(1_048_576));
     assert_eq!(
-        slot.apply_reading_update(ReadingUpdate::ClearAt(t(10))),
+        slot.apply_reading_update(ReadingUpdate::ClearAt(t(10)), t(10)),
         reading::ReadingUpdateOutcome::Applied
     );
     assert_eq!(slot.reading(), None);
     assert_eq!(slot.context_window_size, Some(1_048_576));
-}
-
-#[test]
-fn legacy_reading_shim_maps_antigravity_copilot_qwen_claude_and_kimi() {
-    use reading::{
-        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingChannel, legacy_reading_shim,
-    };
-
-    let t = Timestamp::from_second(1_700_000_000).unwrap();
-    let agy_split = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
-    let agy_tokens = AgentTokenUsage {
-        context_window_size: Some(1_048_576),
-        used_percentage: Some(1),
-        current_context_tokens: Some(14_383),
-        current_usage: Some(agy_split.to_current_usage()),
-        ..AgentTokenUsage::default()
-    };
-    assert_eq!(
-        legacy_reading_shim("antigravity", ReadingChannel::Push, &agy_tokens, t),
-        Some(ContextReading::provider_and_call(
-            Occupancy::tokens(14_383),
-            agy_split,
-            t,
-        ))
-    );
-
-    let copilot_split = CallSplit::new(Some(8_000), Some(0), Some(40_000), Some(900)).unwrap();
-    let copilot_tokens = AgentTokenUsage {
-        context_window_size: Some(128_000),
-        used_percentage: Some(38),
-        current_context_tokens: Some(48_600),
-        current_usage: Some(copilot_split.to_current_usage()),
-        ..AgentTokenUsage::default()
-    };
-    assert_eq!(
-        legacy_reading_shim("copilot", ReadingChannel::Push, &copilot_tokens, t),
-        Some(ContextReading::provider_and_call(
-            Occupancy::tokens(48_600),
-            copilot_split,
-            t,
-        ))
-    );
-
-    let qwen_tokens = AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        used_percentage: Some(4),
-        current_context_tokens: Some(38_727),
-        ..AgentTokenUsage::default()
-    };
-    assert_eq!(
-        legacy_reading_shim("qwen", ReadingChannel::Push, &qwen_tokens, t),
-        Some(ContextReading::occupancy_only(
-            Occupancy::tokens(38_727),
-            OccupancyMeasure::CallInput,
-            t,
-        ))
-    );
-
-    let claude_split = CallSplit::new(Some(3), Some(100), Some(20_000), Some(9)).unwrap();
-    let claude_push = AgentTokenUsage {
-        context_window_size: Some(200_000),
-        used_percentage: Some(10),
-        current_usage: Some(claude_split.to_current_usage()),
-        ..AgentTokenUsage::default()
-    };
-    assert_eq!(
-        legacy_reading_shim("claude", ReadingChannel::Push, &claude_push, t),
-        Some(ContextReading::from_call(claude_split, t))
-    );
-
-    let claude_mod_step = AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        current_context_tokens: Some(20_103),
-        current_usage: Some(claude_split.to_current_usage()),
-        ..AgentTokenUsage::default()
-    };
-    assert_eq!(
-        legacy_reading_shim("claude", ReadingChannel::Mod, &claude_mod_step, t),
-        Some(ContextReading::provider_and_call(
-            Occupancy::tokens(20_103),
-            claude_split,
-            t,
-        ))
-    );
-
-    let claude_mod_count_only = AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        current_context_tokens: Some(38_328),
-        ..AgentTokenUsage::default()
-    };
-    assert_eq!(
-        legacy_reading_shim("claude", ReadingChannel::Mod, &claude_mod_count_only, t),
-        Some(ContextReading::occupancy_only(
-            Occupancy::tokens(38_328),
-            OccupancyMeasure::CallInput,
-            t,
-        ))
-    );
-
-    let kimi_compacted = AgentTokenUsage {
-        context_window_size: Some(262_144),
-        current_context_tokens: Some(12_000),
-        current_usage: Some(claude_split.to_current_usage()),
-        ..AgentTokenUsage::default()
-    };
-    assert_eq!(
-        legacy_reading_shim("kimi", ReadingChannel::Local, &kimi_compacted, t),
-        Some(ContextReading::occupancy_only(
-            Occupancy::tokens(12_000),
-            OccupancyMeasure::ProviderFigure,
-            t,
-        ))
-    );
-
-    let output_only = AgentTokenUsage {
-        current_usage: Some(AgentCurrentUsage {
-            output_tokens: Some(14),
-            ..AgentCurrentUsage::default()
-        }),
-        ..AgentTokenUsage::default()
-    };
-    assert_eq!(
-        legacy_reading_shim("codex", ReadingChannel::Local, &output_only, t),
-        None
-    );
-    assert_eq!(
-        legacy_reading_shim("amp", ReadingChannel::Push, &qwen_tokens, t),
-        None
-    );
 }
 
 #[test]
@@ -2339,9 +2178,9 @@ fn provider_and_call_drops_all_zero_call_beside_positive_occupancy_for_antigravi
             err_obs.context.set_reading_observed_at(t(step_idx));
             assert!(record.apply_observation(true, "antigravity", &err_obs, None, |_| true));
             let tokens = record.context.tokens.as_ref().unwrap();
-            assert_eq!(tokens.current_usage, None, "{rel_path}@{offset}");
+            assert_eq!(tokens.reading_call(), None, "{rel_path}@{offset}");
             assert_eq!(
-                tokens.reading_shape,
+                tokens.reading_shape(),
                 Some(ReadingShapeMarker::OccupancyProviderFigure),
                 "{rel_path}@{offset}"
             );
@@ -2356,94 +2195,6 @@ fn provider_and_call_drops_all_zero_call_beside_positive_occupancy_for_antigravi
             );
         }
     }
-}
-
-#[test]
-fn legacy_usage_shim_maps_lifecycle_mod_and_local_channels() {
-    use reading::{
-        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingChannel, ReadingShapeMarker,
-        legacy_usage_shim, normalize_usage_with_shim,
-    };
-
-    let t = Timestamp::UNIX_EPOCH;
-    let call = CallSplit::new(Some(1_000), Some(500), Some(4_000), Some(200)).unwrap();
-
-    let mut claude = crate::agents::AgentUsageSummary {
-        total_tokens: Some(5_700),
-        fresh_input_tokens: Some(1_000),
-        cache_read_input_tokens: Some(4_000),
-        cache_write_input_tokens: Some(500),
-        output_tokens: Some(200),
-        ..Default::default()
-    };
-    let claude_reading =
-        normalize_usage_with_shim("claude", ReadingChannel::Lifecycle, &mut claude);
-    assert_eq!(claude_reading, Some(ContextReading::from_call(call, t)));
-    assert_eq!(claude.reading_shape, Some(ReadingShapeMarker::Call));
-    assert_eq!(claude.total_tokens, Some(5_700));
-
-    let codex_estimate = crate::agents::AgentUsageSummary {
-        total_tokens: Some(19_359),
-        fresh_input_tokens: Some(0),
-        cache_read_input_tokens: Some(0),
-        cache_write_input_tokens: Some(0),
-        output_tokens: Some(0),
-        ..Default::default()
-    };
-    assert_eq!(
-        legacy_usage_shim("codex", ReadingChannel::Lifecycle, &codex_estimate, t),
-        Some(ContextReading::occupancy_only(
-            Occupancy::tokens(19_359),
-            OccupancyMeasure::ProviderFigure,
-            t,
-        ))
-    );
-
-    let omp = crate::agents::AgentUsageSummary {
-        total_tokens: Some(9_000),
-        fresh_input_tokens: Some(1_000),
-        cache_read_input_tokens: Some(4_000),
-        cache_write_input_tokens: Some(500),
-        output_tokens: Some(200),
-        ..Default::default()
-    };
-    assert_eq!(
-        legacy_usage_shim("omp", ReadingChannel::Lifecycle, &omp, t),
-        Some(ContextReading::provider_and_call(
-            Occupancy::tokens(9_000),
-            call,
-            t,
-        ))
-    );
-
-    let mut kiro_local = crate::agents::AgentUsageSummary {
-        context_pct: Some(18),
-        ..Default::default()
-    };
-    assert_eq!(
-        normalize_usage_with_shim("kiro", ReadingChannel::Local, &mut kiro_local),
-        Some(ContextReading::occupancy_only(
-            Occupancy::percent_u8(18),
-            OccupancyMeasure::ProviderFigure,
-            t,
-        ))
-    );
-    assert_eq!(
-        kiro_local.reading_shape,
-        Some(ReadingShapeMarker::OccupancyProviderFigure)
-    );
-
-    let mut copilot_child = crate::agents::AgentUsageSummary {
-        run_total_tokens: Some(22_116),
-        total_tokens: Some(999),
-        ..Default::default()
-    };
-    assert_eq!(
-        normalize_usage_with_shim("copilot", ReadingChannel::Lifecycle, &mut copilot_child),
-        None
-    );
-    assert_eq!(copilot_child.run_total_tokens, Some(22_116));
-    assert_eq!(copilot_child.total_tokens, None);
 }
 
 #[test]
@@ -2516,11 +2267,8 @@ fn context_fill_floors_ratio_and_scopes_percentage_windows() {
     assert_eq!(rebased_pct.display_percent(), Some(85));
     assert_eq!(rebased_pct.precise_percent(), Some(85.8));
 
-    let durable_int_pct = crate::agents::AgentUsageSummary {
-        context_pct: Some(16),
-        context_window: Some(500_000),
-        ..Default::default()
-    };
+    let durable_int_pct =
+        crate::agents::AgentUsageSummary::from_percent(16).with_context_window(Some(500_000));
     let durable_joined =
         join_context_readings(None, &durable_int_pct, RetiredReadings::default(), false).unwrap();
     let durable_fill =
@@ -2693,34 +2441,34 @@ fn sidecar_clear_keeps_time_fence_and_decodes_as_no_reading() {
 
     let mut usage = AgentTokenUsage::from_reading(reading_10);
     assert_eq!(
-        usage.apply_reading_update(ReadingUpdate::ClearAt(t(30))),
+        usage.apply_reading_update(ReadingUpdate::ClearAt(t(30)), t(10)),
         reading::ReadingUpdateOutcome::Applied
     );
     assert_eq!(usage.reading(), None);
     assert_eq!(usage.decode_reading(t(30)), DecodedReading::default());
-    assert_eq!(usage.reading_observed_at, Some(t(30)));
+    assert_eq!(usage.reading_observed_at(), Some(t(30)));
     assert_eq!(
-        usage.apply_reading_update(ReadingUpdate::Replace(reading_20)),
+        usage.apply_reading_update(ReadingUpdate::Replace(reading_20), t(30)),
         reading::ReadingUpdateOutcome::Rejected
     );
     assert_eq!(usage.reading(), None);
-    assert_eq!(usage.reading_observed_at, Some(t(30)));
+    assert_eq!(usage.reading_observed_at(), Some(t(30)));
 
     let mut rec =
         AgentContextRecord::new("claude", "sess-fence", AgentContext::new("claude", t(10)));
     let mut push_10 = AgentContext::new("claude", t(10));
-    push_10.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_context_tokens: Some(40_000),
-        ..AgentTokenUsage::default()
-    });
+    push_10.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(40_000),
+            OccupancyMeasure::CallInput,
+            t(10),
+        ))
+        .with_context_window(Some(200_000)),
+    );
     assert!(rec.apply_context_refresh("claude", "sess-fence", push_10, None, false));
 
     let mut mod_clear_30 = AgentContext::new("claude", t(30));
-    mod_clear_30.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        ..AgentTokenUsage::default()
-    });
+    mod_clear_30.tokens = Some(AgentTokenUsage::cleared(t(30)).with_context_window(Some(200_000)));
     assert!(rec.merge_mod_reading("claude", mod_clear_30, None));
     assert_eq!(
         rec.context
@@ -2731,11 +2479,14 @@ fn sidecar_clear_keeps_time_fence_and_decodes_as_no_reading() {
     );
 
     let mut delayed_20 = AgentContext::new("claude", t(20));
-    delayed_20.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_context_tokens: Some(25_000),
-        ..AgentTokenUsage::default()
-    });
+    delayed_20.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(25_000),
+            OccupancyMeasure::CallInput,
+            t(20),
+        ))
+        .with_context_window(Some(200_000)),
+    );
     assert!(!rec.merge_observed("claude", delayed_20, t(20)));
     assert_eq!(
         rec.context
@@ -2748,14 +2499,14 @@ fn sidecar_clear_keeps_time_fence_and_decodes_as_no_reading() {
         rec.context
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.reading_observed_at),
+            .and_then(AgentTokenUsage::reading_observed_at),
         Some(t(30))
     );
 }
 
 #[test]
 fn equal_timestamp_marked_push_over_unmarked_record_keeps_marked_reading() {
-    use reading::ReadingShapeMarker;
+    use reading::{CallSplit, ContextReading, ReadingShapeMarker};
     use record::AgentContextRecord;
 
     let t = Timestamp::from_second(1_700_000_020).unwrap();
@@ -2766,35 +2517,38 @@ fn equal_timestamp_marked_push_over_unmarked_record_keeps_marked_reading() {
         cache_read_input_tokens: Some(15_000),
     };
     let mut stored_ctx = AgentContext::new("claude", t);
-    stored_ctx.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        used_percentage: Some(10),
-        current_usage: Some(split),
-        reading_shape: None,
-        reading_observed_at: Some(t),
-        ..AgentTokenUsage::default()
-    });
+    stored_ctx.tokens = Some(
+        serde_json::from_value(serde_json::json!({
+            "context_window_size": 200_000,
+            "used_percentage": 10,
+            "current_usage": split,
+            "reading_observed_at": t,
+        }))
+        .unwrap(),
+    );
     let mut record = AgentContextRecord::new("claude", "sess-a3", stored_ctx);
     record.rich_observed_at = Some(t);
 
     let mut incoming = AgentContext::new("claude", t);
-    incoming.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_usage: Some(split),
-        ..AgentTokenUsage::default()
-    });
+    incoming.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(
+            CallSplit::from_current_usage(&split).unwrap(),
+            t,
+        ))
+        .with_context_window(Some(200_000)),
+    );
     assert!(record.apply_context_refresh("claude", "sess-a3", incoming, None, false));
     let tokens = record.context.tokens.as_ref().unwrap();
-    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
-    assert_eq!(tokens.used_percentage, None);
-    assert_eq!(tokens.reading_observed_at, Some(t));
+    assert_eq!(tokens.reading_shape(), Some(ReadingShapeMarker::Call));
+    assert_eq!(tokens.reading_percent(), None);
+    assert_eq!(tokens.reading_observed_at(), Some(t));
 }
 
 #[test]
 fn all_zero_split_with_positive_total_is_measured_outside_compaction_on_both_rails() {
     use reading::{
-        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingChannel, RetiredReadings,
-        join_context_readings, legacy_usage_shim,
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, RetiredReadings,
+        join_context_readings,
     };
 
     let t = Timestamp::UNIX_EPOCH;
@@ -2811,29 +2565,31 @@ fn all_zero_split_with_positive_total_is_measured_outside_compaction_on_both_rai
     );
     assert!(sidecar_reading.is_measured());
 
-    let usage = crate::agents::AgentUsageSummary {
-        total_tokens: Some(19_359),
-        fresh_input_tokens: Some(0),
-        cache_read_input_tokens: Some(0),
-        cache_write_input_tokens: Some(0),
-        output_tokens: Some(0),
-        ..Default::default()
-    };
+    let usage: crate::agents::AgentUsageSummary = serde_json::from_value(serde_json::json!({
+        "total_tokens": 19_359,
+        "fresh_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 0,
+    }))
+    .unwrap();
     assert_eq!(usage.decode_reading(t).reading, Some(sidecar_reading));
-    assert_eq!(
-        legacy_usage_shim("codex", ReadingChannel::Lifecycle, &usage, t),
-        Some(sidecar_reading)
-    );
 
     let joined_gap = join_context_readings(None, &usage, RetiredReadings::default(), true)
         .expect("gap estimate");
     assert!(!joined_gap.is_measured());
     assert_eq!(joined_gap.occupancy_tokens(), Some(19_359));
 
-    let explicit_estimate = crate::agents::AgentUsageSummary {
-        reading_is_estimate: true,
-        ..usage
-    };
+    let explicit_estimate: crate::agents::AgentUsageSummary =
+        serde_json::from_value(serde_json::json!({
+            "total_tokens": 19_359,
+            "fresh_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 0,
+            "reading_is_estimate": true,
+        }))
+        .unwrap();
     assert_eq!(
         explicit_estimate.decode_reading(t).reading,
         Some(ContextReading::post_compaction_estimate(
@@ -2872,7 +2628,7 @@ fn explicit_clear_advances_fence_and_rejects_stale_across_sidecar_ingress() {
     assert!(rec.merge_observed("claude", hook_clear, t(30)));
     let after_hook_clear = rec.context.tokens.as_ref().unwrap();
     assert_eq!(after_hook_clear.reading(), None);
-    assert_eq!(after_hook_clear.reading_observed_at, Some(t(30)));
+    assert_eq!(after_hook_clear.reading_observed_at(), Some(t(30)));
     assert_eq!(after_hook_clear.context_window_size, Some(200_000));
     assert_eq!(after_hook_clear.session_usage, Some(session.clone()));
 
@@ -2893,7 +2649,7 @@ fn explicit_clear_advances_fence_and_rejects_stale_across_sidecar_ingress() {
         rec.context
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.reading_observed_at),
+            .and_then(AgentTokenUsage::reading_observed_at),
         Some(t(30))
     );
 
@@ -2918,7 +2674,7 @@ fn explicit_clear_advances_fence_and_rejects_stale_across_sidecar_ingress() {
         rec.context
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.reading_observed_at),
+            .and_then(AgentTokenUsage::reading_observed_at),
         Some(t(40))
     );
 
@@ -2933,7 +2689,7 @@ fn explicit_clear_advances_fence_and_rejects_stale_across_sidecar_ingress() {
     assert!(rec.apply_local_refresh(spec, local_clear, t(50)));
     let after_local_clear = rec.context.tokens.as_ref().unwrap();
     assert_eq!(after_local_clear.reading(), None);
-    assert_eq!(after_local_clear.reading_observed_at, Some(t(50)));
+    assert_eq!(after_local_clear.reading_observed_at(), Some(t(50)));
     assert_eq!(after_local_clear.context_window_size, Some(200_000));
     assert_eq!(after_local_clear.session_usage, Some(session));
 }
@@ -2974,5 +2730,46 @@ fn marked_measured_zero_call_survives_preserve_established_local_refresh() {
             .as_ref()
             .and_then(AgentTokenUsage::reading),
         Some(zero_reading)
+    );
+}
+
+#[test]
+fn context_reading_shape_for_channel_routes_every_channel() {
+    use reading::{ChannelReadingShape, ContextReadingShape, OccupancyMeasure, ReadingChannel};
+
+    let shape = ContextReadingShape::PerChannel {
+        push: ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::ProviderFigure,
+        },
+        hook_observed: ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput),
+        mod_report: ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::CallInput,
+        },
+        local: ChannelReadingShape::Call,
+        lifecycle: ChannelReadingShape::PluginWire,
+    };
+    assert_eq!(
+        shape.for_channel(ReadingChannel::Push),
+        ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::ProviderFigure,
+        }
+    );
+    assert_eq!(
+        shape.for_channel(ReadingChannel::HookObserved),
+        ChannelReadingShape::OccupancyOnly(OccupancyMeasure::CallInput)
+    );
+    assert_eq!(
+        shape.for_channel(ReadingChannel::Mod),
+        ChannelReadingShape::ProviderAndCall {
+            occupancy_only_measure: OccupancyMeasure::CallInput,
+        }
+    );
+    assert_eq!(
+        shape.for_channel(ReadingChannel::Local),
+        ChannelReadingShape::Call
+    );
+    assert_eq!(
+        shape.for_channel(ReadingChannel::Lifecycle),
+        ChannelReadingShape::PluginWire
     );
 }

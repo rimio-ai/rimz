@@ -1,5 +1,4 @@
 use super::*;
-use crate::agents::AgentCurrentUsage;
 use serde_json::json;
 
 fn at() -> Timestamp {
@@ -236,7 +235,7 @@ fn observe_maps_the_usage_onto_the_statusline_fields() {
     );
     assert_eq!(
         (
-            tokens.current_context_tokens,
+            tokens.reading_tokens(),
             tokens.context_window_size,
             fill.display_percent(),
         ),
@@ -319,7 +318,7 @@ fn observe_drops_a_usage_field_of_a_surprising_shape_alone() {
         );
         assert_eq!(report.readings, window.is_some(), "{usage}");
         assert_eq!(
-            reading.and_then(|tokens| tokens.current_context_tokens),
+            reading.and_then(|tokens| tokens.reading_tokens()),
             tokens,
             "{usage}"
         );
@@ -472,13 +471,8 @@ fn step_usage() -> Value {
            "cache_creation_input_tokens": 100, "model": "claude-opus-5-5"})
 }
 
-fn step_split() -> AgentCurrentUsage {
-    AgentCurrentUsage {
-        input_tokens: Some(3),
-        output_tokens: Some(9),
-        cache_creation_input_tokens: Some(100),
-        cache_read_input_tokens: Some(20_000),
-    }
+fn step_split() -> CallSplit {
+    CallSplit::new(Some(3), Some(100), Some(20_000), Some(9)).unwrap()
 }
 
 #[test]
@@ -491,8 +485,8 @@ fn a_step_report_carries_the_split_model_version_and_count() {
     .unwrap();
     let context = report.context;
     let tokens = context.tokens.as_ref().unwrap();
-    assert_eq!(tokens.current_usage, Some(step_split()));
-    assert_eq!(tokens.current_context_tokens, Some(38_328));
+    assert_eq!(tokens.reading_call(), Some(step_split()));
+    assert_eq!(tokens.reading_tokens(), Some(38_328));
     assert_eq!(
         tokens
             .reading()
@@ -538,8 +532,8 @@ fn a_step_reading_of_a_surprising_shape_drops_alone() {
         .expect("a surprising step still reports");
         let context = report.context;
         let tokens = context.tokens.as_ref().unwrap();
-        assert_eq!(tokens.current_usage.is_some(), split, "{step}");
-        assert_eq!(tokens.current_context_tokens, Some(38_328), "{step}");
+        assert_eq!(tokens.reading_call().is_some(), split, "{step}");
+        assert_eq!(tokens.reading_tokens(), Some(38_328), "{step}");
         assert_eq!(context.model_id.is_some(), model, "{step}");
         assert_eq!(context.agent_version.as_deref(), Some("2.1.329"));
         assert!(report.readings);
@@ -548,12 +542,7 @@ fn a_step_reading_of_a_surprising_shape_drops_alone() {
 
 #[test]
 fn a_report_without_a_step_reads_the_model_and_a_matching_split_from_the_tail() {
-    let tail_split = AgentCurrentUsage {
-        input_tokens: Some(3),
-        output_tokens: Some(9),
-        cache_creation_input_tokens: Some(0),
-        cache_read_input_tokens: Some(20_000),
-    };
+    let tail_split = CallSplit::new(Some(3), Some(0), Some(20_000), Some(9)).unwrap();
     let counted = |tokens: u64| json!({"context": {"tokens": tokens, "window": 1_000_000}});
     let (report, _, _) = scan(
         envelope("tool.call", json!({"usage": counted(20_003)})),
@@ -561,8 +550,8 @@ fn a_report_without_a_step_reads_the_model_and_a_matching_split_from_the_tail() 
     );
     let tokens = report.context.tokens.as_ref().unwrap();
     assert_eq!(report.context.model_id.as_deref(), Some("claude-opus-5-5"));
-    assert_eq!(tokens.current_usage, Some(tail_split));
-    assert_eq!(tokens.current_context_tokens, Some(20_003));
+    assert_eq!(tokens.reading_call(), Some(tail_split));
+    assert_eq!(tokens.reading_tokens(), Some(20_003));
 
     for usage in [counted(38_328), json!({"context": {"window": 1_000_000}})] {
         let (report, _, _) = scan(
@@ -571,7 +560,7 @@ fn a_report_without_a_step_reads_the_model_and_a_matching_split_from_the_tail() 
         );
         assert_eq!(report.context.model_id.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(
-            report.context.tokens.unwrap().current_usage,
+            report.context.tokens.unwrap().reading_call(),
             None,
             "a split that does not match the report's count is no reading: {usage}"
         );
@@ -585,7 +574,7 @@ fn a_report_without_a_step_reads_the_model_and_a_matching_split_from_the_tail() 
     );
     let tokens = report.context.tokens.as_ref().unwrap();
     assert_eq!(report.context.model_id.as_deref(), Some("claude-opus-5-6"));
-    assert_eq!(tokens.current_usage, Some(step_split()));
+    assert_eq!(tokens.reading_call(), Some(step_split()));
     let (report, _, _) = scan(
         envelope("turn.step", json!({"usage": counted(20_003), "step": "x"})),
         &[Some(FAST_REQUEST)],
@@ -593,7 +582,7 @@ fn a_report_without_a_step_reads_the_model_and_a_matching_split_from_the_tail() 
     assert_eq!(
         (
             report.context.model_id,
-            report.context.tokens.unwrap().current_usage
+            report.context.tokens.unwrap().reading_call()
         ),
         (None, None),
         "a step report never reads the tail"
@@ -677,10 +666,7 @@ fn extreme_token_counts_drop_overflowing_splits_in_step_and_tail_readings() {
     .tokens
     .unwrap();
     assert_eq!(
-        (
-            step_tokens.current_context_tokens,
-            step_tokens.current_usage
-        ),
+        (step_tokens.reading_tokens(), step_tokens.reading_call()),
         (Some(38_328), None)
     );
 
@@ -694,15 +680,10 @@ fn extreme_token_counts_drop_overflowing_splits_in_step_and_tail_readings() {
         ),
         &[Some(&tail_line)],
     );
-    assert_eq!(tail_report.context.tokens.unwrap().current_usage, None);
+    assert_eq!(tail_report.context.tokens.unwrap().reading_call(), None);
 
     let max_fit = json!({"input_tokens": u64::MAX - 2, "output_tokens": 1, "cache_creation_input_tokens": 1, "cache_read_input_tokens": 1});
-    let expected = Some(AgentCurrentUsage {
-        input_tokens: Some(u64::MAX - 2),
-        output_tokens: Some(1),
-        cache_creation_input_tokens: Some(1),
-        cache_read_input_tokens: Some(1),
-    });
+    let expected = CallSplit::new(Some(u64::MAX - 2), Some(1), Some(1), Some(1));
     let max_tail =
         json!({"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": max_fit}})
             .to_string();
@@ -713,7 +694,7 @@ fn extreme_token_counts_drop_overflowing_splits_in_step_and_tail_readings() {
         ),
         &[Some(&max_tail)],
     );
-    assert_eq!(max_report.context.tokens.unwrap().current_usage, expected);
+    assert_eq!(max_report.context.tokens.unwrap().reading_call(), expected);
 }
 
 #[test]

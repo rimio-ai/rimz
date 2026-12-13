@@ -2749,11 +2749,10 @@ fn statusline_projects_model_account_and_context_usage() {
     assert_eq!(
         (
             tokens.context_window_size,
-            tokens.used_percentage,
-            tokens.current_usage.as_ref().and_then(|u| u.input_tokens),
-            tokens.current_usage.as_ref().and_then(|u| u.output_tokens),
+            tokens.reading_percent(),
+            tokens.reading_call(),
         ),
-        (None, Some(25), None, None)
+        (None, Some(25), None)
     );
     assert_eq!(
         tokens.reading(),
@@ -2805,7 +2804,6 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
             "cache_read_input_tokens": 8_075
         }
     }));
-    assert_eq!(idle.current_context_tokens, Some(14_383));
     assert_eq!(
         idle.reading().and_then(|r| r.occupancy_tokens()),
         Some(14_383)
@@ -2821,13 +2819,12 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
         "remaining_percentage": 99.02315139770508_f64,
         "current_usage": null
     }));
-    assert_eq!(transient.current_context_tokens, Some(10_243));
     assert_eq!(
         transient.reading().and_then(|r| r.occupancy_tokens()),
         Some(10_243)
     );
 
-    // Without used_percentage, current_context_tokens stays None and current_usage sum falls back.
+    // Without used_percentage, provider occupancy stays absent and current_usage sum falls back.
     let fallback = tokens_for(json!({
         "context_window_size": 1_048_576,
         "current_usage": {
@@ -2837,32 +2834,33 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
             "cache_read_input_tokens": 8_075
         }
     }));
-    assert_eq!(fallback.current_context_tokens, None);
+    assert_eq!(
+        fallback.reading_shape(),
+        Some(crate::agents::context::reading::ReadingShapeMarker::Call)
+    );
     assert_eq!(
         fallback.reading().and_then(|r| r.occupancy_tokens()),
         Some(10_127)
     );
 
-    // Zero or absent window leaves current_context_tokens None.
+    // Zero or absent window leaves token occupancy None.
     assert_eq!(
-        tokens_for(json!({"context_window_size": 0, "used_percentage": 0.0}))
-            .current_context_tokens,
+        tokens_for(json!({"context_window_size": 0, "used_percentage": 0.0})).reading_tokens(),
         None
     );
     assert_eq!(
-        tokens_for(json!({"used_percentage": 25.0})).current_context_tokens,
+        tokens_for(json!({"used_percentage": 25.0})).reading_tokens(),
         None
     );
 
     // Out-of-range percentages clamp to [0, window].
     assert_eq!(
-        tokens_for(json!({"context_window_size": 1_000, "used_percentage": -5.0}))
-            .current_context_tokens,
+        tokens_for(json!({"context_window_size": 1_000, "used_percentage": -5.0})).reading_tokens(),
         Some(0)
     );
     assert_eq!(
         tokens_for(json!({"context_window_size": 1_000, "used_percentage": 150.0}))
-            .current_context_tokens,
+            .reading_tokens(),
         Some(1_000)
     );
 }

@@ -98,10 +98,13 @@ impl Fixture {
             |observation| {
                 observation.pane_id = Some(self.request.pane_id.clone());
                 observation.usage.context_window = Some(200_000);
-                observation.usage.total_tokens = Some(tokens);
-                observation.usage.fresh_input_tokens = Some(tokens);
-                observation.usage.cache_read_input_tokens = Some(0);
-                observation.usage.cache_write_input_tokens = Some(0);
+                rimz::testkit::set_usage_call(
+                    &mut observation.usage,
+                    Some(tokens),
+                    Some(0),
+                    Some(0),
+                    None,
+                );
             },
         );
     }
@@ -109,14 +112,7 @@ impl Fixture {
     fn context(&self, tokens: u64) {
         let mut context =
             rimz::agents::AgentContext::new(self.request.kind.as_str(), jiff::Timestamp::now());
-        context.tokens = Some(rimz::agents::AgentTokenUsage {
-            context_window_size: Some(200_000),
-            current_usage: Some(rimz::agents::AgentCurrentUsage {
-                input_tokens: Some(tokens),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+        context.tokens = Some(rimz::testkit::context_tokens_call(Some(200_000), tokens));
         let record = rimz::agents::context::record::AgentContextRecord::new(
             self.request.kind.as_str(),
             self.request.agent_id.as_str(),

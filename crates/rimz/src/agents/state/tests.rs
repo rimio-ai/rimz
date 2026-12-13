@@ -504,9 +504,8 @@ fn seed_sets_status_phase_clocks_and_empty_enrichment() {
     assert!(running.pane.is_none());
     assert!(running.runtime_owner.is_none());
     assert!(!running.prompt_wake_only);
-    assert!(running.usage.context_pct.is_none());
+    assert!(running.usage.reading().is_none());
     assert!(running.usage.context_window.is_none());
-    assert!(running.usage.total_tokens.is_none());
     assert!(running.context.is_none());
     assert!(running.budget_park.is_none());
     assert!(running.pending_waits.is_empty());
@@ -908,18 +907,20 @@ fn usage_summary_stays_flat_in_persisted_state_wire() {
         AgentStatus::Running,
         Timestamp::from_second(1_700_000_000).unwrap(),
     );
-    agent.usage = AgentUsageSummary {
-        context_pct: Some(42),
-        context_window: Some(200_000),
-        context_capacity: None,
-        total_tokens: Some(84_000),
-        run_total_tokens: None,
-        cache_read_input_tokens: Some(60_000),
-        cache_write_input_tokens: Some(4_000),
-        fresh_input_tokens: Some(20_000),
-        output_tokens: Some(1_000),
-        ..AgentUsageSummary::default()
-    };
+    agent.usage = AgentUsageSummary::from_reading(
+        crate::agents::context::reading::ContextReading::from_call(
+            crate::agents::context::reading::CallSplit::new(
+                Some(20_000),
+                Some(4_000),
+                Some(60_000),
+                Some(1_000),
+            )
+            .unwrap(),
+            Timestamp::UNIX_EPOCH,
+        )
+        .with_companion_percent(42.0),
+    );
+    agent.usage.context_window = Some(200_000);
 
     let encoded = serde_json::to_value(&agent).expect("encode state");
     assert!(encoded.get("usage").is_none());
@@ -969,10 +970,9 @@ fn statusline_context_window_outranks_the_lifecycle_window() {
     let mut agent = test_agent(AgentStatus::Idle, 1_000);
     agent.usage.context_window = Some(200_000);
     agent.context = Some(AgentContext {
-        tokens: Some(crate::agents::AgentTokenUsage {
-            context_window_size: Some(1_000_000),
-            ..Default::default()
-        }),
+        tokens: Some(
+            crate::agents::AgentTokenUsage::default().with_context_window(Some(1_000_000)),
+        ),
         ..AgentContext::new("claude", Timestamp::from_second(1_000).unwrap())
     });
     assert_eq!(agent.context_window(), Some(1_000_000));
@@ -984,26 +984,27 @@ fn post_compaction_sidecar_estimate_feeds_thresholds_only_during_the_fold_gap() 
     agent.usage.context_window = Some(200_000);
     let mut context = AgentContext::new("claude", Timestamp::UNIX_EPOCH);
     context.post_compaction_tokens = Some(14_786);
-    context.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        ..Default::default()
-    });
+    context.tokens =
+        Some(crate::agents::AgentTokenUsage::default().with_context_window(Some(1_000_000)));
     agent.compacted_unmeasured = true;
     agent.attach_context(Some(context));
-    for (unmeasured, fold_total, fold_pct, expected_tokens, expected_pct) in [
-        (true, None, None, Some(14_786), Some(1)),
-        (true, Some(25_000), Some(2), Some(25_000), Some(2)),
-        (false, None, None, None, None),
+    for (unmeasured, fold_total, expected_tokens, expected_pct) in [
+        (true, None, Some(14_786), Some(1)),
+        (true, Some(25_000), Some(25_000), Some(2)),
+        (false, None, None, None),
     ] {
         agent.compacted_unmeasured = unmeasured;
-        agent.usage.total_tokens = fold_total;
-        agent.usage.context_pct = fold_pct;
+        match fold_total {
+            Some(tokens) => agent.usage.set_tokens(tokens),
+            None => agent.usage.clear_reading(),
+        }
         let fill = agent.context_fill();
         assert_eq!(fill.and_then(ContextFill::tokens), expected_tokens);
         assert_eq!(fill.and_then(ContextFill::display_percent), expected_pct);
         assert_eq!(fill.filter(|fill| fill.is_measured()), None);
         assert_eq!(
-            agent.usage.total_tokens, fold_total,
+            agent.usage.reading_tokens(),
+            fold_total,
             "projection never rewrites the fold"
         );
     }
@@ -1015,27 +1016,26 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
     agent.compacted_unmeasured = true;
     for percent in [0, 3] {
         let mut context = AgentContext::new("claude", Timestamp::from_second(1_000).unwrap());
-        context.tokens = Some(crate::agents::AgentTokenUsage {
-            context_window_size: Some(200_000),
-            used_percentage: Some(percent),
-            ..Default::default()
-        });
         for used in [None, Some(0)] {
-            context.tokens.as_mut().unwrap().current_context_tokens = used;
+            context.tokens = Some(match used {
+                None => crate::agents::AgentTokenUsage::from_percent(percent)
+                    .with_context_window(Some(200_000)),
+                Some(tokens) => crate::agents::AgentTokenUsage::from_tokens(tokens)
+                    .with_context_window(Some(200_000)),
+            });
             agent.attach_context(Some(context.clone()));
             let tokens = agent.context.as_ref().unwrap().tokens.as_ref().unwrap();
-            assert_eq!(tokens.used_percentage, None);
+            assert_eq!(tokens.reading(), None);
             assert_eq!(agent.context_fill(), None);
             assert!(
                 agent.compacted_unmeasured,
                 "the join never changes fold-owned state"
             );
         }
-        context.tokens.as_mut().unwrap().current_usage = Some(crate::agents::AgentCurrentUsage {
-            input_tokens: Some(6_000),
-            ..Default::default()
-        });
-        context.tokens.as_mut().unwrap().current_context_tokens = None;
+        context.tokens = Some(
+            crate::agents::AgentTokenUsage::from_call_split(Some(6_000), None, None, None)
+                .with_context_window(Some(200_000)),
+        );
         agent.attach_context(Some(context.clone()));
         assert_eq!(agent.context, Some(context.clone()));
         assert_eq!(
@@ -1045,7 +1045,10 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
         assert!(agent.compacted_unmeasured);
 
         agent.compacted_unmeasured = false;
-        context.tokens.as_mut().unwrap().current_usage = None;
+        context.tokens = Some(
+            crate::agents::AgentTokenUsage::from_percent(percent)
+                .with_context_window(Some(200_000)),
+        );
         agent.attach_context(Some(context.clone()));
         assert_eq!(agent.context, Some(context));
         assert_eq!(
@@ -1058,26 +1061,22 @@ fn context_join_withholds_placeholder_percents_until_a_sidecar_token_reading() {
 
 #[test]
 fn context_join_withholds_the_window_a_compaction_retired() {
-    // One Codex `token_count` (85k input, 80k of it cached) as the sidecar
-    // rail writes it; the lifecycle rail's occupancy for the same record is
-    // the 85k the compaction retired.
-    let sidecar = |fresh_input| AgentContext {
-        tokens: Some(crate::agents::AgentTokenUsage {
-            context_window_size: Some(258_400),
-            used_percentage: Some(33),
-            current_usage: Some(crate::agents::AgentCurrentUsage {
-                input_tokens: Some(fresh_input),
-                output_tokens: Some(900),
-                cache_creation_input_tokens: None,
-                cache_read_input_tokens: Some(80_000),
-            }),
-            session_usage: Some(crate::agents::AgentSessionUsage {
-                input_tokens: Some(410_000),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        ..AgentContext::new("codex", Timestamp::from_second(1_000).unwrap())
+    use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy};
+
+    let t = Timestamp::from_second(1_000).unwrap();
+    let sidecar = |fresh_input| {
+        let call = CallSplit::new(Some(fresh_input), None, Some(80_000), Some(900)).unwrap();
+        AgentContext {
+            tokens: Some(
+                crate::agents::AgentTokenUsage::from_reading(ContextReading::from_call(call, t))
+                    .with_context_window(Some(258_400))
+                    .with_session_usage(Some(crate::agents::AgentSessionUsage {
+                        input_tokens: Some(410_000),
+                        ..Default::default()
+                    })),
+            ),
+            ..AgentContext::new("codex", t)
+        }
     };
     let mut agent = test_agent(AgentStatus::Idle, 1_000);
     agent.retired_context_tokens = Some(85_000);
@@ -1086,11 +1085,11 @@ fn context_join_withholds_the_window_a_compaction_retired() {
     let stale = sidecar(5_000).tokens.unwrap();
     assert_eq!(
         agent.context.as_ref().and_then(|c| c.tokens.clone()),
-        Some(crate::agents::AgentTokenUsage {
-            context_window_size: stale.context_window_size,
-            session_usage: stale.session_usage,
-            ..Default::default()
-        })
+        Some(
+            crate::agents::AgentTokenUsage::default()
+                .with_context_window(stale.context_window_size)
+                .with_session_usage(stale.session_usage)
+        )
     );
     assert_eq!(agent.context_fill().and_then(ContextFill::tokens), None);
 
@@ -1102,9 +1101,15 @@ fn context_join_withholds_the_window_a_compaction_retired() {
     let split_with_fresh_scalar = |kind: &str| {
         let mut ctx = sidecar(5_000);
         ctx.source = kind.to_owned();
-        let tokens = ctx.tokens.as_mut().unwrap();
-        tokens.current_context_tokens = Some(18_000);
-        tokens.used_percentage = Some(7);
+        let call = CallSplit::new(Some(5_000), None, Some(80_000), Some(900)).unwrap();
+        ctx.tokens
+            .as_mut()
+            .unwrap()
+            .write_reading(ContextReading::provider_and_call(
+                Occupancy::tokens(18_000),
+                call,
+                t,
+            ));
         ctx
     };
     for kind in ["claude", "omp", "antigravity", "uninstalled-plugin"] {
@@ -1143,7 +1148,7 @@ fn context_join_withholds_the_window_a_compaction_retired() {
             .context
             .as_ref()
             .and_then(|c| c.tokens.as_ref())
-            .and_then(|t| t.current_usage),
+            .and_then(|t| t.reading_call()),
         None
     );
     assert_eq!(two_fact.context_window(), Some(258_400));
@@ -1151,19 +1156,17 @@ fn context_join_withholds_the_window_a_compaction_retired() {
 
 #[test]
 fn context_join_split_sum_saturates_past_u64_max() {
-    // The join sums the split before it checks the kind, and release builds check overflow: a
-    // Claude `rimz_mod` reading saturates its scalar but keeps the raw split, so a split summing
-    // past `u64::MAX` must neither panic nor match the stamp.
     let reading = AgentContext {
-        tokens: Some(crate::agents::AgentTokenUsage {
-            current_context_tokens: Some(1),
-            current_usage: Some(crate::agents::AgentCurrentUsage {
-                input_tokens: Some(u64::MAX),
-                cache_read_input_tokens: Some(1),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
+        tokens: Some(
+            serde_json::from_value(serde_json::json!({
+                "current_context_tokens": 1,
+                "current_usage": {
+                    "input_tokens": u64::MAX,
+                    "cache_read_input_tokens": 1,
+                }
+            }))
+            .unwrap(),
+        ),
         ..AgentContext::new("claude", Timestamp::from_second(1_000).unwrap())
     };
     let mut agent = test_agent(AgentStatus::Idle, 1_000);
@@ -1182,7 +1185,9 @@ fn context_join_split_sum_saturates_past_u64_max() {
 
 #[test]
 fn claude_count_only_mod_report_joins_d_call_only_on_equal_input_sum() {
-    use crate::agents::context::reading::{CallSplit, ContextReading, ReadingBasis};
+    use crate::agents::context::reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingBasis,
+    };
     use crate::agents::context::record::AgentContextRecord;
     use crate::store::snapshot::AgentCard;
 
@@ -1193,11 +1198,10 @@ fn claude_count_only_mod_report_joins_d_call_only_on_equal_input_sum() {
 
     let mut sidecar = AgentContextRecord::new("claude", "s-mod", AgentContext::new("claude", t0));
     let mut push = AgentContext::new("claude", t0);
-    push.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_usage: Some(split.to_current_usage()),
-        ..Default::default()
-    });
+    push.tokens = Some(
+        crate::agents::AgentTokenUsage::from_reading(ContextReading::from_call(split, t0))
+            .with_context_window(Some(200_000)),
+    );
     assert!(sidecar.apply_context_refresh("claude", "s-mod", push, None, false));
 
     let mut agent = AgentState::stub("claude", "s-mod", AgentStatus::Idle);
@@ -1213,18 +1217,21 @@ fn claude_count_only_mod_report_joins_d_call_only_on_equal_input_sum() {
     assert_eq!(initial.basis(), ReadingBasis::Measured);
 
     let mut mod_same = AgentContext::new("claude", t1);
-    mod_same.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_context_tokens: Some(10_000),
-        ..Default::default()
-    });
+    mod_same.tokens = Some(
+        crate::agents::AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(10_000),
+            OccupancyMeasure::CallInput,
+            t1,
+        ))
+        .with_context_window(Some(200_000)),
+    );
     assert!(sidecar.merge_mod_reading("claude", mod_same, None));
     assert_eq!(
         sidecar
             .context
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.current_usage),
+            .and_then(|tokens| tokens.reading_call()),
         None
     );
 
@@ -1239,11 +1246,14 @@ fn claude_count_only_mod_report_joins_d_call_only_on_equal_input_sum() {
     assert_eq!(same_card.call_split().map(|s| s.filled()), Some(10_000));
 
     let mut mod_diff = AgentContext::new("claude", t2);
-    mod_diff.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_context_tokens: Some(12_500),
-        ..Default::default()
-    });
+    mod_diff.tokens = Some(
+        crate::agents::AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(12_500),
+            OccupancyMeasure::CallInput,
+            t2,
+        ))
+        .with_context_window(Some(200_000)),
+    );
     assert!(sidecar.merge_mod_reading("claude", mod_diff, None));
     agent.attach_context(Some(sidecar.context.clone()));
     let diff_sum = agent
@@ -1269,10 +1279,13 @@ fn windowless_percent_only_sidecar_keeps_percentage_and_withholds_in_gap_or_reti
 
     let mut sidecar = AgentContextRecord::new("grok", "s-grok", AgentContext::new("grok", t0));
     let mut push = AgentContext::new("grok", t0);
-    push.tokens = Some(crate::agents::AgentTokenUsage {
-        used_percentage: Some(42),
-        ..Default::default()
-    });
+    push.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
+        ContextReading::occupancy_only(
+            Occupancy::percent_u8(42),
+            OccupancyMeasure::ProviderFigure,
+            t0,
+        ),
+    ));
     assert!(sidecar.apply_context_refresh("grok", "s-grok", push, None, false));
 
     let mut agent = AgentState::stub("grok", "s-grok", AgentStatus::Idle);
@@ -1319,10 +1332,13 @@ fn windowless_percent_only_sidecar_keeps_percentage_and_withholds_in_gap_or_reti
     );
 
     let mut next_push = AgentContext::new("grok", t1);
-    next_push.tokens = Some(crate::agents::AgentTokenUsage {
-        used_percentage: Some(43),
-        ..Default::default()
-    });
+    next_push.tokens = Some(crate::agents::AgentTokenUsage::from_reading(
+        ContextReading::occupancy_only(
+            Occupancy::percent_u8(43),
+            OccupancyMeasure::ProviderFigure,
+            t1,
+        ),
+    ));
     assert!(sidecar.apply_context_refresh("grok", "s-grok", next_push, None, false));
     retired_agent.attach_context(Some(sidecar.context.clone()));
     let refreshed = retired_agent
@@ -1334,10 +1350,12 @@ fn windowless_percent_only_sidecar_keeps_percentage_and_withholds_in_gap_or_reti
 
     let mut unmarked = AgentState::stub("grok", "s-grok-legacy", AgentStatus::Idle);
     let mut legacy = AgentContext::new("grok", t0);
-    legacy.tokens = Some(crate::agents::AgentTokenUsage {
-        used_percentage: Some(14),
-        ..Default::default()
-    });
+    legacy.tokens = Some(
+        serde_json::from_value(serde_json::json!({
+            "used_percentage": 14,
+        }))
+        .unwrap(),
+    );
     unmarked.attach_context(Some(legacy));
     let legacy_joined = unmarked
         .joined_context_reading()
@@ -1430,24 +1448,25 @@ fn join_keeps_paired_antigravity_call_rejects_provider_figure_and_withholds_reti
 
     let mut unmarked = AgentState::stub("claude", "c-r2", AgentStatus::Idle);
     let mut unmarked_ctx = AgentContext::new("claude", t);
-    unmarked_ctx.tokens = Some(crate::agents::AgentTokenUsage {
-        current_context_tokens: Some(10_000),
-        current_usage: Some(d_split.to_current_usage()),
-        ..Default::default()
-    });
+    unmarked_ctx.tokens = Some(
+        serde_json::from_value(serde_json::json!({
+            "current_context_tokens": 10_000,
+            "current_usage": d_split.to_current_usage(),
+        }))
+        .unwrap(),
+    );
     unmarked.attach_context(Some(unmarked_ctx));
     assert_eq!(
         unmarked.joined_context_reading().and_then(|r| r.call()),
         Some(d_split)
     );
-    unmarked
-        .context
-        .as_mut()
-        .unwrap()
-        .tokens
-        .as_mut()
-        .unwrap()
-        .current_context_tokens = Some(14_000);
+    unmarked.context.as_mut().unwrap().tokens = Some(
+        serde_json::from_value(serde_json::json!({
+            "current_context_tokens": 14_000,
+            "current_usage": d_split.to_current_usage(),
+        }))
+        .unwrap(),
+    );
     assert_eq!(
         unmarked.joined_context_reading().and_then(|r| r.call()),
         None

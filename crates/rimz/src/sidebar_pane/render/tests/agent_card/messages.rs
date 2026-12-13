@@ -136,8 +136,7 @@ fn message_marks_follow_the_compaction_gaps_percentage_below_l2() {
         card.compacted_unmeasured = true;
         card.compacted_since_prompt = !has_cache;
         card.usage.context_window = Some(100_000);
-        card.usage.context_pct = Some(40);
-        card.usage.total_tokens = Some(40_000);
+        card.usage.set_tokens(40_000);
         card.cache = Some(CacheClock {
             ceiling_secs: 1800,
             last_request_at: None,

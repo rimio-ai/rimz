@@ -692,16 +692,13 @@ fn empty_fold_keeps_an_established_current_window() {
         crate::agents::LocalTokenPatch::Keep
     ));
 
+    let mut initial_tokens = AgentTokenUsage::from_tokens(50_000);
+    initial_tokens.context_window_size = Some(200_000);
     let mut record = AgentContextRecord::new(
         "claude",
         "session-1",
         crate::agents::AgentContext {
-            tokens: Some(AgentTokenUsage {
-                context_window_size: Some(200_000),
-                used_percentage: Some(25),
-                current_context_tokens: Some(50_000),
-                ..AgentTokenUsage::default()
-            }),
+            tokens: Some(initial_tokens),
             ..Default::default()
         },
     );
@@ -709,8 +706,15 @@ fn empty_fold_keeps_an_established_current_window() {
 
     let tokens = record.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(200_000));
-    assert_eq!(tokens.used_percentage, Some(25));
-    assert_eq!(tokens.current_context_tokens, Some(50_000));
+    assert_eq!(tokens.reading_tokens(), Some(50_000));
+    assert_eq!(
+        crate::agents::context::reading::ContextFill::from_reading(
+            tokens.reading().unwrap(),
+            tokens.context_window_size,
+        )
+        .display_percent(),
+        Some(25)
+    );
     assert_eq!(tokens.session_usage, None);
 
     writeln!(
@@ -736,8 +740,15 @@ fn empty_fold_keeps_an_established_current_window() {
 
     let tokens = record.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(200_000));
-    assert_eq!(tokens.used_percentage, Some(25));
-    assert_eq!(tokens.current_context_tokens, Some(50_000));
+    assert_eq!(tokens.reading_tokens(), Some(50_000));
+    assert_eq!(
+        crate::agents::context::reading::ContextFill::from_reading(
+            tokens.reading().unwrap(),
+            tokens.context_window_size,
+        )
+        .display_percent(),
+        Some(25)
+    );
     assert_eq!(
         tokens
             .session_usage

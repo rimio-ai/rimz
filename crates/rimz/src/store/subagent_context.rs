@@ -16,7 +16,6 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::agents::context::reading::{ReadingChannel, normalize_child_usage_with_shim};
 use crate::agents::context::{SubagentContext, SubagentObservation, SubagentUsageCursor};
 use crate::agents::{AgentDefinition, pricing};
 use crate::disk::atomic;
@@ -109,10 +108,7 @@ pub fn write_observations(
                     book_fingerprint.as_deref(),
                 )
                 .or_else(|| prior_cursor.cloned());
-            let mut context = observation.context.with_cursor(cursor.as_ref());
-            if let Some(usage) = context.usage.as_mut() {
-                normalize_child_usage_with_shim(agent.spec().kind, ReadingChannel::Mod, usage);
-            }
+            let context = observation.context.with_cursor(cursor.as_ref());
             (context, cursor)
         })?;
     }
@@ -162,10 +158,12 @@ mod tests {
 
     fn ctx(observed_at: Timestamp) -> SubagentContext {
         SubagentContext {
-            usage: Some(crate::agents::AgentUsageSummary {
-                fresh_input_tokens: Some(12_400),
-                ..Default::default()
-            }),
+            usage: Some(crate::agents::AgentUsageSummary::from_call_split(
+                Some(12_400),
+                None,
+                None,
+                None,
+            )),
             agent_type: None,
             model: Some("child-model".to_owned()),
             effort: Some("high".to_owned()),
@@ -425,11 +423,12 @@ mod tests {
                 .context
                 .usage
                 .as_ref()
-                .and_then(|u| u.fresh_input_tokens),
+                .and_then(|u| u.reading_call())
+                .and_then(|c| c.raw_fresh_input()),
             Some(1000)
         );
         assert_eq!(
-            first.context.usage.as_ref().and_then(|u| u.reading_shape),
+            first.context.usage.as_ref().and_then(|u| u.reading_shape()),
             Some(ReadingShapeMarker::Call)
         );
         assert!(first.usage_cursor.is_some());
@@ -458,7 +457,8 @@ mod tests {
                 .context
                 .usage
                 .as_ref()
-                .and_then(|u| u.fresh_input_tokens),
+                .and_then(|u| u.reading_call())
+                .and_then(|c| c.raw_fresh_input()),
             Some(500)
         );
 

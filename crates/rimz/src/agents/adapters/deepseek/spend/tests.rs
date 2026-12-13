@@ -507,7 +507,7 @@ fn counts_failed_attempt_retries_and_compaction_summary_without_changing_chat_ro
         rec.context
             .tokens
             .as_ref()
-            .and_then(|t| t.current_usage.as_ref())
+            .and_then(|t| t.reading_call())
             .is_none(),
         "compaction/summary and failed assistant/attempt must not set context fill"
     );

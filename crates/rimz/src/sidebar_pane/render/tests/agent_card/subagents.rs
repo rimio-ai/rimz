@@ -200,7 +200,7 @@ fn fast_child_snapshot(status: AgentStatus, stalled: bool) -> SidebarSnapshot {
     child.parent_agent_id = Some("parent".into());
     child.launch_depth = Some(1);
     child.model = Some("Haiku".to_owned());
-    child.usage.fresh_input_tokens = Some(12_000);
+    child.usage.set_call_split(Some(12_000), None, None, None);
     child.registered_at = Some(fixed_now() - Duration::from_secs(120));
     let mut snapshot = snapshot_with(vec![parent, child]);
     let child = &mut fast_children_mut(&mut snapshot)[0];
@@ -487,7 +487,7 @@ fn child_compaction_count_drops_whole_at_the_clock_boundary_without_moving_colum
     );
     child.parent_agent_id = Some("parent".into());
     child.compaction_count = 12;
-    child.usage.fresh_input_tokens = Some(12_000);
+    child.usage.set_call_split(Some(12_000), None, None, None);
     child.model = Some("Haiku".to_owned());
     child.effort = Some("high".to_owned());
     child.subagent_started_at = Some(fixed_now() - Duration::from_secs(120));
@@ -1389,7 +1389,7 @@ fn render_selected_card_keeps_working_metadata_and_draws_finished_on_one_line() 
     child.subagent_started_at = Some(fixed_now() - Duration::from_secs(90));
     child.last_activity = fixed_now() - Duration::from_secs(30);
     child.last_seen = fixed_now() - Duration::from_secs(30);
-    child.usage.fresh_input_tokens = Some(12_400);
+    child.usage.set_call_split(Some(12_400), None, None, None);
     // A bare model id — the renderer formats it through `ParsedModel`.
     child.model = Some("claude-opus-4-8".to_owned());
     // Claude reports the child's effort on its `SubagentStop`.
@@ -1513,22 +1513,23 @@ fn launched_subagent_renders_profile_cost_and_parent_rollup() {
         crate::ids::Lane::own(crate::ids::LaneHome::Trunk, "/repo/main")
             .named(crate::ids::LaneName::dashed("docs")),
     );
-    child.usage.fresh_input_tokens = Some(12_000);
+    child.usage.set_call_split(Some(12_000), None, None, None);
     let mut child_context = crate::agents::AgentContext::new("codex", fixed_now());
     child_context.cost = Some(crate::agents::AgentCost {
         total_cost_usd: Some(0.42),
         ..crate::agents::AgentCost::default()
     });
-    child_context.tokens = Some(crate::agents::AgentTokenUsage {
-        session_usage: Some(crate::agents::AgentSessionUsage {
-            input_tokens: Some(30_000),
-            output_tokens: Some(5_000),
-            cache_creation_input_tokens: Some(2_000),
-            cache_read_input_tokens: Some(200_000),
-            ..crate::agents::AgentSessionUsage::default()
-        }),
-        ..crate::agents::AgentTokenUsage::default()
-    });
+    child_context.tokens = Some(
+        crate::agents::AgentTokenUsage::default().with_session_usage(Some(
+            crate::agents::AgentSessionUsage {
+                input_tokens: Some(30_000),
+                output_tokens: Some(5_000),
+                cache_creation_input_tokens: Some(2_000),
+                cache_read_input_tokens: Some(200_000),
+                ..crate::agents::AgentSessionUsage::default()
+            },
+        )),
+    );
     child.context = Some(child_context);
 
     let snapshot = snapshot_with(vec![parent.clone(), child.clone()]);
@@ -1810,7 +1811,9 @@ fn prior_turn_children_do_not_widen_the_entry_grid() {
     );
     prior.parent_agent_id = Some("parent".into());
     prior.model = Some("claude-opus-4-8".to_owned());
-    prior.usage.fresh_input_tokens = Some(1_234_000);
+    prior
+        .usage
+        .set_call_split(Some(1_234_000), None, None, None);
     prior.last_activity = fixed_now() - Duration::from_secs(1_200);
     prior.last_seen = prior.last_activity;
     let theme = Theme::fixed(false);
@@ -2030,7 +2033,7 @@ fn subagent_metadata_blank_fills_the_per_card_grid() {
     );
     spender.parent_agent_id = Some("claude-1".into());
     spender.subagent_started_at = Some(fixed_now() - Duration::from_secs(90));
-    spender.usage.fresh_input_tokens = Some(12_400);
+    spender.usage.set_call_split(Some(12_400), None, None, None);
     spender.model = Some("claude-opus-4-8".to_owned());
     spender.effort = Some("high".to_owned());
 
@@ -2191,7 +2194,7 @@ fn codex_subagent_renders_nickname_nested_path_and_current_context() {
     child.parent_agent_id = Some("codex-root".into());
     child.name = Some("Atlas".to_owned());
     child.name_explicit = true;
-    child.usage.fresh_input_tokens = Some(32_100);
+    child.usage.set_call_split(Some(32_100), None, None, None);
     child.model = Some("gpt-5.5-codex".to_owned());
     child.effort = Some("xhigh".to_owned());
 
@@ -2337,7 +2340,7 @@ fn parked_launched_child_stays_unfinished_with_background_marker_and_frozen_cloc
     finished.last_seen = finished.last_activity;
     finished.registered_at = Some(fixed_now() - Duration::from_secs(120));
     finished.model = Some("claude-haiku-4-5".to_owned());
-    finished.usage.fresh_input_tokens = Some(8_000);
+    finished.usage.set_call_split(Some(8_000), None, None, None);
     finished.subagent_cost_usd = Some(0.12);
 
     let mut parked = agent(
@@ -2359,7 +2362,7 @@ fn parked_launched_child_stays_unfinished_with_background_marker_and_frozen_cloc
     parked.last_seen = parked.last_activity;
     parked.registered_at = Some(fixed_now() - Duration::from_secs(600));
     parked.model = Some("claude-sonnet-4-6".to_owned());
-    parked.usage.fresh_input_tokens = Some(14_000);
+    parked.usage.set_call_split(Some(14_000), None, None, None);
     parked.subagent_cost_usd = Some(0.24);
     parked.pane = Some(crate::pane::PaneRef::from_id(
         "zellij:terminal_parked".parse().unwrap(),
@@ -3196,7 +3199,9 @@ fn finished_subagent_draws_one_line_with_lead_name_text_and_cost_only() {
     done_meta.subagent_started_at = Some(fixed_now() - Duration::from_secs(90));
     done_meta.last_activity = fixed_now() - Duration::from_secs(30);
     done_meta.last_seen = done_meta.last_activity;
-    done_meta.usage.fresh_input_tokens = Some(12_400);
+    done_meta
+        .usage
+        .set_call_split(Some(12_400), None, None, None);
     done_meta.model = Some("claude-opus-4-8".to_owned());
     done_meta.effort = Some("high".to_owned());
     done_meta.compaction_count = 2;

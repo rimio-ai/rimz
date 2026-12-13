@@ -17,7 +17,7 @@ fn agent() -> AgentState {
         ts(10),
     );
     agent.turn_started_at = Some(ts(10));
-    agent.usage.total_tokens = Some(120_000);
+    agent.usage.set_tokens(120_000);
     agent
 }
 
@@ -77,7 +77,7 @@ fn reminder_requires_a_live_participating_open_turn_above_its_line() {
     for (name, changed) in [
         ("below threshold", {
             let mut a = candidate.clone();
-            a.usage.total_tokens = Some(99_999);
+            a.usage.set_tokens(99_999);
             a
         }),
         ("ended", {
@@ -220,7 +220,7 @@ fn reminder_rearms_only_in_a_new_compaction_epoch() {
         ReminderVerdict::Due(2),
         "a mid-turn compaction with a low-water reading under the line opens a new epoch"
     );
-    candidate.usage.total_tokens = Some(20_000);
+    candidate.usage.set_tokens(20_000);
     assert_eq!(
         verdict(&candidate, AutoCompact::Tokens(100_000)),
         ReminderVerdict::NotDue,
@@ -275,7 +275,7 @@ fn line_config(line: AutoCompact) -> MachineConfig {
 fn producer_uses_each_seats_line_including_a_pane_backed_child() {
     let dir = tempfile::tempdir().unwrap();
     let mut candidate = agent();
-    candidate.usage.total_tokens = Some(105_000);
+    candidate.usage.set_tokens(105_000);
     candidate.profile = Some("coder".to_owned());
     let runtime =
         RuntimePaths::under(WorkspaceId::from_project_root(dir.path()), dir.path()).unwrap();
@@ -329,9 +329,9 @@ fn producer_uses_each_seats_line_including_a_pane_backed_child() {
     candidate.parent_agent_id = Some("parent".into());
     assert!(fire(&candidate).is_empty(), "a provider child is skipped");
     candidate.launch_depth = Some(1);
-    candidate.usage.total_tokens = Some(115_000);
+    candidate.usage.set_tokens(115_000);
     assert_eq!(fire(&candidate).len(), 1, "a launched child participates");
-    candidate.usage.total_tokens = Some(109_000);
+    candidate.usage.set_tokens(109_000);
     assert!(fire(&candidate).is_empty(), "the child uses its own table");
     candidate.launch_depth = None;
     candidate.parent_agent_id = None;
@@ -341,7 +341,7 @@ fn producer_uses_each_seats_line_including_a_pane_backed_child() {
     candidate.team = None;
     candidate.profile = None;
     assert!(fire(&candidate).is_empty(), "the fallback is above 109k");
-    candidate.usage.total_tokens = Some(258_000);
+    candidate.usage.set_tokens(258_000);
     assert_eq!(fire(&candidate).len(), 1);
 }
 
@@ -366,7 +366,7 @@ fn producer_arms_each_rung_once_and_clears_a_stale_pending() {
             .map(|claim| (claim.compactions, claim.rung))
     };
     let mut candidate = agent();
-    candidate.usage.total_tokens = Some(105_000);
+    candidate.usage.set_tokens(105_000);
     pass(&candidate);
     pass(&candidate);
     assert_eq!(claim(&candidate), Some((0, 1)), "rung 1 at the line");
@@ -382,7 +382,7 @@ fn producer_arms_each_rung_once_and_clears_a_stale_pending() {
         rung: Some(1),
         ..SoftCompactMark::default()
     });
-    candidate.usage.total_tokens = Some(110_000);
+    candidate.usage.set_tokens(110_000);
     pass(&candidate);
     assert_eq!(
         claim(&candidate),
@@ -390,19 +390,18 @@ fn producer_arms_each_rung_once_and_clears_a_stale_pending() {
         "rung 2 at 110% of the line"
     );
     candidate.soft_compact.as_mut().unwrap().rung = Some(2);
-    candidate.usage.total_tokens = Some(150_000);
+    candidate.usage.set_tokens(150_000);
     pass(&candidate);
     assert_eq!(claim(&candidate), None, "both rungs spent in this epoch");
 
-    // An armed rung nobody claimed is removed once the epoch moves under the line.
     candidate.compaction_count = 1;
     candidate.soft_compact = None;
     pass(&candidate);
     candidate.compaction_count = 2;
-    candidate.usage.total_tokens = Some(20_000);
+    candidate.usage.set_tokens(20_000);
     pass(&candidate);
     assert_eq!(claim(&candidate), None, "a stale pending is removed");
-    candidate.usage.total_tokens = Some(130_000);
+    candidate.usage.set_tokens(130_000);
     pass(&candidate);
     assert_eq!(
         claim(&candidate),
@@ -586,9 +585,9 @@ fn second_rung_fires_at_ten_percent_past_the_line_below_the_ceiling() {
 
     let mut candidate = agent();
     let line = AutoCompact::Tokens(100_000);
-    candidate.usage.total_tokens = Some(105_000);
+    candidate.usage.set_tokens(105_000);
     assert_eq!(verdict(&candidate, line), ReminderVerdict::Due(1));
-    candidate.usage.total_tokens = Some(110_000);
+    candidate.usage.set_tokens(110_000);
     assert_eq!(
         verdict(&candidate, line),
         ReminderVerdict::Due(2),
@@ -603,10 +602,10 @@ fn second_rung_fires_at_ten_percent_past_the_line_below_the_ceiling() {
         ReminderVerdict::Due(2),
         "a legacy wrap-up spent rung 1 only"
     );
-    candidate.usage.total_tokens = Some(105_000);
+    candidate.usage.set_tokens(105_000);
     assert_eq!(verdict(&candidate, line), ReminderVerdict::NotDue);
     candidate.soft_compact.as_mut().unwrap().rung = Some(2);
-    candidate.usage.total_tokens = Some(200_000);
+    candidate.usage.set_tokens(200_000);
     assert_eq!(
         verdict(&candidate, line),
         ReminderVerdict::NotDue,
@@ -620,9 +619,8 @@ fn second_rung_fires_at_ten_percent_past_the_line_below_the_ceiling() {
         "a compaction re-arms both rungs"
     );
 
-    // Rung 2 at or past the row's auto-compact ceiling never fires.
     let mut capped = agent();
-    capped.usage.total_tokens = Some(115_000);
+    capped.usage.set_tokens(115_000);
     capped.record = Some(Box::new(crate::agents::LaunchRecord {
         auto_compact: Some(110_000),
         ..Default::default()
@@ -635,20 +633,19 @@ fn second_rung_fires_at_ten_percent_past_the_line_below_the_ceiling() {
     });
     assert_eq!(verdict(&capped, line), ReminderVerdict::NotDue);
 
-    // Percent lines take the same rungs over the resolved window.
     let mut pct = agent();
     pct.usage.context_window = Some(200_000);
-    pct.usage.fresh_input_tokens = Some(150_000);
+    pct.usage.set_call_split(Some(150_000), None, None, None);
     assert_eq!(
         verdict(&pct, AutoCompact::Percent(70)),
         ReminderVerdict::Due(1)
     );
-    pct.usage.fresh_input_tokens = Some(154_000);
+    pct.usage.set_call_split(Some(154_000), None, None, None);
     assert_eq!(
         verdict(&pct, AutoCompact::Percent(70)),
         ReminderVerdict::Due(2)
     );
-    pct.usage.fresh_input_tokens = Some(198_000);
+    pct.usage.set_call_split(Some(198_000), None, None, None);
     assert_eq!(
         verdict(&pct, AutoCompact::Percent(95)),
         ReminderVerdict::Due(1),
@@ -791,14 +788,7 @@ fn reminder_stays_suppressed_on_withheld_lagging_sidecar_through_first_prompt_th
 
     let write_sidecar = |used: u64| {
         let mut ctx = AgentContext::new("antigravity", Timestamp::now());
-        ctx.tokens = Some(AgentTokenUsage {
-            context_window_size: Some(1_000_000),
-            used_percentage: Some(((used * 100) / 1_000_000) as u8),
-            current_context_tokens: Some(used),
-            current_usage: None,
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        });
+        ctx.tokens = Some(AgentTokenUsage::from_tokens(used).with_context_window(Some(1_000_000)));
         agent_context::write(
             store.runtime_paths(),
             "antigravity",
@@ -894,8 +884,9 @@ fn fill_guard_verdicts_cover_guarded_percent_token_unguarded_clear_and_continuat
         let mut candidate = agent();
         candidate.kind = AgentKind::new_unchecked(kind);
         candidate.usage.context_window = Some(200_000);
-        candidate.usage.total_tokens = Some(160_000);
-        candidate.usage.fresh_input_tokens = Some(160_000);
+        candidate
+            .usage
+            .set_call_split(Some(160_000), None, None, None);
         candidate.compaction_count = 1;
         candidate.soft_compact = Some(SoftCompactMark {
             compactions: Some(0),
@@ -1183,7 +1174,7 @@ fn ceiling_due_checks_every_condition_and_excludes_native_and_unsupported_kinds(
         auto_compact: Some(372_000),
         ..Default::default()
     }));
-    candidate.usage.total_tokens = Some(372_000);
+    candidate.usage.set_tokens(372_000);
     candidate.usage.context_window = Some(1_000_000);
 
     let check = |row: &AgentState| ceiling_due(&snapshot(row), row, "continue", now, || false);
@@ -1193,7 +1184,7 @@ fn ceiling_due_checks_every_condition_and_excludes_native_and_unsupported_kinds(
     for (name, changed) in [
         ("below ceiling", {
             let mut a = candidate.clone();
-            a.usage.total_tokens = Some(371_999);
+            a.usage.set_tokens(371_999);
             a
         }),
         ("no launch record", {
@@ -1436,16 +1427,16 @@ fn a_reading_past_the_line_and_the_level_together_gets_the_ceiling_alone() {
         ..Default::default()
     }));
 
-    candidate.usage.total_tokens = Some(280_000);
+    candidate.usage.set_tokens(280_000);
     assert_eq!(pass(&candidate), 1, "the ceiling fires once");
     assert_eq!(verdict(&candidate, line), ReminderVerdict::NotDue);
     assert!(!claimed(&candidate), "no reminder rides on the crossing");
 
     let mut later = candidate.clone();
     later.agent_id = "later".into();
-    later.usage.total_tokens = Some(260_000);
+    later.usage.set_tokens(260_000);
     assert_eq!(pass(&later), 0);
-    later.usage.total_tokens = Some(280_000);
+    later.usage.set_tokens(280_000);
     assert_eq!(pass(&later), 1);
     assert!(
         !claimed(&later),

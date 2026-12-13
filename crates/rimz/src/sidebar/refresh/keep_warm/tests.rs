@@ -124,10 +124,7 @@ fn rewarm_uses_the_hour_tier_only_for_an_observed_hour_write() {
         let context = crate::agents::AgentContext {
             last_cache_write: observed,
             model_id: Some("claude-sonnet-4-6".into()),
-            tokens: Some(crate::agents::AgentTokenUsage {
-                current_context_tokens: Some(100_000),
-                ..Default::default()
-            }),
+            tokens: Some(crate::agents::AgentTokenUsage::from_tokens(100_000)),
             ..Default::default()
         };
         agent.context = Some(context.clone());
@@ -179,10 +176,7 @@ fn no_lifetime_agent_gets_assumed_hour_clock_without_automation_lifetimes() {
     let mut claude = agent("claude", "claude-1", None, Some(10));
     let context = crate::agents::AgentContext {
         model_id: Some("claude-sonnet-4-6".into()),
-        tokens: Some(crate::agents::AgentTokenUsage {
-            current_context_tokens: Some(100_000),
-            ..Default::default()
-        }),
+        tokens: Some(crate::agents::AgentTokenUsage::from_tokens(100_000)),
         ..Default::default()
     };
     amp.context = Some(context.clone());
@@ -279,10 +273,7 @@ fn cache_clock_estimates_rewarm_from_the_api_model_and_context_tokens() {
             .into(),
         );
         if id != "empty" {
-            context.tokens = Some(crate::agents::AgentTokenUsage {
-                current_context_tokens: Some(100000),
-                ..Default::default()
-            });
+            context.tokens = Some(crate::agents::AgentTokenUsage::from_tokens(100_000));
         }
         card.context = Some(context);
     }

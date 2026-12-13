@@ -35,10 +35,7 @@ fn observation(
             latest_prompt: event_at.map(|_| "ping".to_owned()),
             native_prompt_detail: None,
             waiting_since: None,
-            usage: event_at.map(|_| crate::agents::AgentUsageSummary {
-                context_pct: Some(12),
-                ..Default::default()
-            }),
+            usage: event_at.map(|_| crate::agents::AgentUsageSummary::from_percent(12)),
         })),
     }
 }
@@ -561,7 +558,7 @@ fn stock_kiro_session_bootstraps_only_when_a_live_pane_binds() {
     assert_eq!(snapshot.agents.len(), 1);
     assert_eq!(row(&snapshot, "sess-live").name, "kiro");
     assert_eq!(
-        rollup_agent(&snapshot, "sess-live").usage.context_pct,
+        rollup_agent(&snapshot, "sess-live").usage.reading_percent(),
         Some(12)
     );
 
@@ -689,7 +686,7 @@ fn recordless_current_session_binds_only_to_its_live_process_incarnation() {
     assert_eq!(agent.phase, TurnPhase::Idle);
     assert!(agent.turn_started_at.is_none());
     assert!(agent.prompt.is_none());
-    assert!(agent.usage.context_pct.is_none());
+    assert!(agent.usage.reading().is_none());
     assert!(row(&snapshot, "sess-newborn").is_agent());
 
     let mut stale_pane = pane("%2", "kiro-cli-chat", "/repo/main");
@@ -1160,7 +1157,7 @@ fn newer_identity_only_observation_preserves_running_lifecycle_and_clocks() {
     durable.turn_started_at = Some(turn_started_at);
     durable.last_seen = last_activity;
     durable.last_activity = last_activity;
-    durable.usage.context_pct = Some(42);
+    durable.usage.set_percent(42);
 
     let snapshot = room(vec![durable])
         .with_local_sessions(
@@ -1175,7 +1172,7 @@ fn newer_identity_only_observation_preserves_running_lifecycle_and_clocks() {
     assert!(agent.prompt_wake_only);
     assert_eq!(agent.turn_started_at, Some(turn_started_at));
     assert_eq!(agent.last_activity, last_activity);
-    assert_eq!(agent.usage.context_pct, Some(42));
+    assert_eq!(agent.usage.reading_percent(), Some(42));
 }
 
 #[test]

@@ -85,12 +85,12 @@ fn planner_snapshot_as(
     planner.prompt = Some("plan the redesign".to_owned());
     planner.model = Some("opus".to_owned());
     planner.effort = Some("high".to_owned());
-    planner.usage.context_pct = Some(1);
+    planner.usage.set_percent(1);
     planner.usage.context_window = Some(200_000);
     if fresh {
         planner.status = AgentStatus::Idle;
         planner.prompt = None;
-        planner.usage.context_pct = None;
+        planner.usage.clear_reading();
     }
     let mut snapshot = snapshot_with(vec![planner]);
     let row = snapshot.rows_mut().next().unwrap();

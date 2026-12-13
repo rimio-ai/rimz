@@ -71,7 +71,7 @@ fn compact_incident(with_side_fork: bool) -> SidebarSnapshot {
         LifecycleSignal::TurnStarted { turn_id: None },
         |observation| {
             observation.prompt = crate::agents::SanitizedPrompt::new(Some("continue"));
-            observation.usage.total_tokens = Some(123);
+            observation.usage.set_tokens(123);
         },
     ));
 
@@ -88,7 +88,7 @@ fn codex_compaction_fork_promotes_the_continuation() {
     let continuation = rollup_agent(&snapshot, "continuation");
     assert_eq!(continuation.status, AgentStatus::Running);
     assert_eq!(continuation.prompt.as_deref(), Some("continue"));
-    assert_eq!(continuation.usage.total_tokens, Some(123));
+    assert_eq!(continuation.usage.reading_tokens(), Some(123));
     assert_eq!(rows(&snapshot).len(), 1);
     assert_eq!(rows(&snapshot)[0].id, "continuation");
 }

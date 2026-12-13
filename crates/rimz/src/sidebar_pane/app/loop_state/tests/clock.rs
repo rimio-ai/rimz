@@ -385,7 +385,7 @@ fn a_recorded_cache_countdown_repaints_on_a_clock_only_fold() {
     let card = row.as_agent_mut().unwrap();
     card.status = crate::agents::AgentStatus::Success;
     card.own_last_activity = Some(turn_end);
-    card.usage.context_pct = Some(40);
+    card.usage.set_percent(40);
     card.cache = Some(crate::store::snapshot::CacheClock {
         ceiling_secs: 3600,
         last_request_at: Some(at("2026-11-11T15:44:52.830Z")),

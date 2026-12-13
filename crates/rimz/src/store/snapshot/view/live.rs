@@ -5,7 +5,6 @@ use std::sync::Arc;
 use crate::agent_activity::AgentActivity;
 #[cfg(test)]
 use crate::agents::ProviderCapacity;
-use crate::agents::context::reading::{ReadingChannel, normalize_usage_with_shim};
 use crate::agents::session::{NamedSession, PaneSessionDemand, PaneSessionNeed};
 use crate::agents::{
     AgentState, AgentStatus, LocalSessionObservation, LocalSessionProjection, LocalSessionState,
@@ -965,15 +964,8 @@ fn apply_local_lifecycle(
             .usage_reading_at
             .is_some_and(|at| effective_activity < at)
         {
-            let mut local_usage = usage.clone();
-            normalize_usage_with_shim(
-                observation.kind.as_str(),
-                ReadingChannel::Local,
-                &mut local_usage,
-            );
-            let updates_reading =
-                local_usage.reading().is_some() || local_usage.is_reading_cleared();
-            state.usage = local_usage.merge(Some(&state.usage), None);
+            let updates_reading = usage.reading().is_some() || usage.is_reading_cleared();
+            state.usage = usage.merge(Some(&state.usage), None);
             if updates_reading {
                 state.usage_reading_at = Some(effective_activity);
             }

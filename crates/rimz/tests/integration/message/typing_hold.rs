@@ -2057,14 +2057,7 @@ fn ceiling_compact_typing_hold_withdraws_its_pair_and_records_held_assist() {
         ))
         .unwrap();
     let mut context = rimz::agents::AgentContext::new("antigravity", jiff::Timestamp::now());
-    context.tokens = Some(rimz::agents::AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_usage: Some(rimz::agents::AgentCurrentUsage {
-            input_tokens: Some(120_000),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    context.tokens = Some(rimz::testkit::context_tokens_call(Some(200_000), 120_000));
     let record = rimz::agents::context::record::AgentContextRecord::new(
         "antigravity",
         "typing-session",
@@ -2133,14 +2126,7 @@ fn steer_withdraws_cold_hand_off_compaction_on_budget_parked_running_row() {
 
     fixture.seed_lifecycle(true, turn_start, None);
     let mut context = rimz::agents::AgentContext::new("claude", now);
-    context.tokens = Some(rimz::agents::AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_usage: Some(rimz::agents::AgentCurrentUsage {
-            input_tokens: Some(150_000),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    context.tokens = Some(rimz::testkit::context_tokens_call(Some(200_000), 150_000));
     context.settle = Some(rimz::agents::TurnSettle {
         outcome: rimz::agents::TurnSettleOutcome::Interrupted,
         at: settle_at,

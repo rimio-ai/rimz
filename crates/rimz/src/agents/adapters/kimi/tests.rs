@@ -662,7 +662,10 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
         reading.call().and_then(|call| call.raw_cache_read()),
         Some(10_000)
     );
-    assert_eq!(tokens.current_context_tokens, None);
+    assert_eq!(
+        tokens.reading_shape(),
+        Some(crate::agents::context::reading::ReadingShapeMarker::Call)
+    );
     assert_eq!(
         refresh.context.model_id.as_set().map(String::as_str),
         Some("kimi-for-coding")
@@ -694,7 +697,7 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
     let stat = TranscriptStat::from_path(&compacted).unwrap();
     let refresh = refresh_wire_path(&compacted, "s1", stat, &ctx).unwrap();
     let tokens = refresh.context.tokens.into_value().unwrap();
-    assert_eq!(tokens.current_context_tokens, Some(12_000));
+    assert_eq!(tokens.reading_tokens(), Some(12_000));
     assert_eq!(
         tokens.reading().and_then(|r| r.occupancy_tokens()),
         Some(12_000)
@@ -831,7 +834,7 @@ fn wire_without_usage_emits_no_reading_or_fresh_sentinel() {
         .unwrap();
     assert_eq!(tokens.context_window_size, Some(262_144));
     assert_eq!(tokens.reading(), None);
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading_call(), None);
 }
 
 #[test]
@@ -876,7 +879,7 @@ fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
     let step_tokens = refresh("step.jsonl", step_body);
     let expected_call = CallSplit::new(Some(40_000), Some(30), Some(10_000), Some(5_000)).unwrap();
     let step_ts = Timestamp::from_millisecond(1_770_000_001_000).unwrap();
-    assert_eq!(step_tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(step_tokens.reading_shape(), Some(ReadingShapeMarker::Call));
     assert_eq!(
         step_tokens.reading(),
         Some(ContextReading::from_call(expected_call, step_ts))
@@ -894,7 +897,7 @@ fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
     let compacted_tokens = refresh("compacted.jsonl", &compacted_body);
     let cmp_ts = Timestamp::from_millisecond(1_770_000_002_000).unwrap();
     assert_eq!(
-        compacted_tokens.reading_shape,
+        compacted_tokens.reading_shape(),
         Some(ReadingShapeMarker::OccupancyProviderFigure)
     );
     assert_eq!(
@@ -905,16 +908,16 @@ fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
             cmp_ts,
         ))
     );
-    assert_eq!(compacted_tokens.current_usage, None);
+    assert_eq!(compacted_tokens.reading_call(), None);
 
     let missing_after_body = format!(
         "{step_body}{{\"type\":\"context.apply_compaction\",\"time\":1770000003000,\"tokensBefore\":50030}}\n"
     );
     let missing_after_tokens = refresh("missing-after.jsonl", &missing_after_body);
     assert_eq!(missing_after_tokens.reading(), None);
-    assert_eq!(missing_after_tokens.current_usage, None);
+    assert_eq!(missing_after_tokens.reading_call(), None);
     assert_eq!(
-        missing_after_tokens.reading_observed_at,
+        missing_after_tokens.explicit_clear_at(),
         Some(Timestamp::from_millisecond(1_770_000_003_000).unwrap())
     );
 
@@ -963,7 +966,7 @@ fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
     let clear_tokens = refresh("clear.jsonl", &clear_body);
     let clear_ts = Timestamp::from_millisecond(1_770_000_004_000).unwrap();
     assert_eq!(
-        clear_tokens.reading_shape,
+        clear_tokens.reading_shape(),
         Some(ReadingShapeMarker::OccupancyProviderFigure)
     );
     assert_eq!(
@@ -974,14 +977,14 @@ fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
             clear_ts,
         ))
     );
-    assert_eq!(clear_tokens.current_usage, None);
+    assert_eq!(clear_tokens.reading_call(), None);
 
     let empty_tokens = refresh(
         "empty.jsonl",
         "{\"type\":\"context.append_loop_event\",\"time\":1,\"event\":{\"type\":\"tool.result\"}}\n",
     );
     assert_eq!(empty_tokens.reading(), None);
-    assert_eq!(empty_tokens.current_usage, None);
+    assert_eq!(empty_tokens.reading_call(), None);
 }
 
 #[test]
@@ -1202,7 +1205,7 @@ fn live_cost_prices_the_full_file_outside_the_bounded_tail() {
     );
     let tokens = refresh.context.tokens.into_value().unwrap();
     assert_eq!(tokens.reading(), None);
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading_call(), None);
 }
 
 #[test]

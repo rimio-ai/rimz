@@ -1065,7 +1065,7 @@ fn fresh_cards_never_request_the_breath_grid() {
         .as_agent_mut()
         .expect("agent row")
         .usage
-        .total_tokens = Some(1);
+        .set_tokens(1);
     let running = snapshot_with(vec![agent(
         "claude-1",
         "claude",

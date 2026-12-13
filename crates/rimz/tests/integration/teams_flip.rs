@@ -2406,14 +2406,7 @@ impl Fixture {
     ) {
         let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
         context.last_cache_write = cache_write;
-        context.tokens = Some(rimz::agents::AgentTokenUsage {
-            context_window_size: Some(200_000),
-            current_usage: Some(rimz::agents::AgentCurrentUsage {
-                input_tokens: Some(used),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+        context.tokens = Some(rimz::testkit::context_tokens_call(Some(200_000), used));
         let record =
             rimz::agents::context::record::AgentContextRecord::new("claude", role, context);
         rimz::store::agent_context::write_record(&self.env.runtime_paths(), &record).unwrap();

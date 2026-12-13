@@ -1125,9 +1125,9 @@ fn replay_sample_inner(
                                     step_trace.context =
                                         Some(trace.normalizer.normalize_context_observation(&obs)?);
                                 }
-                                record_context_observation(
+                                merge_hook_context_observation(
                                     agent,
-                                    &obs,
+                                    obs,
                                     step_time,
                                     &mut context_records,
                                 );
@@ -1356,9 +1356,9 @@ fn replay_sample_inner(
                                     step_trace.context =
                                         Some(trace.normalizer.normalize_context_observation(&obs)?);
                                 }
-                                record_context_observation(
+                                merge_hook_context_observation(
                                     agent,
-                                    &obs,
+                                    obs,
                                     step_time,
                                     &mut context_records,
                                 );
@@ -1841,9 +1841,9 @@ fn project_checkpoint(
     let reading_shape = card.and_then(|card| {
         let joined = card.context_reading()?;
         if joined.is_sidecar() {
-            card.context.as_ref()?.tokens.as_ref()?.reading_shape
+            card.context.as_ref()?.tokens.as_ref()?.reading_shape()
         } else {
-            card.usage.reading_shape
+            card.usage.reading_shape()
         }
     });
     let tokens = card.and_then(|card| card.context.as_ref()?.tokens.as_ref());
@@ -3652,10 +3652,8 @@ fn shift_turn_error_clock(marker: &mut AgentTurnError, step_time: Timestamp) {
 fn normalize_agent_context(context: &mut AgentContext, step_time: Timestamp) {
     let raw_observed_at = context.observed_at;
     context.observed_at = step_time;
-    if let Some(tokens) = &mut context.tokens
-        && tokens.reading_observed_at == Some(raw_observed_at)
-    {
-        tokens.reading_observed_at = Some(step_time);
+    if let Some(tokens) = &mut context.tokens {
+        tokens.remap_reading_observed_at(raw_observed_at, step_time);
     }
     if let Some(settle) = &mut context.settle
         && settle.outcome == TurnSettleOutcome::NativeWait
@@ -3805,6 +3803,24 @@ fn is_affirmative_child_turn_interrupted(
         "codex" => matches!(signal, LifecycleSignal::TurnInterrupted { .. }),
         _ => false,
     }
+}
+
+fn merge_hook_context_observation(
+    agent: &AgentDefinition,
+    obs: ContextObservation,
+    step_time: Timestamp,
+    context_records: &mut BTreeMap<(AgentKind, AgentSessionId), AgentContextRecord>,
+) {
+    let agent_id = obs.agent_id;
+    let key = (agent.spec().kind_id(), agent_id.clone());
+    let record = context_records.entry(key).or_insert_with(|| {
+        AgentContextRecord::new(
+            agent.spec().kind,
+            agent_id.as_str(),
+            AgentContext::new(agent.spec().kind, step_time),
+        )
+    });
+    record.merge_observed(agent.spec().kind, obs.context, step_time);
 }
 
 fn record_context_observation(

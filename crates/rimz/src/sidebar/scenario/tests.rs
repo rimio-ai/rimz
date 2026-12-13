@@ -313,8 +313,12 @@ fn presets_supply_handles_for_later_beats_and_settings_fold() {
     );
     let snapshot = scenario.at(Duration::from_secs(1));
     let card = snapshot.rows().next().unwrap().as_agent().unwrap();
-    assert_eq!(card.usage.context_pct, Some(50));
-    assert_eq!(card.usage.total_tokens, Some(12345));
+    assert_eq!(
+        card.context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        Some(50)
+    );
+    assert_eq!(card.usage.reading_tokens(), Some(12345));
     assert_eq!(card.model.as_deref(), Some("test-model"));
     assert_eq!(
         card.context

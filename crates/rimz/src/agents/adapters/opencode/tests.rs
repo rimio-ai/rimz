@@ -2243,7 +2243,7 @@ fn opencode_decode_hook_emits_marked_call_reading_and_clears_on_compaction() {
         }),
     );
     let expected_call = CallSplit::new(Some(100), Some(40), Some(30), Some(20)).unwrap();
-    assert_eq!(idle.usage.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(idle.usage.reading_shape(), Some(ReadingShapeMarker::Call));
     let reading = idle.usage.reading().expect("marked call reading");
     assert_eq!(reading.call(), Some(expected_call));
     assert_eq!(reading.occupancy_tokens(), Some(170));

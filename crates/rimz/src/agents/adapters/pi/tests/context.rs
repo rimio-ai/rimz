@@ -44,10 +44,8 @@ fn normalized_context(mut payload: Value) -> Option<AgentContext> {
     let mut context = PiAdapter.observe_context("pi", &payload)?.context;
     let frozen = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     context.observed_at = frozen;
-    if let Some(tokens) = context.tokens.as_mut()
-        && tokens.reading_observed_at.is_some()
-    {
-        tokens.reading_observed_at = Some(frozen);
+    if let Some(tokens) = context.tokens.as_mut() {
+        tokens.set_reading_observed_at(frozen);
     }
     Some(context)
 }
@@ -171,7 +169,10 @@ fn observed_context_omits_absent_and_zero_sections() {
             .and_then(|reading| reading.occupancy_tokens()),
         Some(9)
     );
-    assert_eq!(without_cost.tokens.as_ref().unwrap().used_percentage, None);
+    assert_eq!(
+        without_cost.tokens.as_ref().unwrap().reading_percent(),
+        None
+    );
 
     let without_rate_limits = normalized_context(json!({
         "context_pct": 12,

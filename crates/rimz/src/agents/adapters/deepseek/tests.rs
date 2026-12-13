@@ -1830,11 +1830,11 @@ fn local_context_refresh_maps_model_display_effort_usage_window_and_fills_card_g
         tokens.reading().and_then(|r| r.occupancy_tokens()),
         Some(420_000)
     );
-    let current = tokens.current_usage.as_ref().expect("current usage");
-    assert_eq!(current.input_tokens, Some(120_000));
-    assert_eq!(current.output_tokens, Some(8_000));
-    assert_eq!(current.cache_read_input_tokens, Some(200_000));
-    assert_eq!(current.cache_creation_input_tokens, Some(100_000));
+    let current = tokens.reading_call().expect("current usage");
+    assert_eq!(current.raw_fresh_input(), Some(120_000));
+    assert_eq!(current.raw_output(), Some(8_000));
+    assert_eq!(current.raw_cache_read(), Some(200_000));
+    assert_eq!(current.raw_cache_write(), Some(100_000));
 
     let card = card_from_context(record.context.clone(), None);
     assert_eq!(
@@ -4877,7 +4877,7 @@ fn context_refresh_and_fold_log_emit_marked_readings_without_fresh_sentinel() {
         .unwrap();
     let fresh_tokens = fresh_refresh.context.tokens.into_value().unwrap();
     assert_eq!(fresh_tokens.reading(), None);
-    assert_eq!(fresh_tokens.current_usage, None);
+    assert_eq!(fresh_tokens.reading_call(), None);
     assert_eq!(fresh_tokens.context_window_size, Some(1_048_576));
 
     let mut bytes = fresh_bytes;
@@ -4899,7 +4899,7 @@ fn context_refresh_and_fold_log_emit_marked_readings_without_fresh_sentinel() {
     let usage = folded.state.usage.expect("folded marked Call usage");
     let expected_call =
         CallSplit::new(Some(120_000), Some(100_000), Some(200_000), Some(8_000)).unwrap();
-    assert_eq!(usage.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(usage.reading_shape(), Some(ReadingShapeMarker::Call));
     assert_eq!(usage.context_window, Some(1_048_576));
     assert_eq!(
         usage.reading(),
@@ -4917,7 +4917,7 @@ fn context_refresh_and_fold_log_emit_marked_readings_without_fresh_sentinel() {
         .unwrap();
     let measured_tokens = measured_refresh.context.tokens.into_value().unwrap();
     assert_eq!(
-        measured_tokens.reading_shape,
+        measured_tokens.reading_shape(),
         Some(ReadingShapeMarker::Call)
     );
     assert_eq!(

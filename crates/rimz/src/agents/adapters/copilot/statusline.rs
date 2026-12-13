@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(tokens.context_window_size, Some(128_000));
         assert_eq!(fill.display_percent(), Some(37));
         assert_eq!(reading.occupancy_tokens(), Some(48_600));
-        assert_eq!(tokens.current_usage.unwrap().output_tokens, Some(900));
+        assert_eq!(reading.call().and_then(CallSplit::raw_output), Some(900));
         assert_eq!(
             tokens.session_usage,
             Some(AgentSessionUsage {
@@ -498,8 +498,8 @@ mod tests {
         );
         assert_eq!(derived.context_window_size, Some(200_000));
         assert_eq!(fill.display_percent(), Some(25));
-        assert_eq!(derived.current_context_tokens, Some(51_000));
-        assert_eq!(derived.current_usage, None);
+        assert_eq!(derived.reading_tokens(), Some(51_000));
+        assert_eq!(derived.reading_call(), None);
 
         let clamped = context(json!({
             "context_window": {
@@ -511,7 +511,7 @@ mod tests {
         .unwrap()
         .tokens
         .unwrap();
-        assert_eq!(clamped.used_percentage, Some(100));
+        assert_eq!(clamped.reading_percent(), Some(100));
     }
 
     #[test]
@@ -548,7 +548,7 @@ mod tests {
         let tokens = context.tokens.unwrap();
         let reading = tokens.reading().unwrap();
         assert_eq!(tokens.context_window_size, Some(64_000));
-        assert_eq!(tokens.used_percentage, Some(12));
+        assert_eq!(tokens.reading_percent(), Some(12));
         assert_eq!(reading.occupancy_percent(), Some(12.4));
         assert_eq!(reading.call().map(CallSplit::input_tokens), Some(500));
         assert_eq!(tokens.session_usage, None);

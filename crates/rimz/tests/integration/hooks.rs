@@ -1758,8 +1758,9 @@ fn copilot_native_order_routes_camel_case_identity_context_and_cleanup() {
             .context
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.current_usage.as_ref())
-            .and_then(|usage| usage.input_tokens),
+            .and_then(rimz::testkit::token_reading)
+            .and_then(|reading| reading.call())
+            .and_then(|call| call.raw_fresh_input()),
         Some(6000)
     );
     assert_eq!(
@@ -1775,7 +1776,8 @@ fn copilot_native_order_routes_camel_case_identity_context_and_cleanup() {
             .context
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.used_percentage),
+            .and_then(rimz::testkit::token_reading)
+            .and_then(rimz::testkit::reading_percent),
         Some(38)
     );
     assert!(
@@ -2911,7 +2913,8 @@ fn codex_subagent_lifecycle_uses_child_agent_identity() {
     assert_eq!(child["role"], "explorer");
     assert_eq!(child["model"], "gpt-5.5-codex");
     assert_eq!(child["effort"], "xhigh");
-    assert_eq!(child["total_tokens"], 321);
+    assert_eq!(child["total_tokens"], 300);
+    assert_eq!(child["output_tokens"], 21);
     // The child keys off `agent_id`; the payload's `session_id` is captured as
     // the parent root so the sidebar can nest the child under it.
     assert_eq!(child["parent_agent_id"], "sess-codex-parent");
@@ -3578,7 +3581,12 @@ fn statusline_feed_with_no_wrap_captures_context_and_folds_snapshot() {
     assert_eq!(record.agent_id, "sess-ctx");
     assert_eq!(record.context.model_display_name.as_deref(), Some("Opus"));
     assert_eq!(
-        record.context.tokens.as_ref().unwrap().used_percentage,
+        record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(rimz::testkit::token_reading)
+            .and_then(rimz::testkit::reading_percent),
         Some(42)
     );
 
@@ -3657,10 +3665,11 @@ fn qwen_statusline_and_hook_fold_into_snapshot() {
     );
     assert_eq!(context.context.vim_mode.as_deref(), Some("NORMAL"));
     let tokens = context.context.tokens.as_ref().unwrap();
+    let reading = rimz::testkit::token_reading(tokens).expect("qwen statusline reading");
     assert_eq!(tokens.context_window_size, Some(1_000_000));
-    assert_eq!(tokens.used_percentage, None);
-    assert_eq!(tokens.current_context_tokens, Some(38_727));
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(rimz::testkit::reading_percent(reading), None);
+    assert_eq!(reading.occupancy_tokens(), Some(38_727));
+    assert_eq!(reading.call(), None);
     assert_eq!(tokens.session_usage, None);
     let cost = context.context.cost.as_ref().unwrap();
     assert!(cost.total_cost_usd.is_some_and(|usd| usd > 0.0));
@@ -3696,7 +3705,7 @@ fn qwen_statusline_and_hook_fold_into_snapshot() {
     assert_eq!(agent["agent_id"], "sess-qwen-rewind");
     assert_eq!(agent["model"], "qwen-active-final");
     assert_eq!(agent["reading_shape"], "call");
-    assert!(agent["total_tokens"].is_null());
+    assert_eq!(agent["total_tokens"], 450);
     assert_eq!(agent["context_window"], 333_333);
     assert_eq!(agent["cache_read_input_tokens"], 50);
     assert_eq!(agent["fresh_input_tokens"], 400);
@@ -3778,9 +3787,10 @@ fn grok_statusline_and_hook_fold_into_snapshot() {
     );
     assert!(context.context.cost.is_none());
     let tokens = context.context.tokens.as_ref().unwrap();
+    let reading = rimz::testkit::token_reading(tokens).expect("grok statusline reading");
     assert_eq!(tokens.context_window_size, Some(256_000));
-    assert_eq!(tokens.current_context_tokens, Some(20_345));
-    assert_eq!(tokens.used_percentage, None);
+    assert_eq!(reading.occupancy_tokens(), Some(20_345));
+    assert_eq!(rimz::testkit::reading_percent(reading), None);
     assert_eq!(tokens.session_usage, None);
 
     let hook = json!({
@@ -4122,11 +4132,12 @@ fn mod_feed_merges_the_readings_and_the_turn_scan_into_the_session_sidecar() {
     assert!(out.stdout.is_empty());
     let context = root_context(&env, "sess");
     let tokens = context.tokens.as_ref().expect("readings");
+    let reading = rimz::testkit::token_reading(tokens).expect("main loop reading");
     assert_eq!(
         (
-            tokens.current_context_tokens,
+            reading.occupancy_tokens(),
             tokens.context_window_size,
-            tokens.used_percentage,
+            rimz::testkit::reading_percent(reading),
         ),
         (Some(38_328), Some(1_000_000), None)
     );

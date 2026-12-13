@@ -955,10 +955,9 @@ fn sub_agent_projection_carries_enrichment_and_freezes_finished_elapsed() {
     running.subagent_description = Some("locate the render seam".to_owned());
     running.subagent_started_at = Some(started);
     running.subagent_cost_usd = Some(0.42);
-    running.usage.fresh_input_tokens = Some(400);
-    running.usage.cache_read_input_tokens = Some(10_000);
-    running.usage.cache_write_input_tokens = Some(2_000);
-    running.usage.output_tokens = Some(99);
+    running
+        .usage
+        .set_call_split(Some(400), Some(2_000), Some(10_000), Some(99));
     running.model = Some("claude-opus-4-8".to_owned());
     running.effort = Some("high".to_owned());
     let sub = sub_agent_from_state(&running, now, false, 1_800);
@@ -1090,26 +1089,24 @@ fn launched_child_projects_profile_cost_and_lifetime_delegated_spend() {
 
 #[test]
 fn child_tokens_prefer_window_then_session_then_run_total_never_bare_total() {
-    use crate::agents::context::reading::{ReadingChannel, normalize_child_usage_with_shim};
-
-    let project_with_usage = |usage: crate::agents::AgentUsageSummary, with_session: bool| {
+    let project_with_usage = |usage: serde_json::Value, with_session: bool| {
         let mut child = agent("codex", "child", AgentStatus::Running, 0);
         child.parent_agent_id = Some("root".into());
         child.launch_depth = Some(1);
-        child.usage = usage;
-        normalize_child_usage_with_shim("codex", ReadingChannel::Lifecycle, &mut child.usage);
+        child.usage = serde_json::from_value(usage).unwrap();
         if with_session {
             let mut context = crate::agents::AgentContext::new("codex", epoch());
-            context.tokens = Some(crate::agents::AgentTokenUsage {
-                session_usage: Some(crate::agents::AgentSessionUsage {
-                    input_tokens: Some(30_000),
-                    output_tokens: Some(5_000),
-                    cache_creation_input_tokens: Some(2_000),
-                    cache_read_input_tokens: Some(200_000),
-                    ..crate::agents::AgentSessionUsage::default()
-                }),
-                ..crate::agents::AgentTokenUsage::default()
-            });
+            context.tokens = Some(
+                crate::agents::AgentTokenUsage::default().with_session_usage(Some(
+                    crate::agents::AgentSessionUsage {
+                        input_tokens: Some(30_000),
+                        output_tokens: Some(5_000),
+                        cache_creation_input_tokens: Some(2_000),
+                        cache_read_input_tokens: Some(200_000),
+                        ..crate::agents::AgentSessionUsage::default()
+                    },
+                )),
+            );
             child.context = Some(context);
         }
         sub_agent_from_state(&child, epoch(), false, 1_800).tokens
@@ -1117,60 +1114,48 @@ fn child_tokens_prefer_window_then_session_then_run_total_never_bare_total() {
 
     let actual = [
         project_with_usage(
-            crate::agents::AgentUsageSummary {
-                total_tokens: Some(12_000),
-                fresh_input_tokens: Some(3_000),
-                run_total_tokens: Some(22_116),
-                ..Default::default()
-            },
+            serde_json::json!({
+                "total_tokens": 12_000,
+                "fresh_input_tokens": 3_000,
+                "run_total_tokens": 22_116,
+            }),
             true,
         ),
         project_with_usage(
-            crate::agents::AgentUsageSummary {
-                total_tokens: Some(12_000),
-                run_total_tokens: Some(22_116),
-                ..Default::default()
-            },
+            serde_json::json!({
+                "total_tokens": 12_000,
+                "run_total_tokens": 22_116,
+            }),
             true,
         ),
         project_with_usage(
-            crate::agents::AgentUsageSummary {
-                total_tokens: Some(12_000),
-                run_total_tokens: Some(22_116),
-                ..Default::default()
-            },
+            serde_json::json!({
+                "total_tokens": 12_000,
+                "run_total_tokens": 22_116,
+            }),
+            false,
+        ),
+        project_with_usage(serde_json::json!({ "total_tokens": 12_000 }), false),
+        project_with_usage(
+            serde_json::json!({
+                "total_tokens": 12_000,
+                "fresh_input_tokens": 0,
+            }),
             false,
         ),
         project_with_usage(
-            crate::agents::AgentUsageSummary {
-                total_tokens: Some(12_000),
-                ..Default::default()
-            },
+            serde_json::json!({
+                "total_tokens": 12_000,
+                "run_total_tokens": 0,
+            }),
             false,
         ),
         project_with_usage(
-            crate::agents::AgentUsageSummary {
-                total_tokens: Some(12_000),
-                fresh_input_tokens: Some(0),
-                ..Default::default()
-            },
-            false,
-        ),
-        project_with_usage(
-            crate::agents::AgentUsageSummary {
-                total_tokens: Some(12_000),
-                run_total_tokens: Some(0),
-                ..Default::default()
-            },
-            false,
-        ),
-        project_with_usage(
-            crate::agents::AgentUsageSummary {
-                total_tokens: Some(12_000),
-                fresh_input_tokens: Some(0),
-                run_total_tokens: Some(42),
-                ..Default::default()
-            },
+            serde_json::json!({
+                "total_tokens": 12_000,
+                "fresh_input_tokens": 0,
+                "run_total_tokens": 42,
+            }),
             false,
         ),
     ];
@@ -1191,7 +1176,7 @@ fn child_tokens_prefer_window_then_session_then_run_total_never_bare_total() {
 #[test]
 fn child_context_window_uses_only_reported_window_occupancy() {
     let mut child = agent("claude", "child", AgentStatus::Running, 0);
-    child.usage.fresh_input_tokens = Some(190_000);
+    child.usage.set_call_split(Some(190_000), None, None, None);
     assert!(child.context_window().is_some(), "kind has a default");
     for (sidecar, usage, window_tokens, expected) in [
         (None, None, true, None),
@@ -1201,13 +1186,15 @@ fn child_context_window_uses_only_reported_window_occupancy() {
         (Some(200_000), Some(200_000), false, None),
     ] {
         let mut context = crate::agents::AgentContext::new("claude", epoch());
-        context.tokens = Some(crate::agents::AgentTokenUsage {
-            context_window_size: sidecar,
-            ..Default::default()
-        });
+        context.tokens =
+            Some(crate::agents::AgentTokenUsage::default().with_context_window(sidecar));
         child.context = Some(context);
         child.usage.context_window = usage;
-        child.usage.fresh_input_tokens = window_tokens.then_some(190_000);
+        if window_tokens {
+            child.usage.set_call_split(Some(190_000), None, None, None);
+        } else {
+            child.usage.clear_reading();
+        }
         child.usage.run_total_tokens = Some(250_000);
         let projected = sub_agent_from_state(&child, epoch(), false, 1_800);
         let value = serde_json::to_value(projected).unwrap();

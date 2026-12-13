@@ -1304,8 +1304,7 @@ fn local_context_refresh_reads_agent_host_files_wal_window_and_respects_unchange
     );
     let tokens = first.context.tokens.clone().into_value().unwrap();
     assert_eq!(tokens.context_window_size, Some(256_000));
-    assert_eq!(tokens.current_context_tokens, None);
-    assert_eq!(tokens.used_percentage, None);
+    assert_eq!(tokens.reading(), None);
     let su = tokens.session_usage.expect("session_usage populated");
     assert_eq!(su.input_tokens, Some(21_100));
     assert_eq!(su.cache_read_input_tokens, Some(7_168));
@@ -1980,9 +1979,9 @@ fn statusline_parses_full_2_0_6_capture_gauge_and_skips_session_usage() {
         tokens.context_window_size,
     );
     assert_eq!(tokens.context_window_size, Some(256_000));
-    assert_eq!(tokens.current_context_tokens, Some(20_345));
+    assert_eq!(tokens.reading_tokens(), Some(20_345));
     assert_eq!(fill.display_percent(), Some(7));
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading_call(), None);
     assert_eq!(
         tokens.session_usage, None,
         "statusline push must not map session_usage (usage.json owns session totals)"
@@ -2048,7 +2047,7 @@ fn statusline_parses_grok_4_7_shape_effort_and_clamped_percentages() {
         .context
         .tokens
         .expect("tokens");
-    assert_eq!(clamped_pct_only.used_percentage, Some(100));
+    assert_eq!(clamped_pct_only.reading_percent(), Some(100));
 
     let with_effort = json!({
         "session_id": "sess-4-6",
@@ -2123,8 +2122,8 @@ fn statusline_drops_malformed_optional_fields_tolerantly() {
     assert_eq!(obs.context.effort, None);
     let tokens = obs.context.tokens.expect("partial tokens preserved");
     assert_eq!(tokens.context_window_size, None);
-    assert_eq!(tokens.current_context_tokens, Some(12_345));
-    assert_eq!(tokens.used_percentage, None);
+    assert_eq!(tokens.reading_tokens(), Some(12_345));
+    assert_eq!(tokens.reading_percent(), None);
     assert_eq!(tokens.session_usage, None);
 }
 
@@ -2308,7 +2307,7 @@ fn statusline_live_gauge_and_metadata_survive_changed_stat_local_refresh() {
         tokens.context_window_size,
     );
     assert_eq!(tokens.context_window_size, Some(256_000));
-    assert_eq!(tokens.current_context_tokens, Some(20_345));
+    assert_eq!(tokens.reading_tokens(), Some(20_345));
     assert_eq!(fill.display_percent(), Some(7));
     assert_eq!(
         record.context.model_display_name.as_deref(),
@@ -2463,7 +2462,7 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
         tokens.context_window_size,
     );
     assert_eq!(tokens.context_window_size, Some(256_000));
-    assert_eq!(tokens.current_context_tokens, Some(18_000));
+    assert_eq!(tokens.reading_tokens(), Some(18_000));
     assert_eq!(fill.display_percent(), Some(7));
     assert_eq!(
         record.context.cost.as_ref().and_then(|c| c.total_cost_usd),

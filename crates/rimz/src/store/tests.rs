@@ -143,12 +143,9 @@ fn selected_context_preserves_membership_masking_and_cache_freshness() {
     let at = Timestamp::now();
     for index in 0..2 {
         let context = AgentContext {
-            tokens: Some(crate::agents::AgentTokenUsage {
-                context_window_size: Some(200_000),
-                current_context_tokens: Some(42),
-                used_percentage: Some(1),
-                ..Default::default()
-            }),
+            tokens: Some(
+                crate::agents::AgentTokenUsage::from_tokens(42).with_context_window(Some(200_000)),
+            ),
             ..AgentContext::new("claude", at)
         };
         agent_context::write(
@@ -188,8 +185,7 @@ fn selected_context_preserves_membership_masking_and_cache_freshness() {
         .tokens
         .as_ref()
         .unwrap();
-    assert_eq!(tokens.current_context_tokens, None);
-    assert_eq!(tokens.used_percentage, None);
+    assert_eq!(tokens.reading(), None);
     assert_eq!(tokens.context_window_size, Some(200_000));
 
     let before = sidecar::testkit::read_counts();
@@ -203,10 +199,7 @@ fn selected_context_preserves_membership_masking_and_cache_freshness() {
     );
 
     let replacement = AgentContext {
-        tokens: Some(crate::agents::AgentTokenUsage {
-            current_context_tokens: Some(9_999),
-            ..Default::default()
-        }),
+        tokens: Some(crate::agents::AgentTokenUsage::from_tokens(9_999)),
         ..AgentContext::new("claude", at + std::time::Duration::from_secs(1))
     };
     agent_context::write(&runtime, "claude", "agent-0", &replacement, None, false).unwrap();
@@ -219,7 +212,7 @@ fn selected_context_preserves_membership_masking_and_cache_freshness() {
             .tokens
             .as_ref()
             .unwrap()
-            .current_context_tokens,
+            .reading_tokens(),
         Some(9_999)
     );
     agent_context::remove(&runtime, "claude", "agent-0").unwrap();

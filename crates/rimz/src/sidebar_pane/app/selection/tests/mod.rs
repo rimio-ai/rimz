@@ -230,11 +230,14 @@ fn clickable_block_snapshot(ws: &WorkspaceId) -> SidebarSnapshot {
                 task: Some("inspect auth".to_owned()),
                 model: Some("Opus".to_owned()),
                 effort: Some("high".to_owned()),
-                usage: crate::agents::AgentUsageSummary {
-                    context_pct: Some(38),
-                    total_tokens: Some(12_400),
-                    ..crate::agents::AgentUsageSummary::default()
-                },
+                usage: crate::agents::AgentUsageSummary::from_reading(
+                    crate::agents::context::reading::ContextReading::occupancy_only(
+                        crate::agents::context::reading::Occupancy::tokens(12_400),
+                        crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                        Timestamp::now(),
+                    )
+                    .with_companion_percent(38.0),
+                ),
                 ..crate::store::snapshot::AgentCard::default()
             },
         )),
