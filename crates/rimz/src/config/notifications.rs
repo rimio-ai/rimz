@@ -10,9 +10,6 @@ const KNOWN_TEMPLATE_VARS: &[&str] = &[
     "title", "body",
 ];
 
-/// Best-effort attention delivery preferences. These are per-machine because
-/// they describe how this terminal or host should reach this user; a clone never
-/// inherits them and they do not enter project trust.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct NotificationsPrefs {
@@ -76,7 +73,6 @@ impl NotificationsPrefs {
         self.command().is_some() || !self.handler.is_empty()
     }
 
-    /// Whether an agent entering `status` raises an alert.
     pub fn triggers_status(&self, status: AgentStatus) -> bool {
         NotificationTrigger::from_status(status)
             .is_some_and(|trigger| self.triggers.contains(&trigger))

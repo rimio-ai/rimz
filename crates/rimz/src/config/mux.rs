@@ -18,9 +18,6 @@ pub enum RoomStyle {
     Rimz,
 }
 
-/// Multiplexer preferences. `default` is consulted after `--mux` and an
-/// active mux env; unset resolves from installed binaries with tmux as the
-/// tiebreak. An uninstalled configured backend is treated as unset.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct MuxConfig {
@@ -39,8 +36,6 @@ pub enum MuxStatusBar {
     Off,
 }
 
-/// Multiplexer-only preferences, split out so CLI launch code can thread just
-/// the settings a backend needs instead of the whole per-machine config.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MultiplexerConfig {
     pub status_bar: MuxStatusBar,
@@ -63,17 +58,9 @@ impl From<&MachineConfig> for MultiplexerConfig {
     }
 }
 
-/// Zellij room options. Session options are asserted through the birth layout
-/// and live plugin reconfiguration; client options travel on attach. Optional
-/// fields are asserted only when set here, leaving the user's
-/// `~/.config/zellij/config.kdl` authoritative at birth otherwise.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ZellijConfig {
-    /// Whether the room's clients report mouse events. The one key RimZ cannot
-    /// assert absolutely: Zellij resolves it inside each client process from
-    /// that client's own config and flags, so `false` travels as an attach flag
-    /// and `true` cannot override a `mouse_mode false` in `config.kdl`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mouse_mode: Option<bool>,
     pub mouse_click_through: bool,
@@ -100,18 +87,7 @@ pub struct ZellijConfig {
     pub support_kitty_keyboard_protocol: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub osc8_hyperlinks: Option<bool>,
-    /// Whether Zellij serializes this room to disk for later resurrection. RimZ
-    /// keeps it off: a resurrected room comes back with every command pane
-    /// `start_suspended` ("Waiting to run") and a dead mouse. RimZ owns rebirth,
-    /// so a dead server leaves nothing to resurrect and the next start comes up
-    /// clean and running. Asserted through the birth layout and plugin
-    /// reconfiguration; Zellij consumes this option at session start.
     pub session_serialization: bool,
-    /// Whether Zellij skips the per-second session metadata writer and command
-    /// discovery loop. RimZ keeps it on because the loop rewrites
-    /// `session-metadata.kdl` and forks `ps` even when session serialization is
-    /// disabled. Asserted through the birth layout and plugin
-    /// reconfiguration; Zellij consumes this option at session start.
     pub disable_session_metadata: bool,
 }
 
@@ -172,12 +148,6 @@ impl ZellijClipboard {
     }
 }
 
-/// RimZ-owned tmux room defaults. Session/window options stay scoped to the
-/// RimZ session. Pane borders default to `top`; `bottom` moves the labels, `off`
-/// hides them, and `inherit` hands borders back to the user's `~/.tmux.conf`.
-/// The optional line style inherits unless set here.
-/// tmux server options are runtime-global inside the tmux server; RimZ sets
-/// them because clipboard and rich-key support are server-scoped.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct TmuxConfig {
@@ -197,8 +167,6 @@ pub struct TmuxConfig {
 }
 
 impl TmuxConfig {
-    /// The largest integer tmux accepts for an option (its `INT_MAX`); RimZ
-    /// skips writing a larger `history_limit` or `escape_time_ms`.
     pub const INT_MAX: u32 = i32::MAX as u32;
 }
 
