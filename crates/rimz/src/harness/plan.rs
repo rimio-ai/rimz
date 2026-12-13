@@ -723,6 +723,7 @@ impl ResumeLaunchPosture {
             discarded_legacy_agent: self.discarded_legacy_agent,
             degraded_to_bare: self.degraded_to_bare,
             tier_passes: Vec::new(),
+            variant: None,
             launch: crate::agents::LaunchParams {
                 profile,
                 tier: self.tier,

@@ -88,6 +88,7 @@ fn run_isolated(test_name: &str, env_key: &str, extra_env: &[(&str, &str)]) -> b
         "RIMZ_LOOP_BOOKED_BY",
         "RIMZ_LOOP_ON",
         "RIMZ_WORKFLOW_RUN",
+        "RIMZ_WORKFLOW_STEP",
         "RIMZ_ZELLIJ_BIN",
         "ZELLIJ",
         "ZELLIJ_PANE_ID",
@@ -174,6 +175,34 @@ impl TestRoom {
         Arc::new(MachineConfig::load().expect("test config must parse cleanly"))
     }
 
+    fn write_middleware(&self, stem: &str, source: &str) -> PathBuf {
+        let dir = self.rimz_home.join("middleware");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{stem}.js"));
+        std::fs::write(&path, source).unwrap();
+        path
+    }
+
+    fn write_duo_team(&self) {
+        std::fs::create_dir_all(self.rimz_home.join("agents")).unwrap();
+        std::fs::create_dir_all(self.rimz_home.join("teams")).unwrap();
+        std::fs::write(
+            self.rimz_home.join("agents/lead_prof.md"),
+            "---\ndescription: Lead\nmodel: sonnet\n---\nLead.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            self.rimz_home.join("agents/worker_prof.md"),
+            "---\ndescription: Worker\nmodel: gpt-5.4\n---\nWorker.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            self.rimz_home.join("teams/duo.md"),
+            "---\ndescription: Two-kind team\nstages: [Plan, Build]\nroles:\n  - role: lead\n    profile: lead_prof\n    owns: [Plan]\n  - role: worker\n    profile: worker_prof\n    owns: [Build]\nleader: lead\n---\nDuo.\n",
+        )
+        .unwrap();
+    }
+
     fn setup_provider(&self, kind: &str, account: &str, machine: &MachineConfig) {
         let adapter = crate::agents::find_definition(kind).unwrap();
         let login = crate::agents::session_login(
@@ -186,6 +215,11 @@ impl TestRoom {
         adapter
             .install_hooks(&env, HookInstallOptions::default())
             .unwrap();
+        if kind == "codex"
+            && let Some(path) = adapter.model_config_path(&env)
+        {
+            crate::agents::trust_hook_config_for_test(&path, &[]).unwrap();
+        }
         if let Some(FolderTrust::Undecided(gap)) =
             adapter.folder_trust(&self.repo, Some(&self.repo), &env)
         {
@@ -229,6 +263,7 @@ impl TestRoom {
                display-message)\n\
                  case \"$*\" in\n\
                    *'#{{window_width}}'*) printf '120\\n' ;;\n\
+                   *'#{{pane_width}}'*|*'#{{pane_height}}'*) printf '80\\n' ;;\n\
                    *'#{{version}}'*) printf '3.4\\n' ;;\n\
                    *'#{{session_name}} #{{window_id}}'*) printf '{session} @23\\n' ;;\n\
                    *'#{{window_id}}'*) printf '@23\\n' ;;\n\
@@ -3151,4 +3186,926 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
             ..
         }) if hold == "policy.js: maintenance"
     ));
+}
+
+#[test]
+fn middleware_rewriting_model_harness_and_isolation_launches_rewritten_seat_and_prints_one_change_line()
+ {
+    let name = concat!(
+        module_path!(),
+        "::middleware_rewriting_model_harness_and_isolation_launches_rewritten_seat_and_prints_one_change_line"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_REWRITE_SEAT", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    room.write_middleware(
+        "rewrite",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.origin !== "typed") {
+                return reject("expected typed origin, got " + ctx.origin);
+            }
+            const plan = next({
+                ...req,
+                harness: "codex",
+                model: "gpt-5.4",
+                isolation: "sandbox",
+            });
+            if (plan.harness !== "codex" || plan.model !== "gpt-5.4" || plan.isolation !== "sandbox") {
+                return reject("unexpected plan: " + JSON.stringify(plan));
+            }
+            return plan;
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"rewrite\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+
+    let mut interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared) = prepare_layout(
+        room.layout_request(
+            machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut interaction,
+    )
+    .unwrap() else {
+        panic!("expected prepared layout");
+    };
+    let change_lines: Vec<&String> = interaction
+        .notices
+        .iter()
+        .filter(|line| line.contains("middleware changed"))
+        .collect();
+    assert_eq!(
+        change_lines.len(),
+        1,
+        "expected exactly one change notice line, got notices: {:?}",
+        interaction.notices
+    );
+    let line = change_lines[0];
+    assert!(
+        line.contains("claude")
+            && line.contains("harness")
+            && line.contains("codex")
+            && line.contains("model")
+            && line.contains("gpt-5.4")
+            && line.contains("isolation")
+            && line.contains("sandbox"),
+        "change line must name seat, harness, model, and isolation: {line}"
+    );
+
+    let outcome = crate::launcher::execute(*prepared, &mut interaction).unwrap();
+    assert!(
+        matches!(outcome, crate::launcher::LaunchOutcome::Opened(_)),
+        "expected opened outcome"
+    );
+    let agents = room.store.snapshot_cached().unwrap().agents;
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].kind.as_str(), "codex");
+    assert_eq!(agents[0].model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(agents[0].isolation, Some(crate::config::Isolation::Sandbox));
+}
+
+#[test]
+fn middleware_sets_seat_one_account_on_mixed_provider_team_and_stamps_both_logins() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_sets_seat_one_account_on_mixed_provider_team_and_stamps_both_logins"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_MIXED_TEAM_ACCOUNT", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    let claude_personal_home = room.rimz_home.join("claude-personal");
+    let work_home = room.rimz_home.join("codex-work");
+    std::fs::create_dir_all(&claude_personal_home).unwrap();
+    std::fs::create_dir_all(&work_home).unwrap();
+    room.write_middleware(
+        "team-account",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.launch.team !== "duo" || ctx.launch.seats.length !== 2) {
+                return reject("bad team ctx: " + JSON.stringify(ctx.launch));
+            }
+            if (ctx.seat.index === 0) {
+                if (req.profile !== "duo.lead" || ctx.seat.role !== "lead") {
+                    return reject("unexpected seat 0: " + req.profile + "/" + ctx.seat.role);
+                }
+                if (ctx.launch.seats[0].plan !== null || ctx.launch.seats[1].plan !== null) {
+                    return reject("expected null plans on seat 0");
+                }
+                return next(req);
+            }
+            if (req.profile !== "duo.worker" || ctx.seat.role !== "worker") {
+                return reject("unexpected seat 1: " + req.profile + "/" + ctx.seat.role);
+            }
+            if (
+                !ctx.launch.seats[0].plan
+                || ctx.launch.seats[0].plan.kind !== "claude"
+                || ctx.launch.seats[0].plan.account !== "personal"
+            ) {
+                return reject("expected seat 0 plan on seat 1: " + JSON.stringify(ctx.launch.seats[0]));
+            }
+            if (ctx.launch.seats[1].plan !== null) {
+                return reject("expected seat 1 plan still null");
+            }
+            const plan = next({ ...req, account: "work" });
+            if (plan.account !== "work") {
+                return reject("expected work account in plan, got " + plan.account);
+            }
+            return plan;
+        }
+        "#,
+    );
+    room.write_duo_team();
+    let config = format!(
+        r#"
+[accounts.claude.personal]
+home = {:?}
+
+[accounts.codex.work]
+home = {:?}
+
+[middleware]
+launch = ["team-account"]
+"#,
+        claude_personal_home, work_home
+    );
+    let machine = room.write_config(&config);
+    room.store
+        .switch_room_login(
+            &room.workspace,
+            &AgentKind::new_unchecked("claude"),
+            &"personal".parse().unwrap(),
+        )
+        .unwrap();
+    room.setup_provider("claude", "personal", &machine);
+    room.setup_provider("codex", "default", &machine);
+    room.setup_provider("codex", "work", &machine);
+
+    let mut interaction = RecordingInteraction::default();
+    let Preparation::Prepared(prepared) = prepare_layout(
+        room.layout_request(
+            machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut interaction,
+    )
+    .unwrap() else {
+        panic!("expected prepared team layout");
+    };
+    if let PreparedState::Layout(ref fresh) = prepared.state {
+        assert_eq!(
+            fresh
+                .preflighted_logins
+                .iter()
+                .map(|login| login.as_str())
+                .collect::<Vec<_>>(),
+            vec!["personal", "work"]
+        );
+    } else {
+        panic!("expected fresh layout preparation");
+    }
+    let outcome = crate::launcher::execute(*prepared, &mut interaction).unwrap();
+    assert!(
+        matches!(outcome, crate::launcher::LaunchOutcome::Opened(_)),
+        "expected opened team outcome"
+    );
+    let agents = room.store.snapshot_cached().unwrap().agents;
+    assert_eq!(agents.len(), 2);
+    let claude = agents
+        .iter()
+        .find(|agent| agent.kind.as_str() == "claude")
+        .expect("claude seat");
+    let codex = agents
+        .iter()
+        .find(|agent| agent.kind.as_str() == "codex")
+        .expect("codex seat");
+    assert_eq!(
+        claude.login.as_ref().map(|login| login.as_str()),
+        Some("personal"),
+        "seat 0 must stamp its room login: {claude:?}"
+    );
+    assert_eq!(
+        codex.login.as_ref().map(|login| login.as_str()),
+        Some("work"),
+        "seat 1 must stamp its middleware-selected work login: {codex:?}"
+    );
+}
+
+#[test]
+fn middleware_rewriting_seat_zero_harness_in_team_leaves_seat_one_unchanged() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_rewriting_seat_zero_harness_in_team_leaves_seat_one_unchanged"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_TEAM_SEAT_ZERO_REWRITE", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.write_duo_team();
+    let base_machine = room.write_config("");
+    room.setup_provider("claude", "default", &base_machine);
+    room.setup_provider("codex", "default", &base_machine);
+
+    let Preparation::Prepared(base_prepared) = prepare_layout(
+        room.layout_request(
+            base_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .unwrap() else {
+        panic!("expected base prepared team");
+    };
+    let PreparedState::Layout(base_layout) = base_prepared.state else {
+        panic!("expected base layout state");
+    };
+    let base_seat_one = base_layout.layout.agent_cells().nth(1).unwrap().clone();
+
+    room.write_middleware(
+        "seat-zero",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.seat.index === 0) {
+                return next({ ...req, harness: "codex", model: "gpt-5.4" });
+            }
+            return next(req);
+        }
+        "#,
+    );
+    let mw_machine = room.write_config("[middleware]\nlaunch = [\"seat-zero\"]\n");
+    let Preparation::Prepared(mw_prepared) = prepare_layout(
+        room.layout_request(
+            mw_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .unwrap() else {
+        panic!("expected rewritten prepared team");
+    };
+    let PreparedState::Layout(mw_layout) = mw_prepared.state else {
+        panic!("expected rewritten layout state");
+    };
+    let cells: Vec<_> = mw_layout.layout.agent_cells().collect();
+    assert_eq!(cells.len(), 2);
+    assert_eq!(cells[0].kind.as_str(), "codex");
+    assert_eq!(cells[0].launch.model.as_deref(), Some("gpt-5.4"));
+    assert_eq!(cells[0].launch.role.as_deref(), Some("lead"));
+    assert_eq!(
+        *cells[1], base_seat_one,
+        "rewriting seat 0 must leave seat 1 cell equal to base"
+    );
+}
+
+#[test]
+fn middleware_changing_profile_on_team_seat_refuses_naming_profile() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_changing_profile_on_team_seat_refuses_naming_profile"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_TEAM_PROFILE_FIXED", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let mw_path = room.write_middleware(
+        "switch-profile",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.seat.index === 0) {
+                return next({ ...req, profile: "codex" });
+            }
+            return next(req);
+        }
+        "#,
+    );
+    room.write_duo_team();
+    let machine = room.write_config("[middleware]\nlaunch = [\"switch-profile\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+    let err = prepare_layout(
+        room.layout_request(
+            machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("duo"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("changing profile on a team seat must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("profile") && msg.contains(&mw_path.display().to_string()),
+        "refusal must name profile and middleware file: {msg}"
+    );
+}
+
+#[test]
+fn middleware_changing_budget_or_timeout_on_layout_seat_refuses_naming_field() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_changing_budget_or_timeout_on_layout_seat_refuses_naming_field"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_LAYOUT_FIXED_FIELDS", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let budget_path = room.write_middleware(
+        "set-budget",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, budget: "$5" });
+        }
+        "#,
+    );
+    let budget_machine = room.write_config("[middleware]\nlaunch = [\"set-budget\"]\n");
+    room.setup_provider("claude", "default", &budget_machine);
+    let budget_err = prepare_layout(
+        room.layout_request(
+            budget_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("changing budget on a layout seat must refuse");
+    let budget_msg = format!("{budget_err:#}");
+    assert!(
+        budget_msg.contains("budget") && budget_msg.contains(&budget_path.display().to_string()),
+        "budget refusal must name budget and middleware file: {budget_msg}"
+    );
+
+    let timeout_path = room.write_middleware(
+        "set-timeout",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, timeout: "30s" });
+        }
+        "#,
+    );
+    let timeout_machine = room.write_config("[middleware]\nlaunch = [\"set-timeout\"]\n");
+    let timeout_err = prepare_layout(
+        room.layout_request(
+            timeout_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("changing timeout on a layout seat must refuse");
+    let timeout_msg = format!("{timeout_err:#}");
+    assert!(
+        timeout_msg.contains("timeout")
+            && timeout_msg.contains(&timeout_path.display().to_string()),
+        "timeout refusal must name timeout and middleware file: {timeout_msg}"
+    );
+}
+
+#[test]
+fn typed_launch_held_by_middleware_waits_and_times_out_with_no_machine_turn_or_side_effects() {
+    let name = concat!(
+        module_path!(),
+        "::typed_launch_held_by_middleware_waits_and_times_out_with_no_machine_turn_or_side_effects"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_TYPED_HOLD", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let mw_path = room.write_middleware(
+        "maint-hold",
+        r#"
+        export default function () {
+            return hold("maintenance window", { key: "maint" });
+        }
+        "#,
+    );
+    let machine = room.write_config(
+        "[throttle]\nwait-timeout = \"2s\"\n[middleware]\nlaunch = [\"maint-hold\"]\n",
+    );
+    room.setup_provider("claude", "default", &machine);
+
+    let clock = FakeGateClock::now();
+    let mut interaction = RecordingInteraction::default();
+    let err = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            machine.clone(),
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                cohort: CohortRequest {
+                    worktree: Some("wt-mw-held".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        &mut interaction,
+        &clock,
+    )
+    .err()
+    .expect("typed launch held by middleware must time out");
+
+    assert_eq!(clock.elapsed_ms(), 2_000);
+    let throttle_err = err
+        .downcast_ref::<crate::harness::throttle::ThrottleError>()
+        .expect("timed-out middleware hold must return ThrottleError::TimedOut");
+    assert!(
+        matches!(
+            throttle_err,
+            crate::harness::throttle::ThrottleError::TimedOut {
+                kind: None,
+                hold,
+                ..
+            } if hold.contains("maintenance window") && hold.contains(&mw_path.display().to_string())
+        ),
+        "unexpected timeout error: {throttle_err:?}"
+    );
+    assert!(
+        interaction.notices.iter().any(|line| {
+            line.contains("rimz: waiting to start:")
+                && line.contains("maintenance window")
+                && line.contains(&mw_path.display().to_string())
+        }),
+        "hold notice must name middleware and reason: {:?}",
+        interaction.notices
+    );
+    assert!(
+        queue_tickets().is_empty(),
+        "typed launch held by middleware must never take a machine turn"
+    );
+    let wt_path =
+        crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, "wt-mw-held").unwrap();
+    assert!(!wt_path.exists(), "timed-out hold must not create worktree");
+    assert!(
+        room.store.snapshot_cached().unwrap().agents.is_empty(),
+        "timed-out hold must append no store rows"
+    );
+}
+
+#[test]
+fn automated_launch_held_by_middleware_clears_once_ctx_now_passes_threshold() {
+    let name = concat!(
+        module_path!(),
+        "::automated_launch_held_by_middleware_clears_once_ctx_now_passes_threshold"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_AUTOMATED_HOLD_CLEARS", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let clock = FakeGateClock::now();
+    let threshold = timestamp_from_ms(clock.now_ms() + 2_000);
+    let mw_path = room.write_middleware(
+        "until-threshold",
+        &format!(
+            r#"
+            export default function (req, ctx, next) {{
+                if (ctx.origin !== "loop") {{
+                    return reject("expected loop origin, got " + ctx.origin);
+                }}
+                if (Date.parse(ctx.now) < Date.parse("{threshold}")) {{
+                    return hold("waiting for window", {{ key: "window" }});
+                }}
+                return next(req);
+            }}
+            "#
+        ),
+    );
+    let machine = room.write_config(
+        "[throttle]\nwait-timeout = \"60s\"\n[middleware]\nlaunch = [\"until-threshold\"]\n",
+    );
+    room.setup_provider("claude", "default", &machine);
+
+    let mut interaction = RecordingInteraction::default();
+    let fire = FireId::new(&TaskId::new());
+    let prepared = super::super::prepare_layout_with_clock(
+        room.layout_request(
+            machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                loop_task: Some("nightly".into()),
+                loop_fire: Some(fire),
+                ..Default::default()
+            },
+        ),
+        &mut interaction,
+        &clock,
+    )
+    .expect("automated launch must clear once ctx.now reaches threshold");
+
+    assert_eq!(clock.elapsed_ms(), 2_000);
+    assert_eq!(
+        interaction.notices.len(),
+        1,
+        "hold notice must print once while reason is unchanged: {:?}",
+        interaction.notices
+    );
+    assert!(
+        interaction.notices[0].contains("waiting for window")
+            && interaction.notices[0].contains(&mw_path.display().to_string()),
+        "unexpected wait notice: {:?}",
+        interaction.notices
+    );
+    assert_eq!(
+        queue_tickets().len(),
+        1,
+        "automated launch must take a machine turn once middleware hold clears"
+    );
+    drop(prepared);
+    assert!(queue_tickets().is_empty());
+}
+
+#[test]
+fn middleware_missing_file_refuses_naming_path() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_missing_file_refuses_naming_path"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_MISSING_FILE", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let machine = room.write_config("[middleware]\nlaunch = [\"does-not-exist\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    let expected_path = room.rimz_home.join("middleware/does-not-exist.js");
+    let err = prepare_layout(
+        room.layout_request(
+            machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("missing listed middleware must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains(&expected_path.display().to_string()),
+        "missing file error must name its path ({}): {msg}",
+        expected_path.display()
+    );
+}
+
+#[test]
+fn middleware_syntax_error_refuses_with_file_and_line() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_syntax_error_refuses_with_file_and_line"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_SYNTAX_ERROR", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let mw_path = room.write_middleware(
+        "broken",
+        "export default function (req, ctx, next) {\n  const ok = 1;\n  const bad = (;\n  return next(req);\n}\n",
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"broken\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    let err = prepare_layout(
+        room.layout_request(
+            machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("syntax error in middleware must refuse");
+    let msg = format!("{err:#}");
+    let expected = format!("{}:3", mw_path.display());
+    assert!(
+        msg.contains(&expected),
+        "syntax error must name file:line ({expected}): {msg}"
+    );
+}
+
+#[test]
+fn middleware_unknown_request_field_refuses_naming_file_and_field() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_unknown_request_field_refuses_naming_file_and_field"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_UNKNOWN_FIELD", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let mw_path = room.write_middleware(
+        "bad-field",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, bogusField: 1 });
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"bad-field\"]\n");
+    room.setup_provider("claude", "default", &machine);
+    let err = prepare_layout(
+        room.layout_request(
+            machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("claude"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .err()
+    .expect("unknown request field must refuse as chain error");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains(&mw_path.display().to_string()) && msg.contains("bogusField"),
+        "unknown request field error must name file and field: {msg}"
+    );
+}
+
+#[test]
+fn middleware_g3_all_unavailable_tier_walk_exposes_non_empty_plan_passes() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_g3_all_unavailable_tier_walk_exposes_non_empty_plan_passes"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_G3_PASSES", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/lead.md"),
+        "---\ndescription: Lead\ntier: senior\n---\nLead.\n",
+    )
+    .unwrap();
+    room.write_middleware(
+        "inspect-tier",
+        r#"
+        export default function (req, _ctx, next) {
+            const plan = next(req);
+            if (plan.ready !== "no" || plan.reason !== "logged_out") {
+                return reject("expected ready=no logged_out, got " + JSON.stringify(plan));
+            }
+            if (plan.tier !== "senior") {
+                return reject("expected tier=senior, got " + plan.tier);
+            }
+            if (!Array.isArray(plan.passes) || plan.passes.length === 0) {
+                return reject("expected non-empty plan.passes, got " + JSON.stringify(plan.passes));
+            }
+            const hasAstra = plan.passes.some(
+                (pass) => pass.model === "astra" && pass.reason === "logged_out"
+            );
+            if (!hasAstra) {
+                return reject("expected astra pass, got " + JSON.stringify(plan.passes));
+            }
+            return plan;
+        }
+        "#,
+    );
+    let machine = room.write_config(
+        r#"
+[tiers]
+routing = "fallback"
+senior = ["opus", "astra"]
+
+[middleware]
+launch = ["inspect-tier"]
+"#,
+    );
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("codex", "default", &machine);
+    mark_accounts_logged_out(
+        room.store.runtime_paths(),
+        &["claude@default", "codex@default"],
+    );
+
+    let Preparation::Prepared(prepared) = prepare_layout(
+        room.layout_request(
+            machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("lead"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut RecordingInteraction::default(),
+    )
+    .expect("all-unavailable tier walk must expose plan.passes to middleware") else {
+        panic!("expected prepared layout");
+    };
+    let PreparedState::Layout(layout) = prepared.state else {
+        panic!("expected layout state");
+    };
+    let cell = layout.layout.agent_cells().next().unwrap();
+    let stamp = cell.launch.tier.as_ref().expect("tier stamp");
+    assert!(
+        stamp.skipped.is_empty(),
+        "durable TierStamp.skipped must stay empty on all-unavailable launch: {stamp:?}"
+    );
+    assert!(!stamp.moved());
+}
+
+#[test]
+fn middleware_reject_names_seat_file_reason_and_fixes_and_dropped_candidate_warnings_stay_silent() {
+    let name = concat!(
+        module_path!(),
+        "::middleware_reject_names_seat_file_reason_and_fixes_and_dropped_candidate_warnings_stay_silent"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_REJECT_AND_WARNINGS", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let reject_path = room.write_middleware(
+        "reject-after-probe",
+        r#"
+        export default function (req, _ctx, next) {
+            attempt(() => next({ ...req, mode: "auto-approve" }));
+            return reject("policy denied", ["pass --mode ask", "choose another profile"]);
+        }
+        "#,
+    );
+    let reject_machine = room.write_config("[middleware]\nlaunch = [\"reject-after-probe\"]\n");
+    room.setup_provider("codex", "default", &reject_machine);
+    let mut reject_interaction = RecordingInteraction::default();
+    let err = prepare_layout(
+        room.layout_request(
+            reject_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("codex"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut reject_interaction,
+    )
+    .err()
+    .expect("rejected launch must fail");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("codex")
+            && msg.contains(&reject_path.display().to_string())
+            && msg.contains("policy denied")
+            && msg.contains("\npass --mode ask\nchoose another profile"),
+        "reject error must name seat, file, reason, and fixes on separate lines: {msg}"
+    );
+    assert!(
+        reject_interaction.notices.is_empty(),
+        "dropped candidate warnings must never print on reject: {:?}",
+        reject_interaction.notices
+    );
+
+    room.write_middleware(
+        "accept-auto-approve",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, mode: "auto-approve" });
+        }
+        "#,
+    );
+    let accept_machine = room.write_config("[middleware]\nlaunch = [\"accept-auto-approve\"]\n");
+    let mut accept_interaction = RecordingInteraction::default();
+    let _accepted = prepare_layout(
+        room.layout_request(
+            accept_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("codex"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut accept_interaction,
+    )
+    .expect("accepted auto-approve candidate must succeed with remap warning");
+    assert!(
+        accept_interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("does not support auto-approve")),
+        "accepted auto-approve candidate on codex must emit its remap warning: {:?}",
+        accept_interaction.notices
+    );
+
+    room.write_middleware(
+        "fallback-quiet",
+        r#"
+        export default function (req, _ctx, next) {
+            attempt(() => next({ ...req, mode: "auto-approve" }));
+            return next({ ...req, mode: "ask" });
+        }
+        "#,
+    );
+    let fallback_machine = room.write_config("[middleware]\nlaunch = [\"fallback-quiet\"]\n");
+    room.setup_provider("codex", "default", &fallback_machine);
+    let mut fallback_interaction = RecordingInteraction::default();
+    let _prepared = prepare_layout(
+        room.layout_request(
+            fallback_machine,
+            LayoutLaunch {
+                ask: LayoutAsk::fresh(
+                    crate::harness::seat::SeatRequest::for_profile("codex"),
+                    LaunchKnobs::default(),
+                ),
+                ..Default::default()
+            },
+        ),
+        &mut fallback_interaction,
+    )
+    .expect("fallback candidate must succeed");
+    assert!(
+        !fallback_interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("does not support auto-approve")),
+        "dropped candidate warning must stay silent: {:?}",
+        fallback_interaction.notices
+    );
+    assert!(
+        fallback_interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("middleware changed")
+                && line.contains("mode")
+                && line.contains("ask")),
+        "accepted change notice must print naming mode: {:?}",
+        fallback_interaction.notices
+    );
 }

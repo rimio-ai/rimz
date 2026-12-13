@@ -136,6 +136,7 @@ pub struct AgentCell {
     /// harness base env, not the saved profile's env.
     pub degraded_to_bare: bool,
     pub(crate) tier_passes: Vec<crate::config::tiers::TierWalkPass>,
+    pub(crate) variant: Option<&'static crate::agents::Variant>,
     /// Canonical shared launch identity selected by profiles, roles, and CLI overlays.
     pub launch: crate::agents::LaunchParams,
 }
@@ -177,6 +178,7 @@ impl Cell {
             discarded_legacy_agent: None,
             degraded_to_bare: false,
             tier_passes: Vec::new(),
+            variant: None,
             launch: crate::agents::LaunchParams::default(),
         })
     }
@@ -3012,6 +3014,7 @@ fn agent_cell_from(
         discarded_legacy_agent: None,
         degraded_to_bare: false,
         tier_passes: resolved.tier_passes.clone(),
+        variant: resolved.variant,
         launch: crate::agents::LaunchParams {
             profile,
             mode,

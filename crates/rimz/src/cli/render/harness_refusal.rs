@@ -38,6 +38,12 @@ pub(super) const FANOUT_TASK_SURFACE: HarnessRefusalSurface = HarnessRefusalSurf
 /// [`HarnessRefusal`] (or around one of the wrappers below) will silently fall back to tool-field
 /// wording on CLI surfaces until it is added here.
 pub(super) fn find_refusal(error: &anyhow::Error) -> Option<&HarnessRefusal> {
+    if error
+        .chain()
+        .any(|cause| cause.is::<rimz::launcher::MiddlewareRefusal>())
+    {
+        return None;
+    }
     error.chain().find_map(|cause| {
         if let Some(refusal) = cause.downcast_ref::<HarnessRefusal>() {
             return Some(refusal);
@@ -360,5 +366,34 @@ mod tests {
         let passed =
             crate::cli::render::rewrite_harness_refusal_for_fanout(anyhow::Error::from(blocker));
         assert!(passed.downcast_ref::<rimz::blocker::Blocker>().is_some());
+    }
+
+    #[test]
+    fn middleware_attributed_harness_refusal_keeps_request_field_wording() {
+        let refusal = HarnessRefusal::IncompatibleModel {
+            harness: rt("claude"),
+            model: "neon".to_owned(),
+            model_kind: "antigravity",
+        };
+        let tool = refusal.to_string();
+        let attributed = anyhow::Error::new(rimz::launcher::MiddlewareRefusal::new(
+            anyhow::Error::from(refusal),
+            vec![rimz::harness::middleware::MiddlewareChange {
+                stem: "pin".to_owned(),
+                file: std::path::PathBuf::from("/mw/pin.js"),
+                fields: vec![rimz::harness::middleware::RequestField::Harness],
+            }],
+        ));
+        let rendered = crate::cli::render::error_line(&attributed);
+        assert!(
+            rendered.contains(&tool)
+                && !rendered.contains("--harness")
+                && !rendered.contains("--model"),
+            "middleware-attributed refusal must keep request-field wording: {rendered}"
+        );
+        assert!(
+            rendered.contains("/mw/pin.js"),
+            "middleware-attributed refusal must keep middleware file: {rendered}"
+        );
     }
 }

@@ -459,6 +459,7 @@ pub(super) fn prepare(
             teams_scene: args.launch.teams_scene,
             one_seat: args.launch.one_seat,
             call: args.launch.call.as_ref(),
+            leader_default_mode: None,
         };
         let mut initial_projection = Some(projection);
         let ((pass, leader_index, worktree_name, projection), throttle_turn) =
