@@ -508,13 +508,20 @@ fn owes_loop_report(record: &crate::store::workflow_run::Record) -> bool {
         && record.starter.fire().is_some()
 }
 
-/// Collect every finished run of the task named `task` in `root` that still owes its report, and
-/// say whether one was owed, so a fire decides on the strikes, rows and marks those runs leave.
-pub(crate) fn collect_task_runs(
-    root: &Path,
-    task: &str,
+pub(crate) fn settle_for_run(
+    task: &LoadedTask,
+    name: &str,
+    cwd: Option<&Path>,
     notify: &mut dyn FnMut(&str, &Path, u32),
 ) -> bool {
+    let root = task.entry().resolved_root();
+    let collected = collect_task_runs(&root, name, notify);
+    let settled = settle_open_fires(&root, notify) > 0;
+    let extra = settle_task_checkout(&root, task, name, cwd, notify);
+    collected || settled || extra
+}
+
+fn collect_task_runs(root: &Path, task: &str, notify: &mut dyn FnMut(&str, &Path, u32)) -> bool {
     let owed = (|| -> anyhow::Result<_> {
         let state = crate::StatePaths::for_project_root(root)?;
         if !state.root.exists() {
@@ -646,18 +653,69 @@ fn open_fires(root: &Path) -> anyhow::Result<Vec<OpenFire>> {
     Ok(fires)
 }
 
+fn settle_task_checkout(
+    root: &Path,
+    task: &LoadedTask,
+    name: &str,
+    cwd: Option<&Path>,
+    notify: &mut dyn FnMut(&str, &Path, u32),
+) -> bool {
+    let settled = (|| -> anyhow::Result<bool> {
+        let state = crate::StatePaths::for_project_root(root)?;
+        if !state.root.exists() {
+            return Ok(false);
+        }
+        let records = super::task_record::load()?;
+        let Some((_, record)) = records.live(&task.key(name)) else {
+            return Ok(false);
+        };
+        if !matches!(record.binding.scope, super::task_record::Scope::Machine) {
+            return Ok(false);
+        }
+        let checkout = cwd
+            .filter(|_| task.entry().each_worktree)
+            .map(crate::utils::path::normalize_path_lexical)
+            .unwrap_or_else(|| task.entry().run_dir());
+        let mut settled = false;
+        for (mark_checkout, mark) in &record.marks {
+            if (mark_checkout == &checkout || mark.scope == super::task_record::ScopeKind::Project)
+                && mark.result.is_none()
+                && !mark.launching()
+                && !mark_in_room(&record.binding.scope, mark_checkout, root)
+            {
+                settled |= settle_fire(root, &state, &mark.fire, &record.binding, mark, notify)?;
+            }
+        }
+        Ok(settled)
+    })();
+    settled.unwrap_or_else(|error| {
+        tracing::warn!(task = name, error = %format!("{error:#}"), "loop task checkout fire not settled");
+        false
+    })
+}
+
+fn mark_in_room(scope: &super::task_record::Scope, checkout: &Path, root: &Path) -> bool {
+    match scope {
+        super::task_record::Scope::Workspace(workspace) => {
+            *workspace == crate::ids::WorkspaceId::from_project_root(root)
+        }
+        super::task_record::Scope::Machine => {
+            crate::workspace::WorkspaceResolver::persisted_project_root(checkout)
+                .is_ok_and(|resolved| resolved == root)
+        }
+    }
+}
+
 /// Every mark in the room whose outcome is not recorded, its process alive or not.
 fn open_marks(root: &Path) -> anyhow::Result<Vec<OpenFire>> {
     let records = super::task_record::load()?;
-    let in_room = |checkout: &Path| {
-        crate::workspace::WorkspaceResolver::persisted_project_root(checkout)
-            .is_ok_and(|resolved| resolved == root)
-    };
     Ok(records
         .tasks
         .values()
         .flat_map(|record| record.marks.iter().map(move |mark| (record, mark)))
-        .filter(|(_, (checkout, mark))| mark.result.is_none() && in_room(checkout))
+        .filter(|(record, (checkout, mark))| {
+            mark.result.is_none() && mark_in_room(&record.binding.scope, checkout, root)
+        })
         .map(|(record, (_, mark))| (mark.fire.clone(), record.binding.clone(), mark.clone()))
         .collect())
 }
@@ -696,8 +754,22 @@ fn dead_fire_row(
                 Some("the fire ended before it published a run"),
             )));
         }
-        for run in runs.iter().filter(|run| owes_loop_report(run)) {
-            collect_run(state, &run.id, notify);
+        let mut live_run = None;
+        for run in &runs {
+            if owes_loop_report(run) {
+                if let Err(error) = collect_script_run(state, &run.id, notify) {
+                    tracing::warn!(run = %run.id, error = %format!("{error:#}"), "workflow run not collected");
+                    live_run.get_or_insert(&run.id);
+                }
+            } else if run.ended.is_none() {
+                live_run.get_or_insert(&run.id);
+            }
+        }
+        if mark.run.is_none()
+            && let Some(run) = live_run
+            && let Err(error) = super::fires::launched(fire, Some(run), None)
+        {
+            tracing::warn!(task, %fire, %run, %error, "loop fire run backfill failed");
         }
         return Ok(None);
     }

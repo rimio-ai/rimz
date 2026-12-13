@@ -2305,3 +2305,293 @@ fn prepare_shell_uses_passed_start_command_and_withdraws_mark_on_error() {
         "failed start must withdraw its mark: {marks:?}"
     );
 }
+
+#[test]
+fn dead_mark_settled_as_launched_returns_already_launched_and_error_frees_checkout() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::runner::tests::dead_mark_settled_as_launched_returns_already_launched_and_error_frees_checkout",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let state = StatePaths::for_project_root(&root).unwrap();
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+
+    let mut launched_entry = agent_entry();
+    launched_entry.root = root.clone();
+    launched_entry.once_per_checkout = Some(true);
+    launched_entry.cron = Some("* * * * *".to_owned());
+    let first = TaskFire::new(
+        "agent-once",
+        LoadedTask::new(
+            "agent-once",
+            launched_entry.clone(),
+            catalog::TaskSource::Instance,
+        ),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        None,
+        Instant::now(),
+    )
+    .unwrap();
+    let (launched_fire_id, _) = first.core.open_fire(&mut |_, _, _| {}).unwrap();
+    let mut published = crate::store::run::RunRecord::new(
+        WorkspaceId::from_project_root(&root),
+        crate::ids::AgentKind::new_unchecked("codex"),
+        crate::agents::PermissionMode::Auto,
+        "task".to_owned(),
+        root.clone(),
+    );
+    published.loop_fire = Some(launched_fire_id.clone());
+    crate::harness::run::create(&state, &published).unwrap();
+    task_record_store::mutate(|records| {
+        records
+            .get_mut(&first.core.task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap()
+            .opener = None;
+    })
+    .unwrap();
+    assert_eq!(run_log::settle_open_fires(&root, &mut |_, _, _| {}), 1);
+    let settled_launched = task_record::load()
+        .unwrap()
+        .get(&first.core.task_id)
+        .unwrap()
+        .marks
+        .get(&root)
+        .unwrap()
+        .result;
+    assert_eq!(settled_launched, Some(LoopRunResult::Launched));
+
+    let mut second = TaskFire::new(
+        "agent-once",
+        LoadedTask::new("agent-once", launched_entry, catalog::TaskSource::Instance),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        None,
+        Instant::now(),
+    )
+    .unwrap();
+    let mut before_launch_calls = 0;
+    let plan = second
+        .prepare(
+            &mut |_| {
+                before_launch_calls += 1;
+                Ok(())
+            },
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+    assert!(matches!(plan, TaskFirePlan::AlreadyLaunched));
+    assert_eq!(before_launch_calls, 0);
+
+    let shell_entry = TaskEntry {
+        root: root.clone(),
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        once_per_checkout: Some(true),
+        cron: Some("* * * * *".to_owned()),
+        ..TaskEntry::default()
+    };
+    let mut errored_first = TaskFire::new(
+        "shell-once",
+        LoadedTask::new(
+            "shell-once",
+            shell_entry.clone(),
+            catalog::TaskSource::Config,
+        ),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        None,
+        Instant::now(),
+    )
+    .unwrap();
+    let _ = errored_first.core.open_fire(&mut |_, _, _| {}).unwrap();
+    task_record_store::mutate(|records| {
+        records
+            .get_mut(&errored_first.core.task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap()
+            .opener = None;
+    })
+    .unwrap();
+    errored_first.core.finished = true;
+    assert_eq!(run_log::settle_open_fires(&root, &mut |_, _, _| {}), 1);
+    let settled_errored = task_record::load()
+        .unwrap()
+        .get(&errored_first.core.task_id)
+        .unwrap()
+        .marks
+        .get(&root)
+        .unwrap()
+        .result;
+    assert_eq!(settled_errored, Some(LoopRunResult::Errored));
+
+    let mut errored_next = TaskFire::new(
+        "shell-once",
+        LoadedTask::new("shell-once", shell_entry, catalog::TaskSource::Config),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        None,
+        Instant::now(),
+    )
+    .unwrap();
+    let mut started = 0;
+    let plan = errored_next
+        .prepare(
+            &mut |_| Ok(()),
+            &mut |_| {
+                started += 1;
+                Ok(crate::ids::WorkflowRunId::new())
+            },
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+    assert_eq!(started, 1);
+    let TaskFirePlan::Done(done) = plan else {
+        panic!("expected freed checkout to fire, got {plan:?}");
+    };
+    assert_eq!(done.record.result, LoopRunResult::Launched);
+}
+
+#[test]
+fn dead_mark_with_live_workflow_run_backfills_run_and_holds_next_tick() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::runner::tests::dead_mark_with_live_workflow_run_backfills_run_and_holds_next_tick",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let state = StatePaths::for_project_root(&root).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let entry = TaskEntry {
+        root: root.clone(),
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        once_per_checkout: Some(true),
+        cron: Some("* * * * *".to_owned()),
+        ..TaskEntry::default()
+    };
+    super::super::instances::insert(&state, "live-wf", &entry).unwrap();
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let mut first = TaskFire::new(
+        "live-wf",
+        LoadedTask::new("live-wf", entry.clone(), catalog::TaskSource::Instance),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        None,
+        Instant::now(),
+    )
+    .unwrap();
+    let (fire_id, _) = first.core.open_fire(&mut |_, _, _| {}).unwrap();
+    first.core.finished = true;
+    let run_id = crate::ids::WorkflowRunId::new();
+    let mut run = crate::store::workflow_run::Record::sample(run_id.clone(), &root);
+    run.starter = crate::store::workflow_run::Starter::Task {
+        task: "live-wf".to_owned(),
+        fire: fire_id,
+        evidence: None,
+        facts: serde_json::Value::Null,
+        manual: false,
+        booked_by: Vec::new(),
+        on: None,
+    };
+    run.report = true;
+    let run_paths = state.workflow_run(&run_id);
+    std::fs::create_dir_all(&run_paths.home).unwrap();
+    std::fs::write(&run_paths.record, serde_json::to_vec(&run).unwrap()).unwrap();
+    task_record_store::mutate(|records| {
+        let mark = records
+            .get_mut(&first.core.task_id)
+            .unwrap()
+            .marks
+            .get_mut(&root)
+            .unwrap();
+        mark.opener = None;
+        mark.run = None;
+    })
+    .unwrap();
+
+    assert_eq!(run_log::settle_open_fires(&root, &mut |_, _, _| {}), 0);
+    let mark = task_record::load()
+        .unwrap()
+        .get(&first.core.task_id)
+        .unwrap()
+        .marks
+        .get(&root)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        mark.run.as_ref(),
+        Some(&run_id),
+        "settle must backfill the live workflow run onto the open mark"
+    );
+    assert_eq!(mark.result, None);
+
+    let mut second = TaskFire::new(
+        "live-wf",
+        LoadedTask::new("live-wf", entry, catalog::TaskSource::Instance),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        None,
+        Instant::now(),
+    )
+    .unwrap();
+    let mut before_launch_calls = 0;
+    let plan = second
+        .prepare(
+            &mut |_| {
+                before_launch_calls += 1;
+                Ok(())
+            },
+            &mut crate::launcher::workflow_start::start_task_command,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+    assert!(matches!(plan, TaskFirePlan::AlreadyLaunched));
+    assert_eq!(before_launch_calls, 0);
+
+    let prior = super::super::tests::zdt(2026, 6, 24, 8, 0, 0).timestamp();
+    let next_minute = super::super::tests::zdt(2026, 6, 24, 8, 1, 0);
+    let key = first.core.task_id.to_string();
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("loop-fire.json"),
+        &std::collections::BTreeMap::from([(key.clone(), prior)]),
+    )
+    .unwrap();
+    super::super::fire::fire_due_tasks(
+        &runtime,
+        Some(&root),
+        &next_minute,
+        super::super::fire::LoopRunHost::Detached,
+        None,
+    );
+    let stamps = super::super::fire::last_stamps(&runtime);
+    assert_eq!(
+        stamps.get(&key).copied(),
+        Some(prior),
+        "planner must hold the scope after run backfill without advancing the stamp"
+    );
+}

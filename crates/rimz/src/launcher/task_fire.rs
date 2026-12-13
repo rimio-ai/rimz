@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::harness::schedule::{
+    catalog::LoadedTask,
     run_log,
     runner::{TaskFire, TaskFirePlan},
 };
@@ -23,10 +24,8 @@ pub fn prepare(
     )
 }
 
-/// Collect every finished run of `task` in `root` that still owes its loop report, sending the
-/// strike-out notice if a report disables the task.
-pub fn collect_task_runs(root: &Path, task: &str) -> bool {
-    run_log::collect_task_runs(root, task, &mut notify_loop_disabled)
+pub fn settle_for_run(task: &LoadedTask, name: &str, cwd: Option<&Path>) -> bool {
+    run_log::settle_for_run(task, name, cwd, &mut notify_loop_disabled)
 }
 
 /// Settle every dead open fire mark of the room at `root`, sending the strike-out notice if a

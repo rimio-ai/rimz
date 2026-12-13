@@ -3682,6 +3682,153 @@ fn external_tick_does_not_record_a_fast_run_as_a_failed_start() {
     assert!(!logs.contains("start failed"), "{logs}");
 }
 
+#[cfg(unix)]
+#[test]
+fn external_tick_backfills_live_workflow_run_without_start_failed_or_redispatch() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let root = canonical(&env.project_root);
+    let outside = tempfile::tempdir().expect("outside dir");
+    let outside_dir = canonical(outside.path());
+    let shims = env.home_root.join("tick-shims");
+    let count_path = env.home_root.join("systemd-run-spawns.log");
+    write_path_shim(&shims, "systemctl", "exit 0");
+    write_path_shim(
+        &shims,
+        "systemd-run",
+        &format!(
+            "printf '1\\n' >> '{}'\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = -- ]; then\n    shift\n    exec \"$@\"\n  fi\n  shift\ndone\nexit 1",
+            count_path.display()
+        ),
+    );
+    write_loop_config(
+        &env,
+        &format!(
+            "[tasks.in-room-live]\nargs = [\"true\"]\ntimeout = \"1m\"\nroot = \"{}\"\ncron = \"* * * * *\"\nonce-per-checkout = true\n\n[tasks.out-of-room-live]\nargs = [\"true\"]\ntimeout = \"1m\"\nroot = \"{}\"\ndir = \"{}\"\ncron = \"* * * * *\"\nonce-per-checkout = true\n",
+            root.display(),
+            root.display(),
+            outside_dir.display(),
+        ),
+    );
+    let state = env.state_path_for(&root);
+    let runtime = env.runtime_paths();
+    runtime.ensure_dirs().expect("runtime dirs");
+    let now = Timestamp::now();
+    let mut expected_runs = BTreeMap::new();
+    let mut initial_stamps = BTreeMap::new();
+    let mut workflow_ticks = BTreeMap::new();
+    let prior = now - SignedDuration::from_hours(2);
+    for (name, checkout) in [
+        ("in-room-live", root.clone()),
+        ("out-of-room-live", outside_dir.clone()),
+    ] {
+        let task_id = seed_task(&env, &machine_task_key(name));
+        let fire_id = rimz::ids::FireId::new(&task_id);
+        let run = seeded_runs::record(
+            "shell-task",
+            &checkout,
+            seeded_runs::task_starter(name, fire_id.clone()),
+        );
+        seeded_runs::seed(&state, &run);
+        workflow_ticks.insert(run.id.clone(), now);
+        expected_runs.insert(name, (task_id.clone(), checkout.clone(), run.id.clone()));
+        initial_stamps.insert(task_id.to_string(), prior);
+        let checkout_str = checkout.display().to_string();
+        edit_task_records(&env, |tasks| {
+            let record = tasks
+                .get_mut(task_id.as_str())
+                .expect("seeded task")
+                .as_object_mut()
+                .expect("record object");
+            record.insert(
+                "marks".to_owned(),
+                json!({
+                    checkout_str: {
+                        "fire": fire_id,
+                        "at": prior,
+                        "once": true,
+                        "scope": "worktree",
+                        "kind": "shell",
+                        "manual": false
+                    }
+                }),
+            );
+        });
+    }
+    write_loop_fire_state(&env, initial_stamps.clone());
+    std::fs::write(
+        runtime.lane_path("workflow-tick.json"),
+        serde_json::to_vec(&workflow_ticks).expect("workflow tick json"),
+    )
+    .expect("write workflow-tick.json");
+    std::fs::write(
+        runtime.lane_path("loop-settle.json"),
+        serde_json::to_vec(&Some(now)).expect("loop settle json"),
+    )
+    .expect("write loop-settle.json");
+
+    let tick = || {
+        let output = env
+            .rimz()
+            .args(["loop", "tick"])
+            .env("INVOCATION_ID", "fixture-timer-unit")
+            .env("PATH", path_with_front(&shims))
+            .output()
+            .expect("rimz loop tick");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+
+    tick();
+    assert!(
+        read_loop_run_records(&env).is_empty(),
+        "already-launched dead mark with live workflow run must not record start failed: {:?}",
+        read_loop_run_records(&env)
+    );
+    let records = task_records(&env);
+    for (name, (task_id, checkout, run_id)) in &expected_runs {
+        let mark = records
+            .get(task_id)
+            .expect("task record")
+            .marks
+            .get(checkout)
+            .expect("mark");
+        assert_eq!(
+            mark.run.as_ref(),
+            Some(run_id),
+            "{name} must backfill mark.run on first tick"
+        );
+        assert_eq!(
+            mark.result, None,
+            "{name} mark must stay open while run lives"
+        );
+    }
+
+    let _ = std::fs::remove_file(&count_path);
+    write_loop_fire_state(&env, initial_stamps.clone());
+    tick();
+    assert!(
+        !count_path.exists(),
+        "second due tick must not dispatch once mark.run is backfilled: {:?}",
+        std::fs::read_to_string(&count_path)
+    );
+    assert!(read_loop_run_records(&env).is_empty());
+    let stamps_after: BTreeMap<String, Timestamp> = serde_json::from_slice(
+        &std::fs::read(env.runtime_paths().lane_path("loop-fire.json")).expect("fire state"),
+    )
+    .expect("fire state json");
+    for (task_id, expected_stamp) in &initial_stamps {
+        assert_eq!(
+            stamps_after.get(task_id),
+            Some(expected_stamp),
+            "held cron stamp must be carried across the second tick"
+        );
+    }
+}
+
 #[test]
 fn loop_watch_requires_a_terminal() {
     let env = Env::new();
