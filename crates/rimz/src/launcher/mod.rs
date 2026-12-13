@@ -15,6 +15,7 @@ pub mod message_recovery;
 pub mod molt;
 pub mod placement;
 mod reconcile;
+pub use reconcile::is_already_running_notice;
 pub mod relaunch;
 mod start_gate;
 pub mod stop;
