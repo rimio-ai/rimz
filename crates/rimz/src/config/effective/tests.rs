@@ -1725,9 +1725,22 @@ fn diagnosis_reaches_through_a_project_trust_parse_error() {
         effective.unreadable_repo_files()
     );
 
-    let Err(error) = load_project_tasks(project.path(), config.path()) else {
-        panic!("duplicate project key must fail task read");
+    let unavailable = project_tasks(project.path(), config.path())
+        .expect("ungranted unreadable config stays isolated")
+        .expect("unparsable .rimz/config.toml reports unavailable project task source");
+    assert!(
+        unavailable.tasks.0.is_empty()
+            && unavailable.held.is_empty()
+            && unavailable.source_unavailable,
+        "unparsable .rimz/config.toml with no prior task grants marks source unavailable: {unavailable:?}"
+    );
+
+    let Err(trust_error) =
+        crate::trust::project_config_value_with_roots(project.path(), config.path())
+    else {
+        panic!("duplicate project key must fail strict config read");
     };
+    let error = EffectiveConfigErr::from(trust_error);
     let diagnosis = error.diagnosis().expect("nested parse diagnosis");
 
     assert_eq!(diagnosis.line(), Some(3));
@@ -10454,5 +10467,62 @@ fn project_tasks_loads_machine_config_from_config_root() {
         !loaded.held.contains_key("check"),
         "machine [agents.commands] from config_root must shadow held repo agent target: {:?}",
         loaded.held
+    );
+}
+
+#[test]
+fn unreadable_project_config_holds_previously_granted_tasks_and_keeps_others_isolated() {
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    write_project_config(
+        &project,
+        "[tasks.nightly]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n",
+    );
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        config.path(),
+        &ItemId::new(ItemKind::Task, "nightly"),
+    )
+    .unwrap();
+
+    write_project_config(&project, "[tasks.nightly\nnot valid toml\n");
+    let loaded = project_tasks(project.path(), config.path())
+        .expect("unparsable .rimz/config.toml must not error project_tasks")
+        .expect("previously granted task becomes held row");
+    assert!(loaded.tasks.0.contains_key("nightly"));
+    let refusal = loaded
+        .held
+        .get("nightly")
+        .expect("previously granted task must be held");
+    assert_eq!(refusal.held(), &ItemId::new(ItemKind::Task, "nightly"));
+    assert_eq!(refusal.state(), crate::trust::ItemState::Unreadable);
+    assert!(
+        refusal
+            .reason()
+            .is_some_and(|reason| reason.contains("cannot parse")),
+        "expected parse reason on unreadable task refusal, got {refusal:?}"
+    );
+
+    let ungranted_project = tempdir().unwrap();
+    write_project_config(&ungranted_project, "[tasks.draft\nnot valid toml\n");
+    let ungranted_unparseable = project_tasks(ungranted_project.path(), config.path())
+        .expect("unparsable .rimz/config.toml without grants stays isolated")
+        .expect("unparsable .rimz/config.toml reports source unavailable");
+    assert!(
+        ungranted_unparseable.tasks.0.is_empty()
+            && ungranted_unparseable.held.is_empty()
+            && ungranted_unparseable.source_unavailable,
+        "{ungranted_unparseable:?}"
+    );
+
+    write_project_config(&ungranted_project, "tasks = \"bad\"\n");
+    let wrong_type = project_tasks(ungranted_project.path(), config.path())
+        .expect("wrong-type tasks without grants stays isolated")
+        .expect("wrong-type tasks reports source unavailable");
+    assert!(
+        wrong_type.tasks.0.is_empty()
+            && wrong_type.held.is_empty()
+            && wrong_type.source_unavailable,
+        "{wrong_type:?}"
     );
 }

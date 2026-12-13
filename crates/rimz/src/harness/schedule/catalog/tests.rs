@@ -341,6 +341,7 @@ fn held_project_task_shadows_machine_for_new_fires_while_named_rows_keep_shadowe
                 ("blocked".to_owned(), blocked_refusal.clone()),
             ]),
             config_path: PathBuf::from("/repo/.rimz/config.toml"),
+            source_unavailable: false,
         }),
         Some(Path::new("/repo")),
     );
@@ -376,6 +377,7 @@ fn trusted_project_wins_both_merges() {
             tasks: Tasks(BTreeMap::from([("same".to_owned(), task("project"))])),
             held: BTreeMap::new(),
             config_path: PathBuf::from("/repo/.rimz/config.toml"),
+            source_unavailable: false,
         }),
         Some(Path::new("/repo")),
     );
@@ -406,6 +408,7 @@ fn empty_project_layer_keeps_its_project_root() {
             tasks: Tasks::default(),
             held: BTreeMap::new(),
             config_path: PathBuf::from("/repo/.rimz/config.toml"),
+            source_unavailable: false,
         }),
         Some(Path::new("/repo")),
     );
@@ -621,5 +624,62 @@ fn prune_records_drops_gone_checkout_latches_and_keeps_live_and_task_scoped_latc
         latches.keys().cloned().collect::<Vec<_>>(),
         expected,
         "only NotFound checkout latch dropped; empty key, live checkout, and non-NotFound checkout kept: {latches:?}"
+    );
+}
+
+#[test]
+fn prune_records_keeps_workspace_records_when_project_source_unavailable() {
+    if super::super::test_homes::reexec_with_private_homes(
+        "harness::schedule::catalog::tests::prune_records_keeps_workspace_records_when_project_source_unavailable",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let ws_binding = Binding::for_task("nightly", TaskSource::Project, &root);
+    let dead_machine_binding = Binding::for_task("gone-machine", TaskSource::Config, &root);
+    let (ws_id, machine_id) = super::super::task_record_store::mutate(|records| {
+        let (ws_id, ws_record) = records.bind(&ws_binding);
+        ws_record.arming = Some(Arming {
+            enabled: true,
+            at: None,
+            pause_until: None,
+            strikes: None,
+        });
+        let (machine_id, machine_record) = records.bind(&dead_machine_binding);
+        machine_record.arming = Some(Arming {
+            enabled: true,
+            at: None,
+            pause_until: None,
+            strikes: None,
+        });
+        (ws_id, machine_id)
+    })
+    .unwrap();
+
+    let catalog = TaskCatalog::from_layers(
+        Tasks::default(),
+        Tasks::default(),
+        Some(ProjectTasks {
+            tasks: Tasks::default(),
+            held: BTreeMap::new(),
+            config_path: root.join(".rimz/config.toml"),
+            source_unavailable: true,
+        }),
+        Some(&root),
+    );
+    catalog.prune_records().unwrap();
+
+    let after = super::super::task_record::load().unwrap();
+    assert!(
+        after.get(&ws_id).is_some_and(
+            |record| record.is_live() && record.arming.as_ref().is_some_and(|a| a.enabled)
+        ),
+        "workspace arming record must stay live when project task source is unavailable"
+    );
+    assert!(
+        after.get(&machine_id).is_none(),
+        "dead machine record must still be pruned when only project tasks are unavailable"
     );
 }

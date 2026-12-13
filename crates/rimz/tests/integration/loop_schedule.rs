@@ -9921,8 +9921,12 @@ fn t7_gc_keeps_enablement_when_repo_task_is_held_or_project_config_is_unparseabl
     );
 
     write_project_config(&env, "[tasks.nightly\nnot valid toml\n");
-    let (_out, gc_err) = loop_fail(&env, &["gc"]);
-    assert!(gc_err.contains("the file has a TOML error"), "{gc_err}");
+    loop_ok(&env, &["gc"]);
+    let listed = loop_ok(&env, &["loop", "list"]);
+    assert!(
+        listed.contains("blocked · task:nightly unreadable"),
+        "unparseable config must hold previously granted task unreadable:\n{listed}"
+    );
     assert!(
         read_loop_arming(&env)
             .get(&key)
@@ -9943,6 +9947,84 @@ fn t7_gc_keeps_enablement_when_repo_task_is_held_or_project_config_is_unparseabl
     );
     loop_ok(&env, &["loop", "tick"]);
     wait_for_path(&marker);
+
+    let legacy_env = Env::new();
+    legacy_env.record(&legacy_env.project_root);
+    let legacy_marker = legacy_env.project_root.join("gc-legacy-survived");
+    let legacy_config = format!(
+        "[tasks.nightly]\nargs = [\"sh\", \"-c\", \"touch {}\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+        legacy_marker.display()
+    );
+    write_project_config(&legacy_env, &legacy_config);
+    grant_project_trust(&legacy_env);
+    loop_ok(&legacy_env, &["loop", "enable", "nightly"]);
+    loop_ok(&legacy_env, &["trust", "revoke"]);
+    let legacy_ws = rimz::WorkspaceId::from_project_root(&legacy_env.project_root);
+    let legacy_trust = legacy_env
+        .rimz_home()
+        .join("trust")
+        .join(legacy_ws.as_str())
+        .join("trust.toml");
+    std::fs::create_dir_all(legacy_trust.parent().unwrap()).unwrap();
+    std::fs::write(
+        &legacy_trust,
+        format!(
+            "project_root = {:?}\nsurface_hash = 'sha256:legacy'\nsurface_json = '{{}}'\ngranted_at = '2026-01-01T00:00:00Z'\n",
+            legacy_env.project_root.display().to_string()
+        ),
+    )
+    .unwrap();
+    let legacy_key = project_task_key(&legacy_env.project_root, "nightly");
+    assert!(read_loop_arming(&legacy_env)[&legacy_key].enabled);
+
+    write_project_config(&legacy_env, "[tasks.nightly\nnot valid toml\n");
+    loop_ok(&legacy_env, &["gc"]);
+    assert!(
+        read_loop_arming(&legacy_env)
+            .get(&legacy_key)
+            .is_some_and(|arming| arming.enabled),
+        "gc must keep ungranted legacy-record arming while .rimz/config.toml is unparseable"
+    );
+
+    write_project_config(&legacy_env, "tasks = \"bad\"\n");
+    loop_ok(&legacy_env, &["gc"]);
+    assert!(
+        read_loop_arming(&legacy_env)
+            .get(&legacy_key)
+            .is_some_and(|arming| arming.enabled),
+        "gc must keep ungranted legacy-record arming when tasks has the wrong type"
+    );
+
+    let legacy_config_path = legacy_env.project_root.join(".rimz/config.toml");
+    std::fs::remove_file(&legacy_config_path).unwrap();
+    std::fs::create_dir(&legacy_config_path).unwrap();
+    loop_ok(&legacy_env, &["gc"]);
+    assert!(
+        read_loop_arming(&legacy_env)
+            .get(&legacy_key)
+            .is_some_and(|arming| arming.enabled),
+        "gc must keep ungranted legacy-record arming while .rimz/config.toml is unreadable"
+    );
+
+    std::fs::remove_dir(&legacy_config_path).unwrap();
+    write_project_config(&legacy_env, &legacy_config);
+    loop_ok(&legacy_env, &["trust", "grant", "task:nightly"]);
+    let mut legacy_arming = read_loop_arming(&legacy_env);
+    assert!(
+        legacy_arming
+            .get(&legacy_key)
+            .is_some_and(|arming| arming.enabled),
+        "arming must still be enabled after config recovery and re-grant"
+    );
+    legacy_arming.get_mut(&legacy_key).expect("arming kept").at = Some(prior);
+    write_loop_arming(&legacy_env, &legacy_arming);
+    write_loop_fire_state_for_root(
+        &legacy_env,
+        &legacy_env.project_root,
+        BTreeMap::from([("nightly".to_owned(), prior)]),
+    );
+    loop_ok(&legacy_env, &["loop", "tick"]);
+    wait_for_path(&legacy_marker);
 }
 
 #[test]
@@ -10082,4 +10164,79 @@ fn t8_closed_room_tick_and_list_all_discover_only_roots_with_task_grants() {
     loop_ok(&env, &["loop", "tick"]);
     wait_for_path(&marker);
     assert!(!env.state_path_for(&env_only_proj).workspace_record.exists());
+}
+
+#[test]
+fn unparseable_project_config_keeps_previously_granted_task_shadowing_machine_and_lists_blocked() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let nightly_machine_marker = env.project_root.join("machine-nightly-fired");
+    let other_machine_marker = env.project_root.join("machine-other-fired");
+    write_loop_config(
+        &env,
+        &format!(
+            "[tasks.nightly]\nargs = [\"sh\", \"-c\", \"touch {}\"]\ntimeout = \"1m\"\nroot = \"{}\"\ncron = \"* * * * *\"\n\
+             [tasks.other]\nargs = [\"sh\", \"-c\", \"touch {}\"]\ntimeout = \"1m\"\nroot = \"{}\"\ncron = \"* * * * *\"\n",
+            nightly_machine_marker.display(),
+            env.project_root.display(),
+            other_machine_marker.display(),
+            env.project_root.display(),
+        ),
+    );
+    write_project_config(
+        &env,
+        "[tasks.nightly]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"* * * * *\"\n",
+    );
+    loop_ok(&env, &["trust", "grant", "task:nightly"]);
+
+    write_project_config(&env, "[tasks.nightly\nnot valid toml\n");
+
+    let listed = loop_ok(&env, &["loop", "list"]);
+    assert!(
+        listed.contains("nightly")
+            && listed.contains("blocked · task:nightly unreadable")
+            && listed.contains("cannot parse")
+            && listed.contains("fix readability")
+            && listed.contains("other"),
+        "{listed}"
+    );
+
+    let listed_json: serde_json::Value =
+        serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
+    let tasks = listed_json["rooms"][0]["tasks"].as_array().unwrap();
+    let nightly_row = tasks
+        .iter()
+        .find(|row| row["name"] == "nightly")
+        .expect("nightly row present");
+    assert_eq!(nightly_row["attention"], "blocked");
+    assert_eq!(nightly_row["held"]["item"], "task:nightly");
+    assert_eq!(nightly_row["held"]["state"], "unreadable");
+    assert!(
+        nightly_row["held"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("cannot parse")),
+        "{nightly_row}"
+    );
+    assert!(nightly_row["held"].get("grant_command").is_none());
+    assert!(tasks.iter().any(|row| row["name"] == "other"), "{tasks:?}");
+
+    let (_out, err) = loop_fail(&env, &["loop", "fire", "nightly"]);
+    assert!(
+        err.contains("repository item task:nightly is unreadable"),
+        "{err}"
+    );
+    assert!(!nightly_machine_marker.exists());
+
+    let prior = Timestamp::now() - SignedDuration::from_mins(2);
+    write_loop_fire_state_for_root(
+        &env,
+        &env.project_root,
+        BTreeMap::from([("nightly".to_owned(), prior), ("other".to_owned(), prior)]),
+    );
+    loop_ok(&env, &["loop", "tick"]);
+    wait_for_path(&other_machine_marker);
+    assert!(
+        !nightly_machine_marker.exists(),
+        "machine namesake must stay shadowed while repo config is unreadable"
+    );
 }

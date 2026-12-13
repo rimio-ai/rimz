@@ -2645,6 +2645,16 @@ fn write_show_headline(
             }
             _ => Some(parsed.describe()),
         },
+        Err(_)
+            if matches!(
+                timing.state(),
+                schedule::TaskTimingState::Blocked(refusal)
+                    if refusal.state() == rimz::trust::ItemState::Unreadable
+                        && refusal.requested().is_none()
+            ) =>
+        {
+            Some("unreadable".to_owned())
+        }
         Err(err) => Some(format!(
             "invalid: {}",
             rimz::packs::one_line(&err.to_string())
@@ -2765,12 +2775,16 @@ fn write_show_facts(out: &mut impl Write, view: &ShowView) -> std::io::Result<()
     let held = view.held.as_ref();
     let mut kv = ui::KeyVals::new().indent(2);
     let shape = schedule::TaskShape::compile(&view.name, entry);
+    let unreadable_row = held.is_some_and(|refusal| {
+        refusal.state() == rimz::trust::ItemState::Unreadable && refusal.requested().is_none()
+    });
     let action_text = shape.action().map_or_else(
         |error| match error {
             // A refused row's headline states the refusal, so its action names none.
             schedule::TaskActionErr::OverlapField { .. } => {
                 format!("<invalid> · {}", rimz::packs::one_line(&error.to_string()))
             }
+            _ if unreadable_row => "<unreadable>".to_owned(),
             _ => "<invalid>".to_owned(),
         },
         |action| list::action(action.kind(), &action.subject(), Some(entry), view.you),

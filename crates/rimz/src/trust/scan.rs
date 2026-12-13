@@ -179,34 +179,6 @@ pub(super) fn read_repo_config_value(
     }
 }
 
-pub(super) fn read_config_kind_strict(
-    project_root: &Path,
-    config_root: &Path,
-    kind: ItemKind,
-) -> Result<Option<(toml::Value, CachedConfigKind)>> {
-    #[cfg(any(test, feature = "testkit"))]
-    super::testkit::count_config_scan();
-    if crate::disk::paths::holds_rimz_home(project_root, config_root) {
-        return Ok(None);
-    }
-    let path = project_root.join(CONFIG_REL);
-    let outcome = cache::read_config_cached(&path).map_err(|source| TrustErr::Io {
-        path: path.clone(),
-        source,
-    })?;
-    match outcome.as_deref() {
-        None => Ok(None),
-        Some(CachedConfigOutcome::Parsed(parsed)) => {
-            let extracted = parsed.kind(kind, &path).cloned().unwrap_or_default();
-            Ok(Some((parsed.doc.clone(), extracted)))
-        }
-        Some(CachedConfigOutcome::ParseError { diagnosis, .. }) => Err(TrustErr::ConfigParse {
-            path,
-            diagnosis: Box::new(diagnosis.clone()),
-        }),
-    }
-}
-
 pub(super) fn scan_config_kind_only(
     project_root: &Path,
     config_root: &Path,

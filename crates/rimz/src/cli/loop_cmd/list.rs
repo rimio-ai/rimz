@@ -1409,6 +1409,16 @@ fn trigger_text(
             }
         },
         Err(schedule::ScheduleErr::Refused(_)) => "refused row".into(),
+        Err(_)
+            if matches!(
+                timing.state(),
+                schedule::TaskTimingState::Blocked(refusal)
+                    if refusal.state() == rimz::trust::ItemState::Unreadable
+                        && refusal.requested().is_none()
+            ) =>
+        {
+            "unreadable".into()
+        }
         Err(_) => "invalid trigger".into(),
     };
     if let Some(label) = &entry.label {

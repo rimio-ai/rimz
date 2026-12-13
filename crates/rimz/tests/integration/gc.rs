@@ -1590,11 +1590,17 @@ fn gc_skips_worktrees_when_another_rooms_instances_are_broken() {
 }
 
 #[test]
-fn gc_rejects_invalid_project_tasks_despite_another_rooms_broken_instances() {
+fn gc_keeps_workspace_task_records_when_project_tasks_are_not_a_table() {
     let env = Env::new();
     env.record(&env.project_root);
     let project_config = env.project_root.join(".rimz/config.toml");
     std::fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+    let valid = "[tasks.nightly]\ncron = \"* * * * *\"\nargs = [\"true\"]\ntimeout = \"1m\"\n";
+    std::fs::write(&project_config, valid).unwrap();
+    env.rimz()
+        .args(["loop", "enable", "nightly"])
+        .assert()
+        .success();
     std::fs::write(&project_config, "tasks = 'not-a-table'\n").unwrap();
     let other = env.home_root.join("other");
     env.record(&other);
@@ -1605,12 +1611,26 @@ fn gc_rejects_invalid_project_tasks_despite_another_rooms_broken_instances() {
     std::fs::create_dir_all(instances.parent().unwrap()).unwrap();
     std::fs::write(&instances, "broken json").unwrap();
 
+    env.rimz().arg("gc").assert().success();
+
+    std::fs::write(&project_config, valid).unwrap();
     env.rimz()
-        .arg("gc")
+        .args(["trust", "grant", "task:nightly"])
         .assert()
-        .failure()
-        .stderr(contains("the file has a TOML error"))
-        .stderr(contains(project_config.display().to_string()));
+        .success();
+    let output = env
+        .rimz()
+        .args(["loop", "list", "--json"])
+        .assert()
+        .success();
+    let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let task = report["rooms"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "nightly")
+        .expect("nightly task present after restore");
+    assert_eq!(task["state"], "waits_for_room", "{task}");
 }
 
 #[test]
