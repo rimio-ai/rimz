@@ -580,7 +580,7 @@ fn digit_chord(chord: KeyChord) -> Option<(DigitChordKind, u8)> {
         KeyChord::Ctrl(ch) => (DigitChordKind::Ctrl, ch),
         _ => return None,
     };
-    ch.is_ascii_digit().then_some((kind, ch as u8 - b'0'))
+    ch.is_ascii_digit().then(|| (kind, ch as u8 - b'0'))
 }
 
 pub fn display_chord_family(paths: &[&[KeyChord]]) -> Option<String> {
