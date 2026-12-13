@@ -12709,3 +12709,157 @@ fn contested_plus_chain_names_and_fixes_every_contributing_layer() {
         )
     );
 }
+
+#[test]
+fn pack_team_errors_preserve_depends_on_failed_and_attach_exclusion_fix() {
+    let home = fixture();
+    definition(home.path(), "agents/worker.md", "harness: pi", "Work.");
+    definition(
+        home.path(),
+        "agents/broken.md",
+        "extends: missing",
+        "Broken.",
+    );
+    let pack = linked_pack(home.path(), "crew");
+    let other = linked_pack(home.path(), "tools");
+    definition(pack.path(), "agents/clash.md", "harness: pi", "Crew.");
+    definition(other.path(), "agents/clash.md", "harness: pi", "Tools.");
+    write(
+        pack.path(),
+        "teams/layout_dep.md",
+        "---\nleader: lead\nstages: [Build]\nlayout: \"lead,broken\"\n\
+         roles:\n  - {role: lead, profile: worker, owns: [Build]}\n---\nBuild.\n",
+    );
+    write(
+        pack.path(),
+        "teams/seat_dep.md",
+        "---\nleader: lead\nstages: [Build]\n\
+         roles:\n  - {role: lead, profile: broken, owns: [Build]}\n---\nBuild.\n",
+    );
+    write(
+        pack.path(),
+        "teams/seat_conflict.md",
+        "---\nleader: lead\nstages: [Build]\n\
+         roles:\n  - {role: lead, profile: clash, owns: [Build]}\n---\nBuild.\n",
+    );
+    write(
+        pack.path(),
+        "teams/seat_unknown.md",
+        "---\nleader: lead\nstages: [Build]\n\
+         roles:\n  - {role: lead, profile: ghost, owns: [Build]}\n---\nBuild.\n",
+    );
+    let pack_root = crate::packs::resolve(home.path())
+        .packs
+        .into_iter()
+        .find(|resolved| resolved.name.as_str() == "crew")
+        .expect("crew pack")
+        .root;
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    let broken_detail = machine
+        .definition_failure_for("broken")
+        .expect("broken detail");
+
+    let layout_path = pack_root.join("teams/layout_dep.md");
+    let layout_err = machine
+        .notices
+        .definition_errors
+        .iter()
+        .find(|error| error.path == layout_path)
+        .expect("layout_dep error");
+    assert_eq!(
+        layout_err.cause,
+        DefinitionCause::DependsOnFailed {
+            name: "broken".to_owned(),
+            subagent: false,
+        }
+    );
+    assert!(
+        layout_err
+            .message
+            .ends_with("; run `rimz packs exclude crew:layout_dep --type teams`"),
+        "{}",
+        layout_err.message
+    );
+    let layout_detail = machine
+        .definition_failure_for("layout_dep")
+        .expect("layout_dep failure detail");
+    assert!(
+        layout_detail.contains(&format!("\ncaused by: {broken_detail}")),
+        "{layout_detail}"
+    );
+
+    let seat_dep_path = pack_root.join("teams/seat_dep.md");
+    let seat_dep_err = machine
+        .notices
+        .definition_errors
+        .iter()
+        .find(|error| error.path == seat_dep_path)
+        .expect("seat_dep error");
+    assert_eq!(
+        seat_dep_err.cause,
+        DefinitionCause::DependsOnFailed {
+            name: "broken".to_owned(),
+            subagent: false,
+        }
+    );
+    assert!(
+        !seat_dep_err.message.contains("rimz packs exclude"),
+        "{}",
+        seat_dep_err.message
+    );
+    let seat_dep_detail = machine
+        .definition_failure_for("seat_dep")
+        .expect("seat_dep failure detail");
+    assert!(
+        seat_dep_detail.contains(&format!("\ncaused by: {broken_detail}")),
+        "{seat_dep_detail}"
+    );
+
+    let seat_conflict_path = pack_root.join("teams/seat_conflict.md");
+    let seat_conflict_err = machine
+        .notices
+        .definition_errors
+        .iter()
+        .find(|error| error.path == seat_conflict_path)
+        .expect("seat_conflict error");
+    assert_eq!(
+        seat_conflict_err.cause,
+        DefinitionCause::DependsOnFailed {
+            name: "clash".to_owned(),
+            subagent: false,
+        }
+    );
+    assert!(
+        seat_conflict_err
+            .message
+            .starts_with("pack conflict for `clash`:"),
+        "{}",
+        seat_conflict_err.message
+    );
+    assert!(
+        !seat_conflict_err
+            .message
+            .contains("rimz packs exclude crew:seat_conflict --type teams"),
+        "{}",
+        seat_conflict_err.message
+    );
+
+    let seat_unknown_path = pack_root.join("teams/seat_unknown.md");
+    let seat_unknown_err = machine
+        .notices
+        .definition_errors
+        .iter()
+        .find(|error| error.path == seat_unknown_path)
+        .expect("seat_unknown error");
+    assert_eq!(seat_unknown_err.cause, DefinitionCause::PackProblem);
+    assert!(
+        seat_unknown_err
+            .message
+            .ends_with("; run `rimz packs exclude crew:seat_unknown --type teams`"),
+        "{}",
+        seat_unknown_err.message
+    );
+    drop((pack, other));
+}

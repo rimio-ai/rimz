@@ -1167,15 +1167,7 @@ impl Failed<'_> {
         error: DefinitionErr,
     ) {
         let (path, name) = (&item.path, &item.name);
-        let error = if item.pack.is_some() && error.cause != DefinitionCause::PackProblem {
-            let owned = item.error(error.message);
-            match error.cause {
-                DefinitionCause::Invalid => owned,
-                cause => owned.with_cause(cause),
-            }
-        } else {
-            error
-        };
+        let error = item.own_error(error);
         if kind_base {
             self.failed_bases.insert(name.clone(), error.clone());
         }

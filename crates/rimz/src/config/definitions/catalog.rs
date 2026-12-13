@@ -24,10 +24,11 @@ impl Item {
         matches!(self.fate, Some(ItemFate::Excluded | ItemFate::ExcludedType))
     }
 
-    pub fn error(&self, message: impl std::fmt::Display) -> DefinitionErr {
-        let mut error = DefinitionErr::new(&self.path, message.to_string());
-        if self.pack.is_some() {
-            error.cause = DefinitionCause::PackProblem;
+    pub fn own_error(&self, mut error: DefinitionErr) -> DefinitionErr {
+        if self.pack.is_some() && error.cause != DefinitionCause::PackProblem {
+            if error.cause == DefinitionCause::Invalid {
+                error.cause = DefinitionCause::PackProblem;
+            }
             error.message.push_str(&self.exclusion_fix());
         }
         error
