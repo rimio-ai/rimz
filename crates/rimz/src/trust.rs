@@ -394,11 +394,7 @@ fn remove_folder_trust_dismissal(project_root: &Path, config_root: &Path) -> Res
         &WorkspaceId::from_project_root(project_root),
         FOLDER_TRUST_PROMPT_FILE,
     );
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(TrustErr::Io { path, source }),
-    }
+    remove_if_present(&path).map_err(|source| TrustErr::Io { path, source })
 }
 
 /// Project roots with a durable trust grant on this machine.
@@ -545,16 +541,10 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
 fn revoke_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let record_path = trust_record_path(config_root, &workspace_id);
-    match std::fs::remove_file(&record_path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(TrustErr::Io {
-                path: record_path,
-                source,
-            });
-        }
-    }
+    remove_if_present(&record_path).map_err(|source| TrustErr::Io {
+        path: record_path,
+        source,
+    })?;
     status_with_roots(project_root, config_root)
 }
 
@@ -593,17 +583,9 @@ fn dismiss_birth_prompt_offer_with_roots(
     config_root: &Path,
     offer: &BirthPromptOffer,
 ) -> Result<()> {
-    dismiss_birth_prompt_hash_with_roots(project_root, config_root, &offer.current_hash)
-}
-
-fn dismiss_birth_prompt_hash_with_roots(
-    project_root: &Path,
-    config_root: &Path,
-    current_hash: &str,
-) -> Result<()> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let record = BirthPromptDismissal {
-        dismissed_hash: current_hash.to_owned(),
+        dismissed_hash: offer.current_hash.clone(),
         dismissed_at: Timestamp::now(),
     };
     let text = toml::to_string_pretty(&record).map_err(TrustErr::BirthPromptSerialize)?;
@@ -776,15 +758,21 @@ fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     Ok(read_toml_with_text(path)?.map(|(_, value)| value))
 }
 
-fn remove_birth_prompt_dismissal(path: &Path) {
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => tracing::warn!(
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn remove_birth_prompt_dismissal(path: &Path) {
+    if let Err(err) = remove_if_present(path) {
+        tracing::warn!(
             path = %path.display(),
             error = %err,
             "failed to remove birth prompt dismissal after trust grant"
-        ),
+        );
     }
 }
 
@@ -959,31 +947,27 @@ fn hash_definition_files(
                 relative,
                 symlink_target,
                 ..
-            } => match std::fs::metadata(resolved).and_then(|meta| hash_file(resolved, &meta)) {
-                Ok(digest) => {
-                    let value = match symlink_target {
-                        Some(link_target) => {
-                            format_symlink("symlink-file", Some(&digest), link_target)
+            } => {
+                let content =
+                    match std::fs::metadata(resolved).and_then(|meta| hash_file(resolved, &meta)) {
+                        Ok(digest) => digest,
+                        Err(source) => {
+                            unreadable.push(UnreadableRepoFile {
+                                path: path.clone(),
+                                workflow: None,
+                                reason: source.to_string(),
+                            });
+                            UNREADABLE_MARKER.to_owned()
                         }
-                        None => digest,
                     };
-                    hashed.insert(relative.clone(), value);
-                }
-                Err(source) => {
-                    let value = match symlink_target {
-                        Some(link_target) => {
-                            format_symlink("symlink-file", Some(UNREADABLE_MARKER), link_target)
-                        }
-                        None => UNREADABLE_MARKER.to_owned(),
-                    };
-                    hashed.insert(relative.clone(), value);
-                    unreadable.push(UnreadableRepoFile {
-                        path: path.clone(),
-                        workflow: None,
-                        reason: source.to_string(),
-                    });
-                }
-            },
+                let value = match symlink_target {
+                    Some(link_target) => {
+                        format_symlink("symlink-file", Some(&content), link_target)
+                    }
+                    None => content,
+                };
+                hashed.insert(relative.clone(), value);
+            }
             RepoDefinitionEntry::Refused {
                 relative,
                 symlink_target,
@@ -1085,62 +1069,52 @@ fn discover_repo_workflows(project_root: &Path, config_root: &Path) -> Result<Di
                 continue;
             }
         };
-        if file_type.is_symlink() {
-            match crate::config::definitions::contained_symlink(
-                &path,
-                &canon_rimz,
-                crate::config::definitions::SymlinkTarget::Any,
-                ".rimz/",
-                "repository workflows",
-            ) {
-                Ok(crate::config::definitions::ContainedSymlink::Contained { target, .. }) => {
-                    if !target.is_dir() {
+        let probe_dir =
+            if file_type.is_symlink() {
+                match crate::config::definitions::contained_symlink(
+                    &path,
+                    &canon_rimz,
+                    crate::config::definitions::SymlinkTarget::Any,
+                    ".rimz/",
+                    "repository workflows",
+                ) {
+                    Ok(crate::config::definitions::ContainedSymlink::Contained {
+                        target, ..
+                    }) if target.is_dir() => target,
+                    Ok(crate::config::definitions::ContainedSymlink::Contained { .. }) => continue,
+                    Ok(crate::config::definitions::ContainedSymlink::Refused {
+                        link_target,
+                        reason,
+                    }) => {
+                        refused.insert(
+                            name,
+                            format_refused_workflow_link(&path, &link_target, &reason),
+                        );
                         continue;
                     }
-                    match probe_workflow_claim(&target) {
-                        WorkflowClaim::Claims => {
-                            folders.insert(name, path);
-                        }
-                        WorkflowClaim::NoClaim => continue,
-                        WorkflowClaim::Unreadable(source) => {
-                            record_unreadable_workflow(
-                                name,
-                                path,
-                                &source,
-                                &mut refused,
-                                &mut unreadable,
-                            );
-                        }
+                    Err((err_path, source)) => {
+                        record_unreadable_workflow(
+                            name,
+                            err_path,
+                            &source,
+                            &mut refused,
+                            &mut unreadable,
+                        );
+                        continue;
                     }
                 }
-                Ok(crate::config::definitions::ContainedSymlink::Refused {
-                    link_target,
-                    reason,
-                }) => {
-                    refused.insert(
-                        name,
-                        format_refused_workflow_link(&path, &link_target, &reason),
-                    );
-                }
-                Err((err_path, source)) => {
-                    record_unreadable_workflow(
-                        name,
-                        err_path,
-                        &source,
-                        &mut refused,
-                        &mut unreadable,
-                    );
-                }
+            } else if file_type.is_dir() {
+                path.clone()
+            } else {
+                continue;
+            };
+        match probe_workflow_claim(&probe_dir) {
+            WorkflowClaim::Claims => {
+                folders.insert(name, path);
             }
-        } else if file_type.is_dir() {
-            match probe_workflow_claim(&path) {
-                WorkflowClaim::Claims => {
-                    folders.insert(name, path);
-                }
-                WorkflowClaim::NoClaim => continue,
-                WorkflowClaim::Unreadable(source) => {
-                    record_unreadable_workflow(name, path, &source, &mut refused, &mut unreadable);
-                }
+            WorkflowClaim::NoClaim => {}
+            WorkflowClaim::Unreadable(source) => {
+                record_unreadable_workflow(name, path, &source, &mut refused, &mut unreadable);
             }
         }
     }
