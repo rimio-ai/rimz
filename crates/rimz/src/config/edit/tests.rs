@@ -7221,3 +7221,113 @@ fn throttle_byte_size_keys_parse_bare_numbers_as_strings_and_validate() {
     assert!(editor.set("throttle.min-memory", "0").is_err());
     assert!(editor.set("throttle.min-disk", "3PB").is_err());
 }
+
+#[test]
+fn hibernate_swap_and_startup_relaunch_wait_parse_bare_numbers_and_validate() {
+    for raw_key in [
+        "agents.hibernate.after",
+        "agents.hibernate.deep_after",
+        "agents.startup-relaunch-wait",
+    ] {
+        let key = parse_key(raw_key).unwrap();
+        assert_eq!(
+            parse_set_value(&key, "10").as_str(),
+            Some("10"),
+            "{raw_key} must keep bare numbers as strings"
+        );
+        for bad in ["10", "25h", "off", "soon", ""] {
+            let err = validate_set_value(&key, &parse_set_value(&key, bad))
+                .expect_err(&format!("{raw_key}={bad}"))
+                .to_string();
+            assert!(err.contains(raw_key), "{raw_key}={bad}: {err}");
+        }
+        for good in ["0s", "3s", "10m", "24h"] {
+            validate_set_value(&key, &parse_set_value(&key, good))
+                .unwrap_or_else(|err| panic!("{raw_key}={good}: {err}"));
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        config_path.clone(),
+        dir.path().join("definitions"),
+    ));
+
+    editor.set("agents.hibernate.deep_after", "4h").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.hibernate.deep_after"))
+            .unwrap()
+            .as_str(),
+        Some("4h")
+    );
+    editor.set("agents.hibernate.after", "2h").unwrap();
+    assert_eq!(
+        editor.get(Some("agents.hibernate.after")).unwrap().as_str(),
+        Some("2h")
+    );
+    let order_after_err = editor
+        .set("agents.hibernate.after", "5h")
+        .expect_err("after above deep_after must refuse")
+        .to_string();
+    assert!(
+        order_after_err.contains("must be at least agents.hibernate.after"),
+        "{order_after_err}"
+    );
+    let order_deep_err = editor
+        .set("agents.hibernate.deep_after", "1h")
+        .expect_err("deep_after below after must refuse")
+        .to_string();
+    assert!(
+        order_deep_err.contains("must be at least agents.hibernate.after"),
+        "{order_deep_err}"
+    );
+    assert!(editor.set("agents.hibernate.after", "10").is_err());
+    assert!(editor.set("agents.hibernate.after", "25h").is_err());
+    assert!(editor.set("agents.hibernate.deep_after", "10").is_err());
+    assert!(editor.set("agents.hibernate.deep_after", "25h").is_err());
+
+    editor.set("agents.startup-relaunch-wait", "5s").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.startup-relaunch-wait"))
+            .unwrap()
+            .as_str(),
+        Some("5s")
+    );
+    editor.set("agents.startup-relaunch-wait", "0s").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("agents.startup-relaunch-wait"))
+            .unwrap()
+            .as_str(),
+        Some("0s")
+    );
+    editor.set("agents.startup-relaunches", "0").unwrap();
+    assert!(editor.set("agents.startup-relaunch-wait", "10").is_err());
+    assert!(editor.set("agents.startup-relaunch-wait", "25h").is_err());
+    assert!(editor.set("agents.startup-relaunch-wait", "soon").is_err());
+
+    std::fs::write(
+        &config_path,
+        "[agents.hibernate]\nafter = \"bad\"\ndeep_after = \"also-bad\"\n",
+    )
+    .unwrap();
+    editor.set("agents.hibernate.unload_after", "12h").unwrap();
+    editor.set("agents.hibernate.after", "30m").unwrap();
+    editor.set("agents.hibernate.deep_after", "120m").unwrap();
+    assert!(
+        editor
+            .set(
+                "agents.hibernate",
+                "{ after = \"5h\", deep_after = \"1h\" }"
+            )
+            .is_err()
+    );
+    assert!(
+        editor
+            .set("agents.hibernate", "{ unload_after = \"bad\" }")
+            .is_err()
+    );
+}

@@ -783,6 +783,9 @@ fn apply_logical_key(
             if let Some(message) = matching_capacity_error(&parsed.accounts.capacity, logical) {
                 return Err(ConfigEditErr::InvalidValue(message.to_owned()));
             }
+            if let Some(message) = matching_hibernate_error(&parsed.agents.hibernate, logical) {
+                return Err(ConfigEditErr::InvalidValue(message));
+            }
             Ok(())
         }
         Err(source) => match MachineConfig::parse_text_for_edit(path, &pre_image, agents_home) {
@@ -814,6 +817,29 @@ fn matching_capacity_error<'a>(
         .iter()
         .find(|(warn_key, _)| dotted_prefix_overlaps(warn_key, &target))
         .map(|(_, message)| message.as_str())
+}
+
+fn matching_hibernate_error(
+    hibernate: &super::HibernateConfig,
+    logical: &[String],
+) -> Option<String> {
+    match path_segments(logical).as_slice() {
+        ["agents", "hibernate"] => hibernate
+            .swap_schedule()
+            .and_then(|_| hibernate.unload_after())
+            .err()
+            .map(|err| err.to_string()),
+        ["agents", "hibernate", "after"] => {
+            super::HibernateConfig::parse_swap_duration("deep_after", &hibernate.deep_after)
+                .ok()?;
+            hibernate.swap_schedule().err().map(|err| err.to_string())
+        }
+        ["agents", "hibernate", "deep_after"] => {
+            super::HibernateConfig::parse_swap_duration("after", &hibernate.after).ok()?;
+            hibernate.swap_schedule().err().map(|err| err.to_string())
+        }
+        _ => None,
+    }
 }
 
 fn dotted_prefix_overlaps(a: &str, b: &str) -> bool {
@@ -2116,7 +2142,12 @@ fn is_string_set_key(path: &[&str]) -> bool {
         | ["remote", "paste_max"]
         | ["throttle", "min-memory" | "min-disk"]
         | ["agents", "subagents", "timeout" | "grace" | "linger"]
-        | ["agents", "hibernate", "unload_after"]
+        | [
+            "agents",
+            "hibernate",
+            "after" | "deep_after" | "unload_after",
+        ]
+        | ["agents", "startup-relaunch-wait"]
         | ["theme"]
         | ["theme", "scheme" | "glyphs"]
         | ["theme", "glyphs", "set"] => true,
@@ -2247,6 +2278,19 @@ fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
                 invalid_value!("{} {err}; use a duration such as 30m or 5m", path.join("."));
             }
         }
+        ["agents", "hibernate", key @ ("after" | "deep_after")] => {
+            let field = if *key == "after" {
+                "after"
+            } else {
+                "deep_after"
+            };
+            let Some(raw) = value.as_str() else {
+                invalid_value!("agents.hibernate.{field} must be a duration string");
+            };
+            if let Err(err) = super::HibernateConfig::parse_swap_duration(field, raw) {
+                invalid_value!("{err}");
+            }
+        }
         ["agents", "hibernate", "unload_after"] => {
             let Some(raw) = value.as_str() else {
                 invalid_value!(
@@ -2254,6 +2298,14 @@ fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
                 );
             };
             if let Err(err) = super::HibernateConfig::parse_unload_after(raw) {
+                invalid_value!("{err}");
+            }
+        }
+        ["agents", "startup-relaunch-wait"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("agents.startup-relaunch-wait must be a duration string");
+            };
+            if let Err(err) = super::AgentsConfig::parse_startup_relaunch_wait(raw) {
                 invalid_value!("{err}");
             }
         }
