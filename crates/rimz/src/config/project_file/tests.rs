@@ -278,6 +278,69 @@ layout = "a"
     );
 }
 
+#[test]
+fn project_key_notices_respects_machine_agent_commands() {
+    if std::env::var_os("RIMZ_TEST_PROJECT_KEY_NOTICES_COMMANDS").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "config::project_file::tests::project_key_notices_respects_machine_agent_commands",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path())
+            .env("RIMZ_TEST_PROJECT_KEY_NOTICES_COMMANDS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    for (rel, body) in [
+        (
+            ".rimz/config.toml",
+            "[agents.teams.team_cmd]\nlayout = \"a\"\n",
+        ),
+        (
+            ".rimz/teams/team_cmd.md",
+            "---\nstages: [Plan]\nroles:\n  - role: lead\n    profile: claude\n    owns: [Plan]\n---\nBody.\n",
+        ),
+    ] {
+        let path = root.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
+    let core_path = super::super::MachineConfig::config_path();
+    let config_root = core_path.parent().unwrap();
+    let baseline: Vec<String> = project_key_notices_with(
+        root.path(),
+        config_root,
+        &super::super::CommandsConfig::default(),
+    )
+    .into_iter()
+    .map(|n| n.key().to_owned())
+    .collect();
+    assert_eq!(baseline, vec!["agents.teams.team_cmd"]);
+
+    std::fs::create_dir_all(config_root).unwrap();
+    std::fs::write(&core_path, "[agents.commands]\nteam_cmd = \"echo hi\"\n").unwrap();
+    let keys: Vec<String> = project_key_notices(root.path())
+        .into_iter()
+        .map(|n| n.key().to_owned())
+        .collect();
+    assert!(
+        keys.is_empty(),
+        "team colliding with [agents.commands] is not claimed: {keys:?}"
+    );
+}
+
 fn removed(key: &str, fix: &str) -> (String, String) {
     (
         key.to_owned(),

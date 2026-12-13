@@ -201,6 +201,16 @@ enum Segment {
 }
 
 pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
+    let config_root = crate::disk::paths::rimz_home();
+    let machine = super::MachineConfig::load_settings_lenient();
+    project_key_notices_with(project_root, &config_root, &machine.agents.commands)
+}
+
+fn project_key_notices_with(
+    project_root: &Path,
+    config_root: &Path,
+    commands: &super::CommandsConfig,
+) -> Vec<ProjectKeyNotice> {
     let Ok(Some(text)) = crate::trust::project_config_text(project_root) else {
         return Vec::new();
     };
@@ -216,11 +226,7 @@ pub fn project_key_notices(project_root: &Path) -> Vec<ProjectKeyNotice> {
             (path, item)
         })
         .collect();
-    let claimed = super::definitions::probe_repo_claimed_names(
-        project_root,
-        &crate::disk::paths::rimz_home(),
-        &super::CommandsConfig::default(),
-    );
+    let claimed = super::definitions::probe_repo_claimed_names(project_root, config_root, commands);
     for (table, prefix, dir, names) in [
         (
             doc.get("profiles").and_then(toml::Value::as_table),
