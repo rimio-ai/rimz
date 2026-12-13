@@ -1,6 +1,3 @@
-//! Effective launch configuration that depends on both machine config and trusted
-//! project config, repository Markdown definitions, and repository workflows.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -44,7 +41,6 @@ pub enum EffectiveConfigErr {
 }
 
 impl EffectiveConfigErr {
-    /// The classified TOML failure carried directly or through project trust.
     fn diagnosis(&self) -> Option<&ConfigFileDiagnosis> {
         match self {
             Self::Trust(source) => source.diagnosis(),
@@ -78,14 +74,9 @@ pub struct ProjectTaskFailures {
     pub refused_rows: BTreeMap<String, String>,
 }
 
-/// Effective launch config: machine definitions overlaid by trusted repository Markdown
-/// definitions (`~<name>` / `~<team>.<role>` for profiles and seats; repo teams overlaid in
-/// `teams` while `machine_teams` preserves home/pack teams for machine referrers). Repository
-/// definitions are inert until trust is granted.
 #[derive(Clone)]
 pub struct LaunchAgents {
     pub(crate) env_reminder: bool,
-    /// Volatile Environment facts arrive at prompt submit where the adapter can carry them.
     pub runtime_env: bool,
     pub allow_routine_rimz: bool,
     pub lsp_servers: BTreeMap<String, super::LspServerConfig>,
@@ -104,9 +95,6 @@ pub struct LaunchAgents {
     unreadable_repo_files: Vec<trust::UnreadableRepoFile>,
     set_failure: Option<String>,
     repo_sources: AgentSpecSources,
-    /// Trusted repository workflows keyed by name, each mapped to its ordered embedded-definition
-    /// failure lines (empty when every embedded definition loaded). The keys are the exact set of
-    /// trusted repository workflows that override machine embedded rows.
     repo_workflow_failures: BTreeMap<String, Vec<String>>,
     state: TrustState,
     project_root: PathBuf,
@@ -133,7 +121,6 @@ fn is_seat_key_of(profile: &str, team: &str) -> bool {
     }
 }
 
-/// Read `agents` and `subagents.profiles` from the machine snapshot without reloading it.
 pub fn load(machine: &MachineConfig, project_root: &Path) -> Result<LaunchAgents> {
     load_with_roots(machine, project_root, &crate::disk::paths::rimz_home())
 }
@@ -147,12 +134,6 @@ pub(crate) fn load_seat_tables(
         .unwrap_or_else(|| LaunchAgents::from_machine(machine))
 }
 
-/// Which live cohort member holds a team's leader seat.
-///
-/// A team with roles is led by the role its `leader` names. A roleless team's
-/// member records the kind `--harness` or `--tier` routed its cell to, not the
-/// cell as written, so it leads when its launch ordinal matches the leader
-/// cell's index in the layout as written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TeamLeaderSeat {
     Role(String),
@@ -160,7 +141,6 @@ pub enum TeamLeaderSeat {
 }
 
 impl TeamLeaderSeat {
-    /// Whether a cohort member holds this leader seat.
     pub(crate) fn matches_member(&self, role: Option<&str>, launch_ordinal: Option<u32>) -> bool {
         match self {
             Self::Role(expected) => role == Some(expected.as_str()),
@@ -171,8 +151,6 @@ impl TeamLeaderSeat {
     }
 }
 
-/// One effective team definition paired with the tables needed to resolve its
-/// written leader seat without reloading configuration.
 pub(crate) struct LoadedTeam {
     name: String,
     pub team: super::Team,
@@ -181,7 +159,6 @@ pub(crate) struct LoadedTeam {
 }
 
 impl LoadedTeam {
-    /// The seat rule identifying which live cohort member leads this team.
     pub(crate) fn leader_seat(&self) -> agents_spec::Result<Option<TeamLeaderSeat>> {
         let Some(leader) = self.team.leader.as_deref() else {
             return Ok(None);
@@ -199,9 +176,6 @@ impl LoadedTeam {
     }
 }
 
-/// Load one effective team definition by name with the trust and failure rules
-/// shared by stage delivery and `@leader`: a project load error or an untrusted
-/// project reference fails instead of falling back to a machine namesake.
 pub(crate) fn load_effective_team<'a>(
     machine: &MachineConfig,
     project_root: Option<&Path>,
@@ -253,8 +227,6 @@ fn load_effective_team_with_roots<'a>(
     Ok(None)
 }
 
-/// Resolve one effective team's leader seat rule by name, keeping load, trust,
-/// and layout failures as errors rather than falling back to a machine namesake.
 pub fn load_team_leader_seat<'a>(
     machine: &MachineConfig,
     project_root: Option<&Path>,
@@ -290,8 +262,6 @@ fn load_team_leader_seat_with_roots<'a>(
     Ok(Some(seat))
 }
 
-/// `trust::repo_workflows_with_roots` parses `.rimz/config.toml` before anything here reads it,
-/// so a malformed project file fails at trust status whatever the trust state.
 pub fn load_with_roots(
     machine: &MachineConfig,
     project_root: &Path,
@@ -299,7 +269,6 @@ pub fn load_with_roots(
 ) -> Result<LaunchAgents> {
     let machine_config = machine;
     let mut failed_definitions = machine.failed_definition_details();
-    // A machine team file that failed owns its name ahead of every reading but a command.
     let machine_failed_teams: BTreeMap<String, String> = machine
         .notices
         .failed_teams
@@ -648,8 +617,6 @@ fn strip_project_task_state_fields(row: &toml::Value) -> toml::Value {
 }
 
 impl LaunchAgents {
-    /// Formatted failure detail for a team that failed in this project or whose machine file
-    /// failed, a row that failed in this project, or a machine definition.
     pub fn definition_failure_for(&self, name: &str) -> Option<String> {
         self.repo_failed_teams
             .get(name)
@@ -790,9 +757,6 @@ impl LaunchAgents {
         self.repo_workflow_failures.contains_key(workflow)
     }
 
-    /// Ordered failure details for trusted repository workflow `workflow` (per-row failures with
-    /// `caused by:` chains, followed by any directory or duplicate-file error), or empty for any
-    /// other workflow name.
     pub fn workflow_embedded_failures(&self, workflow: &str) -> &[String] {
         self.repo_workflow_failures
             .get(workflow)
@@ -805,7 +769,6 @@ impl LaunchAgents {
         map
     }
 
-    /// Refuse every launch while a definition failure no single name owns stands.
     pub fn block_set_failure(&self) -> Result<()> {
         match &self.set_failure {
             Some(detail) => Err(EffectiveConfigErr::FailedDefinition(detail.clone())),
@@ -846,9 +809,6 @@ impl LaunchAgents {
         Ok(())
     }
 
-    /// Refuse a name, team seat prefix, or unshadowed terminal kind when its definition failed,
-    /// reading the table of `scope`, and pinning a kindless `model: inherit` row to `target_kind`
-    /// when supplied.
     pub(crate) fn block_failed_profile(
         &self,
         name: &str,
@@ -896,8 +856,6 @@ impl LaunchAgents {
         Ok(())
     }
 
-    /// Refuse a failed harness base or kind-named row for an explicit `--harness` pin, checking
-    /// `scope`'s table first with the agents table as fallback on subagent launches.
     pub(crate) fn block_failed_harness_base(
         &self,
         scope: ProfileScope,
@@ -925,10 +883,6 @@ impl LaunchAgents {
         self.block_failed_profile(name, None, scope)
     }
 
-    /// Refuse failed definitions consumed by a launch in `scope`, leaving legacy bare rows alone:
-    /// the profile is read from the table `scope` resolves it from, and the session's actual
-    /// harness base is checked when the launch carries a profile or record. Legacy
-    /// `LaunchRecord.agent` values are not looked up here.
     pub fn block_failed_launch(
         &self,
         kind: &crate::ids::AgentKind,
@@ -968,10 +922,6 @@ impl LaunchAgents {
         Ok(())
     }
 
-    /// Refuse names whose definitions failed to load, asking first the tables `scope` resolves
-    /// them from: a spec's teams and `scope`'s table. A healthy row there ends the lookup ahead of
-    /// the machine failure record; a name they lack refuses with the other table's failure by that
-    /// name. A launch asks this only for a name it does not resolve.
     pub fn block_failed_reference(&self, scope: ProfileScope, spec: Option<&str>) -> Result<()> {
         self.block_failed_reference_with_repo(scope, spec, true)
     }
@@ -1003,13 +953,6 @@ impl LaunchAgents {
         Ok(())
     }
 
-    /// Refuse `name` when `scope`'s table holds a failure for it, or when it lacks the name and a
-    /// machine definition for `scope` by that name failed, or, short of both, when the other
-    /// scope's table (one the launch does not resolve from) holds a failure by that name, its
-    /// failed row over its machine definition, and neither a healthy row there nor a team takes
-    /// it: the launch names the wrong doorway, and that failure is what the user has to fix. A
-    /// healthy row there shadows its machine definition, so the caller's own wrong-doorway hint
-    /// answers instead.
     fn block_failed_row(&self, name: &str, scope: ProfileScope, include_repo: bool) -> Result<()> {
         let bare = matches!(
             super::split_profile_key(name),
@@ -1066,8 +1009,6 @@ impl LaunchAgents {
         }
     }
 
-    /// The machine failure the table of `scope` answers for `name`: none for a definition only
-    /// the other scope's tree declared, which fails in that table alone.
     fn machine_failure(&self, scope: ProfileScope, name: &str) -> Option<&String> {
         self.failed_definitions.get(name).filter(|_| {
             self.failed_trees
@@ -1076,8 +1017,6 @@ impl LaunchAgents {
         })
     }
 
-    /// Overlay trusted project profile provenance onto machine catalog sources, dropping machine
-    /// rows of any workflow overridden by a trusted repository workflow.
     pub fn overlay_profile_sources(&self, sources: &mut AgentSpecSources) {
         if !self.repo_workflow_failures.is_empty() {
             sources
@@ -1103,7 +1042,6 @@ impl LaunchAgents {
         }
     }
 
-    /// Resolve a profile through its launch doorway, including the team-role exception.
     pub fn profiles_for_launch(
         &self,
         scope: ProfileScope,
@@ -1286,8 +1224,6 @@ pub enum ProfileScope {
     Subagents,
 }
 
-/// Resolve a profile-level setting in launch chain order (launched profile chain -> actual kind's
-/// base) from in-memory tables without reading disk.
 pub(crate) fn resolve_seat_setting<T>(
     profile: Option<&str>,
     target_kind: Option<&str>,
@@ -1452,7 +1388,6 @@ impl ConfiguredSeat<'_> {
 }
 
 impl ProfileScope {
-    /// The scope whose table a launch in this one does not resolve from.
     fn other(self) -> Self {
         match self {
             Self::Agents => Self::Subagents,
@@ -1460,13 +1395,10 @@ impl ProfileScope {
         }
     }
 
-    /// A recorded doorway wins over the one implied by child launch treatment.
     pub fn for_launch(recorded: Option<Self>, child: bool) -> Self {
         recorded.unwrap_or(if child { Self::Subagents } else { Self::Agents })
     }
 
-    /// Select the scope and table, keeping agents-only team-role profiles on their table without
-    /// letting a failed subagent definition fall through to a same-named agents profile.
     pub fn resolve_launch<'a>(
         self,
         profile: Option<&str>,

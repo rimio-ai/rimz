@@ -7,7 +7,6 @@ use crate::config::{
 use std::collections::BTreeMap;
 use tempfile::tempdir;
 
-/// `rimz agents <spec>` under these flags, as the launch resolves it.
 #[expect(clippy::too_many_arguments, reason = "one argument per launch flag")]
 fn launch_under(
     launch: &LaunchAgents,
@@ -38,7 +37,6 @@ fn launch_under(
     )
 }
 
-/// The first agent cell of a resolved launch.
 fn first_cell(resolved: crate::harness::plan::ResolvedLaunch) -> crate::harness::spec::AgentCell {
     resolved.layout.agent_cells().next().unwrap().clone()
 }
@@ -191,9 +189,6 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
         [Some(senior), Some(senior)],
         "--tier outranks the role's model and reaches the layout-only cell: {tiered:?}"
     );
-    // Under `--harness`, a role's model does not satisfy the rule on its own: fresh `--harness`
-    // without `--model` or `--tier` refuses even when the role sets `model = 'astra'`. Pairing
-    // `--harness` with an explicit `--model` keeps or refuses per `runs(H, M)`.
     for harness in ["claude", "codex"] {
         let refused_text = launch_under(
             &launch,
@@ -270,8 +265,6 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
     );
 }
 
-/// A project role whose model moves its seat onto a kind it cannot run on fails its own team:
-/// every other launch of the project loads, and the team's launches refuse with the build error.
 #[test]
 fn a_role_that_cannot_run_on_the_kind_its_model_picks_fails_only_its_team() {
     let home = tempdir().unwrap();
@@ -438,11 +431,6 @@ fn a_project_team_without_a_leader_defaults_to_the_first_layout_agent() {
     }
 }
 
-/// A launch whose final harness base comes from the tables rather than from a definition built for
-/// that kind (a bare name or a harness base, with or without `--harness`) reads that base as a
-/// definition does: a failed one is excluded from a tier walk and refuses a launch with no walk,
-/// and a failed project row named after a runtime is not the base a walk lands on. A failed
-/// reference refuses ahead of a tier error, wherever it sits in the layout.
 #[test]
 fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_error() {
     let write = |home: &std::path::Path, files: &[(&str, &str)]| {
@@ -622,8 +610,6 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
     }
 }
 
-/// A `team.role` launch applies `--harness` to the one role it starts: a sibling role it does not
-/// start resolves with no flags, while a launch of the whole team applies them to every role.
 #[test]
 fn a_team_role_launch_applies_its_agent_to_that_role_alone() {
     let home = tempdir().unwrap();
@@ -843,8 +829,6 @@ fn failed_profile_gate_follows_the_scope_table_without_replacing_resolution_erro
     );
     let (_machine, loaded) = load_trusted_project(home.path(), project.path(), "", "");
     let mut profiles = loaded.profiles.clone();
-    // Drop the claude harness base to mirror a failed harness base that never loaded into
-    // `profiles`.
     profiles.0.remove("claude");
     let mut launch = super::load_with_roots(
         &MachineConfig::default(),
@@ -868,7 +852,8 @@ fn failed_profile_gate_follows_the_scope_table_without_replacing_resolution_erro
         .into();
     assert_eq!(
         actual,
-        [Some(detail.to_owned()), Some(detail.to_owned()), None, None,]
+        [Some(detail.to_owned()), Some(detail.to_owned()), None, None,],
+        "failed claude harness base absent from profiles must refuse claude and ~worker only"
     );
 }
 
@@ -898,7 +883,6 @@ fn failed_harness_base_checks_scope_table_variant_fallback_and_subagent_shadowin
     launch
         .failed_definitions
         .insert("claude".into(), claude_agents_err.into());
-    // A healthy subagent row shadows a failed agents base of the same kind.
     launch.subagent_profiles.0.insert(
         "claude".into(),
         Profile {
@@ -1448,8 +1432,6 @@ fn fast_suffix_routes_the_base_definition() {
     let project = tempdir().unwrap();
     let launch = load_with_roots(&machine, project.path(), root.path()).unwrap();
 
-    // `reviewer-fast --tier senior --family codex` routes the `reviewer`
-    // definition, as `reviewer --tier senior --family codex` would.
     let reviewer = first_cell(
         launch_under(
             &launch,
@@ -1463,7 +1445,11 @@ fn fast_suffix_routes_the_base_definition() {
         )
         .unwrap(),
     );
-    assert_eq!(reviewer.kind.as_str(), "codex");
+    assert_eq!(
+        reviewer.kind.as_str(),
+        "codex",
+        "reviewer-fast --tier senior --harness codex must route reviewer onto codex"
+    );
     assert_eq!(reviewer.launch.model.as_deref(), Some("astra"));
     assert_eq!(
         reviewer.launch.tier.as_ref().map(|stamp| stamp.tier),
@@ -2071,8 +2057,6 @@ fn trusted_load_reads_a_non_table_packs_subagents_or_lsp_as_absent() {
     let cfg_path = config.path().join("config.toml");
     std::fs::write(&cfg_path, "").unwrap();
     let machine = MachineConfig::parse_text(&cfg_path, "", config.path()).unwrap();
-    // `packs::expectation_warnings` warns on a `packs` that is not a table itself, and a launch
-    // reads any non-table `subagents` or `lsp` as absent.
     let failures: Vec<_> = [
         "packs = \"crew/core\"\n",
         "subagents = [{ helper = {} }]\n",
@@ -3095,7 +3079,6 @@ fn kind_base_model_route_onto_a_kind_with_only_the_built_in_base_takes_it() {
         ("antigravity", Some("antigravity"), Some("neon"))
     );
 
-    // A bare kind with no base row of its own stays accepted as before.
     launch_under(
         &launch,
         &machine.tiers,
@@ -3219,19 +3202,27 @@ fn repo_markdown_profiles_resolve_inheritance_defaults_and_tiers() {
         "",
     );
 
-    // Row 5: child on claude parent with codex model runs on codex.
     let r5 = agents_spec::resolve_profile("~r5_child", &launch.profiles).unwrap();
-    assert_eq!(r5.kind.as_str(), "codex");
+    assert_eq!(
+        r5.kind.as_str(),
+        "codex",
+        "child on claude parent with codex model runs on codex"
+    );
     assert_eq!(r5.launch.model.as_deref(), Some("sol"));
 
-    // Row 7: unset effort gets built-in default (`xhigh`).
     let r7 = agents_spec::resolve_profile("~r7_effort", &launch.profiles).unwrap();
-    assert_eq!(r7.launch.effort.as_deref(), Some("xhigh"));
+    assert_eq!(
+        r7.launch.effort.as_deref(),
+        Some("xhigh"),
+        "unset effort must get built-in default xhigh"
+    );
 
-    // Row 16: repo definition beats provider base on mode, skills, mcps, subagents, budget, and
-    // compaction settings.
     let r16 = agents_spec::resolve_profile("~r16_x", &launch.profiles).unwrap();
-    assert_eq!(r16.launch.mode, Some(PermissionMode::Ask));
+    assert_eq!(
+        r16.launch.mode,
+        Some(PermissionMode::Ask),
+        "repo definition must beat provider base"
+    );
     assert_eq!(
         r16.skills
             .as_ref()
@@ -3633,7 +3624,6 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         "---\nleader: lead\nstages: [Build]\nlayout: \"lead,shared\"\nroles:\n  - role: lead\n    profile: foo\n    owns: [Build]\n---\nBuild.\n",
     )
     .unwrap();
-    // A machine team that fails its own check, named like an executable on every PATH.
     std::fs::write(
         home.path().join("teams/sh.md"),
         "---\nleader: lead\nstages: [Build]\nlayout: \"lead,ghost\"\nroles:\n  - role: lead\n    profile: foo\n    owns: [Build]\n---\nBuild.\n",
@@ -3722,7 +3712,6 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
         resolved.layout.agent_cells().next().is_none(),
         "git command cell should not resolve as an agent"
     );
-    // ... and over a same-named failed machine team.
     commands.0.insert("sh".to_owned(), "sh -c true".to_owned());
     crate::harness::plan::resolve_launch(
         &launch,
@@ -4077,7 +4066,6 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
     );
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", "");
 
-    // Project profile listing project subagent `kid` launches cleanly.
     let resolved = crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
@@ -4112,13 +4100,11 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
     );
     assert_eq!(replay.launch.discarded_legacy_agent.as_deref(), Some("x"));
 
-    // Machine `l_bad` (listing `kid` itself) still fails at load.
     assert!(
         launch.definition_failure_for("l_bad").is_some(),
         "machine definition writing project-only subagent itself must still fail"
     );
 
-    // Building `l` under `--harness codex --model gpt-5.4` launches cleanly.
     let resolved_codex = crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
@@ -4290,7 +4276,6 @@ fn load_definitions_in_project(
     load_trusted_project(home, project, &machine_toml, project_toml)
 }
 
-/// A launch under `--tier` when `tier` is set, reduced to its refusal's first line.
 fn launch_first_line(
     machine: &MachineConfig,
     launch: &LaunchAgents,
@@ -4518,9 +4503,6 @@ fn a_subagents_alias_entry_ignores_refused_repo_kind_named_subagent() {
     }
 }
 
-/// A failed tier walk lists the reasons of the kinds it tried and no other, under `--tier` and in a
-/// `tier:` definition's load: on a codex-only tier table, the engine kinds that no tier row
-/// reaches stay out of the error, and a walk that reaches one, through `--harness`, lists it.
 #[test]
 fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
     let home = tempdir().unwrap();
@@ -4532,7 +4514,6 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
             ("agents/codex.md", ""),
             ("agents/plain.md", "harness: claude"),
             ("subagents/broken.md", "extends: nosuch"),
-            // A broken base, since a missing one falls back to the built-in harness base.
             ("agents/opencode.md", "[broken"),
             (
                 "agents/tiered.md",
@@ -4572,15 +4553,15 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
         engine.contains(&format!("; opencode: runs on opencode, {failed_base}")),
         "{engine}"
     );
-    // The `claude` base row holds renders and no definition, so its walk reads the renders'
-    // exclusions.
-    assert!(launch.profiles.0["claude"].definition.is_none());
+    assert!(
+        launch.profiles.0["claude"].definition.is_none(),
+        "claude base row carries renders without a definition"
+    );
     let renders = walk("claude", Some("opencode")).unwrap_err();
     assert!(
         renders.contains(&format!("; opencode: {failed_base}")) && !renders.contains("codex: "),
-        "{renders}"
+        "claude base walk reads renders exclusions: {renders}"
     );
-    // A `tier:` definition's load walk lists only the kinds it tried, too.
     let tiered =
         launch_first_line(&machine, &launch, ProfileScope::Agents, "tiered", None).unwrap_err();
     assert!(
@@ -4589,15 +4570,12 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
             home.path().join("agents/tiered.md").display()
         )) && !tiered.contains("; opencode: ")
             && !tiered.contains("; pi: "),
-        "{tiered}"
+        "tiered definition load walk lists only tried kinds: {tiered}"
     );
 }
 
 #[test]
 fn repo_markdown_accepts_model_inherit_only_in_subagents_with_optional_agent() {
-    // Full effective load materializes the typed marker, resolves model-only rows on the model's
-    // home harness, and refuses undecided rows and direct/team model: inherit per file without
-    // failing siblings.
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
     let write_md = |rel: &str, text: &str| {
@@ -4681,8 +4659,6 @@ fn repo_markdown_accepts_model_inherit_only_in_subagents_with_optional_agent() {
         "{sub_err}"
     );
 
-    // Kindless inheriting profile rows still run kind-independent chain validation (budget,
-    // auto-compact).
     let bad_budget_profile = Profile {
         inherit_model: true,
         budget: Some("not-a-budget".to_owned()),
@@ -4831,9 +4807,6 @@ fn embedded_name_helpers_split_display_and_qualify() {
         )
         .into_owned()
     };
-    // Claimed healthy, claimed failed, claimed in the other tree, `-fast` on claimed bases,
-    // unclaimed, already qualified, another workflow's stored name, inline `:role` on claimed
-    // bases, and configured `:` cell words (commands and pack-qualified profiles) left intact.
     assert_eq!(q("triager"), "land~triager");
     assert_eq!(q("broken"), "land~broken");
     assert_eq!(q("helper"), "land~helper");
@@ -5230,8 +5203,6 @@ fn trusted_repo_profile_keeps_portable_settings_on_unpinned_role_model_move() {
     );
     assert_eq!(base.kind.as_str(), "claude");
 
-    // Unpinned team role model `astra` moves the seat onto Codex, keeping `x`'s portable effort
-    // and craft while taking the role's model.
     for spec in ["crew", "crew.lead"] {
         let cell = first_cell(
             launch_under(
@@ -5277,8 +5248,6 @@ fn trusted_repo_profile_keeps_portable_settings_on_unpinned_tier_climb() {
         "",
     );
 
-    // Unpinned `--tier senior` skips unavailable `opus` (Claude) and falls through to `astra`
-    // (Codex), keeping `x`'s portable effort and craft.
     let cell = first_cell(
         launch_under(
             &launch,
@@ -5292,7 +5261,11 @@ fn trusted_repo_profile_keeps_portable_settings_on_unpinned_tier_climb() {
         )
         .unwrap(),
     );
-    assert_eq!(cell.kind.as_str(), "codex");
+    assert_eq!(
+        cell.kind.as_str(),
+        "codex",
+        "unpinned --tier senior must skip unavailable claude opus and climb to codex astra"
+    );
     assert_eq!(cell.launch.model.as_deref(), Some("astra"));
     assert_eq!(cell.launch.effort.as_deref(), Some("low"));
     assert!(
@@ -5509,7 +5482,6 @@ fn local_profiles_harness_bases_and_packs_may_set_auto_approve() {
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
     seed_definition_home(config.path());
-    // Local user harness base sets mode: auto-approve; repo profile on claude inherits it.
     std::fs::write(
         config.path().join("agents/claude.md"),
         "---\ndescription: Claude base\ntools: [Read, Skill]\nmode: auto-approve\n---\nClaude house.\n",
@@ -5588,7 +5560,6 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     };
-    // Shared machine definitions + trait + home workflows (`ship` to be overridden, `other` kept).
     write(
         home.path(),
         "agents/claude.md",
@@ -5643,7 +5614,6 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
         "---\ndescription: Other keeper\nharness: claude\n---\nOther keeper.\n",
     );
 
-    // Workflow-only project (no `.rimz/config.toml`) overriding `ship` and adding `only_repo`.
     write(project.path(), ".rimz/workflows/ship/workflow.js", "");
     write(
         project.path(),
@@ -5675,9 +5645,11 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
     .unwrap();
     let commands = CommandsConfig::default();
 
-    // 1. Untrusted (held): machine rows stay intact and no repo rows load.
     let untrusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    assert_eq!(untrusted.profiles.0["ship~triager"].agent, "codex");
+    assert_eq!(
+        untrusted.profiles.0["ship~triager"].agent, "codex",
+        "untrusted repo workflow must leave machine rows intact"
+    );
     assert!(untrusted.profiles.0.contains_key("ship~home_only"));
     assert!(untrusted.subagent_profiles.0.contains_key("ship~home_sub"));
     assert!(untrusted.has_profile_failure("ship~home_broken"));
@@ -5688,8 +5660,6 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
     assert!(untrusted.repo_workflow_definition_errors().is_empty());
     assert!(untrusted.workflow_embedded_failures("ship").is_empty());
 
-    // 2. Trusted (workflow-only repo with no `.rimz/config.toml`): repo rows load, and every
-    //    machine `ship~*` row (including names the repo lacks and failures) is dropped.
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let trusted = load_with_roots(&machine, project.path(), home.path()).unwrap();
     assert!(
@@ -5758,13 +5728,13 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
     );
     assert!(trusted.profiles.0.contains_key("other~keeper"));
 
-    // Overlay sources drop overridden home rows and point repo rows at repo files.
     let mut sources = base_sources.clone();
     trusted.overlay_profile_sources(&mut sources);
     assert!(
         sources
             .profile(ProfileScope::Agents, "ship~home_only")
-            .is_none()
+            .is_none(),
+        "overlay sources must drop overridden home rows"
     );
     assert!(
         sources
@@ -5797,14 +5767,16 @@ fn repo_workflow_embedded_definitions_load_in_workflow_only_project_and_override
         )
     );
 
-    // 3. Stale (held again after edit): reverts to machine rows.
     write(
         project.path(),
         ".rimz/workflows/ship/agents/triager.md",
         "---\ndescription: Edited repo triager\nharness: pi\n---\nEdited.\n",
     );
     let stale = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    assert_eq!(stale.profiles.0["ship~triager"].agent, "codex");
+    assert_eq!(
+        stale.profiles.0["ship~triager"].agent, "codex",
+        "stale repo workflow must revert to machine rows"
+    );
     assert!(stale.profiles.0.contains_key("ship~home_only"));
     assert!(stale.subagent_profiles.0.contains_key("ship~home_sub"));
     assert!(stale.has_profile_failure("ship~home_broken"));
@@ -5868,8 +5840,10 @@ fn broken_repo_workflow_embedded_definition_surfaces_project_error_and_fails_its
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
 
-    // Isolated per-definition failure: no set-wide failure and good rows keep loading.
-    assert!(launch.block_set_failure().is_ok());
+    assert!(
+        launch.block_set_failure().is_ok(),
+        "isolated per-definition workflow error must not trigger set-wide failure"
+    );
     assert!(launch.profiles.0.contains_key("ship~good"));
     for absent in [
         "ship~broken",
@@ -5935,8 +5909,6 @@ fn broken_repo_workflow_embedded_definition_surfaces_project_error_and_fails_its
     );
     assert!(launch.workflow_embedded_failures("other").is_empty());
 
-    // Launching the broken embedded definition fails with its repo file detail; good and shared
-    // succeed.
     let err = crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
@@ -6015,7 +5987,6 @@ fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
         "subagents/shared_sub.md",
         "---\ndescription: Shared subagent\nharness: claude\n---\nShared sub.\n",
     );
-    // Home workflow embedded definitions keep isolation, auto-approve, and machine extends.
     write(home.path(), "workflows/home_wf/workflow.js", "");
     write(
         home.path(),
@@ -6110,7 +6081,6 @@ fn repo_workflow_embedded_definitions_obey_repo_profile_rules() {
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
 
-    // Home workflow embedded definitions keep all powers.
     let home_iso = &launch.profiles.0["home_wf~home_iso"];
     assert_eq!(home_iso.isolation, Some(crate::config::Isolation::Host));
     assert_eq!(
@@ -6282,8 +6252,6 @@ fn repo_workflow_embedded_loader_refuses_symlinks_escaping_folder_and_allows_in_
 
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
 
-    // Edit every outside target after granting trust: trust stays Trusted because the hash only
-    // recorded the refused link target strings, not the unhashed outside bytes.
     write(
         outside.path(),
         "outside.md",
@@ -6300,19 +6268,27 @@ fn repo_workflow_embedded_loader_refuses_symlinks_escaping_folder_and_allows_in_
         "---\ndescription: Sneaky v2 edited\nharness: claude\n---\nSneaky v2.\n",
     );
     let report = crate::trust::status_with_roots(project.path(), home.path()).unwrap();
-    assert_eq!(report.state, TrustState::Trusted);
+    assert_eq!(
+        report.state,
+        TrustState::Trusted,
+        "editing unhashed outside link targets must keep trust Trusted"
+    );
 
     let machine =
         MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
     let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
 
-    // Escaping links are refused without reading their outside bytes (no `ship~spoofed`).
     assert!(!launch.profiles.0.contains_key("ship~worker"));
-    assert!(!launch.profiles.0.contains_key("ship~spoofed"));
+    assert!(
+        !launch.profiles.0.contains_key("ship~spoofed"),
+        "escaping symlink must be refused without reading outside bytes"
+    );
     assert!(!launch.subagent_profiles.0.contains_key("ship~helper"));
     assert!(!launch.profiles.0.contains_key("dir_escape~sneaky"));
-    // In-folder symlink loads because its target bytes are hashed.
-    assert!(launch.profiles.0.contains_key("ship~in_folder"));
+    assert!(
+        launch.profiles.0.contains_key("ship~in_folder"),
+        "in-folder symlink loads because its target bytes are hashed"
+    );
 
     let worker_err = crate::harness::plan::resolve_launch(
         &launch,
@@ -6371,14 +6347,17 @@ fn repo_workflow_embedded_loader_refuses_symlinks_escaping_folder_and_allows_in_
         "{dir_failures:#?}"
     );
 
-    // Editing the in-folder symlink target makes trust Stale, proving hash and loader agree.
     write(
         project.path(),
         ".rimz/workflows/ship/shared_def.md",
         "---\ndescription: In-folder target v2\nharness: claude\n---\nEdited.\n",
     );
     let after_edit = crate::trust::status_with_roots(project.path(), home.path()).unwrap();
-    assert_eq!(after_edit.state, TrustState::Stale);
+    assert_eq!(
+        after_edit.state,
+        TrustState::Stale,
+        "editing an in-folder symlink target must make trust Stale"
+    );
 }
 
 fn write_test_file(root: &Path, rel: &str, text: &str) {
