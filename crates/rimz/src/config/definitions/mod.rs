@@ -1770,11 +1770,13 @@ fn load_resolved(
                         for key in &keys {
                             if let Some(previous) = names.get(key) {
                                 tree.failed.insert(key.clone());
-                                loaded
-                                    .failed
-                                    .entry(key.clone())
-                                    .or_default()
-                                    .insert(previous.clone());
+                                if item.selected() && key == name {
+                                    loaded
+                                        .failed
+                                        .entry(key.clone())
+                                        .or_default()
+                                        .insert(previous.clone());
+                                }
                                 return Err(DefinitionErr::new(
                                     path,
                                     format!(

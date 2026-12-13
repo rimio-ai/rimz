@@ -4774,3 +4774,77 @@ fn legacy_roots_core_refusal_omits_config_get_hint() {
         "legacy-roots refusal must not point at `rimz config get`:\n{err}"
     );
 }
+
+#[test]
+fn overridden_pack_duplicate_names_do_not_leave_empty_failed_definitions() {
+    let home = tempdir().unwrap();
+    let source = tempdir().unwrap();
+    let write = |root: &Path, rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        source.path(),
+        "rimz-packs.toml",
+        "[[pack]]\nname = \"crew\"\ndescription = \"Crew\"\npath = \".\"\n",
+    );
+    write(
+        source.path(),
+        "agents/a.md",
+        "---\nname: coder\ndescription: Pack A\nharness: pi\n---\nA.\n",
+    );
+    write(
+        source.path(),
+        "agents/b.md",
+        "---\nname: coder\ndescription: Pack B\nharness: pi\n---\nB.\n",
+    );
+    write(
+        source.path(),
+        "agents/shared.md",
+        "---\ndescription: Pack agent\nharness: pi\n---\nAgent.\n",
+    );
+    write(
+        source.path(),
+        "subagents/shared.md",
+        "---\ndescription: Pack subagent\nharness: pi\n---\nSubagent.\n",
+    );
+    crate::packs::install(home.path(), source.path()).unwrap();
+
+    write(
+        home.path(),
+        "agents/coder.md",
+        "---\ndescription: Home coder\nharness: pi\n---\nHome.\n",
+    );
+    write(
+        home.path(),
+        "agents/shared.md",
+        "---\ndescription: Home shared\nharness: pi\n---\nHome.\n",
+    );
+    write(
+        home.path(),
+        "agents/follower.md",
+        "---\ndescription: Follower\nextends: crew:coder\n---\nFollow.\n",
+    );
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    for key in ["crew:coder", "crew:shared"] {
+        assert!(
+            !machine.notices.failed_definitions.contains_key(key),
+            "unexpected failed_definitions entry for {key}: {:?}",
+            machine.notices.failed_definitions
+        );
+        assert_eq!(machine.definition_failure_for(key), None, "{key}");
+    }
+    assert!(machine.agents.profiles.0.contains_key("coder"));
+    assert!(machine.agents.profiles.0.contains_key("shared"));
+    assert!(!machine.agents.profiles.0.contains_key("follower"));
+    let follower_err = machine
+        .definition_failure_for("follower")
+        .expect("follower must still fail on duplicate qualified parent");
+    assert!(
+        follower_err.contains("crew:coder") && follower_err.contains("declared by both"),
+        "{follower_err}"
+    );
+}
