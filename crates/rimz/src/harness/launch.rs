@@ -315,7 +315,7 @@ pub enum AgentProcessCompileErr {
     Trust(#[from] crate::trust::TrustErr),
     #[error(transparent)]
     Shell(#[from] AgentShellErr),
-    #[error("{0}")]
+    #[error(transparent)]
     BlockedEnv(#[from] crate::trust::HeldItemRefusal),
     #[error(
         "agent `{kind}` launch env key `{key}` is invalid; environment variable names must be non-empty, cannot contain `=`, and cannot start with `-`"

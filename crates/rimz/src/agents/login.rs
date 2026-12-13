@@ -936,7 +936,7 @@ pub enum RoomLoginErr {
     Core(#[from] Box<crate::config::ConfigErr>),
     #[error(transparent)]
     Trust(#[from] Box<crate::trust::TrustErr>),
-    #[error("{0}")]
+    #[error(transparent)]
     Blocked(#[from] crate::trust::HeldItemRefusal),
     #[error(transparent)]
     Resolution(Arc<RoomLoginErr>),

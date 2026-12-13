@@ -1185,3 +1185,117 @@ fn window_cell(window: &rimz::agents::RateLimitWindow, now: Timestamp) -> Option
         .pop()
         .flatten()
 }
+
+#[test]
+fn held_refusal_transparent_wrappers_format_once_and_surface_refusal() {
+    use std::path::PathBuf;
+
+    use rimz::agents::login::RoomLoginErr;
+    use rimz::config::effective::EffectiveConfigErr;
+    use rimz::harness::launch::{AgentProcessCompileErr, AgentProcessStageErr};
+    use rimz::harness::launch_plan::LaunchPlanErr;
+    use rimz::harness::plan::ResolveLaunchError;
+    use rimz::harness::team_stage::CohortFlipErr;
+    use rimz::harness::workflow_precedence::WorkflowPrecedenceErr;
+    use rimz::launcher::molt::MoltErr;
+    use rimz::launcher::swap::SwapErr;
+    use rimz::lsp::LspErr;
+    use rimz::lsp::invoke::ServerSelectErr;
+    use rimz::lsp::query::QueryErr;
+    use rimz::message::dispatch::DispatchErr;
+    use rimz::store::StoreErr;
+    use rimz::trust::{HeldItemRefusal, ItemId, ItemKind, ItemState};
+
+    let root = PathBuf::from("/tmp/rimz-a8-test-root");
+    let make = || {
+        HeldItemRefusal::direct(
+            ItemId::new(ItemKind::Agent, "helper"),
+            ItemState::New,
+            None,
+            Some(root.clone()),
+        )
+    };
+    let expected = make().to_string();
+
+    let cases: Vec<(&str, anyhow::Error)> = vec![
+        ("direct", anyhow::Error::from(make())),
+        (
+            "EffectiveConfigErr",
+            anyhow::Error::from(EffectiveConfigErr::Held(make())),
+        ),
+        (
+            "WorkflowPrecedenceErr",
+            anyhow::Error::from(WorkflowPrecedenceErr::Held(make())),
+        ),
+        ("LspErr", anyhow::Error::from(LspErr::Held(make()))),
+        (
+            "ServerSelectErr",
+            anyhow::Error::from(ServerSelectErr::Held(make())),
+        ),
+        (
+            "RoomLoginErr",
+            anyhow::Error::from(RoomLoginErr::Blocked(make())),
+        ),
+        (
+            "AgentProcessCompileErr",
+            anyhow::Error::from(AgentProcessCompileErr::BlockedEnv(make())),
+        ),
+        (
+            "ResolveLaunchError",
+            anyhow::Error::from(ResolveLaunchError::Effective(EffectiveConfigErr::Held(
+                make(),
+            ))),
+        ),
+        (
+            "QueryErr",
+            anyhow::Error::from(QueryErr::Failed(LspErr::Held(make()))),
+        ),
+        (
+            "LaunchPlanErr::Process",
+            anyhow::Error::from(LaunchPlanErr::Process(AgentProcessStageErr::Compile(
+                AgentProcessCompileErr::BlockedEnv(make()),
+            ))),
+        ),
+        (
+            "LaunchPlanErr::Login",
+            anyhow::Error::from(LaunchPlanErr::Login(RoomLoginErr::Blocked(make()))),
+        ),
+        (
+            "StoreErr::RoomLogin",
+            anyhow::Error::from(StoreErr::RoomLogin(Box::new(RoomLoginErr::Blocked(make())))),
+        ),
+        (
+            "DispatchErr::Store",
+            anyhow::Error::from(DispatchErr::Store(StoreErr::RoomLogin(Box::new(
+                RoomLoginErr::Blocked(make()),
+            )))),
+        ),
+        (
+            "SwapErr::Config",
+            anyhow::Error::from(SwapErr::Config(EffectiveConfigErr::Held(make()))),
+        ),
+        (
+            "MoltErr::Swap",
+            anyhow::Error::from(MoltErr::from(SwapErr::Config(EffectiveConfigErr::Held(
+                make(),
+            )))),
+        ),
+        (
+            "CohortFlipErr::Config",
+            anyhow::Error::from(CohortFlipErr::Config(EffectiveConfigErr::Held(make()))),
+        ),
+    ];
+
+    for (label, err) in cases {
+        let formatted = format!("{err:#}");
+        assert_eq!(
+            formatted.matches(&expected).count(),
+            1,
+            "{label}: expected refusal once in `{{:#}}`, got: {formatted}"
+        );
+        let found = find_held_refusal(&err)
+            .unwrap_or_else(|| panic!("{label}: find_held_refusal returned None"));
+        assert_eq!(found.held(), make().held(), "{label}");
+        assert_eq!(found.project_root(), Some(root.as_path()), "{label}");
+    }
+}
