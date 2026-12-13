@@ -8,7 +8,6 @@ use super::{AttentionConfig, WorktreeConfig};
 use crate::agents::PermissionMode;
 use crate::store::message::AutoCompact;
 
-/// A prompt file or an in-memory definition, retaining its source for diagnostics.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum PromptSource {
@@ -30,13 +29,10 @@ impl PromptSource {
         }
     }
 
-    /// What a built-in harness base's text carries for its origin, having no path: wherever a
-    /// base's file is named, it reads `built-in harness base <kind>`.
     pub(super) fn built_in_origin(kind: &str) -> PathBuf {
         PathBuf::from(format!("{BUILT_IN_ORIGIN}{kind}"))
     }
 
-    /// The kind whose built-in harness base this text is, read back from its origin.
     pub fn built_in_kind(&self) -> Option<&str> {
         match self {
             Self::Text { origin, .. } => origin.to_str()?.strip_prefix(BUILT_IN_ORIGIN),
@@ -59,57 +55,31 @@ impl From<&str> for PromptSource {
     }
 }
 
-/// Agent-launch preferences. Machine-team entries bind role names to profiles
-/// or registered agent kinds; inline launch specs resolve through the same
-/// profile/command rules in [`crate::harness::spec`].
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AgentsConfig {
-    /// Where a launch lands: the current pane, a new pane, or a new backend
-    /// tab/window.
-    /// Declared before the table fields so the section serializes as valid
-    /// TOML (a scalar after a sub-table would bind to the wrong table).
     pub placement: LaunchPlacement,
     pub isolation: Isolation,
-    /// Maximum successive agent-to-agent launches from a human-started root.
     #[serde(default = "default_max_chain_length", rename = "max-chain-length")]
     pub max_chain_length: u8,
-    /// Maximum workflow runs on one launch path, counting from a run a person, a loop task, or
-    /// an agent outside any workflow started; `rimz workflow run` refuses a start past it.
     #[serde(
         default = "default_max_workflow_depth",
         rename = "max-workflow-depth",
         deserialize_with = "workflow_depth"
     )]
     pub max_workflow_depth: u8,
-    /// How many times a fresh launch whose provider dies before its session
-    /// opens is relaunched; `0` disables the relaunch.
-    /// Pickers, resumes, and forks are never retried.
     #[serde(rename = "startup-relaunches")]
     pub startup_relaunches: u8,
-    /// The wait before each startup relaunch, in the CLI duration syntax
-    /// (`3s`), at most `24h`. [`Self::startup_relaunch_wait`] validates it at
-    /// every fresh-launch entry point: a lenient load would turn a
-    /// deserialize-time refusal into a silent fallback to the defaults.
     #[serde(rename = "startup-relaunch-wait")]
     pub startup_relaunch_wait: String,
-    /// Carry the launch cwd and shell in the launch reminder.
     #[serde(rename = "env-reminder")]
     pub env_reminder: bool,
-    /// Deliver a team's memory-file listing and git state at prompt submit,
-    /// where the adapter can carry them, rather than a listing at launch.
     #[serde(rename = "runtime-env")]
     pub runtime_env: bool,
-    /// Allow routine RimZ coordination through Claude, Antigravity, and Grok launch settings and
-    /// Codex installed rules.
     #[serde(rename = "allow-routine-rimz")]
     pub allow_routine_rimz: bool,
-    /// Hand RimZ's own MCP server to Claude, Codex, Antigravity, OpenCode, Pi, and Grok launches.
     #[serde(rename = "rimz-mcp-server")]
     pub rimz_mcp_server: bool,
-    /// The shell every agent launch runs under in place of the user's own;
-    /// validated at use, since a lenient load would turn a bad path into a
-    /// silent fallback.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shell: Option<PathBuf>,
     pub worktree: WorktreeConfig,
@@ -117,18 +87,10 @@ pub struct AgentsConfig {
     pub hibernate: HibernateConfig,
     #[serde(default)]
     pub subagents: SubagentsConfig,
-    /// Materialized agent profiles populated from Markdown definitions by
-    /// [`super::definitions::load`]. `#[serde(skip_deserializing)]` makes
-    /// [`super::MachineConfig`] TOML deserialization silently drop `[agents.profiles.*]` tables,
-    /// so in-memory unit tests should deserialize [`ProfilesConfig`] directly instead.
     #[serde(default, skip_deserializing)]
     pub profiles: ProfilesConfig,
     #[serde(default)]
     pub commands: CommandsConfig,
-    /// Materialized machine teams, seeded with the built-in teams and extended from Markdown
-    /// definitions by [`super::definitions::load`]. `#[serde(skip_deserializing)]` makes
-    /// [`super::MachineConfig`] TOML deserialization silently drop `[agents.teams.*]` tables, so
-    /// in-memory unit tests should construct or deserialize [`TeamsConfig`] directly instead.
     #[serde(default = "default_machine_teams", skip_deserializing)]
     pub teams: TeamsConfig,
 }
@@ -159,7 +121,6 @@ impl Default for AgentsConfig {
 }
 
 impl AgentsConfig {
-    /// The wait before each startup relaunch; zero when relaunches are off.
     pub fn startup_relaunch_wait(&self) -> Result<Duration, StartupRelaunchWaitErr> {
         const CEILING: Duration = Duration::from_secs(24 * 60 * 60);
         if self.startup_relaunches == 0 {
@@ -197,7 +158,6 @@ fn parse_duration_under(
     Ok(duration)
 }
 
-/// `agents.startup-relaunch-wait` holds no wait a launch can use.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "invalid agents.startup-relaunch-wait `{value}`: {reason}; use a whole number with s, m, h or d from 0s through 24h, e.g. `rimz config set agents.startup-relaunch-wait 3s`"
@@ -215,8 +175,6 @@ const fn default_max_workflow_depth() -> u8 {
     3
 }
 
-/// A depth of 1 to 255; anything else refuses the file, which the lenient load warns about and
-/// reads as absent.
 fn workflow_depth<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
     i64::deserialize(deserializer)
         .ok()
@@ -229,7 +187,6 @@ fn workflow_depth<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u
         })
 }
 
-/// Machine-local agent hibernation policy, validated at use.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct HibernateConfig {
@@ -380,18 +337,12 @@ impl From<HibernateScheduleErr> for crate::blocker::Blocker {
     }
 }
 
-/// Defaults applied by the agent-only `rimz subagents` launch doorway.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct SubagentsConfig {
-    /// Supervised-run deadline in the CLI duration syntax (`30m`, `2h`).
     pub timeout: String,
-    /// Warning offsets before the deadline; empty disables warnings.
     pub warn: Vec<String>,
-    /// Reporting time after the deadline before the kill; `0s` kills at it.
     pub grace: String,
-    /// Idle grace after a finished subagent's report is queued before its pane closes; at least
-    /// `1m`.
     pub linger: String,
 }
 
@@ -407,20 +358,16 @@ impl Default for SubagentsConfig {
 }
 
 impl SubagentsConfig {
-    /// Default idle grace before a finished subagent's pane closes.
     pub(super) const DEFAULT_LINGER: Duration = Duration::from_secs(10 * 60);
 
-    /// Idle grace before a finished subagent's pane closes; at least `1m`.
     pub fn linger(&self) -> Result<Duration, SubagentLingerErr> {
         Self::parse_linger(&self.linger)
     }
 
-    /// Configured linger, or `Self::DEFAULT_LINGER` when invalid.
     pub fn linger_or_default(&self) -> Duration {
         self.linger().unwrap_or(Self::DEFAULT_LINGER)
     }
 
-    /// Parse `[agents.subagents] linger`: compact duration, at least `1m`.
     pub fn parse_linger(raw: &str) -> Result<Duration, SubagentLingerErr> {
         const MIN: Duration = Duration::from_secs(60);
         let refuse = |reason: String| SubagentLingerErr {
@@ -436,7 +383,6 @@ impl SubagentsConfig {
     }
 }
 
-/// `agents.subagents.linger` holds no idle grace a subagent wrapper can use.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "invalid agents.subagents.linger `{value}`: {reason}; use a duration of at least 1m, such as 10m"
@@ -446,15 +392,9 @@ pub struct SubagentLingerErr {
     reason: String,
 }
 
-/// Materialized machine subagent profiles for child launch and reentry, populated from Markdown
-/// definitions by [`super::definitions::load`] rather than `config.toml`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct SubagentProfilesConfig {
-    /// Materialized subagent profiles populated from Markdown definitions by
-    /// [`super::definitions::load`]. `#[serde(skip_deserializing)]` makes
-    /// [`super::MachineConfig`] TOML deserialization silently drop `[subagents.profiles.*]`
-    /// tables, so in-memory unit tests should deserialize [`ProfilesConfig`] directly instead.
     #[serde(default, skip_deserializing)]
     pub profiles: ProfilesConfig,
 }
@@ -474,32 +414,15 @@ fn default_machine_teams() -> TeamsConfig {
     )]))
 }
 
-/// Default launch placement for `rimz agents <spec>` launches; the per-launch
-/// `--new-pane` / `--new-tab` flags override it.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LaunchPlacement {
-    /// A one-cell non-worktree launch runs in the current pane; a multi-cell,
-    /// named-channel, or worktree launch opens a new tab.
     #[default]
     Auto,
-    /// A one-cell non-worktree launch splits a new pane in the current tab; a
-    /// multi-cell, named-channel, or worktree launch opens a new tab.
     Pane,
-    /// Always open a new tab/window.
     Tab,
 }
 
-/// A row that failed in this project (a project row that failed to load, or a machine row whose
-/// `subagents:` list allows a subagent that did) is absent from the rows and present in
-/// `Self::failed`; a failed harness base keeps its row for the definitions that replace its list. A
-/// reader that looks a launch name up in the rows asks `failed` first, or resolves through
-/// `crates/rimz/src/harness/spec.rs`, so a failed name never resolves to a harness base, a
-/// variant, a command, or a namesake in another table. A machine harness base that failed to load
-/// is absent from the rows and present in `Self::failed_base`, so a launch moved onto its kind
-/// names why; one that fails in this project keeps its row and is present there too.
-/// The built-in harness base of a kind with no home or pack base adds no row; a launch moved onto
-/// that kind runs on `Self::built_in_base`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct ProfilesConfig(
@@ -516,13 +439,6 @@ impl From<BTreeMap<String, Profile>> for ProfilesConfig {
 }
 
 impl Profile {
-    /// Each RimZ capability this row leaves to the provider's own tool, with the warning that
-    /// says so: its definition's (`DefinitionSource::native_wins`), or a harness base's own. A win
-    /// counts only where the blanket grant would reach the capability, served (`rimz_mcp_server`
-    /// on, on a kind that takes MCP servers) or as a callable skill (its tools hold `Skill`, and
-    /// its `skills` admit it); the launch keeps the native tool either way, so one that reaches
-    /// neither warns nothing. The skill side does not look at the disk. The launch judges the same
-    /// reach in `LaunchReminders::reached_past_native`.
     pub fn native_wins(&self, rimz_mcp_server: bool) -> Vec<super::definitions::NativeWin> {
         let wins = self.definition.as_ref().map_or_else(
             || self.base_native_wins.clone(),
@@ -542,8 +458,6 @@ impl Profile {
 }
 
 impl ProfilesConfig {
-    /// The rows a person can name in machine listings: shared machine rows only (excluding
-    /// repository `~<name>` and workflow-embedded `<workflow>~<name>` keys).
     pub fn nameable(&self) -> impl Iterator<Item = (&String, &Profile)> {
         self.0
             .iter()
@@ -569,8 +483,6 @@ impl ProfilesConfig {
             .collect()
     }
 
-    /// The row a launch word or a `harness` value names: the word itself, or for an alias with
-    /// no row of its own (`agy`, `mcode`), its kind, which keys the kind's base.
     pub(crate) fn key<'a>(&self, word: &'a str) -> &'a str {
         if self.0.contains_key(word) || self.1.contains_key(word) {
             return word;
@@ -580,9 +492,6 @@ impl ProfilesConfig {
             .map_or(word, |runtime| runtime.kind())
     }
 
-    /// Failure detail when `word` (or its unshadowed alias target, matching [`Self::key`], or
-    /// the kind an unshadowed runtime variant such as `opencode-mini` runs on) names a failed row
-    /// in this table.
     pub(crate) fn failed(&self, word: &str) -> Option<&str> {
         let key = self.key(word);
         self.1
@@ -603,7 +512,6 @@ impl ProfilesConfig {
         &self.1
     }
 
-    /// The load failure of the machine harness base of `kind`, when it failed.
     pub(crate) fn failed_base(&self, kind: &str) -> Option<&super::definitions::DefinitionErr> {
         self.2.get(kind)
     }
@@ -615,8 +523,6 @@ impl ProfilesConfig {
         self.2 = failed;
     }
 
-    /// The built-in harness base of `kind` as a row of this table, where no home or pack base
-    /// stands for that kind.
     pub(crate) fn built_in_base(&self, kind: &str) -> Option<&Profile> {
         self.3.get(kind)
     }
@@ -625,7 +531,6 @@ impl ProfilesConfig {
         self.3 = bases;
     }
 
-    /// The nearest profile maximum, else `fallback`; explicit `off` stops inheritance.
     pub fn keep_warm(&self, name: Option<&str>, fallback: super::KeepWarm) -> super::KeepWarm {
         let Some(mut profile) = name.and_then(|name| self.0.get(name)) else {
             return fallback;
@@ -647,7 +552,6 @@ impl ProfilesConfig {
     }
 }
 
-/// Non-empty, and only ASCII alphanumerics, `_`, and `-`.
 pub(in crate::config) fn is_safe_name(name: &str) -> bool {
     !name.is_empty()
         && name
@@ -732,15 +636,11 @@ pub(crate) fn split_profile_key(name: &str) -> ProfileKey<'_> {
     }
 }
 
-/// Splits a workflow-embedded stored profile name `<workflow>~<name>` into its workflow and bare
-/// profile name when both halves pass the definition name rule.
 pub fn split_embedded_profile(name: &str) -> Option<(&str, &str)> {
     let (workflow, bare) = name.split_once('~')?;
     (is_safe_name(workflow) && is_safe_name(bare)).then_some((workflow, bare))
 }
 
-/// The bare display form of any profile name: strips `~` from a repository key and `<workflow>~`
-/// from a workflow-embedded key, leaving every other name unchanged.
 pub fn display_profile_name(name: &str) -> &str {
     match split_profile_key(name) {
         ProfileKey::Repo(bare) | ProfileKey::Workflow { name: bare, .. } => bare,
@@ -862,8 +762,6 @@ pub(crate) fn qualify_profile_spec<'a>(
     }
 }
 
-/// Whether `workflow` claims bare name `bare`: a healthy row in `profiles` or
-/// `subagent_profiles`, or a failed-definition record for `<workflow>~<bare>`.
 pub fn workflow_claims_profile(
     workflow: &str,
     bare: &str,
@@ -896,22 +794,12 @@ impl Isolation {
         override_.or(profile_default).unwrap_or(machine)
     }
 
-    /// The provider's isolation, stamped on every launch so a parent's value never leaks into a
-    /// child.
     pub const ENV: &str = "RIMZ_ISOLATION";
 
-    /// The plan's host-bound paths, set by `sandbox::plan` so the host drainer
-    /// can map hook frames from a scoped view and a legacy view without
-    /// `RIMZ_HOST_MNT_NS` still reads as a mount view.
     pub const SCOPED_HOST_PATHS_ENV: &str = "RIMZ_SANDBOX_HOST_PATHS";
 
-    /// The wrapper's host mount namespace id (`<dev>:<ino>` of `/proc/self/ns/mnt`),
-    /// pinned inside every view the wrapper enters and stamped on the host hook-apply worker
-    /// and frame-scoped helpers.
     pub const HOST_MNT_NS_ENV: &str = "RIMZ_HOST_MNT_NS";
 
-    /// The mount pin wins over the launch stamp: it marks a bubblewrap view, and its meaning has
-    /// not changed across isolation renames.
     pub fn ambient(env: &BTreeMap<String, String>) -> Option<Isolation> {
         if env.contains_key(Self::SCOPED_HOST_PATHS_ENV) {
             return Some(Self::Scoped);
@@ -919,8 +807,6 @@ impl Isolation {
         env.get(Self::ENV)?.parse().ok()
     }
 
-    /// Current Linux mount namespace identifier (`<dev>:<ino>` of `/proc/self/ns/mnt`).
-    /// Returns `None` on non-Linux hosts or if `/proc/self/ns/mnt` cannot be stat'd.
     pub fn current_mount_namespace() -> Option<String> {
         #[cfg(target_os = "linux")]
         {
@@ -934,10 +820,6 @@ impl Isolation {
         }
     }
 
-    /// Pure mount-view check against a caller-supplied environment map and current namespace id.
-    ///
-    /// True on Linux when `RIMZ_SANDBOX_HOST_PATHS` is present and `RIMZ_HOST_MNT_NS` is absent
-    /// or differs from `current_ns` (or `current_ns` cannot be read). False off Linux.
     pub(super) fn in_mount_view_with(
         env: &BTreeMap<String, String>,
         current_ns: Option<&str>,
@@ -963,7 +845,6 @@ impl Isolation {
         }
     }
 
-    /// Whether a process with `env` is currently running inside a RimZ mount view.
     pub fn in_mount_view(env: &BTreeMap<String, String>) -> bool {
         if !env.contains_key(Self::SCOPED_HOST_PATHS_ENV) {
             return false;
@@ -972,12 +853,6 @@ impl Isolation {
         Self::in_mount_view_with(env, current.as_deref())
     }
 
-    /// Fast-path check for the current process without materializing all environment variables.
-    ///
-    /// True only in the scoped view whose environment `crate::sandbox::plan` pins. The
-    /// account-only view that `crate::harness::launch_plan` builds carries no such pin, and
-    /// neither does a provider's own sandbox outside the scoped view, so both read false. Code
-    /// that asks "inside an agent's launch" reads `crate::harness::launch::ENV_AGENT_ID` instead.
     pub fn process_in_mount_view() -> bool {
         if crate::utils::env::process::var_os(Self::SCOPED_HOST_PATHS_ENV).is_none() {
             return false;
@@ -1017,30 +892,19 @@ impl std::str::FromStr for Isolation {
     }
 }
 
-/// A named agent profile. `agent` holds the resolved canonical provider kind (or empty for a
-/// kindless `model: inherit` subagent); profile files write `harness` and `extends` instead.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Profile {
     pub agent: String,
     #[serde(skip)]
     pub variant: Option<&'static crate::agents::Variant>,
-    /// Retained definition-loader state for rebuilding this row under an override, kind, or model.
     #[serde(skip)]
     pub definition: Option<super::definitions::DefinitionSource>,
-    /// Whether unwritten effort takes the definition default of the kind and model
-    /// the launch finally runs on.
     #[serde(skip)]
     pub kind_defaults: bool,
-    /// Whether this is a harness base (`agents/<kind>.md`), whose tuning keys fill the
-    /// kind-defaults step below every written value rather than layering as written.
     #[serde(skip)]
     pub kind_base: bool,
-    /// Whether this harness base is the one RimZ ships for its kind, standing where no home or
-    /// pack base does.
     #[serde(skip)]
     pub built_in_base: bool,
-    /// A harness base's own native wins (`Profile::native_wins`), which it keeps since it carries
-    /// no `definition` to recompute them from; empty on every other row.
     #[serde(skip)]
     pub base_native_wins: Vec<super::definitions::NativeWin>,
     #[serde(skip)]
@@ -1057,22 +921,8 @@ pub struct Profile {
         deserialize_with = "super::skills::deserialize_optional_skill_list"
     )]
     pub skills: Option<Vec<super::SkillName>>,
-    /// Whether `rimz-message` in `skills` was added by a Markdown team seat rather than written
-    /// by the author, so launch settles it against the launch's kind, effective environment (login
-    /// plus trusted project `[[agents]]` env and definition env, with named-login overrides
-    /// winning), and skill inventory.
     #[serde(skip)]
     pub seat_consensus_skill: bool,
-    /// The RimZ MCP capabilities and the user's own MCP servers a launch keeps;
-    /// unset serves every capability a list may name (`Capability::LISTED`) and leaves the user's
-    /// servers alone. A role seat of a staged team is also served `rimz-blackboard`
-    /// (`LaunchReminders::board_seat`), and a launch whose call record carries an answer schema is
-    /// also served `rimz-submit` (`LaunchReminders::schema_call`). A subagent child is never
-    /// served `rimz-subagents`, `rimz-agents`, `rimz-teams`, or `rimz-loop`, and
-    /// a launch whose profile sets `subagents = []` is never served `rimz-subagents`, nor a
-    /// team seat other than its leader `rimz-ask`, whatever this holds. A blanket entry (`*`,
-    /// `rimz`, or unset) does not serve `rimz-subagents` where the tools list names the
-    /// provider's own `Agent` tool (`ExecRequest::yields_to_native`).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1085,12 +935,8 @@ pub struct Profile {
     pub tools: Option<crate::agents::ToolSet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Specs this profile's agents may launch through `rimz subagents`.
-    /// `None` allows all specs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<String>>,
-    /// Whether launches through this profile include their model in the RimZ reminder. Unset means
-    /// on.
     #[serde(
         default,
         rename = "model-reminder",
@@ -1101,86 +947,54 @@ pub struct Profile {
     pub mode: Option<PermissionMode>,
     #[serde(default)]
     pub model: Option<String>,
-    /// Whether this subagent profile wrote (or inherited along its definition chain)
-    /// `model: inherit`. Stripped at load so no downstream layer or argv ever sees the literal
-    /// `inherit` string.
     #[serde(skip)]
     pub inherit_model: bool,
     #[serde(default)]
     pub effort: Option<String>,
-    /// Launch in the provider's fast mode (priority serving). On renders the
-    /// fast switch and off the provider's off switch where it has one; absent
-    /// takes the harness base's value, while `auto` stops inheritance and the harness
-    /// base and leaves the provider's default. On on a provider without a fast
-    /// switch warns and launches without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<crate::agents::Toggle>,
-    /// Launch in the provider's code mode. On and off render the provider's
-    /// switch; absent takes the harness base's value, and `auto`, or absent with
-    /// none, renders nothing. On on a provider without a code mode warns and
-    /// launches without it.
     #[serde(default, rename = "code-mode", skip_serializing_if = "Option::is_none")]
     pub code_mode: Option<crate::agents::Toggle>,
     #[serde(default)]
     pub budget: Option<String>,
-    /// A subagent definition's run timeout, inherited up the `extends` chain; a launch's
-    /// `--timeout` wins over it and it wins over `[agents.subagents] timeout`. Markdown only.
     #[serde(skip)]
     pub timeout: Option<std::time::Duration>,
-    /// A solo agent's keep-warm maximum (shorthand or max-only block); unset inherits through
-    /// the `extends` chain, then falls back to the machine default.
     #[serde(default, rename = "keep-warm", skip_serializing_if = "Option::is_none")]
     pub keep_warm: Option<super::KeepWarmPolicy>,
-    /// The window a workflow run's launch of this profile waits for, in the window grammar
-    /// (`5h.left>=25`): a step that finds less is held. Gates RimZ's own start, no command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headroom: Option<String>,
-    /// The context size at which this seat is compacted while idle; unset
-    /// inherits up the `extends` chain, then `harness.idle_compact`.
     #[serde(
         default,
         rename = "idle-compact",
         skip_serializing_if = "Option::is_none"
     )]
     pub idle_compact: Option<super::IdleCompact>,
-    /// RimZ's compaction threshold; unset inherits up the `extends` chain, then the harness.
     #[serde(
         default,
         rename = "smart-compact",
         skip_serializing_if = "Option::is_none"
     )]
     pub smart_compact: Option<FlipCompact>,
-    /// The agent's native auto-compaction window as a token count; unsupported
-    /// adapters warn and launch without it. Invalid counts still refuse.
     #[serde(
         default,
         rename = "auto-compact",
         skip_serializing_if = "Option::is_none"
     )]
     pub auto_compact: Option<String>,
-    /// Load-injected machine ceiling default, mapped when the final adapter is known.
     #[serde(skip)]
     pub auto_compact_default: Option<u64>,
-    /// A file whose contents replace the agent's base system prompt, giving the
-    /// profile its own voice. Resolved relative to the config file and
-    /// existence-checked when the profile launches.
     #[serde(
         default,
         rename = "system-prompt-file",
         skip_serializing_if = "Option::is_none"
     )]
     pub system_prompt_file: Option<PromptSource>,
-    /// Prompt fragments composed in order after `system_prompt_file`.
     #[serde(
         default,
         rename = "append-system-prompt-files",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub append_system_prompt_files: Vec<PromptSource>,
-    /// Chain-merged environment variables from home Markdown definitions (or a home harness
-    /// base's own `env:`). Harness base `env:` is not folded into dependent profiles at load;
-    /// launch layers the final kind's base `env:` below this map. Markdown-only; never
-    /// deserialized from TOML.
     #[serde(skip)]
     pub env: BTreeMap<String, String>,
 }
@@ -1190,8 +1004,6 @@ pub struct Profile {
 pub struct TeamsConfig(pub BTreeMap<String, Team>);
 
 impl TeamsConfig {
-    /// Splits `<team>.<role>` when `<team>` is configured; the launch grammar
-    /// resolves such a name as a team role before any profile of that name.
     pub fn role_spec<'a>(&self, name: &'a str) -> Option<(&'a str, &'a str)> {
         name.split_once('.')
             .filter(|(team, _)| self.0.contains_key(*team))
@@ -1200,7 +1012,6 @@ impl TeamsConfig {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Team {
-    /// Default keep-warm fields inherited separately by each role.
     #[serde(default, rename = "keep-warm", skip_serializing_if = "Option::is_none")]
     pub keep_warm: Option<super::KeepWarmPolicy>,
     #[serde(default)]
@@ -1215,11 +1026,8 @@ pub struct Team {
     pub layout: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<String>,
-    /// Trait names whose text follows the consensus, in order, ahead of the
-    /// team's other prompt files; resolved once where the team loads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consensus: Vec<String>,
-    /// Ordered prompt files composed after the consensus for every role of a staged team.
     #[serde(
         default,
         rename = "append-system-prompt-files",
@@ -1228,8 +1036,6 @@ pub struct Team {
     pub append_system_prompt_files: Vec<PromptSource>,
 }
 
-/// Reads an optional string field treating blank/whitespace-only text as absent (`None`),
-/// so omitted and blank values normalize once at deserialization.
 pub(super) fn deserialize_optional_nonempty<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
@@ -1245,12 +1051,10 @@ impl Team {
             .any(|binding| split_repo_profile(&binding.profile).is_some())
     }
 
-    /// Resolve each keep-warm field from role over team; explicit `off` cancels it.
     pub fn keep_warm(&self, role: Option<&str>) -> Option<super::KeepWarmFields> {
         self.keep_warm_with_default(role, super::KeepWarm::Off)
     }
 
-    /// Resolve role over team, then `fallback` for an unset maximum, before cancelling `off`.
     pub fn keep_warm_with_default(
         &self,
         role: Option<&str>,
@@ -1303,8 +1107,6 @@ impl Team {
             .flat_map(|role| role.owns.iter().map(String::as_str))
     }
 
-    /// The declared pipeline: `stages` when the team lists them, else what the roles own,
-    /// in role order. `Done` is implicit and never part of it.
     pub fn pipeline_stages(&self) -> Vec<String> {
         if self.stages.is_empty() {
             self.owned_stages().map(str::to_owned).collect()
@@ -1313,8 +1115,6 @@ impl Team {
         }
     }
 
-    /// A team with a pipeline; only a staged team gets the default memory files
-    /// and the team prompt layer.
     pub fn staged(&self) -> bool {
         !self.stages.is_empty() || self.owned_stages().next().is_some()
     }
@@ -1372,12 +1172,9 @@ impl Serialize for FlipCompact {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RoleBinding {
     pub role: String,
-    /// A named profile or registered agent kind. A same-named machine profile
-    /// overrides the kind's implicit base.
     pub profile: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<TeamSignalBinding>,
-    /// Stages whose work this role owns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owns: Vec<String>,
     #[serde(default)]
@@ -1386,43 +1183,34 @@ pub struct RoleBinding {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
-    /// This member's fast mode (on, off, or `auto`); overrides the profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<crate::agents::Toggle>,
     #[serde(default)]
     pub budget: Option<String>,
-    /// The agent's native auto-compaction window as a token count; unsupported
-    /// adapters warn and launch without it. Invalid counts still refuse.
     #[serde(
         default,
         rename = "auto-compact",
         skip_serializing_if = "Option::is_none"
     )]
     pub auto_compact: Option<String>,
-    /// Override the harness threshold for compaction after handing off a stage.
     #[serde(
         default,
         rename = "flip-compact",
         skip_serializing_if = "Option::is_none"
     )]
     pub flip_compact: Option<FlipCompact>,
-    /// Override the idle-compaction floor this team member's profile chain
-    /// or the machine sets.
     #[serde(
         default,
         rename = "idle-compact",
         skip_serializing_if = "Option::is_none"
     )]
     pub idle_compact: Option<super::IdleCompact>,
-    /// Override the smart-compaction threshold from this member's profile or the harness.
     #[serde(
         default,
         rename = "smart-compact",
         skip_serializing_if = "Option::is_none"
     )]
     pub smart_compact: Option<FlipCompact>,
-    /// Keep-warm maximum and stage condition; each unset field inherits the team's, never the
-    /// profile's.
     #[serde(default, rename = "keep-warm", skip_serializing_if = "Option::is_none")]
     pub keep_warm: Option<super::KeepWarmPolicy>,
 }
