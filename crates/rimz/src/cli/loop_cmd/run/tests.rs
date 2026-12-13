@@ -152,20 +152,16 @@ impl RunOutcome {
 #[test]
 fn manual_tty_prompts_for_blocked_project_trust() {
     assert_eq!(
-        project_trust_decision(true, LoopRunMode::Manual, true),
+        project_trust_decision(LoopRunMode::Manual, true),
         ProjectTrustDecision::Prompt
     );
     assert_eq!(
-        project_trust_decision(true, LoopRunMode::Manual, false),
+        project_trust_decision(LoopRunMode::Manual, false),
         ProjectTrustDecision::Refuse
     );
     assert_eq!(
-        project_trust_decision(true, LoopRunMode::Scheduled, true),
+        project_trust_decision(LoopRunMode::Scheduled, true),
         ProjectTrustDecision::Refuse
-    );
-    assert_eq!(
-        project_trust_decision(false, LoopRunMode::Manual, true),
-        ProjectTrustDecision::Proceed
     );
 }
 

@@ -413,7 +413,7 @@ fn fire_signal_with_wait(
     }
     let catalog = TaskCatalog::load_lenient(Some(project_root));
     let mut tasks: Vec<(String, super::catalog::LoadedTask)> =
-        super::fire::workspace_runnable_tasks(&catalog, runtime)
+        super::fire::workspace_visible_tasks(&catalog, runtime)
             .into_iter()
             .collect();
     if signal.source == SignalSource::Watch
@@ -449,7 +449,7 @@ fn fire_signal_with_wait(
             continue;
         }
         let key = task.key(name);
-        if super::fire::is_untrusted(task)
+        if task.is_held()
             || arming::ArmState::resolve(
                 arming_entries.get(&key),
                 task.source(),

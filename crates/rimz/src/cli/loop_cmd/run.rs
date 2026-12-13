@@ -16,15 +16,12 @@ struct FiredSignal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProjectTrustDecision {
-    Proceed,
     Prompt,
     Refuse,
 }
 
-fn project_trust_decision(held: bool, mode: LoopRunMode, is_tty: bool) -> ProjectTrustDecision {
-    if !held {
-        ProjectTrustDecision::Proceed
-    } else if mode == LoopRunMode::Manual && is_tty {
+fn project_trust_decision(mode: LoopRunMode, is_tty: bool) -> ProjectTrustDecision {
+    if mode == LoopRunMode::Manual && is_tty {
         ProjectTrustDecision::Prompt
     } else {
         ProjectTrustDecision::Refuse
@@ -163,8 +160,7 @@ pub(super) fn run_one(
         let loaded = loaded
             .ok_or_else(|| anyhow::anyhow!("no loop task named `{name}`; see `rimz loop list`"))?;
         if let Some(refusal) = loaded.held() {
-            match project_trust_decision(true, mode, std::io::stdin().is_terminal()) {
-                ProjectTrustDecision::Proceed => {}
+            match project_trust_decision(mode, std::io::stdin().is_terminal()) {
                 ProjectTrustDecision::Prompt => {
                     let project_root = refusal
                         .project_root()
