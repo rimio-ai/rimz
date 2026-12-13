@@ -3,32 +3,32 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]                                                            rimz-7552
- > █                                                                                             26
+ > █                                                                                            202
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- FOR @level-kernel · claude                               │ agents restart
-  pane focus                                              │ ───────────────────────────────────────
-  agents show                                             │   target  @level-kernel · claude
-  agents logs -n 40                                       │           running
-  agents compact                                          │   then    closes the palette when it
-▶ agents restart                                          │           succeeds; a failure stays
-  agents stop                                             │           open and shows why
-  pane capture                                            │
- ROOM                                                     │
-  agents list                                             │
-  asks                                                    │
-  teams list                                              │
-  worktree list                                           │
-  doctor                                                  │
-  stats                                                   │
- SIDEBAR                                                  │
-  sidebar walk next                                       │
-  sidebar walk prev                                       │
-  sidebar slot 1                                          │
-  sidebar slot 2                                          │
-  sidebar slot 3                                          │
-  sidebar slot 4                                          │
-  sidebar slot 5                                          │
-  sidebar slot 6                                          │
-  sidebar slot 7                                         ↓│
+ FOR @level-kernel · claude  ⢿ working                    │ agents restart
+  pane focus           Jump to a pane                     │ Stop an agent and relaunch it in place,
+  agents logs -n 40    Show the messages to and from on…  │ resuming its session; an agent stopped
+  agents show          Show one agent card                │ mid-turn gets one continue
+  pane capture         Print what a pane shows right now  │ ───────────────────────────────────────
+  agents compact       Compact an agent's context at it…  │   refere… @level-kernel#root
+▶ agents restart       Stop an agent and relaunch it in…  │   flags   none set               2 more
+  agents stop          Stop a supervised run or close a…  │   filter  default
+ RECENT                                                   │   account default
+  worktree list        List RimZ-owned worktrees          │ ───────────────────────────────────────
+  stats --window week  Spend, token activity, and agent…  │   target  @level-kernel · claude
+  doctor               Environment and backend report     │           ⢿ working
+ OPEN AND CONNECT ROOMS                                   │   then    Replaces @level-kernel's
+  sessions             Full-screen picker: live rooms, …  │           process in its pane and
+  remote ports         Show automatic port forwards for…  │           resumes the same provider
+  remote add …         Save a named remote target         │           session when it can, else
+  remote update …      Change a saved remote target or …  │           starts fresh.
+  remote setup …       Install rimz on a remote alias, …  │   key     none bound
+  remote rm …          Delete a saved remote alias        │
+  remote rename …      Rename a saved remote alias        │
+  remote list          List saved remote aliases          │
+  web open             Open the current workspace's web…  │
+  web url              Print the current workspace's we…  │
+  web share            Share one live room as an unauth…  │
+  web unshare          Stop sharing one room or every r… ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents restart @level-kernel#root                                        ⏎ run  esc for j/k
+ $ rimz agents restart @level-kernel#root                       ⏎ restart  ⇥ arguments  esc for j/k

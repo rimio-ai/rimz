@@ -65,7 +65,7 @@ fn palette_footer(env: &Env, query: &str) -> String {
                 .trim_end()
                 .to_owned();
             let prefix = if input.is_empty() {
-                "$ rimz agents list".to_owned()
+                "$ rimz sessions".to_owned()
             } else {
                 format!("$ rimz {input} --session-name")
             };
@@ -477,7 +477,7 @@ fn palette_draws_without_cursor_position_query() {
     let session = env.resolve_workspace(&env.project_root).session_name;
     for (mode, expected_footer) in [
         ("cards", "esc close"),
-        ("commands", "$ rimz agents list"),
+        ("commands", "$ rimz sessions"),
         ("new", "esc close"),
     ] {
         let mut command = CommandBuilder::new(env.rimz_bin());
@@ -612,7 +612,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "--mux",
                 "tmux",
             ],
-            "$ rimz agents list",
+            "$ rimz sessions",
             false,
         ),
         (

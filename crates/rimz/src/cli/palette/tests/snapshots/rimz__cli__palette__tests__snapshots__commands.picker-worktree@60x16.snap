@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]                    rimz-7552
+ > worktree remove › name: █                             12
+ NAME for worktree remove
+▶  add-comments      landed · @yagni
+   age-clock-hour    landed · @yagni
+   agent-transcript  landed · @triager
+   agy-join          landed · team spot
+   agy-limit-report  landed · team forge
+   agy-rest          unlanded
+   ask-checks        unlanded · @reviewer +5
+   board-seats       landed · @triager
+   cache-clocks      landed · @yagni
+   ci-test-archive   landed · @coder +2
+   ci-testkit-split  unlanded · @coder +2                  ↓
+ ⇥ [add-comments] · --force off
+ $ rimz worktree remove add-comments         ⏎ pick  ⇥ next

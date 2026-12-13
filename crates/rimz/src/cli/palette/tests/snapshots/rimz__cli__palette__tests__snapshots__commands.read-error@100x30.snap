@@ -3,32 +3,32 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]                                                            rimz-7552
- > █                                                                                             19
+ > █                                                                                            192
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- ROOM                                                     │ sidebar slot 4
-  agents list                                             │ ───────────────────────────────────────
-  asks                                                    │   then    closes the palette when it
-  teams list                                              │           succeeds; a failure stays
-  worktree list                                           │           open and shows why
-  doctor                                                  │
-  stats                                                   │
- SIDEBAR                                                  │
-  sidebar walk next                                       │
-  sidebar walk prev                                       │
-  sidebar slot 1                                          │
-  sidebar slot 2                                          │
-  sidebar slot 3                                          │
-▶ sidebar slot 4                                          │
-  sidebar slot 5                                          │
-  sidebar slot 6                                          │
-  sidebar slot 7                                          │
-  sidebar slot 8                                          │
-  sidebar slot 9                                          │
-  sidebar last                                            │
- EVERY LIVE ROOM                                          │
-  sidebar repair                                          │
-                                                          │
-                                                          │
-                                                          │
+  teams wait …         Block until team cohorts' boards… ↑│ sidebar walk
+  asks list            List open asks                     │ Next card
+  asks show …          Show one open ask by id or agent…  │ ───────────────────────────────────────
+  message list         List message records for the cur…  │   direct… next
+  message show …       Show one message record with tim…  │   flags   none set               1 more
+  message edit …       Change a queued message            │ ───────────────────────────────────────
+  message steer …      Deliver a queued message now       │   then    closes the palette when it
+  message interrupt …  Stop the agent's running turn, w…  │           succeeds; a failure stays
+  message requeue …    Queue a new copy of a finished m…  │           open and shows why
+  message cancel …     Cancel queued messages; the reco…  │   key     Alt+j
+  message clear        Cancel open messages for an agen…  │
+  transcript           Inspect agent or channel convers…  │
+  notes add …          Save stdin, or --file, as a note…  │
+  notes list           List the newest matching notes b…  │
+  events list          List recent signals newest first…  │
+  events follow        Follow agent lifecycle transitio…  │
+  events emit …        Emit a durable signal to the loo…  │
+  pane list            Show panes: who is in each, its …  │
+  pane capture …       Print what a pane shows right now  │
+  pane focus …         Jump to a pane                     │
+  pane zoom            Toggle fullscreen for the … Alt+z  │
+  pane split           Open a shell in a new pane besid…  │
+  pane detach          Leave the room running and detach  │
+  pane bandwidth       Measure which panes write the mo…  │
+▶ sidebar walk next    Next card                   Alt+j ↓│
  ✗ reading the room: snapshots/latest.json: unexpected end of file at line 1 column 4096
- $ rimz sidebar slot 4 --session-name rimz-7552                                  ⏎ run  esc for j/k
+ $ rimz sidebar walk next --session-name rimz-7552                  ⏎ run  ⇥ arguments  esc for j/k

@@ -15,6 +15,8 @@ use super::{
 };
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{ActionTarget, CardActionsState};
+use crate::cli::palette::command_form::{CommandPickerOption, CommandPickerView};
+use crate::cli::palette::commands::CommandRowData;
 use crate::cli::palette::launch::{
     ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team, split_new_query,
 };
@@ -33,6 +35,7 @@ enum ListRow<'a> {
         label: String,
         right: Option<String>,
     },
+    CommandTargetHeader(ActionTarget),
     WorktreeHeader {
         group: &'a RoomGroup,
         above_count: usize,
@@ -87,6 +90,7 @@ impl ListRow<'_> {
         matches!(
             self,
             Self::Header { .. }
+                | Self::CommandTargetHeader(_)
                 | Self::WorktreeHeader { .. }
                 | Self::ClosedNote { .. }
                 | Self::Blank
@@ -103,6 +107,7 @@ impl ListRow<'_> {
             | Self::Profile { entry_idx, .. }
             | Self::Team { entry_idx, .. } => *entry_idx == selected,
             Self::Header { .. }
+            | Self::CommandTargetHeader(_)
             | Self::WorktreeHeader { .. }
             | Self::ClosedNote { .. }
             | Self::Blank => false,
@@ -144,6 +149,11 @@ pub(super) fn render_list(
                 style,
             );
         }
+        return;
+    }
+
+    if let Some(cmd_picker) = view.command_picker {
+        render_command_picker_list(buf, area, state, cmd_picker, theme);
         return;
     }
 
@@ -267,6 +277,13 @@ fn build_rows<'a>(
     match state.mode() {
         Mode::Cards => build_cards_rows(state, entries, viewport_h),
         Mode::Commands => {
+            if state.is_commands_typed_query() {
+                return entries
+                    .iter()
+                    .enumerate()
+                    .map(|(entry_idx, entry)| ListRow::Command { entry_idx, entry })
+                    .collect();
+            }
             let target = state.command_target();
             let mut rows = Vec::new();
             let mut current_group: Option<CommandGroup> = None;
@@ -274,10 +291,24 @@ fn build_rows<'a>(
                 if entry.group != current_group {
                     current_group = entry.group;
                     if let Some(group) = current_group {
-                        rows.push(ListRow::Header {
-                            label: command_group_header(group, target.as_ref()),
-                            right: None,
-                        });
+                        match group {
+                            CommandGroup::Target => {
+                                if let Some(target) = target.clone() {
+                                    rows.push(ListRow::CommandTargetHeader(target));
+                                } else {
+                                    rows.push(ListRow::Header {
+                                        label: "FOR TARGET".to_owned(),
+                                        right: None,
+                                    });
+                                }
+                            }
+                            other => {
+                                rows.push(ListRow::Header {
+                                    label: command_group_header(other),
+                                    right: None,
+                                });
+                            }
+                        }
                     }
                 }
                 rows.push(ListRow::Command { entry_idx, entry });
@@ -685,28 +716,390 @@ fn build_new_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<List
     rows
 }
 
-fn command_group_header(group: CommandGroup, target: Option<&ActionTarget>) -> String {
+fn command_group_header(group: CommandGroup) -> String {
     match group {
-        CommandGroup::Target => match target {
-            Some(ActionTarget::LiveCard(card)) if !card.kind.is_empty() => {
-                format!("FOR {} · {}", card.label, card.kind)
+        CommandGroup::Target => "FOR TARGET".to_owned(),
+        CommandGroup::Recent => "RECENT".to_owned(),
+        CommandGroup::Settings => "SETTINGS".to_owned(),
+        CommandGroup::Catalog(heading) => heading.title().to_uppercase(),
+    }
+}
+
+fn render_command_target_header(
+    buf: &mut Buffer,
+    area: Rect,
+    y: u16,
+    target: &ActionTarget,
+    now: Timestamp,
+    theme: &PaletteTheme,
+) {
+    let max_w = usize::from(area.width).saturating_sub(2);
+    match target {
+        ActionTarget::LiveCard(card) => {
+            let head = format!("FOR {}", card.label);
+            let (glyph, glyph_style) = theme.row_status_glyph_and_style(card.status_head, false);
+            let word = super::details::status_word(card.status_head);
+            let age_suffix = matches!(
+                card.status_head,
+                crate::cli::palette::model::RowStatusHead::Agent(
+                    rimz::config::AnimationRole::Failed
+                        | rimz::config::AnimationRole::Waiting
+                        | rimz::config::AnimationRole::Paused
+                )
+            )
+            .then(|| format_row_age(card.age_clock, now).map(|(age, _)| format!(" {age}")))
+            .flatten()
+            .unwrap_or_default();
+            let status_text = format!(" {word}{age_suffix}");
+            let mut segs = vec![StyledSeg::plain(&head, theme.header())];
+            if !card.kind.is_empty() {
+                segs.push(StyledSeg::plain(" · ", theme.header()));
+                segs.push(StyledSeg::plain(&card.kind, theme.brand(&card.kind, false)));
             }
-            Some(ActionTarget::LiveCard(card)) => format!("FOR {}", card.label),
-            Some(ActionTarget::Closed { row, .. }) => {
-                let label = row.display_handle();
-                let kind = row.agent.kind.as_str();
-                if kind.is_empty() {
-                    format!("FOR {label} · closed")
-                } else {
-                    format!("FOR {label} · {kind} · closed")
+            segs.push(StyledSeg::plain("  ", theme.header()));
+            segs.push(StyledSeg::plain(glyph, glyph_style));
+            segs.push(StyledSeg::plain(&status_text, theme.muted()));
+            put_styled_segments(buf, area.x + 1, y, max_w, &segs, theme.muted());
+        }
+        ActionTarget::Closed { row, .. } => {
+            let label = row.display_handle();
+            let head = format!("FOR {label}");
+            let kind = row.agent.kind.as_str();
+            let mut segs = vec![StyledSeg::plain(&head, theme.header())];
+            if !kind.is_empty() {
+                segs.push(StyledSeg::plain(" · ", theme.header()));
+                segs.push(StyledSeg::plain(kind, theme.brand(kind, false)));
+            }
+            segs.push(StyledSeg::plain(" · closed", theme.header()));
+            put_styled_segments(buf, area.x + 1, y, max_w, &segs, theme.header());
+        }
+        ActionTarget::RowlessGroup(group) => {
+            let label = format!("FOR #{}", group.label);
+            put_truncated(buf, area.x + 1, y, max_w, &label, theme.header());
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders one command row with pre-resolved styles and highlight indices"
+)]
+fn render_command_row(
+    buf: &mut Buffer,
+    area: Rect,
+    y: u16,
+    entry: &Entry,
+    row: &CommandRowData,
+    primary_style: Style,
+    muted_style: Style,
+    match_style: Style,
+) {
+    let content_x = area.x + 2;
+    let right_x = area.right().saturating_sub(2);
+    let total_w = usize::from(right_x.saturating_sub(content_x));
+    if total_w == 0 {
+        return;
+    }
+
+    let key = row.chord.primary.as_deref();
+    let key_w = key.map_or(0, UnicodeWidthStr::width);
+    let (avail_before_key, key_x) = if let Some(key_text) = key
+        && key_w > 0
+        && key_w + 4 <= total_w
+    {
+        let kx = right_x.saturating_sub(key_w as u16);
+        put_str(buf, kx, y, area.right() - 1, key_text, primary_style);
+        (
+            usize::from(kx.saturating_sub(content_x)).saturating_sub(1),
+            Some(kx),
+        )
+    } else {
+        (total_w, None)
+    };
+    let _ = key_x;
+
+    let path_indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
+    let full_width_path = entry.continue_launch.is_some() || entry.command_muted_suffix.is_some();
+    let (path_w, help_x, help_w) = if !full_width_path && avail_before_key > 24 {
+        (20usize, content_x + 21, avail_before_key.saturating_sub(21))
+    } else {
+        (avail_before_key, content_x, 0usize)
+    };
+
+    if let Some(suffix) = entry.command_muted_suffix.as_deref() {
+        let suffix_text = format!(" {suffix}");
+        let segs = [
+            StyledSeg::highlighted(&row.path_display, primary_style, match_style, path_indices),
+            StyledSeg::plain(&suffix_text, muted_style),
+        ];
+        put_styled_segments(buf, content_x, y, path_w, &segs, muted_style);
+    } else if row.shows_ellipsis() {
+        let segs = [
+            StyledSeg::highlighted(&row.path_display, primary_style, match_style, path_indices),
+            StyledSeg::plain(" …", muted_style),
+        ];
+        put_styled_segments(buf, content_x, y, path_w, &segs, muted_style);
+    } else {
+        put_highlighted(
+            buf,
+            content_x,
+            y,
+            path_w,
+            &row.path_display,
+            primary_style,
+            match_style,
+            path_indices,
+        );
+    }
+
+    if help_w > 0 && !row.about.is_empty() {
+        if let Some(prefix) = row.about_prefix.as_deref() {
+            let prefix_w = UnicodeWidthStr::width(prefix);
+            let excerpt_w = help_w.saturating_sub(prefix_w);
+            let (excerpt, hl_indices) = row.framed_help(excerpt_w);
+            let segs = [
+                StyledSeg::plain(prefix, muted_style),
+                StyledSeg::highlighted(&excerpt, muted_style, match_style, &hl_indices),
+            ];
+            put_styled_segments(buf, help_x, y, help_w, &segs, muted_style);
+        } else {
+            let (excerpt, hl_indices) = row.framed_help(help_w);
+            put_highlighted(
+                buf,
+                help_x,
+                y,
+                help_w,
+                &excerpt,
+                muted_style,
+                match_style,
+                &hl_indices,
+            );
+        }
+    }
+}
+
+enum CmdPickerRow<'a> {
+    Header,
+    Option(usize, &'a CommandPickerOption),
+}
+
+fn render_command_picker_list(
+    buf: &mut Buffer,
+    area: Rect,
+    state: &mut PaletteState,
+    picker: &CommandPickerView,
+    theme: &PaletteTheme,
+) {
+    let viewport_h = usize::from(area.height);
+    if viewport_h == 0 || area.width < 4 {
+        return;
+    }
+
+    if let Some((placeholder, help)) = &picker.text_prompt {
+        paint_header_row(
+            buf,
+            area,
+            area.y,
+            &picker.heading,
+            picker.heading_right.as_deref().map(|s| (s, theme.faint())),
+            theme,
+        );
+        if viewport_h > 1 {
+            let content_w = usize::from(area.width).saturating_sub(4);
+            put_truncated(
+                buf,
+                area.x + 3,
+                area.y + 1,
+                content_w,
+                placeholder,
+                theme.muted(),
+            );
+            if viewport_h > 2 && !help.is_empty() {
+                for (idx, line) in wrap_lines(help, content_w)
+                    .into_iter()
+                    .take(viewport_h - 2)
+                    .enumerate()
+                {
+                    put_truncated(
+                        buf,
+                        area.x + 3,
+                        area.y + 2 + idx as u16,
+                        content_w,
+                        &line,
+                        theme.muted(),
+                    );
                 }
             }
-            Some(ActionTarget::RowlessGroup(group)) => format!("FOR #{}", group.label),
-            None => "FOR TARGET".to_owned(),
+        }
+        return;
+    }
+
+    if let Some((msg, is_alarm)) = &picker.empty_message {
+        paint_header_row(
+            buf,
+            area,
+            area.y,
+            &picker.heading,
+            picker.heading_right.as_deref().map(|s| (s, theme.faint())),
+            theme,
+        );
+        if viewport_h > 1 {
+            let style = if *is_alarm {
+                theme.alarm()
+            } else {
+                theme.muted()
+            };
+            let content_w = usize::from(area.width).saturating_sub(4);
+            for (idx, line) in wrap_lines(msg, content_w)
+                .into_iter()
+                .take(viewport_h - 1)
+                .enumerate()
+            {
+                put_truncated(
+                    buf,
+                    area.x + 3,
+                    area.y + 1 + idx as u16,
+                    content_w,
+                    &line,
+                    style,
+                );
+            }
+        }
+        return;
+    }
+
+    let mut rows = Vec::with_capacity(picker.rows.len() + 1);
+    rows.push(CmdPickerRow::Header);
+    for (idx, opt) in picker.rows.iter().enumerate() {
+        rows.push(CmdPickerRow::Option(idx, opt));
+    }
+
+    let selected_idx = state
+        .command_field()
+        .map(|f| f.selected.min(picker.rows.len().saturating_sub(1)));
+    let selected_row = (!picker.rows.is_empty()).then(|| selected_idx.unwrap_or(0) + 1);
+    let prev_scroll = state.command_field().map_or(0, |f| f.scroll);
+    let mut scroll =
+        PaletteState::clamped_scroll(prev_scroll, rows.len(), selected_row, viewport_h);
+    if selected_idx == Some(0) && selected_row == Some(1) && viewport_h > 1 && scroll == 1 {
+        scroll = 0;
+    }
+
+    let label_col_w = picker
+        .rows
+        .iter()
+        .filter(|opt| !opt.right_faint && opt.agent_status.is_none())
+        .map(|opt| UnicodeWidthStr::width(opt.label.as_str()))
+        .max()
+        .unwrap_or(0)
+        .min(18);
+
+    render_viewport_rows(
+        buf,
+        area,
+        &rows,
+        scroll,
+        theme,
+        |row| matches!(row, CmdPickerRow::Option(idx, _) if selected_idx == Some(*idx)),
+        |buf, area, y, row, is_selected| match row {
+            CmdPickerRow::Header => {
+                paint_header_row(
+                    buf,
+                    area,
+                    y,
+                    &picker.heading,
+                    picker.heading_right.as_deref().map(|s| (s, theme.faint())),
+                    theme,
+                );
+            }
+            CmdPickerRow::Option(_, opt) => {
+                if is_selected {
+                    paint_selection_band(buf, area, y, theme);
+                }
+                let primary_style = if is_selected {
+                    theme.selection_primary()
+                } else {
+                    theme.body()
+                };
+                let muted_style = if is_selected {
+                    theme.on_selection(theme.muted())
+                } else {
+                    theme.muted()
+                };
+                let faint_style = if is_selected {
+                    theme.on_selection(theme.faint())
+                } else {
+                    theme.faint()
+                };
+                let check_style = if is_selected {
+                    theme.on_selection(theme.accent())
+                } else {
+                    theme.accent()
+                };
+
+                if let Some((head, _)) = &opt.agent_status {
+                    let (glyph, glyph_style) = theme.row_status_glyph_and_style(*head, is_selected);
+                    put_str(buf, area.x + 1, y, area.x + 2, glyph, glyph_style);
+                } else if opt.checked {
+                    put_char(buf, area.x + 1, y, '✓', check_style);
+                }
+
+                let content_x = area.x + 3;
+                let right_x = area.right().saturating_sub(2);
+                let row_w = usize::from(right_x.saturating_sub(content_x));
+                if row_w == 0 {
+                    return;
+                }
+
+                if let Some((_, kind)) = &opt.agent_status {
+                    let handle_w = 16.min(row_w);
+                    put_truncated(buf, content_x, y, handle_w, &opt.label, primary_style);
+                    let mut cur_x = content_x + handle_w as u16 + 1;
+                    if !kind.is_empty() && cur_x < right_x {
+                        let kind_w = 7.min(usize::from(right_x.saturating_sub(cur_x)));
+                        put_truncated(buf, cur_x, y, kind_w, kind, theme.brand(kind, is_selected));
+                        cur_x += kind_w as u16 + 1;
+                    }
+                    if !opt.right.is_empty() && cur_x < right_x {
+                        let rem = usize::from(right_x.saturating_sub(cur_x));
+                        put_truncated(buf, cur_x, y, rem, &opt.right, muted_style);
+                    }
+                } else if opt.right_faint {
+                    let right_w = UnicodeWidthStr::width(opt.right.as_str());
+                    let show_right = !opt.right.is_empty() && row_w >= right_w + 6;
+                    let left_w = if show_right {
+                        row_w.saturating_sub(right_w + 2)
+                    } else {
+                        row_w
+                    };
+                    put_truncated(buf, content_x, y, left_w, &opt.label, primary_style);
+                    if show_right {
+                        put_str(
+                            buf,
+                            right_x.saturating_sub(right_w as u16),
+                            y,
+                            area.right() - 1,
+                            &opt.right,
+                            faint_style,
+                        );
+                    }
+                } else {
+                    let col_w = label_col_w.max(UnicodeWidthStr::width(opt.label.as_str()).min(18));
+                    let show_help = !opt.right.is_empty() && col_w + 4 < row_w;
+                    let left_w = if show_help { col_w } else { row_w };
+                    put_truncated(buf, content_x, y, left_w, &opt.label, primary_style);
+                    if show_help {
+                        let hx = content_x + (col_w + 2) as u16;
+                        let hw = row_w.saturating_sub(col_w + 2);
+                        put_truncated(buf, hx, y, hw, &opt.right, muted_style);
+                    }
+                }
+            }
         },
-        CommandGroup::Room => "ROOM".to_owned(),
-        CommandGroup::Sidebar => "SIDEBAR".to_owned(),
-        CommandGroup::EveryLiveRoom => "EVERY LIVE ROOM".to_owned(),
+    );
+
+    if let Some(active) = state.command_field_mut() {
+        active.scroll = scroll;
     }
 }
 
@@ -761,6 +1154,9 @@ fn render_row(
                 theme,
             );
         }
+        ListRow::CommandTargetHeader(target) => {
+            render_command_target_header(buf, area, y, target, now, theme);
+        }
         ListRow::WorktreeHeader { group, above_count } => {
             render_worktree_header(buf, area, y, group, *above_count, compact_headers, theme);
         }
@@ -796,44 +1192,30 @@ fn render_row(
             );
         }
         ListRow::Command { entry, .. } => {
-            let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
-            if let Some(suffix) = entry.command_muted_suffix.as_deref() {
-                let suffix_text = format!("  {suffix}");
-                let suffix_w = UnicodeWidthStr::width(suffix_text.as_str());
-                if content_w > suffix_w + 8 {
-                    let label_budget = content_w - suffix_w;
-                    put_highlighted(
-                        buf,
-                        content_x,
-                        y,
-                        label_budget,
-                        &entry.label,
-                        primary_style,
-                        match_style,
-                        indices,
-                    );
-                    let label_w = UnicodeWidthStr::width(entry.label.as_str()).min(label_budget);
-                    put_str(
-                        buf,
-                        content_x + label_w as u16,
-                        y,
-                        content_x + content_w as u16,
-                        &suffix_text,
-                        muted_style,
-                    );
-                    return;
-                }
+            if let Some(row) = entry.command_row.as_deref() {
+                render_command_row(
+                    buf,
+                    area,
+                    y,
+                    entry,
+                    row,
+                    primary_style,
+                    muted_style,
+                    match_style,
+                );
+            } else {
+                let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
+                put_highlighted(
+                    buf,
+                    content_x,
+                    y,
+                    content_w,
+                    &entry.label,
+                    primary_style,
+                    match_style,
+                    indices,
+                );
             }
-            put_highlighted(
-                buf,
-                content_x,
-                y,
-                content_w,
-                &entry.label,
-                primary_style,
-                match_style,
-                indices,
-            );
         }
         ListRow::Agent {
             card, highlight, ..

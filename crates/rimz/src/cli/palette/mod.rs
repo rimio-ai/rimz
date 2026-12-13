@@ -1,6 +1,8 @@
 //! Search the room's published cards and run explicit RimZ commands.
 
 mod actions;
+mod command_form;
+mod commands;
 mod launch;
 mod model;
 mod new_draft;
@@ -49,6 +51,8 @@ use crate::cli::agents_cmd::draft::{
 use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
 use actions::TeamSeatLoader;
+use command_form::CommandCompleterLoader;
+use commands::CommandExec;
 use launch::{
     FoldedHistory, LaunchDataState, LaunchPollEvent, LaunchSetup, PendingLaunch, Place,
     RunningLaunch, place_flag_text, same_path,
@@ -986,6 +990,12 @@ fn run_terminal(
     let mut launch_loader = LaunchLoader::new();
     let mut closed_loader = ClosedLoader::new();
     let mut team_seat_loader = TeamSeatLoader::new();
+    let mut command_completer_loader = CommandCompleterLoader::new(
+        Some(ctx.workspace.clone()),
+        Some(ctx.store.paths().clone()),
+        Some(ctx.runtime().clone()),
+        Some(ctx.workspace.project_root.clone()),
+    );
     let mut preview_worker = PreviewWorker::new();
     let mut last_snapshot: Option<Arc<SidebarSnapshot>> = None;
     let mut next_refresh = Instant::now();
@@ -1045,6 +1055,19 @@ fn run_terminal(
                 &mut state,
             ));
         }
+        if state.mode() == Mode::Commands {
+            driver.mark_dirty(state.ensure_commands_loaded(Timestamp::now()));
+        }
+        if let Some((req_id, completer)) = state.take_pending_command_completer() {
+            command_completer_loader.request(req_id, completer);
+        }
+        if state.command_field().is_none() {
+            command_completer_loader.cancel();
+        }
+        if let Some(result) = command_completer_loader.poll() {
+            driver.mark_dirty(state.apply_command_completer_result(result));
+        }
+        driver.mark_dirty(state.tick_command_completer(now));
         driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
         driver.mark_dirty(closed_loader.poll(&mut state));
         match state.pending_team_seat_load() {
@@ -1170,9 +1193,13 @@ fn run_terminal(
                 || running_explain.is_some()
                 || state.is_checking()
                 || state.is_waiting_continue_focus()
-                || team_seat_loader.is_busy(),
+                || team_seat_loader.is_busy()
+                || command_completer_loader.is_busy(),
             preview_worker.is_busy() || closed_loader.is_pending(),
         );
+        if let Some(wait) = state.command_completer_deadline(poll_now) {
+            timeout = timeout.min(wait);
+        }
         if let Some(wait) = state.launch_ask_deadline(poll_now) {
             timeout = timeout.min(wait);
         }
@@ -1263,6 +1290,90 @@ fn run_terminal(
                 }
             }
             KeyOutcome::Activate => {
+                if state.mode() == Mode::Commands && state.takeover().is_none() {
+                    if let Some(exec) = state.selected_command_exec() {
+                        let should_record = exec.records_history();
+                        match exec {
+                            CommandExec::OpenNew {
+                                seed_query,
+                                prefer_team,
+                            } => {
+                                state.open_new_from_commands(seed_query, prefer_team);
+                                driver.mark_dirty(true);
+                            }
+                            CommandExec::OpenKeys { args } => {
+                                let action = Action {
+                                    args,
+                                    effect: Effect::Show,
+                                };
+                                drop(guard.take());
+                                if let ChildOutcome::Failure(error) = run_child(ctx, mux, &action) {
+                                    let first = error.lines().next().unwrap_or_default().trim();
+                                    let stripped = first
+                                        .strip_prefix("error:")
+                                        .map(str::trim_start)
+                                        .filter(|rest| !rest.is_empty())
+                                        .unwrap_or(first);
+                                    writeln!(super::render::err(), "{stripped}")?;
+                                }
+                                wait_for_key()?;
+                                return Ok(());
+                            }
+                            CommandExec::Act(args) => {
+                                if should_record {
+                                    state.record_command_run(&args, Timestamp::now());
+                                }
+                                let action = Action {
+                                    args,
+                                    effect: Effect::Act,
+                                };
+                                match run_child(ctx, mux, &action) {
+                                    ChildOutcome::Success => return Ok(()),
+                                    ChildOutcome::Failure(error) => {
+                                        let first = error.lines().next().unwrap_or_default().trim();
+                                        let stripped = first
+                                            .strip_prefix("error:")
+                                            .map(str::trim_start)
+                                            .filter(|rest| !rest.is_empty())
+                                            .unwrap_or(first);
+                                        state.notice = Some(Notice {
+                                            tone: NoticeTone::Alarm,
+                                            text: stripped.to_owned(),
+                                        });
+                                        driver.mark_dirty(true);
+                                    }
+                                }
+                            }
+                            CommandExec::Output(args)
+                            | CommandExec::Stream(args)
+                            | CommandExec::Terminal { args, .. } => {
+                                if should_record {
+                                    state.record_command_run(&args, Timestamp::now());
+                                }
+                                let action = Action {
+                                    args,
+                                    effect: Effect::Show,
+                                };
+                                drop(guard.take());
+                                if let ChildOutcome::Failure(error) = run_child(ctx, mux, &action) {
+                                    let first = error.lines().next().unwrap_or_default().trim();
+                                    let stripped = first
+                                        .strip_prefix("error:")
+                                        .map(str::trim_start)
+                                        .filter(|rest| !rest.is_empty())
+                                        .unwrap_or(first);
+                                    writeln!(super::render::err(), "{stripped}")?;
+                                }
+                                wait_for_key()?;
+                                return Ok(());
+                            }
+                        }
+                        continue;
+                    }
+                    if !state.selected_is_continue_launch() {
+                        continue;
+                    }
+                }
                 let Some(action) = state.selected_action() else {
                     continue;
                 };
@@ -1516,30 +1627,6 @@ fn has_mux_flag_before_passthrough(args: &[String]) -> bool {
     false
 }
 
-fn command_declares_local_mux(args: &[String]) -> bool {
-    let mut cmd = crate::cli::catalog::raw_cli_command();
-    let mut matched = false;
-    for token in args {
-        if token == "--" {
-            break;
-        }
-        if token.starts_with('-') {
-            continue;
-        }
-        let Some(sub) = cmd.get_subcommands().find(|sub| {
-            sub.get_name() == token || sub.get_all_aliases().any(|alias| alias == token)
-        }) else {
-            break;
-        };
-        cmd = sub;
-        matched = true;
-    }
-    matched
-        && cmd
-            .get_arguments()
-            .any(|arg| !arg.is_global_set() && arg.get_long() == Some("mux"))
-}
-
 fn strip_mux_flags_before_passthrough(args: &[String], keep_mux_flag: bool) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut iter = args.iter();
@@ -1599,7 +1686,9 @@ pub(super) fn child_command(
     let mut command = Command::new(program);
     if !crate::cli::catalog::classify::forwards_room_mux(args) {
         command.args(args);
-    } else if has_mux_flag_before_passthrough(args) && command_declares_local_mux(args) {
+    } else if has_mux_flag_before_passthrough(args)
+        && commands::subcmd_declares_local_arg(args, "mux")
+    {
         let stripped = strip_mux_flags_before_passthrough(args, true);
         command.args(&stripped);
     } else {

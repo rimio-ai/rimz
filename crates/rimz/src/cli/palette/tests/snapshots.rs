@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 155);
+    assert_eq!(FIXTURES.len(), 175);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 155);
+    assert_eq!(unique.len(), 175);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 216);
+    assert_eq!(expected_pairs.len(), 239);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -267,6 +267,27 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(pinned[(pinned_x, 14)].fg, muted);
             let forgot_x = find_substring_x(&forgot, 14, "forgot ");
             assert_eq!(forgot[(forgot_x, 14)].fg, muted);
+        }
+    }
+
+    for no_color in [false, true] {
+        let cmd_hist_err =
+            render_fixture_buffer(fixture("commands.history-error"), FixtureSize::S, no_color);
+        let cmd_forgot =
+            render_fixture_buffer(fixture("commands.forgot"), FixtureSize::S, no_color);
+        let cmd_argv_err =
+            render_fixture_buffer(fixture("commands.argv-error"), FixtureSize::S, no_color);
+        if no_color {
+            assert_all_reset(&cmd_hist_err);
+            assert_all_reset(&cmd_forgot);
+            assert_all_reset(&cmd_argv_err);
+        } else {
+            let hist_warn_x = find_substring_x(&cmd_hist_err, 14, "⚠");
+            assert_eq!(cmd_hist_err[(hist_warn_x, 14)].fg, warn);
+            let cmd_forgot_x = find_substring_x(&cmd_forgot, 14, "forgot ");
+            assert_eq!(cmd_forgot[(cmd_forgot_x, 14)].fg, muted);
+            let argv_warn_x = find_substring_x(&cmd_argv_err, 14, "⚠");
+            assert_eq!(cmd_argv_err[(argv_warn_x, 14)].fg, warn);
         }
     }
 
