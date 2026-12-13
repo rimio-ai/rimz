@@ -3072,3 +3072,166 @@ fn auto_approve_cross_kind_child_ceiling_and_scoped_yolo_notice() {
         ]
     );
 }
+
+#[test]
+fn all_unavailable_tier_seat_carries_non_durable_walk_trace_without_recording_a_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let id = crate::WorkspaceId::from_project_root(&workspace.project_root);
+    let cache_root = dir.path().join(".rimz-test");
+    let config_home = dir.path().join("config-home");
+    let runtime = RuntimePaths::under(id.clone(), &cache_root).unwrap();
+    let state = StatePaths::under(id, &cache_root).unwrap();
+    std::fs::create_dir_all(config_home.join("agents")).unwrap();
+    for (rel, content) in [
+        (
+            "agents/claude.md",
+            "---\ndescription: Claude base\n---\nBase.",
+        ),
+        (
+            "agents/codex.md",
+            "---\ndescription: Codex base\n---\nBase.",
+        ),
+        (
+            "agents/worker.md",
+            "---\ndescription: Worker\ntier: senior\ntools: [Read]\n---\nWork.",
+        ),
+    ] {
+        std::fs::write(config_home.join(rel), content).unwrap();
+    }
+    let machine =
+        MachineConfig::parse_text(&config_home.join("config.toml"), "", &config_home).unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, &workspace.project_root, &config_home)
+            .unwrap();
+    let probed_ms: u64 = 1_700_000_000_000;
+    let now = Timestamp::from_millisecond(probed_ms as i64 + 5_000).unwrap();
+    let reset: Timestamp = "2099-01-01T00:00:00Z".parse().unwrap();
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.shared_accounts_path(),
+        &crate::agents::account::AccountsCache {
+            logins: [
+                (
+                    "claude@default".parse().unwrap(),
+                    provider_record(
+                        Some(crate::agents::account::RecordedLogin::LoggedOut),
+                        probed_ms,
+                        true,
+                        Some(probed_ms),
+                    ),
+                ),
+                (
+                    "codex@default".parse().unwrap(),
+                    provider_record(
+                        Some(crate::agents::account::RecordedLogin::LoggedIn),
+                        probed_ms,
+                        true,
+                        Some(probed_ms),
+                    ),
+                ),
+            ]
+            .into(),
+        },
+    )
+    .unwrap();
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+        &crate::agents::account::RateLimitsCache {
+            entries: [(
+                LoginKey::default_for(AgentKind::new_unchecked("codex")).into(),
+                crate::agents::account::RateLimitCacheEntry {
+                    limits: crate::agents::AgentRateLimits {
+                        windows: vec![crate::agents::RateLimitWindow {
+                            used_percentage: Some(100),
+                            resets_at: Some(reset),
+                            duration_mins: Some(300),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let facts = ResolveFacts::read(&runtime, &state, &workspace.project_root, &machine, now);
+    let request = SeatRequest::for_profile("worker");
+    let knobs = LaunchKnobs::default();
+    let layout_pass = resolve_layout_pass(
+        &LayoutPassRequest {
+            seat: &request,
+            knobs: &knobs,
+            scope: ProfileScope::Agents,
+            prompt: None,
+            budget: None,
+            lane: None,
+            enforce_name_cardinality: false,
+            embedded: EmbeddedAdmission::None,
+            teams_scene: false,
+            one_seat: true,
+            call: None,
+        },
+        None,
+        &machine,
+        &effective,
+        &facts,
+    )
+    .expect("resolve layout pass");
+    assert_eq!(layout_pass.seats.len(), 1);
+
+    let supervised = resolve_seat(
+        &request,
+        SeatContext::Supervised(SupervisedSeatContext {
+            prompt: "work",
+            subagent: false,
+            subagent_profile: false,
+            background: false,
+            team_seat_alone: false,
+            call: None,
+            knobs: &knobs,
+            caller: None,
+            lane: None,
+            parent_isolation: None,
+            machine: &machine,
+            effective: &effective,
+            embedded: EmbeddedAdmission::None,
+        }),
+        &facts,
+    )
+    .expect("resolve supervised seat");
+
+    let expected_passes = vec![
+        crate::config::tiers::TierWalkPass::Unavailable {
+            model: "astra".into(),
+            reason: TierSkipReason::Exhausted { until: Some(reset) },
+        },
+        crate::config::tiers::TierWalkPass::Unavailable {
+            model: "fable".into(),
+            reason: TierSkipReason::LoggedOut,
+        },
+    ];
+    for seat in [&layout_pass.seats[0], &supervised] {
+        assert_eq!(seat.cell.kind.as_str(), "claude");
+        assert_eq!(seat.cell.launch.model.as_deref(), Some("opus"));
+        let stamp = seat.cell.launch.tier.as_ref().expect("tier stamp");
+        assert_eq!(stamp.model, "opus");
+        assert_eq!(stamp.used_tier, None);
+        assert!(stamp.skipped.is_empty());
+        assert!(stamp.unbuildable.is_empty());
+        assert!(!stamp.moved());
+        assert!(
+            !seat
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, LaunchFinalizeWarning::TierMoved { .. }))
+        );
+        assert_eq!(seat.cell.tier_passes, expected_passes);
+        let wire = serde_json::to_value(&seat.cell.launch).unwrap();
+        assert!(wire.get("tier_passes").is_none());
+        assert!(wire["tier"].get("passes").is_none());
+        assert!(wire["tier"].get("skipped").is_none());
+    }
+}

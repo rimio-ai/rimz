@@ -135,6 +135,7 @@ pub struct AgentCell {
     /// Relaunch posture degraded to bare: exec-time compilation applies only the final kind's
     /// harness base env, not the saved profile's env.
     pub degraded_to_bare: bool,
+    pub(crate) tier_passes: Vec<crate::config::tiers::TierWalkPass>,
     /// Canonical shared launch identity selected by profiles, roles, and CLI overlays.
     pub launch: crate::agents::LaunchParams,
 }
@@ -175,6 +176,7 @@ impl Cell {
             isolation_default: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
+            tier_passes: Vec::new(),
             launch: crate::agents::LaunchParams::default(),
         })
     }
@@ -318,6 +320,7 @@ pub struct ResolvedProfile {
     pub mcps: Option<Vec<crate::config::McpName>>,
     pub tools: Option<crate::agents::ToolSet>,
     pub allowed_tools: Option<Vec<crate::config::ToolRule>>,
+    tier_passes: Vec<crate::config::tiers::TierWalkPass>,
 }
 
 impl ResolvedProfile {
@@ -352,6 +355,7 @@ impl ResolvedProfile {
             tools: None,
             allowed_tools: None,
             isolation_default: None,
+            tier_passes: Vec::new(),
         }
     }
 
@@ -528,6 +532,7 @@ impl ResolvedProfile {
         let role = || Some(TuningSource::Role(binding.role.clone()));
         if binding.model.is_some() {
             self.launch.tier = None;
+            self.tier_passes.clear();
             self.sources.model = role();
         }
         if let Some(mode) = binding.mode {
@@ -2044,6 +2049,7 @@ fn layer<'a>(name: String, profile: Cow<'a, Profile>) -> ChainLayer<'a> {
 struct EngineSelection {
     model: Option<String>,
     tier: Option<crate::agents::TierStamp>,
+    tier_passes: Vec<crate::config::tiers::TierWalkPass>,
     model_source: Option<TuningSource>,
     model_switched: bool,
 }
@@ -2373,6 +2379,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             chain.engine = Some(EngineSelection {
                 model: engine.model.named().map(str::to_owned),
                 tier: engine.tier,
+                tier_passes: engine.tier_passes,
                 model_source,
                 model_switched,
             });
@@ -2506,6 +2513,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             chain.engine = Some(EngineSelection {
                 model: Some(model.to_owned()),
                 tier: engine.tier.clone(),
+                tier_passes: engine.tier_passes,
                 model_source,
                 model_switched,
             });
@@ -2587,6 +2595,7 @@ fn resolve_chain(
     if let Some(engine) = chain.engine {
         resolved.launch.model = engine.model;
         resolved.launch.tier = engine.tier.map(Box::new);
+        resolved.tier_passes = engine.tier_passes;
         if resolved.launch.model.is_some() {
             resolved.sources.model = engine.model_source;
             resolved.sources.model_switched = engine.model_switched;
@@ -3002,6 +3011,7 @@ fn agent_cell_from(
         tools: resolved.tools.as_ref().map(|tools| tools.bases().to_vec()),
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        tier_passes: resolved.tier_passes.clone(),
         launch: crate::agents::LaunchParams {
             profile,
             mode,

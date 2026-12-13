@@ -63,12 +63,19 @@ pub struct TierPreference {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TierWalkPass<R = agents::TierSkipReason> {
+    Unavailable { model: String, reason: R },
+    Unbuildable { model: String, error: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TierPick<R> {
     pub kind: String,
     pub model: String,
     pub used_tier: Option<ModelTier>,
     pub skipped: Vec<(String, R)>,
     pub unbuildable: Vec<agents::TierUnbuildable>,
+    pub passes: Vec<TierWalkPass<R>>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -239,7 +246,7 @@ impl TierConfig {
         })
     }
 
-    pub(super) fn walk<'a, R>(
+    pub(super) fn walk<'a, R: Clone>(
         &self,
         tier: ModelTier,
         preference: &TierPreference,
@@ -250,6 +257,7 @@ impl TierConfig {
         let mut first = None;
         let mut skipped = Vec::new();
         let mut build_passes = Vec::new();
+        let mut passes = Vec::new();
         let mut refused = BTreeMap::new();
         let engine = pinned
             .map(agents::Runtime::kind)
@@ -284,20 +292,29 @@ impl TierConfig {
                         model: model.clone(),
                         error: error.to_owned(),
                     });
+                    passes.push(TierWalkPass::Unbuildable {
+                        model: model.clone(),
+                        error: error.to_owned(),
+                    });
                     continue;
                 }
                 let used_tier = (*candidate_tier != tier).then_some(*candidate_tier);
-                first.get_or_insert_with(|| {
-                    (
-                        kind.to_owned(),
-                        model.clone(),
-                        used_tier,
-                        build_passes.len(),
-                    )
-                });
                 if self.routing == Routing::Fallback
                     && let Some(reason) = unavailable(kind, model)
                 {
+                    if first.is_none() {
+                        first = Some((
+                            kind.to_owned(),
+                            model.clone(),
+                            used_tier,
+                            build_passes.len(),
+                            passes.len(),
+                        ));
+                    }
+                    passes.push(TierWalkPass::Unavailable {
+                        model: model.clone(),
+                        reason: reason.clone(),
+                    });
                     skipped.push((model.clone(), reason));
                     continue;
                 }
@@ -307,17 +324,20 @@ impl TierConfig {
                     used_tier,
                     skipped,
                     unbuildable: build_passes,
+                    passes,
                 });
             }
         }
-        if let Some((kind, model, used_tier, build_pass_count)) = first {
+        if let Some((kind, model, used_tier, build_pass_count, first_pass_index)) = first {
             build_passes.truncate(build_pass_count);
+            passes.remove(first_pass_index);
             return Ok(TierPick {
                 kind,
                 model,
                 used_tier,
                 skipped: Vec::new(),
                 unbuildable: build_passes,
+                passes,
             });
         }
         let reasons: String = refused

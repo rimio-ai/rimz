@@ -2350,6 +2350,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
         tools: Some(vec!["Read".to_owned()]),
         discarded_legacy_agent: Some("reviewer".to_owned()),
         degraded_to_bare: true,
+        tier_passes: Vec::new(),
         launch: LaunchParams {
             mode: Some(PermissionMode::Yolo),
             model: Some("o3".to_owned()),
@@ -2382,6 +2383,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
         tools,
         discarded_legacy_agent,
         degraded_to_bare,
+        tier_passes: _,
         launch,
     } = cell.clone();
 
@@ -2469,6 +2471,7 @@ fn agent_cell_with_role(role: Option<&str>) -> Cell {
         tools: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        tier_passes: Vec::new(),
         launch: LaunchParams {
             profile: role.map(|role| format!("{role}-profile")),
             role: role.map(ToOwned::to_owned),
@@ -2574,6 +2577,7 @@ fn preset_cell(kind: &str, args: &[&str], model: Option<&str>, effort: Option<&s
         tools: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        tier_passes: Vec::new(),
         launch: LaunchParams {
             profile: Some(format!("{kind}-coder")),
             model: model.map(str::to_owned),
@@ -4807,6 +4811,7 @@ fn launch_options_apply_without_overwriting_spec_identity() {
             tools: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
+            tier_passes: Vec::new(),
             launch: LaunchParams {
                 profile: Some("codex-coder".to_owned()),
                 mode,
@@ -4917,6 +4922,7 @@ fn codex_launch_leaves_native_default_unset_and_preserves_explicit_model() {
         tools: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        tier_passes: Vec::new(),
         launch: LaunchParams {
             model: Some("gpt-6-astra".to_owned()),
             ..Default::default()
@@ -5442,6 +5448,7 @@ fn launch_request_names_and_metadata() {
         tools: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        tier_passes: Vec::new(),
         launch: LaunchParams {
             profile: Some("codex-coder".to_owned()),
             mode: Some(PermissionMode::Yolo),
@@ -6309,6 +6316,7 @@ fn pane_command_stamps_cli_identity_and_close_policy() {
         tools: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        tier_passes: Vec::new(),
         launch: LaunchParams::default(),
     });
     let launch = AgentLaunchIdentity {
@@ -6434,6 +6442,7 @@ fn pane_command_resume_keeps_prior_identity_and_replays_cell_posture() {
         tools: None,
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        tier_passes: Vec::new(),
         launch: LaunchParams {
             profile: Some("new-profile".to_owned()),
             role: Some("new-role".to_owned()),

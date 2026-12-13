@@ -882,6 +882,7 @@ fn resolve_posture_with_role(
     }
     if request.record.is_some() || request.stamped_tier.is_some() {
         cell.launch.tier = request.stamped_tier.cloned().map(Box::new);
+        cell.tier_passes.clear();
     }
     if let Some(record) = request.record {
         let mut record = record.clone();
@@ -910,6 +911,7 @@ fn resolve_posture_with_role(
             .is_some_and(|stamp| record.model.as_deref() != Some(stamp.model.as_str()))
         {
             cell.launch.tier = None;
+            cell.tier_passes.clear();
         }
         if let Some(adapter) = find_definition(request.kind.as_str())
             && let Err(err) = apply_record_preset_args(&mut cell.args, adapter, &record, fast)
@@ -4083,6 +4085,7 @@ fn restore_resume_cell(
     cell.launch.code_mode = posture.code_mode;
     cell.launch.mode = posture.mode;
     cell.launch.tier = posture.tier;
+    cell.tier_passes.clear();
     cell.launch.record = posture.record;
     let mut warnings = Vec::new();
     let mut preset = preset.clone();
