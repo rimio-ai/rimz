@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 415
+surface-budget = 411
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -2421,3 +2421,13 @@ reason = "Keeps NeedsModel::harness (unread in production write_for, constructed
 kind = "item"
 key = "config::engine::pick_tier"
 reason = "Keeps the unreachable no-eligible-build EngineErr::Conflict fallback after TierConfig::walk rather than replacing an error return with a panic (pass r1-010)."
+
+[[verdict]]
+kind = "item"
+key = "config::CoreConfig"
+reason = "Keeps its twin field list beside MachineConfig and MachineConfig::assemble (6ef4afd4b3): CoreConfig types a core-file-only read without definitions, theme, loop or notices, whereas parsing MachineConfig directly would let a core-only value pass as a full load and serde_ignored cannot see through serde(flatten). The explicit struct literal in MachineConfig::assemble makes a missed field a compile error (pass r1-007)."
+
+[[verdict]]
+kind = "item"
+key = "config::animation::AnimationRole"
+reason = "Keeps the explicit role table and per-role fields of ThemeAnimationsConfig (1658451bbb) rather than a macro that would hide a serde wire struct and its items from grep and atlas; ThemeAnimationsConfig::get and AnimationRole::config_key remain compiler-checked exhaustive matches (same rule holds for config::color::PaletteRole::name, 6ef4afd4b3) (pass r1-007)."
