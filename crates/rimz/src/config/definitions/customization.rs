@@ -33,8 +33,6 @@ pub enum OverrideErr {
         diff: String,
         reset: String,
     },
-    #[error("destination already exists: {path}; nothing replaced")]
-    Exists { path: PathBuf },
     #[error("this item supports only a copy; run `{command}`")]
     CopyOnly { command: String },
     #[error(
@@ -111,12 +109,7 @@ impl<'a> PackOverride<'a> {
         Self { home, item }
     }
 
-    fn stage(
-        &self,
-        copy: bool,
-        fields: &[(String, String)],
-        destination: PathBuf,
-    ) -> Result<Staged, OverrideErr> {
+    fn stage(&self, destination: PathBuf, stub: Option<String>) -> Result<Staged, OverrideErr> {
         let parent = self.home.join(self.item.kind.as_str());
         atomic::create_dir_all_mode(&parent, 0o755)?;
         let stage = Stage(parent.join(format!(".customize-{}", uuid::Uuid::now_v7())));
@@ -125,11 +118,7 @@ impl<'a> PackOverride<'a> {
         if is_tree(self.item.kind) {
             copy_tree(&self.item.path, &staged)?;
         } else {
-            let bytes = if copy {
-                read(&self.item.path)?
-            } else {
-                self.inheriting_stub(fields)?.into_bytes()
-            };
+            let bytes = stub.map_or_else(|| read(&self.item.path), |text| Ok(text.into_bytes()))?;
             atomic::write_bytes_if_absent_mode(&staged, &bytes, 0o644)?;
         }
         atomic::sync_tree(&stage.0)?;
@@ -140,8 +129,11 @@ impl<'a> PackOverride<'a> {
         })
     }
 
-    /// Refuses what `stage` would refuse, writing nothing, and returns the destination.
-    fn check(&self, copy: bool, fields: &[(String, String)]) -> Result<PathBuf, OverrideErr> {
+    fn check(
+        &self,
+        copy: bool,
+        fields: &[(String, String)],
+    ) -> Result<(PathBuf, Option<String>), OverrideErr> {
         self.require_included()?;
         if let ItemFate::Overridden { path } = &self.item.fate {
             return Err(OverrideErr::Overridden {
@@ -175,10 +167,8 @@ impl<'a> PackOverride<'a> {
             })?;
         let destination = self.home.join(self.item.kind.as_str()).join(filename);
         require_absent(&destination)?;
-        if !copy {
-            self.inheriting_stub(fields)?;
-        }
-        Ok(destination)
+        let stub = (!copy).then(|| self.inheriting_stub(fields)).transpose()?;
+        Ok((destination, stub))
     }
 
     pub fn diff(&self) -> Result<OverrideDiff, OverrideErr> {
@@ -268,16 +258,10 @@ impl<'a> PackOverride<'a> {
             return Ok(None);
         };
         let metadata = fs::symlink_metadata(&path).map_err(|error| io(&path, error))?;
-        if identical && !self.identical()? {
+        if identical && !self.identical_at(&path)? {
             return Ok(None);
         }
-        if metadata.is_dir() {
-            fs::remove_dir_all(&path).map_err(|error| io(&path, error))?;
-        } else {
-            fs::remove_file(&path).map_err(|error| io(&path, error))?;
-        }
-        // own_path admitted a direct child of the item's home tree.
-        atomic::sync_dir(path.parent().expect("home entry has a parent"))?;
+        remove_entry(&path, &metadata)?;
         Ok(Some(path))
     }
 
@@ -429,18 +413,18 @@ pub fn customize(
     copy: bool,
     fields: &[(String, String)],
 ) -> Result<Vec<PathBuf>, OverrideErr> {
-    let mut destinations = Vec::new();
+    let mut planned = Vec::new();
     for &item in items {
-        let path = PackOverride::new(home, item).check(copy, fields)?;
-        if destinations.contains(&path) {
+        let (path, stub) = PackOverride::new(home, item).check(copy, fields)?;
+        if planned.iter().any(|(existing, _)| *existing == path) {
             return Err(OverrideErr::SameDestination { path });
         }
-        destinations.push(path);
+        planned.push((path, stub));
     }
     let staged = items
         .iter()
-        .zip(destinations)
-        .map(|(&item, destination)| PackOverride::new(home, item).stage(copy, fields, destination))
+        .zip(planned)
+        .map(|(&item, (destination, stub))| PackOverride::new(home, item).stage(destination, stub))
         .collect::<Result<Vec<_>, _>>()?;
     staged.into_iter().map(Staged::publish).collect()
 }
@@ -526,28 +510,33 @@ fn reset_identical_entry<'a>(home: &Path, items: &[&'a PackItem]) -> ResetOutcom
             reason: Some(reason.to_string()),
         };
     };
-    let entry = PackOverride::new(home, item);
-    match entry.identical_at(&path) {
-        Ok(true) => {}
-        Ok(false) => return ResetOutcome::Kept { item, reason: None },
-        Err(reason) => {
-            return ResetOutcome::Kept {
+    match PackOverride::new(home, item).identical_at(&path) {
+        Ok(true) => match fs::symlink_metadata(&path)
+            .map_err(|error| io(&path, error))
+            .and_then(|metadata| remove_entry(&path, &metadata))
+        {
+            Ok(()) => ResetOutcome::Removed { item, path },
+            Err(error) => ResetOutcome::Failed {
                 item,
-                reason: Some(reason.to_string()),
-            };
-        }
-    }
-    match entry.reset(false) {
-        Ok(path) => ResetOutcome::Removed {
-            item,
-            // The selected item's immutable fate is still Overridden.
-            path: path.expect("a selected override has a home entry"),
+                error: error.to_string(),
+            },
         },
-        Err(error) => ResetOutcome::Failed {
+        Ok(false) => ResetOutcome::Kept { item, reason: None },
+        Err(reason) => ResetOutcome::Kept {
             item,
-            error: error.to_string(),
+            reason: Some(reason.to_string()),
         },
     }
+}
+
+fn remove_entry(path: &Path, metadata: &fs::Metadata) -> Result<(), OverrideErr> {
+    if metadata.is_dir() {
+        fs::remove_dir_all(path).map_err(|error| io(path, error))?;
+    } else {
+        fs::remove_file(path).map_err(|error| io(path, error))?;
+    }
+    // own_path admitted a direct child of the item's home tree.
+    atomic::sync_dir(path.parent().expect("home entry has a parent")).map_err(Into::into)
 }
 
 /// Whether an item of `kind` is a directory, copied, compared, and reset as a whole tree.
@@ -591,9 +580,10 @@ fn resolved_entry(path: &Path) -> Result<PathBuf, OverrideErr> {
 
 fn require_absent(path: &Path) -> Result<(), OverrideErr> {
     match fs::symlink_metadata(path) {
-        Ok(_) => Err(OverrideErr::Exists {
+        Ok(_) => Err(atomic::AtomicErr::Exists {
             path: path.to_owned(),
-        }),
+        }
+        .into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(io(path, error)),
     }
@@ -666,12 +656,7 @@ struct Staged {
 
 impl Staged {
     fn publish(self) -> Result<PathBuf, OverrideErr> {
-        atomic::publish_staged_no_replace(&self.staged, &self.destination).map_err(|error| {
-            match error {
-                atomic::AtomicErr::Exists { path } => OverrideErr::Exists { path },
-                error => error.into(),
-            }
-        })?;
+        atomic::publish_staged_no_replace(&self.staged, &self.destination)?;
         Ok(self.destination)
     }
 }
