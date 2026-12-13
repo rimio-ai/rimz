@@ -2073,6 +2073,8 @@ fn is_string_set_key(path: &[&str]) -> bool {
             | "idle_compact"
             | "keep_warm"
             | "keep_warm_min_ttl"
+            | "typing_hold"
+            | "prompt_cache_margin"
             | "cache_keepalive_max"
             | "budget"
             | "turn_budget",
@@ -2295,6 +2297,28 @@ fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
                 .is_none_or(|floor| floor.parse::<super::KeepWarm>().is_err())
             {
                 invalid_value!("harness.keep_warm_min_ttl must be off or a duration such as 15m");
+            }
+        }
+        ["harness", "typing_hold"] => {
+            if value
+                .as_str()
+                .and_then(super::harness::parse_off_or_duration)
+                .is_none()
+            {
+                invalid_value!(
+                    "harness.typing_hold must be off or a non-zero duration such as 30s"
+                );
+            }
+        }
+        ["harness", "prompt_cache_margin"] => {
+            if value
+                .as_str()
+                .and_then(super::harness::parse_nonzero_duration)
+                .is_none()
+            {
+                invalid_value!(
+                    "harness.prompt_cache_margin must be a non-zero duration such as 1m"
+                );
             }
         }
         ["theme", "scheme"] => {

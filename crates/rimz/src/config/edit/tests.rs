@@ -3056,6 +3056,62 @@ fn gc_older_than_is_a_validated_duration_string() {
 }
 
 #[test]
+fn harness_typing_hold_and_prompt_cache_margin_parse_bare_numbers_as_strings_and_validate() {
+    for (name, good, bad) in [
+        (
+            "harness.typing_hold",
+            &["off", "30s"][..],
+            &["0", "0s", "soon"][..],
+        ),
+        (
+            "harness.prompt_cache_margin",
+            &["1m", "30s"][..],
+            &["0", "0s", "off", "soon"][..],
+        ),
+    ] {
+        let key = parse_key(name).unwrap();
+        assert_eq!(
+            parse_set_value(&key, "0").as_str(),
+            Some("0"),
+            "{name} must keep bare numbers as strings"
+        );
+        for raw in good {
+            let value = parse_set_value(&key, raw);
+            validate_set_value(&key, &value).unwrap_or_else(|err| panic!("{name}={raw}: {err}"));
+        }
+        for raw in bad {
+            let value = parse_set_value(&key, raw);
+            let err = validate_set_value(&key, &value)
+                .expect_err(&format!("{name}={raw}"))
+                .to_string();
+            assert!(err.contains(name), "{name}={raw}: {err}");
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("definitions"),
+    ));
+    let err = editor
+        .set("harness.typing_hold", "0")
+        .expect_err("bare 0 must fail with domain message")
+        .to_string();
+    assert!(
+        err.contains("harness.typing_hold must be off or a non-zero duration"),
+        "{err}"
+    );
+    let err = editor
+        .set("harness.prompt_cache_margin", "0")
+        .expect_err("bare 0 must fail with domain message")
+        .to_string();
+    assert!(
+        err.contains("harness.prompt_cache_margin must be a non-zero duration"),
+        "{err}"
+    );
+}
+
+#[test]
 fn subagent_duration_keys_parse_bare_numbers_as_strings_and_validate() {
     for name in [
         "agents.subagents.timeout",
