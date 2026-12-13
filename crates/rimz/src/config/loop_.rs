@@ -5,14 +5,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 use crate::ids::{AgentKind, AgentSessionId};
-use crate::utils::time::{DurationUnit, parse_duration_units};
-
-const DEFAULT_TIMEOUT_UNITS: &[DurationUnit] = &[
-    DurationUnit::Second,
-    DurationUnit::Minute,
-    DurationUnit::Hour,
-    DurationUnit::Day,
-];
+use crate::utils::time::parse_compact_duration;
 
 /// `loop.toml`: scheduled and automated agent-loop helpers.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -58,8 +51,7 @@ where
 {
     let raw = Option::<String>::deserialize(deserializer)?;
     if let Some(value) = raw.as_deref() {
-        let duration =
-            parse_duration_units(value, DEFAULT_TIMEOUT_UNITS).map_err(D::Error::custom)?;
+        let duration = parse_compact_duration(value).map_err(D::Error::custom)?;
         if duration.is_zero() {
             return Err(D::Error::custom("must be greater than zero"));
         }
