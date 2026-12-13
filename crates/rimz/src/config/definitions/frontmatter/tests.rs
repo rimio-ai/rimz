@@ -5,8 +5,8 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use super::{
-    AgentFrontmatter, EnvScalar, IdleCompact, IdleCompactParseError, blank_as_empty, from_yaml,
-    has_key, parse, parse_options, span_slice,
+    AgentFrontmatter, EnvScalar, IdleCompact, IdleCompactParseError, TeamFrontmatter,
+    blank_as_empty, from_yaml, has_key, parse, parse_options, span_slice,
 };
 
 #[test]
@@ -218,4 +218,75 @@ fn serde_saphyr_2_2_0_has_key_sees_declared_null_key() {
     assert!(has_key("env:\n", "env"));
     assert!(has_key("env: null\n", "env"));
     assert!(!has_key("harness: pi\n", "env"));
+}
+
+#[test]
+fn serde_saphyr_2_2_0_strip_hidden_expected_fields_only_filters_unknown_field_errors() {
+    let path = Path::new("probe.md");
+
+    for (yaml, advice) in [
+        (
+            "agent: \"expected one of foo, agent\"\n",
+            "`agent:` was replaced; write `extends: expected one of foo, agent`",
+        ),
+        (
+            "agent: \"expected one of foo, meka\"\n",
+            "`agent:` was replaced; write `extends: expected one of foo, meka`",
+        ),
+    ] {
+        let err = parse::<AgentFrontmatter>(path, yaml).expect_err("retired agent key must refuse");
+        assert_eq!(
+            err.message,
+            format!("malformed frontmatter at line 2, column 8: {advice}"),
+            "{yaml:?}"
+        );
+    }
+
+    let role_err = parse::<TeamFrontmatter>(
+        path,
+        "roles:\n  - profile: dev\n    agent: \"expected one of foo, agent\"\n",
+    )
+    .err()
+    .expect("retired role agent key must refuse");
+    assert_eq!(
+        role_err.message,
+        "malformed frontmatter at line 4, column 12: role key `agent:` was replaced; write `profile: expected one of foo, agent`"
+    );
+
+    let unknown_agent = parse::<AgentFrontmatter>(path, "modle: sonnet\n")
+        .expect_err("unknown profile field must refuse");
+    let agent_list = unknown_agent
+        .message
+        .strip_prefix(
+            "malformed frontmatter at line 2, column 1: unknown field `modle`, expected one of ",
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "unexpected unknown-field error: {:?}",
+                unknown_agent.message
+            )
+        });
+    let agent_fields: Vec<&str> = agent_list.split(", ").collect();
+    assert!(agent_fields.contains(&"harness") && agent_fields.contains(&"extends"));
+    assert!(!agent_fields.contains(&"agent") && !agent_fields.contains(&"meka"));
+
+    let unknown_aliased_role = parse::<TeamFrontmatter>(
+        path,
+        "roles:\n  - profile: dev\n    signals:\n      - signal: ci.failed\n        match: &bad\n          mystery: \"true\"\n  - *bad\n",
+    )
+    .err()
+    .expect("unknown field in aliased role must refuse");
+    let role_list = unknown_aliased_role
+        .message
+        .split_once("unknown field `mystery`, expected one of ")
+        .map(|(_, list)| list)
+        .unwrap_or_else(|| {
+            panic!(
+                "unexpected unknown-role-field error: {:?}",
+                unknown_aliased_role.message
+            )
+        });
+    let role_fields: Vec<&str> = role_list.split(", ").collect();
+    assert!(role_fields.contains(&"profile"));
+    assert!(!role_fields.contains(&"agent") && !role_fields.contains(&"meka"));
 }

@@ -1053,30 +1053,26 @@ fn parse_inner<T: Frontmatter>(
             return Err(DefinitionErr::new(path, message));
         }
     }
-    let mut parsed: T = from_yaml(yaml).map_err(|error| {
+    let mut parsed: T = from_yaml(yaml).map_err(|mut error| {
+        strip_hidden_expected_fields(&mut error);
         DefinitionErr::new(
             path,
-            strip_hidden_expected_fields(&yaml_error(
-                "malformed frontmatter",
-                &error,
-                with_location,
-            )),
+            yaml_error("malformed frontmatter", &error, with_location),
         )
     })?;
     parsed.finish(path, yaml, &keys, with_location)?;
     Ok(parsed)
 }
 
-fn strip_hidden_expected_fields(detail: &str) -> String {
-    const MARKER: &str = "expected one of ";
-    let Some((head, list)) = detail.rsplit_once(MARKER) else {
-        return detail.to_owned();
-    };
-    let kept: Vec<&str> = list
-        .split(", ")
-        .filter(|entry| !["agent", "meka"].contains(&entry.trim_matches('`')))
-        .collect();
-    format!("{head}{MARKER}{}", kept.join(", "))
+fn strip_hidden_expected_fields(mut error: &mut serde_saphyr::Error) {
+    while let serde_saphyr::Error::AliasError { error: inner, .. }
+    | serde_saphyr::Error::WithSnippet { error: inner, .. } = error
+    {
+        error = inner;
+    }
+    if let serde_saphyr::Error::SerdeUnknownField { expected, .. } = error {
+        expected.retain(|field| !["agent", "meka"].contains(field));
+    }
 }
 
 pub(super) fn probe_name(
