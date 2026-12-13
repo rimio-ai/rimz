@@ -58,11 +58,11 @@ pub(super) enum Disposition {
 
 /// Classify a live row as current when its server is present in effective config with the same
 /// `settings_hash`, untrusted when it is absent or its hash differs and its name is in
-/// `untrusted_servers`, and stale otherwise.
+/// `held_servers`, and stale otherwise.
 pub(super) fn classify(
     entry: &Entry,
     servers: &BTreeMap<String, LspServerConfig>,
-    untrusted_servers: &[String],
+    held_servers: &BTreeMap<String, crate::trust::HeldItemRefusal>,
 ) -> Disposition {
     let current = servers
         .get(&entry.server)
@@ -70,7 +70,7 @@ pub(super) fn classify(
     if current {
         return Disposition::Current;
     }
-    if untrusted_servers.iter().any(|name| name == &entry.server) {
+    if held_servers.contains_key(&entry.server) {
         Disposition::Untrusted
     } else {
         Disposition::Stale
@@ -162,12 +162,12 @@ fn is_foreign_pid_ns(entry: &Entry, liveness: ProcessLiveness) -> bool {
 pub fn run(
     scope: Scope<'_>,
     servers: &BTreeMap<String, LspServerConfig>,
-    untrusted_servers: &[String],
+    held_servers: &BTreeMap<String, crate::trust::HeldItemRefusal>,
 ) -> Result<Report> {
     let mut report = Report::default();
     let scope = CanonicalScope::from(scope);
     for entry in registry::read_entries()? {
-        let disposition = classify(&entry, servers, untrusted_servers);
+        let disposition = classify(&entry, servers, held_servers);
         if !scope.acts_on(&entry, disposition) {
             continue;
         }
@@ -187,10 +187,10 @@ pub fn run(
 pub(crate) fn run_logging(
     scope: Scope<'_>,
     servers: &BTreeMap<String, LspServerConfig>,
-    untrusted_servers: &[String],
+    held_servers: &BTreeMap<String, crate::trust::HeldItemRefusal>,
     context: &str,
 ) -> Report {
-    match run(scope, servers, untrusted_servers) {
+    match run(scope, servers, held_servers) {
         Ok(report) => {
             for warning in &report.warnings {
                 tracing::warn!("{warning}");
@@ -392,40 +392,53 @@ mod tests {
             |name: &str, cfg: LspServerConfig| BTreeMap::from([(name.to_owned(), cfg)]);
         let empty = BTreeMap::new();
         let entry = sample_entry("/checkout", Some("/repo"), "rust", &base_hash);
-        let untrusted = vec!["rust".to_owned()];
+        let no_held = BTreeMap::new();
+        let held = BTreeMap::from([(
+            "rust".to_owned(),
+            crate::trust::HeldItemRefusal::direct(
+                crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "rust"),
+                crate::trust::ItemState::New,
+                None,
+                None,
+            ),
+        )]);
 
         let actual = vec![
             (
                 "present_hash_equal_trusted",
-                classify(&entry, &servers_with("rust", base.clone()), &[]),
+                classify(&entry, &servers_with("rust", base.clone()), &no_held),
             ),
             (
                 "present_hash_equal_machine_namesake_in_untrusted",
-                classify(&entry, &servers_with("rust", base), &untrusted),
+                classify(&entry, &servers_with("rust", base), &held),
             ),
             (
                 "non_hash_fields_edited_stays_current",
-                classify(&entry, &servers_with("rust", edited_non_hash), &[]),
+                classify(&entry, &servers_with("rust", edited_non_hash), &no_held),
             ),
             (
                 "command_edited_trusted_is_stale",
-                classify(&entry, &servers_with("rust", edited_command.clone()), &[]),
+                classify(
+                    &entry,
+                    &servers_with("rust", edited_command.clone()),
+                    &no_held,
+                ),
             ),
             (
                 "init_options_edited_trusted_is_stale",
-                classify(&entry, &servers_with("rust", edited_options), &[]),
+                classify(&entry, &servers_with("rust", edited_options), &no_held),
             ),
             (
                 "hash_differs_and_untrusted_project_override",
-                classify(&entry, &servers_with("rust", edited_command), &untrusted),
+                classify(&entry, &servers_with("rust", edited_command), &held),
             ),
             (
                 "absent_and_trusted_removed_is_stale",
-                classify(&entry, &empty, &[]),
+                classify(&entry, &empty, &no_held),
             ),
             (
                 "absent_and_untrusted_project_only",
-                classify(&entry, &empty, &untrusted),
+                classify(&entry, &empty, &held),
             ),
         ];
 
@@ -673,7 +686,15 @@ mod tests {
         .unwrap();
 
         let empty = BTreeMap::new();
-        let untrusted = vec!["rust".to_owned()];
+        let held = BTreeMap::from([(
+            "rust".to_owned(),
+            crate::trust::HeldItemRefusal::direct(
+                crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "rust"),
+                crate::trust::ItemState::New,
+                None,
+                None,
+            ),
+        )]);
         crate::proc::with_host_pid_ns_authority(false, || {
             let report = run(
                 Scope::Checkout {
@@ -681,7 +702,7 @@ mod tests {
                     project: &unlinked_root,
                 },
                 &empty,
-                &untrusted,
+                &held,
             )
             .unwrap();
             assert!(

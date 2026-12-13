@@ -52,17 +52,12 @@ impl Target {
         {
             return Err(LspErr::Held(refusal.clone()));
         }
-        let server = match select_server(&root, &effective.lsp_servers, server) {
-            Ok(selected) => selected,
-            Err(err) => {
-                if server.is_none()
-                    && let Some(refusal) = effective.held_lsp_servers.values().next()
-                {
-                    return Err(LspErr::Held(refusal.clone()));
-                }
-                return Err(err);
-            }
-        };
+        let server = select_server(
+            &root,
+            &effective.lsp_servers,
+            held_lsp_matching_root(&effective, &root),
+            server,
+        )?;
         effective.lsp_servers.retain(|name, _| name == &server);
         Ok(Self {
             root,
@@ -82,13 +77,14 @@ impl Target {
                     .into(),
             ));
         }
+        let no_held = BTreeMap::new();
         super::reconcile::run_logging(
             super::reconcile::Scope::Server {
                 root: &self.root,
                 server: &self.server,
             },
             &self.servers,
-            &[],
+            &no_held,
             "before attach",
         );
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -122,7 +118,7 @@ impl Target {
                             root: &self.root,
                             project: &self.project,
                             servers: &self.servers,
-                            untrusted_servers: &[],
+                            held_servers: &no_held,
                             policy: &self.policy,
                             runtime: &self.runtime,
                         },
@@ -295,9 +291,32 @@ fn editor_root(root: Option<&Path>, first: &Value, cwd: &Path) -> Result<PathBuf
         .ok_or_else(|| LspErr::Configuration("initialize root must be a file URI".into()))
 }
 
+fn held_lsp_matching_root<'a>(
+    effective: &'a crate::config::effective::LaunchAgents,
+    root: &Path,
+) -> Option<&'a crate::trust::HeldItemRefusal> {
+    effective
+        .held_lsp_servers
+        .iter()
+        .find_map(|(name, refusal)| {
+            let matches = effective
+                .held_lsp_root_markers
+                .get(name)
+                .is_some_and(|markers| markers.iter().any(|marker| root.join(marker).exists()));
+            matches.then_some(refusal)
+        })
+        .or_else(|| {
+            effective
+                .lsp_config_unreadable
+                .as_ref()
+                .and_then(|_| effective.held_lsp_servers.values().next())
+        })
+}
+
 fn select_server(
     root: &Path,
     servers: &BTreeMap<String, LspServerConfig>,
+    held_matching_root: Option<&crate::trust::HeldItemRefusal>,
     name: Option<&str>,
 ) -> Result<String> {
     if let Some(name) = name {
@@ -311,14 +330,18 @@ fn select_server(
     let mut matched = servers
         .iter()
         .filter(|(_, config)| config.matches_root(root));
-    if let Some((name, _)) = matched.next()
-        && matched.next().is_none()
-    {
-        return Ok(name.clone());
+    match (matched.next(), matched.next()) {
+        (Some((name, _)), None) => Ok(name.clone()),
+        (None, _) => match held_matching_root {
+            Some(refusal) => Err(LspErr::Held(refusal.clone())),
+            None => Err(LspErr::Configuration(
+                "expected one matching language server; choose --server NAME".into(),
+            )),
+        },
+        (Some(_), Some(_)) => Err(LspErr::Configuration(
+            "expected one matching language server; choose --server NAME".into(),
+        )),
     }
-    Err(LspErr::Configuration(
-        "expected one matching language server; choose --server NAME".into(),
-    ))
 }
 
 pub fn install_shim(server: &str, directory: &Path) -> Result<PathBuf> {
@@ -415,26 +438,39 @@ mod tests {
         )
         .unwrap();
         let mut servers = BTreeMap::from([("rust".into(), config.clone())]);
-        assert_eq!(select_server(root.path(), &servers, None).unwrap(), "rust");
+        let held = crate::trust::HeldItemRefusal::direct(
+            crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "pyright"),
+            crate::trust::ItemState::New,
+            None,
+            None,
+        );
+        assert_eq!(
+            select_server(root.path(), &servers, Some(&held), None).unwrap(),
+            "rust"
+        );
         servers.insert("another".into(), config);
         assert!(
-            select_server(root.path(), &servers, None)
+            select_server(root.path(), &servers, Some(&held), None)
                 .unwrap_err()
                 .to_string()
                 .contains("--server")
         );
         assert_eq!(
-            select_server(root.path(), &servers, Some("rust")).unwrap(),
+            select_server(root.path(), &servers, Some(&held), Some("rust")).unwrap(),
             "rust"
         );
-        assert!(select_server(root.path(), &servers, Some("missing")).is_err());
+        assert!(select_server(root.path(), &servers, Some(&held), Some("missing")).is_err());
         std::fs::remove_file(root.path().join("Cargo.toml")).unwrap();
         assert!(
-            select_server(root.path(), &servers, None)
+            select_server(root.path(), &servers, None, None)
                 .unwrap_err()
                 .to_string()
                 .contains("--server")
         );
+        assert!(matches!(
+            select_server(root.path(), &servers, Some(&held), None),
+            Err(LspErr::Held(refusal)) if refusal == held
+        ));
     }
 
     #[test]

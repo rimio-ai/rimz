@@ -454,7 +454,7 @@ fn reconcile_revoked_lsp(
             checkout: &workspace.worktree_root,
         },
         &effective.lsp_servers,
-        &effective.untrusted_lsp_servers,
+        &effective.held_lsp_servers,
     )
     .map_err(|error| error.to_string())
 }
