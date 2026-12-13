@@ -3420,6 +3420,93 @@ fn minimizer_writes_and_verifies_trim_stamp() {
 }
 
 #[test]
+fn minimizer_preserves_step_read_only_by_catalog_witness() {
+    let raw = r#"{
+  "adapter": "claude",
+  "version": "2.1.345",
+  "scenario": "pre_tool_progress",
+  "provenance": "synthetic",
+  "citation": "synthetic witness-only step test",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "root": "home",
+        "path": "unused.txt",
+        "content": "unread payload text"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1000,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000000601",
+          "cwd": "/workspace/sample",
+          "unused_field": "drop me"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "last_activity_offset_ms": 1000
+    }
+  ]
+}
+"#;
+    let full_trace = trace_sample(&parse_sample(raw).unwrap()).unwrap();
+    assert!(
+        full_trace.unmet.is_empty(),
+        "witness fixture unmet: {:?}",
+        full_trace.unmet
+    );
+    let pre_tool_witness = full_trace
+        .witnesses
+        .iter()
+        .find(|witness| witness.element_id == "state.pre_tool_activity")
+        .expect("pre_tool_progress evaluates state.pre_tool_activity witness");
+    assert_eq!(pre_tool_witness.matched, vec![true, true]);
+
+    let mut dropped_doc: Value = serde_json::from_str(raw).unwrap();
+    dropped_doc["steps"].as_array_mut().unwrap().remove(0);
+    let dropped_raw = serde_json::to_string_pretty(&dropped_doc).unwrap();
+    let dropped_trace = trace_sample(&parse_sample(&dropped_raw).unwrap()).unwrap();
+    assert_eq!(dropped_trace.inputs, full_trace.inputs);
+    assert_eq!(dropped_trace.checkpoints, full_trace.checkpoints);
+    assert_eq!(dropped_trace.unmet, full_trace.unmet);
+    let dropped_witness = dropped_trace
+        .witnesses
+        .iter()
+        .find(|witness| witness.element_id == "state.pre_tool_activity")
+        .expect("state.pre_tool_activity witness present without step 0");
+    assert_eq!(dropped_witness.matched, vec![true, false]);
+
+    let trimmed = minimize_sample_json(raw).expect("minimizes pre_tool_progress fixture");
+    let trimmed_trace = trace_sample(&parse_sample(&trimmed).unwrap()).unwrap();
+    assert_eq!(trimmed_trace, full_trace);
+    let trimmed_doc: Value = serde_json::from_str(&trimmed).unwrap();
+    let trimmed_steps = trimmed_doc["steps"].as_array().unwrap();
+    assert_eq!(trimmed_steps.len(), 3);
+    assert_eq!(trimmed_steps[0]["channel"]["type"], "file");
+    assert_eq!(trimmed_steps[0]["channel"]["content"], "");
+    assert!(!trimmed.contains("unused_field"));
+
+    let without_witness_scenario = raw.replace("\"pre_tool_progress\"", "\"turn_starts\"");
+    let trimmed_without_witness =
+        minimize_sample_json(&without_witness_scenario).expect("minimizes turn_starts fixture");
+    let without_witness_doc: Value = serde_json::from_str(&trimmed_without_witness).unwrap();
+    assert_eq!(without_witness_doc["steps"].as_array().unwrap().len(), 2);
+    assert!(!trimmed_without_witness.contains("unused.txt"));
+}
+
+#[test]
 fn minimizer_keeps_reader_order_type_time_and_join_keys_while_dropping_unused_rows_and_prose() {
     let raw = r#"{
   "adapter": "claude",
