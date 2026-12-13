@@ -584,34 +584,29 @@ fn digit_chord(chord: KeyChord) -> Option<(DigitChordKind, u8)> {
 }
 
 pub fn display_chord_family(paths: &[&[KeyChord]]) -> Option<String> {
-    if paths.len() < 2 {
+    if !(2..=9).contains(&paths.len()) {
         return None;
     }
     let (&first_last, prefix) = paths[0].split_last()?;
     let (kind, first_digit) = digit_chord(first_last)?;
-    let mut digits = Vec::with_capacity(paths.len());
-    digits.push(first_digit);
-    for path in &paths[1..] {
+    if first_digit != 1 {
+        return None;
+    }
+    for (offset, path) in paths[1..].iter().enumerate() {
         let (&last, candidate_prefix) = path.split_last()?;
         if candidate_prefix != prefix {
             return None;
         }
         let (candidate_kind, digit) = digit_chord(last)?;
-        if candidate_kind != kind {
+        if candidate_kind != kind || usize::from(digit) != offset + 2 {
             return None;
         }
-        digits.push(digit);
     }
-    digits.sort_unstable();
-    if !digits.windows(2).all(|pair| pair[1] == pair[0] + 1) {
-        return None;
-    }
-    let start = char::from(b'0' + digits[0]);
-    let end = char::from(b'0' + *digits.last()?);
+    let end = char::from(b'0' + u8::try_from(paths.len()).ok()?);
     let range = match kind {
-        DigitChordKind::Character => format!("{start}…{end}"),
-        DigitChordKind::Alt => format!("Alt+{start}…{end}"),
-        DigitChordKind::Ctrl => format!("Ctrl+{start}…{end}"),
+        DigitChordKind::Character => format!("1…{end}"),
+        DigitChordKind::Alt => format!("Alt+1…{end}"),
+        DigitChordKind::Ctrl => format!("Ctrl+1…{end}"),
     };
     if prefix.is_empty() {
         Some(range)

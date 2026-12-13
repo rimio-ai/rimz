@@ -563,7 +563,36 @@ fn display_chord_family_collapses_contiguous_digit_ranges_and_rejects_others() {
         &[KeyChord::Alt('1')],
         &[KeyChord::Alt('2')],
     ];
-    assert_eq!(display_chord_family(&unsorted), Some("Alt+1…3".to_owned()));
+    let swapped_nine: Vec<Vec<KeyChord>> = ['2', '1', '3', '4', '5', '6', '7', '8', '9']
+        .into_iter()
+        .map(|d| vec![KeyChord::Alt(d)])
+        .collect();
+    let swapped_nine_refs: Vec<&[KeyChord]> = swapped_nine.iter().map(Vec::as_slice).collect();
+    let swapped_three: [&[KeyChord]; 3] = [
+        &[KeyChord::Alt('1')],
+        &[KeyChord::Alt('3')],
+        &[KeyChord::Alt('2')],
+    ];
+    let shifted_zero: Vec<Vec<KeyChord>> = ('0'..='8').map(|d| vec![KeyChord::Alt(d)]).collect();
+    let shifted_zero_refs: Vec<&[KeyChord]> = shifted_zero.iter().map(Vec::as_slice).collect();
+    let shifted_two: Vec<Vec<KeyChord>> = ('2'..='9').map(|d| vec![KeyChord::Alt(d)]).collect();
+    let shifted_two_refs: Vec<&[KeyChord]> = shifted_two.iter().map(Vec::as_slice).collect();
+    assert_eq!(
+        vec![
+            ("unsorted", display_chord_family(&unsorted)),
+            ("swapped_nine", display_chord_family(&swapped_nine_refs)),
+            ("swapped_three", display_chord_family(&swapped_three)),
+            ("shifted_zero", display_chord_family(&shifted_zero_refs)),
+            ("shifted_two", display_chord_family(&shifted_two_refs)),
+        ],
+        vec![
+            ("unsorted", None),
+            ("swapped_nine", None),
+            ("swapped_three", None),
+            ("shifted_zero", None),
+            ("shifted_two", None),
+        ]
+    );
 
     assert_eq!(display_chord_family(&[]), None);
     assert_eq!(display_chord_family(&[&[KeyChord::Alt('1')]]), None);
