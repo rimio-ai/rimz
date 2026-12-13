@@ -785,7 +785,7 @@ fn machine_config_section_keeps_the_classified_problem_compact() {
     );
     assert!(
         siblings_out.contains(
-            "config.toml is invalid: invalid account budget; settings in this file use built-in defaults"
+            "config.toml is invalid: invalid account budget; other settings in this file apply"
         ),
         "{siblings_out}"
     );
