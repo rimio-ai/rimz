@@ -1356,11 +1356,11 @@ struct BirthPromptDismissal {
 pub struct ProjectConfig {
     lsp: ProjectLsp,
     packs: Option<toml::Value>,
-    pub agents: ProjectAgents,
-    pub tasks: BTreeMap<String, ProjectTask>,
+    agents: ProjectAgents,
+    tasks: BTreeMap<String, ProjectTask>,
     /// `[accounts] <kind> = "<name>"`: which provider account a fresh room
     /// launches into. Hashed because it redirects every agent's credentials.
-    pub accounts: RoomLogins,
+    accounts: RoomLogins,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -1388,7 +1388,7 @@ impl ProjectConfig {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(untagged)]
-pub enum ProjectAgents {
+enum ProjectAgents {
     Entries(Vec<AgentConfig>),
     Table(ProjectAgentsTable),
     #[default]
@@ -1397,32 +1397,32 @@ pub enum ProjectAgents {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct ProjectAgentsTable {}
+struct ProjectAgentsTable {}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct AgentConfig {
-    pub name: String,
-    pub env: BTreeMap<String, String>,
+pub(crate) struct AgentConfig {
+    name: String,
+    env: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct ProjectTask {
-    pub command: Option<toml::Value>,
-    pub kind: Option<toml::Value>,
-    pub target: Option<toml::Value>,
-    pub args: Option<toml::Value>,
-    pub worktree: Option<toml::Value>,
-    pub each_worktree: Option<toml::Value>,
-    pub timeout: Option<toml::Value>,
-    pub at: Option<toml::Value>,
-    pub every: Option<toml::Value>,
-    pub cron: Option<toml::Value>,
-    pub when: Option<toml::Value>,
-    pub hold: Option<toml::Value>,
-    pub signal: Option<toml::Value>,
-    pub matches: Option<toml::Value>,
-    pub repeat: Option<toml::Value>,
+struct ProjectTask {
+    command: Option<toml::Value>,
+    kind: Option<toml::Value>,
+    target: Option<toml::Value>,
+    args: Option<toml::Value>,
+    worktree: Option<toml::Value>,
+    each_worktree: Option<toml::Value>,
+    timeout: Option<toml::Value>,
+    at: Option<toml::Value>,
+    every: Option<toml::Value>,
+    cron: Option<toml::Value>,
+    when: Option<toml::Value>,
+    hold: Option<toml::Value>,
+    signal: Option<toml::Value>,
+    matches: Option<toml::Value>,
+    repeat: Option<toml::Value>,
 }
 
 impl<'de> Deserialize<'de> for ProjectTask {
