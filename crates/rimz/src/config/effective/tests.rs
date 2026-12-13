@@ -9464,3 +9464,31 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
         launch.project_definition_errors()
     );
 }
+
+#[test]
+fn block_unavailable_team_surfaces_definition_failure_for_team_dot_role() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+
+    write_test_file(
+        home.path(),
+        "teams/broken.md",
+        "---\ndescription: Broken home team\n---\nNot a team.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/teams/repobroken.md",
+        "---\ndescription: Broken repo team\n---\nNot a repo team.\n",
+    );
+    let (machine, effective) = load_trusted_project(home.path(), project.path(), "", "");
+
+    for spec in ["broken", "broken.lead", "repobroken", "repobroken.reviewer"] {
+        let err = effective
+            .block_unavailable_team(spec, &machine.agents.commands)
+            .expect_err(&format!("{spec} must surface FailedDefinition"));
+        assert!(
+            matches!(err, EffectiveConfigErr::FailedDefinition(_)),
+            "{spec}: expected FailedDefinition, got {err:?}"
+        );
+    }
+}

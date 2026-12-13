@@ -1105,7 +1105,11 @@ impl LaunchAgents {
             return Ok(());
         }
         self.block_untrusted_reference(ProfileScope::Agents, Some(name), commands)?;
-        if let Some(detail) = self.definition_failure_for(name) {
+        if let Some(detail) = self.definition_failure_for(team).or_else(|| {
+            (team != name)
+                .then(|| self.definition_failure_for(name))
+                .flatten()
+        }) {
             return Err(EffectiveConfigErr::FailedDefinition(detail));
         }
         Ok(())
