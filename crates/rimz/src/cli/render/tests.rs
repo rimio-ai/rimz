@@ -1299,3 +1299,84 @@ fn held_refusal_transparent_wrappers_format_once_and_surface_refusal() {
         assert_eq!(found.project_root(), Some(root.as_path()), "{label}");
     }
 }
+
+#[test]
+fn terminal_columns_prefers_tty_then_positive_columns_then_fallback() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    assert_eq!(
+        terminal_columns_from(Some(132), Some(OsStr::new("80")), 120),
+        132
+    );
+    assert_eq!(
+        terminal_columns_from(Some(0), Some(OsStr::new("80")), 120),
+        80
+    );
+    assert_eq!(terminal_columns_from(None, Some(OsStr::new("80")), 120), 80);
+    assert_eq!(
+        terminal_columns_from(None, Some(OsStr::new(" 96 ")), 120),
+        96
+    );
+    assert_eq!(terminal_columns_from(None, Some(OsStr::new("0")), 120), 120);
+    assert_eq!(
+        terminal_columns_from(None, Some(OsStr::new("-10")), 120),
+        120
+    );
+    assert_eq!(terminal_columns_from(None, Some(OsStr::new("")), 120), 120);
+    assert_eq!(
+        terminal_columns_from(None, Some(OsStr::new("abc")), 120),
+        120
+    );
+    assert_eq!(
+        terminal_columns_from(None, Some(OsStr::from_bytes(&[0xFF, b'8', b'0'])), 120),
+        120
+    );
+    assert_eq!(terminal_columns_from(None, None, 120), 120);
+}
+
+#[test]
+fn terminal_columns_reads_columns_env_without_tty() {
+    const REEXEC_ENV: &str = "RIMZ_TEST_TERMINAL_COLUMNS_ENV";
+    const TEST_NAME: &str = "cli::render::tests::terminal_columns_reads_columns_env_without_tty";
+
+    if let Some(expected) = std::env::var_os(REEXEC_ENV) {
+        let expected: usize = expected.to_str().unwrap().parse().unwrap();
+        assert_eq!(terminal_columns(120), expected);
+        return;
+    }
+
+    for (columns, expected) in [
+        (Some("77"), "77"),
+        (Some(" 92 "), "92"),
+        (Some("0"), "120"),
+        (Some("-5"), "120"),
+        (Some(""), "120"),
+        (Some("wide"), "120"),
+        (None, "120"),
+    ] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(REEXEC_ENV, expected)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        match columns {
+            Some(value) => {
+                command.env("COLUMNS", value);
+            }
+            None => {
+                command.env_remove("COLUMNS");
+            }
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "COLUMNS={columns:?} expected {expected} ({:?}):\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
