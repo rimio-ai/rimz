@@ -179,7 +179,8 @@ impl<'a> PackOverride<'a> {
         }
         if !is_tree(self.item.kind) {
             let custom = read(path)?;
-            if let Ok(text) = std::str::from_utf8(&custom)
+            if !self.copy_only()
+                && let Ok(text) = std::str::from_utf8(&custom)
                 && let Ok((yaml, _)) = frontmatter::split(path, text)
             {
                 #[derive(serde::Deserialize)]
