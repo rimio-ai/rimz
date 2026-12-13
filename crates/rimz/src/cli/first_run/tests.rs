@@ -268,6 +268,14 @@ fn also_on_names_what_the_loaded_config_holds() {
     config.web.enabled = true;
     config.web.interface = "127.0.0.1".to_owned();
     assert_eq!(also_on(&config), ["web access on loopback"]);
+    config.web.interface = "::1".to_owned();
+    assert_eq!(also_on(&config), ["web access on loopback"]);
+    config.web.interface = "0.0.0.0".to_owned();
+    assert_eq!(also_on(&config), ["web access on 0.0.0.0"]);
+    for invalid in ["localhost", "not-an-ip", ""] {
+        config.web.interface = invalid.to_owned();
+        assert!(also_on(&config).is_empty(), "{invalid}");
+    }
 }
 
 #[test]

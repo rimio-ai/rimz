@@ -351,16 +351,13 @@ fn also_on(config: &MachineConfig) -> Vec<String> {
             (false, false) => {}
         }
     }
-    if config.web.enabled {
-        let interface = config.web.interface.as_str();
-        let loopback = interface == "localhost"
-            || interface
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        items.push(if loopback {
+    if config.web.enabled
+        && let Ok(ip) = config.web.interface.parse::<std::net::IpAddr>()
+    {
+        items.push(if ip.is_loopback() {
             "web access on loopback".to_owned()
         } else {
-            format!("web access on {interface}")
+            format!("web access on {}", config.web.interface)
         });
     }
     items
