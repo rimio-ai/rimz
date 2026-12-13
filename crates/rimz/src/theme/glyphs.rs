@@ -6,7 +6,6 @@ use crate::agents::{AgentStatus, TurnPhase};
 use crate::config::{AnimationColor, AnimationRole, GlyphRole, ThemeConfig};
 
 use super::palette::ramp_tone;
-use super::{Palette, Tone};
 
 #[derive(Clone, Copy, Debug)]
 struct GlyphCatalogRow {
@@ -306,16 +305,6 @@ pub(crate) fn status_head_color(head: AnimationRole) -> Option<AnimationColor> {
         AnimationRole::Waiting => Some(AnimationColor::Warn),
         AnimationRole::Failed => Some(AnimationColor::Alarm),
     }
-}
-
-pub fn status_head_tone(head: AnimationRole, palette: &Palette) -> Option<Tone> {
-    status_head_color(head).map(|color| palette.animation_color(color))
-}
-
-/// The still glyph role carrying an agent lifecycle state across every
-/// human-facing surface.
-pub(crate) fn agent_status_glyph_role(status: AgentStatus) -> GlyphRole {
-    status_head_glyph(agent_status_head(status))
 }
 
 /// Strip one status glyph suffix emitted by any built-in or configured glyph

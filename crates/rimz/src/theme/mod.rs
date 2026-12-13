@@ -16,13 +16,12 @@ mod tone;
 
 pub mod fmt;
 
-pub(crate) use glyphs::agent_status_glyph_role;
 #[cfg(test)]
 pub(crate) use glyphs::unicode_glyph;
 pub(crate) use glyphs::{GlyphSet, GlyphSetKind, agent_phase_head, status_head_color};
 pub use glyphs::{
     agent_status_head, nerd_font_probe_glyphs, nerd_font_probe_gradient, status_head_glyph,
-    status_head_tone, strip_status_glyph_suffix, theme_glyphs,
+    strip_status_glyph_suffix, theme_glyphs,
 };
 pub use identity::Identity;
 pub use palette::Palette;

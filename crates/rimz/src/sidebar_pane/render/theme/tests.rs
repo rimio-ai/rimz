@@ -826,7 +826,8 @@ fn default_animations_match_shared_status_head_tones() {
         for &role in AnimationRole::ALL {
             assert_eq!(
                 theme.animations.natural_color(role),
-                crate::theme::status_head_tone(role, &theme.palette).map(tone_color),
+                crate::theme::status_head_color(role)
+                    .map(|color| tone_color(theme.palette.animation_color(color))),
                 "{role:?}"
             );
         }
