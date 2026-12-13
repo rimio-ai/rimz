@@ -71,7 +71,9 @@ pub fn scheme_swatches() -> Vec<SchemeSwatch> {
 }
 
 pub fn resolve_inline_palette(theme: &ThemeConfig) -> InlinePalette {
-    if let Some(colors) = &theme.colors {
+    if let Some(colors) = &theme.colors
+        && parse_colors(colors).is_ok()
+    {
         return colors.clone();
     }
     theme
@@ -499,13 +501,11 @@ foreground = '#d0d0d0'
 
     #[test]
     fn inline_colors_win_and_bad_scheme_falls_back() {
-        let inline = InlinePalette {
-            primary: Some(super::super::InlinePrimaryColors {
-                background: Some("#010203".to_owned()),
-                foreground: Some("#040506".to_owned()),
-            }),
-            ..InlinePalette::default()
-        };
+        let mut inline = default_inline_palette();
+        inline.primary = Some(super::super::InlinePrimaryColors {
+            background: Some("#010203".to_owned()),
+            foreground: Some("#040506".to_owned()),
+        });
         assert_eq!(
             resolve_inline_palette(&ThemeConfig {
                 scheme: Some("missing scheme".to_owned()),
@@ -513,6 +513,32 @@ foreground = '#d0d0d0'
                 ..ThemeConfig::default()
             }),
             inline
+        );
+        let malformed_inline = InlinePalette {
+            primary: Some(super::super::InlinePrimaryColors {
+                background: Some("not-a-color".to_owned()),
+                foreground: Some("#040506".to_owned()),
+            }),
+            ..InlinePalette::default()
+        };
+        assert_eq!(
+            resolve_inline_palette(&ThemeConfig {
+                scheme: Some("Catppuccin Mocha".to_owned()),
+                colors: Some(malformed_inline.clone()),
+                ..ThemeConfig::default()
+            }),
+            resolve_inline_palette(&ThemeConfig {
+                scheme: Some("Catppuccin Mocha".to_owned()),
+                ..ThemeConfig::default()
+            })
+        );
+        assert_eq!(
+            resolve_inline_palette(&ThemeConfig {
+                scheme: Some("missing scheme".to_owned()),
+                colors: Some(malformed_inline),
+                ..ThemeConfig::default()
+            }),
+            resolve_inline_palette(&ThemeConfig::default())
         );
         assert_eq!(
             resolve_inline_palette(&ThemeConfig {
