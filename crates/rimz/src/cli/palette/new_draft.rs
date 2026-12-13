@@ -22,10 +22,11 @@ use rimz::{RuntimePaths, StatePaths};
 use unicode_width::UnicodeWidthStr;
 
 use crate::cli::agents_cmd::draft::{
-    AccountLayer, DraftParse, DraftPlace, LaunchDraft, LexError, Pending, PreviewAccount,
-    PreviewContext, PreviewError, PreviewFast, PreviewFastState, PreviewMode, PreviewWarning,
-    ResolutionPreview, Slot, SpannedWord, TeamDraft, TeamDraftParse, TeamDraftSlots, TeamSlot,
-    lex_spanned, quote_word, set_flag, set_team_flag,
+    AccountLayer, DraftParse, DraftPlace, LaunchDraft, LaunchFlagValue, LexError, Pending,
+    PreviewAccount, PreviewContext, PreviewError, PreviewFast, PreviewFastState, PreviewMode,
+    PreviewWarning, ResolutionPreview, Slot, SpannedWord, TeamDraft, TeamDraftParse,
+    TeamDraftSlots, TeamSlot, launch_flag_value_mode, lex_spanned, quote_word, set_flag,
+    set_team_flag,
 };
 use crate::cli::render::render_harness_refusal;
 
@@ -3110,40 +3111,15 @@ fn inline_flag_value<'a>(raw: &str, tok: &'a SpannedWord, flag: &str) -> Option<
         .and_then(|tail| tail.strip_prefix('='))
 }
 
-fn takes_separate_value(flag: &str) -> bool {
-    static VALUE_FLAGS: std::sync::OnceLock<std::collections::HashSet<String>> =
-        std::sync::OnceLock::new();
-    VALUE_FLAGS
-        .get_or_init(|| {
-            let cmd = <crate::cli::agents_cmd::AgentLaunchArgs as clap::Args>::augment_args(
-                clap::Command::new("launch"),
-            );
-            let mut set = std::collections::HashSet::new();
-            for arg in cmd.get_arguments() {
-                if !matches!(
-                    arg.get_action(),
-                    clap::ArgAction::Set | clap::ArgAction::Append
-                ) || arg.is_positional()
-                    || arg.is_require_equals_set()
-                {
-                    continue;
-                }
-                if let Some(long) = arg.get_long() {
-                    set.insert(format!("--{long}"));
-                }
-                for alias in arg.get_all_aliases().into_iter().flatten() {
-                    set.insert(format!("--{alias}"));
-                }
-                if let Some(short) = arg.get_short() {
-                    set.insert(format!("-{short}"));
-                }
-                for short in arg.get_all_short_aliases().into_iter().flatten() {
-                    set.insert(format!("-{short}"));
-                }
-            }
-            set
-        })
-        .contains(flag)
+fn flag_consumes_next_word(rest: &str, flag: &str, next: Option<&SpannedWord>) -> bool {
+    let Some(next) = next else {
+        return false;
+    };
+    match launch_flag_value_mode(flag) {
+        LaunchFlagValue::None => false,
+        LaunchFlagValue::Separate => !is_unquoted_flag(rest, next),
+        LaunchFlagValue::SeparateAllowHyphen => !is_unquoted_end_of_options(rest, next),
+    }
 }
 
 pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
@@ -3162,7 +3138,7 @@ pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
         }
         if is_exact_flag(rest, tok, flag) {
             removed = true;
-            if idx + 1 < words.len() && !is_unquoted_flag(rest, &words[idx + 1]) {
+            if flag_consumes_next_word(rest, flag, words.get(idx + 1)) {
                 idx += 2;
             } else {
                 idx += 1;
@@ -3174,15 +3150,13 @@ pub(super) fn strip_long_flag_value(raw: &str, flag: &str) -> (String, bool) {
             idx += 1;
             continue;
         }
-        if is_unquoted_flag(rest, tok) && takes_separate_value(&tok.word) {
+        if is_unquoted_flag(rest, tok)
+            && flag_consumes_next_word(rest, &tok.word, words.get(idx + 1))
+        {
             kept.push(&rest[tok.start..tok.end]);
-            if idx + 1 < words.len() && !is_unquoted_flag(rest, &words[idx + 1]) {
-                let val = &words[idx + 1];
-                kept.push(&rest[val.start..val.end]);
-                idx += 2;
-            } else {
-                idx += 1;
-            }
+            let val = &words[idx + 1];
+            kept.push(&rest[val.start..val.end]);
+            idx += 2;
             continue;
         }
         kept.push(&rest[tok.start..tok.end]);
@@ -3223,7 +3197,9 @@ pub(super) fn edit_touches_model_or_tier_flag(raw: &str, edit: std::ops::Range<u
         }
         if is_exact_flag(rest, tok, "--model") || is_exact_flag(rest, tok, "--tier") {
             let span_start = rest_offset + tok.start;
-            let (span_end, next) = if let Some(val) = words.get(idx + 1) {
+            let (span_end, next) = if let Some(val) = words.get(idx + 1)
+                && flag_consumes_next_word(rest, &tok.word, Some(val))
+            {
                 (rest_offset + val.end, idx + 2)
             } else {
                 (rest_offset + tok.end, idx + 1)
@@ -3243,8 +3219,10 @@ pub(super) fn edit_touches_model_or_tier_flag(raw: &str, edit: std::ops::Range<u
             idx += 1;
             continue;
         }
-        if is_unquoted_flag(rest, tok) && takes_separate_value(&tok.word) {
-            idx += if idx + 1 < words.len() { 2 } else { 1 };
+        if is_unquoted_flag(rest, tok)
+            && flag_consumes_next_word(rest, &tok.word, words.get(idx + 1))
+        {
+            idx += 2;
             continue;
         }
         idx += 1;
@@ -3375,7 +3353,7 @@ fn extract_text_flag_values(
         if is_exact_flag(rest, tok, "-n") || is_exact_flag(rest, tok, "--name") {
             if let Some(val) = words.get(idx + 1)
                 && !is_unclosed(idx + 1)
-                && !is_unquoted_flag(rest, val)
+                && flag_consumes_next_word(rest, &tok.word, Some(val))
             {
                 fields.name = Some(val.word.clone());
                 idx += 2;
@@ -3388,7 +3366,7 @@ fn extract_text_flag_values(
         } else if is_exact_flag(rest, tok, "--prompt") {
             if let Some(val) = words.get(idx + 1)
                 && !is_unclosed(idx + 1)
-                && !is_unquoted_flag(rest, val)
+                && flag_consumes_next_word(rest, &tok.word, Some(val))
             {
                 fields.prompt = Some(val.word.clone());
                 idx += 2;
@@ -3397,10 +3375,9 @@ fn extract_text_flag_values(
         } else if let Some(val) = inline_flag_value(rest, tok, "--prompt") {
             fields.prompt = Some(val.to_owned());
         } else if is_unquoted_flag(rest, tok)
-            && takes_separate_value(&tok.word)
             && let Some(val) = words.get(idx + 1)
             && !is_unclosed(idx + 1)
-            && !is_unquoted_flag(rest, val)
+            && flag_consumes_next_word(rest, &tok.word, Some(val))
         {
             idx += 2;
             continue;

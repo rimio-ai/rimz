@@ -29253,6 +29253,55 @@ fn extract_text_flag_values_handles_quoted_values_and_edges() {
 }
 
 #[test]
+fn prompt_flag_values_starting_with_hyphen_are_preserved() {
+    let strip_cases: &[(&str, &str, bool)] = &[
+        (
+            "brain --prompt --channel=x --channel real",
+            "brain --prompt --channel=x",
+            true,
+        ),
+        (
+            "brain --prompt --channel=x",
+            "brain --prompt --channel=x",
+            false,
+        ),
+        (
+            "brain --prompt -w --channel real",
+            "brain --prompt -w",
+            true,
+        ),
+    ];
+    for &(raw, expected_out, expected_removed) in strip_cases {
+        let (out, removed) = super::new_draft::strip_long_flag_value(raw, "--channel");
+        assert_eq!(
+            (out.as_str(), removed),
+            (expected_out, expected_removed),
+            "strip_long_flag_value({raw:?}, \"--channel\")"
+        );
+    }
+
+    let extract_cases: &[(&str, &str, &str)] = &[
+        ("--prompt --name alice", "generated", "--name"),
+        ("--prompt -n --name alice", "alice", "-n"),
+        ("--prompt --channel=x --name bob", "bob", "--channel=x"),
+    ];
+    for &(tail, expected_name, expected_prompt) in extract_cases {
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        press_text(&mut state, &format!("brain --bogus {tail}"));
+        assert_eq!(
+            form_field_text(&state, FormField::Name),
+            expected_name,
+            "name for tail {tail:?}"
+        );
+        assert_eq!(
+            form_field_text(&state, FormField::Prompt),
+            expected_prompt,
+            "prompt for tail {tail:?}"
+        );
+    }
+}
+
+#[test]
 fn load_teams_lists_no_machine_teams_when_effective_load_failed() {
     let mut machine = rimz::config::MachineConfig::default();
     machine.agents.teams.0.insert(
@@ -29566,6 +29615,54 @@ fn typed_model_or_tier_override_moves_unpinned_recent_selection_to_profile() {
         ),
         "typing --effort alone must keep recent row selected"
     );
+}
+
+#[test]
+fn typed_model_or_tier_override_after_bare_optional_value_flag_moves_selection() {
+    use rimz::config::{CombinationFields, CombinationKey};
+
+    let make_history = || {
+        let mut history = FoldedHistory::default();
+        let brain_neon = CombinationKey::new(CombinationFields {
+            profile: "brainstormer".to_owned(),
+            model: Some("neon".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap();
+        history.recents.push(RecentRow {
+            key: brain_neon.clone(),
+            member_keys: vec![brain_neon],
+            pinned: false,
+            stats: None,
+        });
+        history
+    };
+
+    for typed in [
+        "brain -w --model astra",
+        "brain --worktree --model astra",
+        "brain -w --tier junior",
+        "brain --worktree --tier junior",
+    ] {
+        let mut state = picker_test_state(None, make_history());
+        press_text(&mut state, typed);
+        let entries = state.entries();
+        assert_eq!(
+            entries[state.selected].id, "profile:brainstormer",
+            "typing `{typed}` must move selection from recent row to PROFILES brainstormer"
+        );
+    }
+
+    for raw in [
+        "+brain --resume --model astra",
+        "+brain --resume --tier junior",
+    ] {
+        let end = raw.len();
+        assert!(
+            super::new_draft::edit_touches_model_or_tier_flag(raw, end - 1..end),
+            "edit inside model/tier value after bare --resume must be detected for `{raw}`"
+        );
+    }
 }
 
 #[test]

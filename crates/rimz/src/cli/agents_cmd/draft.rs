@@ -1985,15 +1985,56 @@ fn escape_control_chars(text: &str) -> String {
 
 fn find_arg_by_flag<'a>(cmd: &'a clap::Command, flag: &str) -> Option<&'a clap::Arg> {
     if let Some(long) = flag.strip_prefix("--") {
-        cmd.get_arguments().find(|arg| arg.get_long() == Some(long))
+        cmd.get_arguments().find(|arg| {
+            arg.get_long() == Some(long)
+                || arg
+                    .get_all_aliases()
+                    .into_iter()
+                    .flatten()
+                    .any(|alias| alias == long)
+        })
     } else if let Some(short) = flag.strip_prefix('-')
         && short.chars().count() == 1
     {
         let ch = short.chars().next()?;
-        cmd.get_arguments().find(|arg| arg.get_short() == Some(ch))
+        cmd.get_arguments().find(|arg| {
+            arg.get_short() == Some(ch)
+                || arg
+                    .get_all_short_aliases()
+                    .into_iter()
+                    .flatten()
+                    .any(|alias| alias == ch)
+        })
     } else {
         None
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::cli) enum LaunchFlagValue {
+    None,
+    Separate,
+    SeparateAllowHyphen,
+}
+
+pub(in crate::cli) fn launch_flag_value_mode(flag: &str) -> LaunchFlagValue {
+    with_draft_launch_command(|cmd| {
+        find_arg_by_flag(cmd, flag).map_or(LaunchFlagValue::None, |arg| {
+            if !arg.is_global_set()
+                && !arg.is_positional()
+                && !arg.is_require_equals_set()
+                && matches!(arg.get_action(), ArgAction::Set | ArgAction::Append)
+            {
+                if arg.is_allow_hyphen_values_set() {
+                    LaunchFlagValue::SeparateAllowHyphen
+                } else {
+                    LaunchFlagValue::Separate
+                }
+            } else {
+                LaunchFlagValue::None
+            }
+        })
+    })
 }
 
 fn is_hidden_arg(cmd: &clap::Command, flag: &str) -> bool {
