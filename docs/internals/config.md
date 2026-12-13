@@ -32,6 +32,8 @@ Some TOML boundaries refuse unknown keys instead of warning, either failing the 
 
 A hand-written `Deserialize` under `crates/rimz/src/config.rs::parse_toml_collecting` that should warn on unknown keys consumes them as `serde::de::IgnoredAny` so `serde_ignored` records them; returning an error instead fails the file on a strict load and drops it to defaults on a lenient load.
 
+`rimz config get` and `set` decide whether a dotted path exists through `crates/rimz/src/config.rs::MachineConfig::is_known_document_key`, which walks the typed serde schema with `crates/rimz/src/config.rs::probe_known_key`. A field that eagerly deserializes into `toml::Value` or `serde_json::Value` accepts any nested path during that probe, so prefer typed serde fields or visitors; any remaining `Value`-buffering field needs a matching shape guard in `crates/rimz/src/config/edit.rs::is_unknown_buffered_path` (or a dedicated helper alongside `crates/rimz/src/config/edit.rs::is_unknown_remote_control_path`).
+
 ## Memo
 
 `crates/rimz/src/config.rs::LOAD_MEMO` (full lenient machine load), `crates/rimz/src/config.rs::CORE_MEMO` (core-only lenient readers via `crates/rimz/src/config.rs::read_core_lenient`), and `crates/rimz/src/config.rs::LOOP_MEMO` (loop-only lenient reader via `crates/rimz/src/config/loop_.rs::LoopConfig::load_lenient`) share `crates/rimz/src/config.rs::read_memoized`; `crates/rimz/src/config.rs::MachineConfig::load_settings_lenient` reads core through `CORE_MEMO` and reads `theme.toml` unmemoized, while `crates/rimz/src/config/theme.rs::ThemeConfig::load_lenient`, `crates/rimz/src/config.rs::MachineConfig::load_palette_from`, and `crates/rimz/src/config/sentry.rs::SentryConfig` read without populating a memo.
