@@ -94,14 +94,14 @@ pub(crate) fn invariants(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `rimz mcp serve` never spawns a child process for a tool call: on the host
-/// each call runs in the server's own process, and inside a mount view the
-/// launch-bearing tools forward over `RIMZ_HOST_RELAY` via pure socket I/O so
-/// the host wrapper runs `rimz mcp run-one` on the host. `mcp` speaks the
-/// protocol and reaches RimZ code only through the runner it is handed, so it
-/// and its CLI entry never open a store, load config, or resolve a room; and
-/// `mcp_tools`, which runs or forwards the calls, never writes stdout, the
-/// protocol channel, and never ends the process.
+/// Non-forwarded MCP tool calls run in the server's own process; the seven
+/// forwarded launch-bearing tools run through `rimz mcp run-one`, either via
+/// `RIMZ_HOST_RELAY` socket I/O inside a mount view or as a child spawned by
+/// `Tools::run_host_one_shot` on the host. `mcp` speaks the protocol and
+/// reaches RimZ code only through the runner it is handed, so it and its CLI
+/// entry never open a store, load config, or resolve a room; and `mcp_tools`,
+/// which runs or dispatches the calls, never writes stdout, the protocol
+/// channel, and never ends the process.
 fn ensure_mcp_calls_run_in_process(root: &Path, files: &[PathBuf]) -> Result<()> {
     let module = root.join("crates/rimz/src/mcp");
     let cli = root.join("crates/rimz/src/cli/mcp.rs");
@@ -129,7 +129,6 @@ fn ensure_mcp_calls_run_in_process(root: &Path, files: &[PathBuf]) -> Result<()>
                 concat!("(print", "!("),
                 concat!(" println", "!("),
                 concat!("(println", "!("),
-                concat!("stdout", "("),
                 concat!("process::", "exit("),
                 concat!("process::", "abort("),
             ]
@@ -138,34 +137,40 @@ fn ensure_mcp_calls_run_in_process(root: &Path, files: &[PathBuf]) -> Result<()>
         };
         let source = fs::read_to_string(path)
             .with_context(|| format!("read MCP server source {}", path.display()))?;
-        // A call starts no process: only the server's own restarts, each named here, exec.
         let spawns_checked = **path != cli;
-        let admitted = [
+        let admitted: Vec<std::ops::RangeInclusive<usize>> = [
             ("crates/rimz/src/mcp/server.rs", "replace"),
             ("crates/rimz/src/mcp_tools/mod.rs", "restore_parent_env"),
+            ("crates/rimz/src/mcp_tools/mod.rs", "run_host_one_shot"),
         ]
         .into_iter()
-        .find(|(file, _)| root.join(file) == **path)
-        .and_then(|(_, name)| function_lines(&source, name));
+        .filter(|(file, _)| root.join(file) == **path)
+        .filter_map(|(_, name)| function_lines(&source, name))
+        .collect();
         for (line_number, line) in lines_outside_inline_tests(&source) {
             let line = format!(" {line}");
-            if let Some(entry) = banned.iter().find(|entry| line.contains(*entry)) {
+            let banned_hit = banned
+                .iter()
+                .copied()
+                .find(|entry| line.contains(entry))
+                .or_else(|| {
+                    (path.starts_with(&tools) && contains_stdout_call(&line))
+                        .then_some(concat!("stdout", "("))
+                });
+            if let Some(entry) = banned_hit {
                 bail!(
-                    "{}:{line_number}: the MCP server runs tool calls in its own process, \
-                     through the runner alone, and must not reach `{}`",
+                    "{}:{line_number}: the MCP server reaches RimZ through its runner alone \
+                     and its tools must not reach `{}`",
                     path.display(),
                     entry.trim_start_matches([' ', '('])
                 );
             }
-            if !spawns_checked
-                || admitted
-                    .as_ref()
-                    .is_some_and(|lines| lines.contains(&line_number))
-            {
+            if !spawns_checked || admitted.iter().any(|lines| lines.contains(&line_number)) {
                 continue;
             }
             if let Some(entry) = [
                 concat!("Command", "::new("),
+                concat!("child_process", "::command("),
                 concat!("rimz", "_exe("),
                 concat!("current", "_exe("),
                 concat!(".ex", "ec("),
@@ -174,15 +179,20 @@ fn ensure_mcp_calls_run_in_process(root: &Path, files: &[PathBuf]) -> Result<()>
             .find(|entry| line.contains(*entry))
             {
                 bail!(
-                    "{}:{line_number}: a tool call runs in the MCP server's process and starts \
-                     no `rimz` process; only `Server::replace` and `restore_parent_env` \
-                     exec, and `{entry}` is neither",
+                    "{}:{line_number}: only `Server::replace`, `restore_parent_env`, and \
+                     `Tools::run_host_one_shot` may spawn or exec `rimz`, and `{entry}` is \
+                     outside them",
                     path.display()
                 );
             }
         }
     }
     Ok(())
+}
+
+fn contains_stdout_call(line: &str) -> bool {
+    line.match_indices(concat!("stdout", "("))
+        .any(|(index, _)| !line[..index].ends_with('.'))
 }
 
 /// The lines of the function or method `name` in `source`, when it parses and has one.
