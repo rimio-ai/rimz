@@ -768,6 +768,7 @@ fn normal_mode_sorts_first() {
     }
 }
 
+#[track_caller]
 fn zellij_rimz_argv(commands: &[Vec<String>], index: usize) -> Vec<String> {
     let words = &commands[index];
     assert_eq!(

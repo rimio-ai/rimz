@@ -741,6 +741,7 @@ fn strip_tmux_room_flags(args: &[String]) -> Vec<&str> {
     out
 }
 
+#[track_caller]
 fn tmux_rimz_argv(command: &[String]) -> Vec<String> {
     assert_eq!(command.len(), 3, "expected run-shell -b <cmd>: {command:?}");
     assert_eq!(&command[..2], ["run-shell", "-b"]);

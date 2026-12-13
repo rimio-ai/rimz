@@ -95,9 +95,6 @@ fn quick_settings_order_and_offered_values_match_spec() {
 
 #[test]
 fn every_quick_setting_and_offered_argv_is_accepted_by_config_editor_and_not_reserved() {
-    let dir = tempfile::tempdir().unwrap();
-    let editor = editor_in(&dir);
-
     for setting in QUICK_SETTINGS {
         let offered = setting.values();
         let to_apply: Vec<&QuickValue> = if setting.key == "theme.scheme" {
@@ -119,6 +116,8 @@ fn every_quick_setting_and_offered_argv_is_accepted_by_config_editor_and_not_res
         };
 
         for value in to_apply {
+            let dir = tempfile::tempdir().unwrap();
+            let editor = editor_in(&dir);
             match value
                 .argv
                 .iter()
@@ -137,6 +136,12 @@ fn every_quick_setting_and_offered_argv_is_accepted_by_config_editor_and_not_res
                         CurrentValue::Set(value.display.clone()),
                         "{key} = {raw} must read back matching QuickValue.display"
                     );
+                    let undo = setting.undo_argv();
+                    assert_eq!(undo, ["config", "unset", setting.key]);
+                    editor
+                        .unset(&undo[2])
+                        .unwrap_or_else(|err| panic!("undo unset {} failed: {err}", setting.key));
+                    assert_eq!(current_map(&editor)[setting.key], CurrentValue::Unset);
                 }
                 ["config", "unset", key] => {
                     assert_eq!(*key, setting.key);
@@ -149,13 +154,6 @@ fn every_quick_setting_and_offered_argv_is_accepted_by_config_editor_and_not_res
                 other => panic!("unexpected quick value argv for {}: {other:?}", setting.key),
             }
         }
-
-        let undo = setting.undo_argv();
-        assert_eq!(undo, ["config", "unset", setting.key]);
-        editor
-            .unset(&undo[2])
-            .unwrap_or_else(|err| panic!("undo unset {} failed: {err}", setting.key));
-        assert_eq!(current_map(&editor)[setting.key], CurrentValue::Unset);
     }
 }
 
