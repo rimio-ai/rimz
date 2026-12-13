@@ -37,8 +37,9 @@ impl SidebarSnapshot {
     /// then week/month/year session counts, then login and credential recency.
     /// This deliberately ignores intra-day spend shifts. A *stacked* dashboard
     /// caps that ranked list to `max_provider_blocks`; a *tabbed* dashboard
-    /// (three or more providers under `auto`) is height-bounded by its active
-    /// block, so it shows every discovered provider. An explicit
+    /// (three or more providers under `auto`, or any dashboard with pets
+    /// enabled) is height-bounded by its active block, so it shows every
+    /// discovered provider. An explicit
     /// `provider_list` overrides the shown set and order, with `all` expanding
     /// the remaining discovered providers in usage-rank order and
     /// bypassing the cap. Ordering, cap, and tabs see only the set's blocks.
@@ -270,6 +271,7 @@ impl SidebarSnapshot {
             provider_list,
             theme.display.max_provider_blocks,
             theme.display.provider_tabs,
+            theme.pets.enabled,
         )
     }
 
@@ -431,6 +433,7 @@ fn resolve_provider_panels(
     provider_list: &[String],
     max_provider_blocks: usize,
     provider_tabs: ProviderTabsMode,
+    pets_enabled: bool,
 ) -> Vec<SidebarProviderPanel> {
     if provider_list.is_empty() {
         panels.sort_by(|(left_panel, left_rank), (right_panel, right_rank)| {
@@ -439,10 +442,10 @@ fn resolve_provider_panels(
         });
         // The cap bounds the *stacked* dashboard's height; a tabbed dashboard is
         // bounded by its single active block, so it shows every provider. The
-        // tab decision keys on the full discovered count, so the producer and
-        // the renderer's `dashboard_tabbed` agree (no truncation when tabbed
-        // means the count they see is identical).
-        if !provider_tabs.tabs(panels.len()) {
+        // tab decision keys on pets and the full discovered count, so the
+        // producer and the renderer's `dashboard_tabbed` agree (no truncation
+        // when tabbed means the count they see is identical).
+        if !pets_enabled && !provider_tabs.tabs(panels.len()) {
             panels.truncate(max_provider_blocks);
         }
         return panels.into_iter().map(|(panel, _)| panel).collect();
