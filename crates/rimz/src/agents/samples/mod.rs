@@ -45,22 +45,23 @@
 //! database at the same isolated destination with `PRAGMA foreign_keys = OFF`, removing any prior
 //! database and its `-wal`/`-shm`/`-journal` sidecars, executing each table's `ddl` verbatim,
 //! inserting `rows` in listed order, and stamping the resulting file's modified time to the step's
-//! timestamp. Each `sqlite` row maps column names (including optional integer `rowid`) to SQLite
-//! values: strings to `TEXT`, signed integers to `INTEGER`, finite floats to `REAL`, `null` to
-//! `NULL`, and JSON objects or arrays to compact JSON `TEXT`; booleans and unsigned integers above
-//! `i64::MAX` are rejected, and [`validate_sample`] builds each `sqlite` step in memory to reject
-//! shapes replay cannot materialize. `file.content` is a UTF-8 JSON string (token-expanded). For
-//! an adapter that declares no `config_home_env_keys` (such as OpenCode), replay sets
-//! `HOME` to the staged fake home in its login environment, so provider state is staged under
-//! `root: "home"` (for OpenCode, `.local/share/opencode/opencode.db`). `probe_response` stages a
-//! captured external probe answer (`transport`: `subprocess` with
-//! bare `program`, `args`, `exit_code`, `stdout`, `stderr`, or `http` with `url`, `status`,
-//! `body`) keyed by `(program, args)` or `url`, with later responses superseding earlier ones. A
-//! staged response answers every matching request from its step onward, so a read that fails after
-//! an earlier answer is staged as the failing response; a request with no staged response fails as
-//! the transport does offline. Every root session lands on the one synthetic pane, where a second
-//! session that starts fresh ends an earlier one holding no open turn; a sample that needs both
-//! alive starts the second as a resume.
+//! timestamp; `tables` may be empty (`{}`) to materialize an empty database file for presence and
+//! mtime checks, while every listed table's `ddl` is still executed and validated. Each `sqlite`
+//! row maps column names (including optional integer `rowid`) to SQLite values: strings to `TEXT`,
+//! signed integers to `INTEGER`, finite floats to `REAL`, `null` to `NULL`, and JSON objects or
+//! arrays to compact JSON `TEXT`; booleans and unsigned integers above `i64::MAX` are rejected, and
+//! [`validate_sample`] builds each `sqlite` step in memory to reject shapes replay cannot
+//! materialize. `file.content` is a UTF-8 JSON string (token-expanded). For an adapter that
+//! declares no `config_home_env_keys` (such as OpenCode), replay sets `HOME` to the staged fake
+//! home in its login environment, so provider state is staged under `root: "home"` (for OpenCode,
+//! `.local/share/opencode/opencode.db`). `probe_response` stages a captured external probe answer
+//! (`transport`: `subprocess` with bare `program`, `args`, `exit_code`, `stdout`, `stderr`, or
+//! `http` with `url`, `status`, `body`) keyed by `(program, args)` or `url`, with later responses
+//! superseding earlier ones. A staged response answers every matching request from its step onward,
+//! so a read that fails after an earlier answer is staged as the failing response; a request with
+//! no staged response fails as the transport does offline. Every root session lands on the one
+//! synthetic pane, where a second session that starts fresh ends an earlier one holding no open
+//! turn; a sample that needs both alive starts the second as a resume.
 //! All JSON string keys and values across channels and checkpoint expectations, `file` content,
 //! and `sqlite` row string cells and nested JSON keys and values expand
 //! [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), [`HOME_TOKEN`] (`{{home}}`), and
@@ -328,31 +329,48 @@
 //!
 //! # Provenance
 //!
-//! - `captured`: sanitized verbatim payload from a dated capture at `version`.
+//! Provenance describes the pre-trim capture evidence for a sample. Checked-in payloads are
+//! minimized by `cargo xtask sample-trim`; writer-always fields survive only when replay or the
+//! reader keep table requires them.
+//!
+//! - `captured`: derived from a sanitized dated capture at `version`.
 //! - `source-derived`: constructed from an exact tagged upstream schema or source, a docs page
 //!   pinned to `version`, or a binary observation of `version`, shaped as that release writes it
-//!   (fields its writer always sets, such as a paginated Codex rollout's `ordinal`), not only as
-//!   its types accept.
+//!   before minimization.
 //! - `synthetic`: lacks upstream evidence at `version` for the full shape (including shapes
 //!   grounded only at another version or on an unversioned living docs page).
 //!
 //! # Sanitization
 //!
 //! Run `cargo xtask sample-trim [<adapter>[/<version>]]` to minimize sample payloads to what
-//! replay needs and write each file's `trim_stamp`; never hand-trim payload fields. Strip
-//! credentials, emails, real prompts, host home and scratch paths (`/home/`, `/Users/`, `C:\`,
-//! `/tmp/`), and real session ids, replacing them with deterministic synthetic values while
-//! preserving cross-step joins, ordering, and clock offsets.
+//! replay needs and write each file's `trim_stamp`; never hand-trim payload fields. The replay
+//! trace keeps every non-prose decoded adapter output, checkpoint projection, account identity,
+//! and catalog witness intact, while a per-adapter keep table preserves reader ordering, type,
+//! time, and join keys. Unasserted prose (assistant text, history text, and decoded tool input)
+//! stays out of the trace so minimization can delete it. Strip credentials, emails, real prompts,
+//! host home and scratch paths (`/home/`, `/Users/`, `C:\`, `/tmp/`), and real session ids,
+//! replacing them with deterministic synthetic values while preserving cross-step joins, ordering,
+//! and clock offsets.
+//!
+//! Every input channel carries UTF-8 text or structured JSON rather than raw binary bytes. One
+//! corpus sanitization scan walks every string field of every input step (including `hook.event`,
+//! `transcript.path`, `session_file.path`, `file` paths and content, `sqlite` paths, table names,
+//! `ddl`, row keys, and nested JSON, and `probe_response` fields) plus the concatenation of every
+//! all-string JSON array in structured payloads, transcript/session rows, and nested `sqlite` JSON
+//! (JSON text inside `file.content` and `probe_response` strings is scanned as text rather than
+//! parsed), rejecting:
+//!
+//! - any `@` outside a unified-diff hunk header (`@@ -a,b +c,d @@`);
+//! - host or scratch paths (`/home/`, `/Users/`, `C:\`, `/tmp/`);
+//! - credential token prefixes (`Bearer `, `ghp_`, token-start `sk-`);
+//! - `ls -l` lines whose owner or group is not a sanitized placeholder (`user`, `root`).
+//!
+//! Replace every credential secret field (for example OpenCode `credential` rows' `access` and
+//! `refresh` values) with a deterministic synthetic value, since the scan checks the listed
+//! markers and cannot recognize arbitrary unprefixed secrets.
 //!
 //! `sqlite` steps:
 //!
-//! - The corpus sanitization scan walks `path`, table names, `ddl`, every row column key, and every
-//!   string value (including keys and strings inside nested JSON objects and arrays), rejecting
-//!   host or scratch paths (`/home/`, `/Users/`, `C:\`, `/tmp/`), email addresses, and credential
-//!   tokens (`Bearer `, `ghp_`, token-start `sk-`).
-//! - Replace every credential secret field (for example OpenCode `credential` rows' `access` and
-//!   `refresh` values) with a deterministic synthetic value, since the scan sees only the listed
-//!   token prefixes and cannot recognize opaque tokens.
 //! - A workspace path stored in a SQLite row (such as OpenCode `session_v2.directory`) uses the
 //!   sample's literal `workspace` value (`/workspace/sample` across the corpus) when compared
 //!   against spend scope or pane binding, and uses `{{provider_home}}`, `{{home}}`, or
@@ -1507,14 +1525,11 @@ fn path_is_under_dir(rel: &Path, dir: &str) -> bool {
     normal.next() == Some(std::ffi::OsStr::new(dir)) && normal.next().is_some()
 }
 
-pub(crate) fn populate_sqlite_connection(
+pub(in crate::agents) fn populate_sqlite_connection(
     conn: &rusqlite::Connection,
     tables: &BTreeMap<String, SqliteTable>,
     roots: Option<(&Path, &Path, &Path)>,
 ) -> Result<(), String> {
-    if tables.is_empty() {
-        return Err("sqlite `tables` must not be empty".to_owned());
-    }
     conn.execute_batch("PRAGMA foreign_keys = OFF;")
         .map_err(|err| format!("disabling sqlite foreign keys: {err}"))?;
     let tx = conn

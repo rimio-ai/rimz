@@ -1393,90 +1393,112 @@ fn validate_sample_enforces_antigravity_initial_num_steps_for_captured_samples()
     assert!(err.to_string().contains("drop the exemption"));
 }
 
-fn find_forbidden_marker(text: &str) -> Option<&'static str> {
-    if text.contains('@') {
-        return Some("@");
+const ALLOWED_LS_OWNERS: &[&str] = &["user", "root"];
+
+fn strip_diff_range(input: &str, sign: char) -> Option<&str> {
+    let rest = input.strip_prefix(sign)?;
+    let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits_len == 0 {
+        return None;
     }
-    find_forbidden_marker_in_bytes(text.as_bytes())
-}
-
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
-
-fn is_email_local_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'%' | b'+' | b'-')
-}
-
-fn is_email_domain_label_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'-'
-}
-
-fn has_email_domain(after_at: &[u8]) -> bool {
-    let mut rest = after_at;
-    let mut label_count = 0usize;
-    loop {
-        let len = rest
-            .iter()
-            .take_while(|&&byte| is_email_domain_label_byte(byte))
-            .count();
-        if len == 0 {
-            return false;
+    let rest = &rest[digits_len..];
+    if let Some(after_comma) = rest.strip_prefix(',') {
+        let count_len = after_comma.bytes().take_while(u8::is_ascii_digit).count();
+        if count_len == 0 {
+            return None;
         }
-        let label = &rest[..len];
-        if !label[0].is_ascii_alphanumeric() || !label[len - 1].is_ascii_alphanumeric() {
-            return false;
-        }
-        label_count += 1;
-        if label_count >= 2
-            && label
-                .iter()
-                .take_while(|&&byte| byte.is_ascii_alphabetic())
-                .count()
-                >= 2
-        {
-            return true;
-        }
-        rest = &rest[len..];
-        let Some(next) = rest.strip_prefix(b".") else {
+        Some(&after_comma[count_len..])
+    } else {
+        Some(rest)
+    }
+}
+
+fn strip_unified_diff_hunk_header(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("@@ ")?;
+    let rest = strip_diff_range(rest, '-')?;
+    let rest = rest.strip_prefix(' ')?;
+    let rest = strip_diff_range(rest, '+')?;
+    let rest = rest.strip_prefix(" @@")?;
+    if rest.is_empty() || rest.starts_with(' ') {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+fn contains_forbidden_at(text: &str) -> bool {
+    text.split('\n').any(|raw_line| {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let check = strip_unified_diff_hunk_header(line).unwrap_or(line);
+        check.contains('@')
+    })
+}
+
+fn is_ls_mode(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    let core = match bytes.len() {
+        10 => bytes,
+        11 if matches!(bytes[10], b'+' | b'.') => &bytes[..10],
+        _ => return false,
+    };
+    matches!(core[0], b'-' | b'd' | b'l' | b'b' | b'c' | b'p' | b's')
+        && matches!(core[1], b'r' | b'-')
+        && matches!(core[2], b'w' | b'-')
+        && matches!(core[3], b'x' | b's' | b'S' | b'-')
+        && matches!(core[4], b'r' | b'-')
+        && matches!(core[5], b'w' | b'-')
+        && matches!(core[6], b'x' | b's' | b'S' | b'-')
+        && matches!(core[7], b'r' | b'-')
+        && matches!(core[8], b'w' | b'-')
+        && matches!(core[9], b'x' | b't' | b'T' | b'-')
+}
+
+fn is_ls_size(token: &str) -> bool {
+    let body = token
+        .strip_suffix(|ch: char| matches!(ch, 'B' | 'K' | 'M' | 'G' | 'T' | 'P' | 'E'))
+        .unwrap_or(token);
+    let mut parts = body.split('.');
+    let Some(whole) = parts.next() else {
+        return false;
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(frac), None) => !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+fn contains_unsanitized_ls_long_line(text: &str) -> bool {
+    text.split('\n').any(|raw_line| {
+        let mut tokens = raw_line.split_ascii_whitespace();
+        let (Some(mode), Some(links), Some(owner), Some(group), Some(size)) = (
+            tokens.next(),
+            tokens.next(),
+            tokens.next(),
+            tokens.next(),
+            tokens.next(),
+        ) else {
             return false;
         };
-        rest = next;
-    }
+        if !is_ls_mode(mode) || !links.bytes().all(|b| b.is_ascii_digit()) || !is_ls_size(size) {
+            return false;
+        }
+        !ALLOWED_LS_OWNERS.contains(&owner) || !ALLOWED_LS_OWNERS.contains(&group)
+    })
 }
 
-fn contains_email_address(bytes: &[u8]) -> bool {
-    for (at, &byte) in bytes.iter().enumerate() {
-        if byte != b'@' || at == 0 {
-            continue;
-        }
-        if !is_email_local_byte(bytes[at - 1]) || bytes[at - 1] == b'.' {
-            continue;
-        }
-        let mut local_start = at;
-        while local_start > 0 && is_email_local_byte(bytes[local_start - 1]) {
-            local_start -= 1;
-        }
-        if !bytes[local_start..at].iter().any(u8::is_ascii_alphanumeric) {
-            continue;
-        }
-        if has_email_domain(&bytes[at + 1..]) {
-            return true;
-        }
-    }
-    false
-}
-
-fn find_forbidden_marker_in_bytes(bytes: &[u8]) -> Option<&'static str> {
+fn find_forbidden_marker(text: &str) -> Option<&'static str> {
     const MARKERS: [&str; 6] = ["/home/", "/Users/", "C:\\", "/tmp/", "Bearer ", "ghp_"];
-    if let Some(marker) = MARKERS
-        .into_iter()
-        .find(|marker| contains_bytes(bytes, marker.as_bytes()))
-    {
+    if contains_forbidden_at(text) {
+        return Some("@");
+    }
+    if let Some(marker) = MARKERS.into_iter().find(|marker| text.contains(marker)) {
         return Some(marker);
     }
+    let bytes = text.as_bytes();
     let has_sk_token = bytes.windows(3).enumerate().any(|(idx, window)| {
         window == b"sk-"
             && (idx == 0 || (!bytes[idx - 1].is_ascii_alphanumeric() && bytes[idx - 1] != b'_'))
@@ -1484,7 +1506,10 @@ fn find_forbidden_marker_in_bytes(bytes: &[u8]) -> Option<&'static str> {
     if has_sk_token {
         return Some("sk-");
     }
-    contains_email_address(bytes).then_some("email")
+    if contains_unsanitized_ls_long_line(text) {
+        return Some("ls -l owner/group");
+    }
+    None
 }
 
 #[test]
@@ -1495,13 +1520,77 @@ fn sanitization_scan_matches_sk_only_at_token_start() {
     assert_eq!(find_forbidden_marker("sk-test-123"), Some("sk-"));
     assert_eq!(find_forbidden_marker("api_key=sk-test"), Some("sk-"));
     assert_eq!(find_forbidden_marker("token sk-1"), Some("sk-"));
+
+    assert_eq!(find_forbidden_marker("@@ -1,2 +1,3 @@"), None);
+    assert_eq!(find_forbidden_marker("@@ -1 +1 @@"), None);
+    assert_eq!(
+        find_forbidden_marker("@@ -1,2 +1,3 @@\n+line three\n"),
+        None
+    );
+    assert_eq!(find_forbidden_marker("@@ -10,5 +12,0 @@ fn demo()"), None);
+    assert_eq!(find_forbidden_marker("user@host"), Some("@"));
+    assert_eq!(find_forbidden_marker("alice@example.com"), Some("@"));
+    assert_eq!(find_forbidden_marker("@scope/pkg"), Some("@"));
+    assert_eq!(find_forbidden_marker("pkg@1.2.3"), Some("@"));
+    assert_eq!(
+        find_forbidden_marker("@@ -1,2 +1,3 @@ user@host"),
+        Some("@")
+    );
+    assert_eq!(find_forbidden_marker("@@ not a hunk @@"), Some("@"));
+    assert_eq!(find_forbidden_marker("prefix @@ -1,2 +1,3 @@"), Some("@"));
+
+    assert_eq!(
+        find_forbidden_marker("drwxrwxr-x 2 user user 4096 Dec 12 00:04 ."),
+        None
+    );
+    assert_eq!(
+        find_forbidden_marker("-rw-r--r-- 1 root root 17 Dec 11 12:09 note.txt"),
+        None
+    );
+    assert_eq!(
+        find_forbidden_marker("-rw-r--r-- 1 user root 4.0K Dec 11 12:09 note.txt"),
+        None
+    );
+    assert_eq!(
+        find_forbidden_marker("-rw-rw-r-- 1 alice staff 17 Dec 11 12:09 note.txt"),
+        Some("ls -l owner/group")
+    );
+    assert_eq!(
+        find_forbidden_marker("drwxrwxr-x 2 bob devs 4096 Dec 12 00:04 ."),
+        Some("ls -l owner/group")
+    );
+    assert_eq!(
+        find_forbidden_marker("-rw-r--r-- 1 user staff 17 Dec 11 12:09 note.txt"),
+        Some("ls -l owner/group")
+    );
+    assert_eq!(
+        find_forbidden_marker("-rw-r--r-- 1 alice user 17 Dec 11 12:09 note.txt"),
+        Some("ls -l owner/group")
+    );
+    assert_eq!(
+        find_forbidden_marker("-rwxr-xr-x. 1 alice wheel 4.0K Dec 11 12:09 run.sh"),
+        Some("ls -l owner/group")
+    );
 }
 
 fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
     fn walk_strings(value: &Value, visit: &mut impl FnMut(&str)) {
         match value {
             Value::String(text) => visit(text),
-            Value::Array(items) => items.iter().for_each(|item| walk_strings(item, visit)),
+            Value::Array(items) => {
+                if items.len() >= 2 && items.iter().all(Value::is_string) {
+                    let mut joined = String::new();
+                    for item in items {
+                        if let Some(text) = item.as_str() {
+                            joined.push_str(text);
+                        }
+                    }
+                    visit(&joined);
+                }
+                for item in items {
+                    walk_strings(item, visit);
+                }
+            }
             Value::Object(map) => {
                 for (key, item) in map {
                     visit(key);
@@ -1527,38 +1616,40 @@ fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
             }
         };
         match &input.channel {
-            ChannelInput::Hook { payload, .. }
-            | ChannelInput::Statusline { payload }
-            | ChannelInput::Mod { payload } => {
+            ChannelInput::Hook { event, payload } => {
+                check_text(event);
                 walk_strings(payload, &mut check_text);
             }
-            ChannelInput::Transcript { rows, .. } | ChannelInput::SessionFile { rows, .. } => {
+            ChannelInput::Statusline { payload } | ChannelInput::Mod { payload } => {
+                walk_strings(payload, &mut check_text);
+            }
+            ChannelInput::Transcript { path, rows } | ChannelInput::SessionFile { path, rows } => {
+                check_text(path);
                 for value in rows {
                     walk_strings(value, &mut check_text);
                 }
             }
-            ChannelInput::File { path, content, .. } => {
+            ChannelInput::File {
+                root: _,
+                path,
+                content,
+            } => {
                 check_text(path);
                 check_text(content);
             }
-            ChannelInput::Sqlite { path, tables, .. } => {
-                let mut check_sqlite_text = |text: &str| {
-                    if violation.is_none()
-                        && let Some(marker) = find_forbidden_marker_in_bytes(text.as_bytes())
-                    {
-                        violation = Some(format!(
-                            "sqlite `{path}` contains forbidden marker {marker:?}: {text:?}"
-                        ));
-                    }
-                };
-                check_sqlite_text(path);
+            ChannelInput::Sqlite {
+                root: _,
+                path,
+                tables,
+            } => {
+                check_text(path);
                 for (table_name, table) in tables {
-                    check_sqlite_text(table_name);
-                    check_sqlite_text(&table.ddl);
+                    check_text(table_name);
+                    check_text(&table.ddl);
                     for row in &table.rows {
                         for (column, value) in row {
-                            check_sqlite_text(column);
-                            walk_strings(value, &mut check_sqlite_text);
+                            check_text(column);
+                            walk_strings(value, &mut check_text);
                         }
                     }
                 }
@@ -1567,9 +1658,9 @@ fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
                 CapturedProbe::Subprocess {
                     program,
                     args,
+                    exit_code: _,
                     stdout,
                     stderr,
-                    ..
                 } => {
                     check_text(program);
                     for arg in args {
@@ -1578,7 +1669,11 @@ fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
                     check_text(stdout);
                     check_text(stderr);
                 }
-                CapturedProbe::Http { url, body, .. } => {
+                CapturedProbe::Http {
+                    url,
+                    status: _,
+                    body,
+                } => {
                     check_text(url);
                     check_text(body);
                 }
@@ -1756,6 +1851,15 @@ fn sanitization_scan_checks_sqlite_opencode_dbs_and_tmp_paths() {
             "value": { "type": "oauth", "access": "tok-sample-1" }
         }]),
     );
+    let diff_hunk_db = sqlite_sample(
+        clean_session.clone(),
+        json!([{
+            "id": "msg-diff",
+            "session_id": "ses-clean",
+            "data": { "patch": "@@ -1,2 +1,3 @@\n+added line\n" }
+        }]),
+        json!([]),
+    );
     let non_email_at_db = sqlite_sample(
         clean_session.clone(),
         json!([{
@@ -1798,17 +1902,85 @@ fn sanitization_scan_checks_sqlite_opencode_dbs_and_tmp_paths() {
         }]),
     );
     let api_key_db = sqlite_sample(
-        clean_session,
+        clean_session.clone(),
         json!([]),
         json!([{
             "id": "cred-sk",
             "value": { "type": "api", "key": "sk-live-123456" }
         }]),
     );
+    let ls_long_db = sqlite_sample(
+        clean_session,
+        json!([{
+            "id": "msg-ls",
+            "session_id": "ses-clean",
+            "data": { "output": "total 8\n-rw-rw-r-- 1 alice staff 17 Dec 11 12:09 note.txt" }
+        }]),
+        json!([]),
+    );
 
     let mut text_tmp = valid_sample_json();
     text_tmp["steps"][0]["channel"]["payload"]["cwd"] = json!("/tmp/scratch-home/project");
     let text_tmp_sample = parse_value(&text_tmp).expect("text tmp sample parses");
+
+    let mut text_ls_clean = valid_sample_json();
+    text_ls_clean["steps"][0]["channel"]["payload"]["output"] = json!(
+        "drwxrwxr-x 2 user user 4096 Dec 12 00:04 .\n-rw-r--r-- 1 root root 17 Dec 11 12:09 note.txt"
+    );
+    let text_ls_clean_sample = parse_value(&text_ls_clean).expect("text ls clean sample parses");
+
+    let mut text_ls_dirty = valid_sample_json();
+    text_ls_dirty["steps"][0]["channel"]["payload"]["output"] =
+        json!("drwxrwxr-x 2 alice staff 4096 Dec 12 00:04 .");
+    let text_ls_dirty_sample = parse_value(&text_ls_dirty).expect("text ls dirty sample parses");
+
+    let mut split_chunks = valid_sample_json();
+    split_chunks["steps"][0]["channel"]["payload"]["stream"] = json!([
+        { "kind": "text-chunks", "texts": ["run in ", "/ho", "me/alice/project"] }
+    ]);
+    let split_chunks_sample = parse_value(&split_chunks).expect("split chunks sample parses");
+
+    let mut split_tmp_chunks = valid_sample_json();
+    split_tmp_chunks["steps"][0]["channel"]["payload"]["args"] = json!(["/t", "mp/scratch/run"]);
+    let split_tmp_chunks_sample =
+        parse_value(&split_tmp_chunks).expect("split tmp chunks sample parses");
+
+    let mut hook_event_dirty = valid_sample_json();
+    hook_event_dirty["steps"][0]["channel"]["event"] = json!("user@host");
+    let hook_event_dirty_sample =
+        parse_value(&hook_event_dirty).expect("dirty hook event sample parses");
+
+    let mut transcript_path_dirty = valid_sample_json();
+    transcript_path_dirty["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "transcript",
+                "path": "projects/home/alice/session.jsonl",
+                "rows": [{ "type": "user" }]
+            }
+        },
+        { "kind": "checkpoint", "status": "running" }
+    ]);
+    let transcript_path_dirty_sample =
+        parse_value(&transcript_path_dirty).expect("dirty transcript path sample parses");
+
+    let mut session_file_path_dirty = valid_sample_json();
+    session_file_path_dirty["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "session_file",
+                "path": "sessions/tmp/scratch/session.jsonl",
+                "rows": [{ "type": "user" }]
+            }
+        },
+        { "kind": "checkpoint", "status": "running" }
+    ]);
+    let session_file_path_dirty_sample =
+        parse_value(&session_file_path_dirty).expect("dirty session_file path sample parses");
 
     let cases: Vec<(&str, Option<&str>, Result<(), String>)> = vec![
         (
@@ -1817,8 +1989,13 @@ fn sanitization_scan_checks_sqlite_opencode_dbs_and_tmp_paths() {
             check_sample_sanitization(&clean_db),
         ),
         (
-            "sqlite text with non-email @ tokens",
+            "sqlite text with unified-diff hunk header",
             None,
+            check_sample_sanitization(&diff_hunk_db),
+        ),
+        (
+            "sqlite text with non-email @ tokens",
+            Some("@"),
             check_sample_sanitization(&non_email_at_db),
         ),
         (
@@ -1833,12 +2010,12 @@ fn sanitization_scan_checks_sqlite_opencode_dbs_and_tmp_paths() {
         ),
         (
             "opencode db with email in message",
-            Some("email"),
+            Some("@"),
             check_sample_sanitization(&email_msg_db),
         ),
         (
             "opencode db with email in session title",
-            Some("email"),
+            Some("@"),
             check_sample_sanitization(&email_title_db),
         ),
         (
@@ -1852,9 +2029,49 @@ fn sanitization_scan_checks_sqlite_opencode_dbs_and_tmp_paths() {
             check_sample_sanitization(&api_key_db),
         ),
         (
+            "opencode db with unsanitized ls -l line",
+            Some("ls -l owner/group"),
+            check_sample_sanitization(&ls_long_db),
+        ),
+        (
             "text payload with /tmp/ path",
             Some("/tmp/"),
             check_sample_sanitization(&text_tmp_sample),
+        ),
+        (
+            "text payload with sanitized ls -l placeholders",
+            None,
+            check_sample_sanitization(&text_ls_clean_sample),
+        ),
+        (
+            "text payload with unsanitized ls -l owner/group",
+            Some("ls -l owner/group"),
+            check_sample_sanitization(&text_ls_dirty_sample),
+        ),
+        (
+            "text payload with /home/ split across string array chunks",
+            Some("/home/"),
+            check_sample_sanitization(&split_chunks_sample),
+        ),
+        (
+            "text payload with /tmp/ split across string array chunks",
+            Some("/tmp/"),
+            check_sample_sanitization(&split_tmp_chunks_sample),
+        ),
+        (
+            "hook event field with @ marker",
+            Some("@"),
+            check_sample_sanitization(&hook_event_dirty_sample),
+        ),
+        (
+            "transcript path field with /home/ marker",
+            Some("/home/"),
+            check_sample_sanitization(&transcript_path_dirty_sample),
+        ),
+        (
+            "session_file path field with /tmp/ marker",
+            Some("/tmp/"),
+            check_sample_sanitization(&session_file_path_dirty_sample),
         ),
     ];
 
@@ -2445,16 +2662,11 @@ fn sqlite_channel_validates_schema_and_rejects_unbuildable_shapes() {
         }
     ));
 
+    let mut empty_tables = valid.clone();
+    empty_tables["steps"][0]["channel"]["tables"] = json!({});
+    parse_value(&empty_tables).expect("empty sqlite tables map is valid");
+
     let invalid_cases = [
-        (
-            "empty tables",
-            json!({
-                "type": "sqlite",
-                "root": "home",
-                "path": "db.sqlite",
-                "tables": {}
-            }),
-        ),
         (
             "parent traversal path",
             json!({
@@ -2664,21 +2876,6 @@ fn sanitization_scan_checks_sqlite_path_ddl_keys_and_nested_values() {
             "/home/",
         ),
         (
-            "row key",
-            json!({
-                "type": "sqlite",
-                "root": "home",
-                "path": "opencode.db",
-                "tables": {
-                    "items": {
-                        "ddl": "CREATE TABLE items (\"/tmp/col\" TEXT)",
-                        "rows": [{ "/tmp/col": "ok" }]
-                    }
-                }
-            }),
-            "/tmp/",
-        ),
-        (
             "string value",
             json!({
                 "type": "sqlite",
@@ -2691,7 +2888,52 @@ fn sanitization_scan_checks_sqlite_path_ddl_keys_and_nested_values() {
                     }
                 }
             }),
-            "email",
+            "@",
+        ),
+        (
+            "non-email @ token",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "opencode.db",
+                "tables": {
+                    "items": {
+                        "ddl": "CREATE TABLE items (k TEXT)",
+                        "rows": [{ "k": "user@host" }]
+                    }
+                }
+            }),
+            "@",
+        ),
+        (
+            "ls -l line",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "opencode.db",
+                "tables": {
+                    "items": {
+                        "ddl": "CREATE TABLE items (k TEXT)",
+                        "rows": [{ "k": "-rw-r--r-- 1 alice staff 17 Dec 11 12:09 note.txt" }]
+                    }
+                }
+            }),
+            "ls -l owner/group",
+        ),
+        (
+            "split marker array",
+            json!({
+                "type": "sqlite",
+                "root": "home",
+                "path": "opencode.db",
+                "tables": {
+                    "items": {
+                        "ddl": "CREATE TABLE items (v TEXT)",
+                        "rows": [{ "v": { "chunks": ["/ho", "me/alice/project"] } }]
+                    }
+                }
+            }),
+            "/home/",
         ),
         (
             "nested json value",
@@ -2736,6 +2978,27 @@ fn sanitization_scan_checks_sqlite_path_ddl_keys_and_nested_values() {
             "{label}: expected `{expected_marker}` in `{err}`"
         );
     }
+
+    let mut dirty_row_key_doc = base;
+    dirty_row_key_doc["steps"][0]["channel"] = json!({
+        "type": "sqlite",
+        "root": "home",
+        "path": "opencode.db",
+        "tables": {
+            "items": {
+                "ddl": "CREATE TABLE items (k TEXT)",
+                "rows": [{ "/tmp/col": "ok" }]
+            }
+        }
+    });
+    let dirty_row_key_sample: Sample =
+        serde_json::from_value(dirty_row_key_doc).expect("row-key sample deserializes");
+    let err = check_sample_sanitization(&dirty_row_key_sample)
+        .expect_err("dirty sqlite row key alone must fail sanitization");
+    assert!(
+        err.contains("/tmp/") && err.contains("/tmp/col") && !err.contains("CREATE TABLE"),
+        "row key case must trip on row key alone, got `{err}`"
+    );
 }
 
 #[test]
