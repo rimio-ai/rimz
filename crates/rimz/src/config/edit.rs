@@ -274,9 +274,7 @@ impl ConfigEditor {
                 && let Some(entry) = item_at(&doc, &doc_key[..4]).and_then(Item::as_table_like)
             {
                 if entry.len() == 1 && entry.contains_key("units") {
-                    let parent_doc_key = doc_key[..4].to_vec();
-                    convert_inline_tables(&mut doc, &parent_doc_key)?;
-                    remove_keeping_comments(&mut doc, &parent_doc_key)?;
+                    remove_keeping_comments(&mut doc, &doc_key[..4])?;
                     let edited = doc.to_string();
                     MachineConfig::parse_text_for_edit(
                         file.path(),
@@ -1837,7 +1835,6 @@ fn receipt_value(mut value: Value) -> String {
 fn file_kind_for_key(path: &[String]) -> MachineConfigFileKind {
     match path.first().map(String::as_str) {
         Some("theme") => MachineConfigFileKind::Theme,
-        Some("agents" | "subagents") => MachineConfigFileKind::Core,
         Some("loop") => MachineConfigFileKind::Loop,
         _ => MachineConfigFileKind::Core,
     }
@@ -2194,11 +2191,10 @@ fn is_disallowed_set_container(path: &[String]) -> bool {
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "use" && path.len() > 3)
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "budget" && path.len() > 3)
         || matches!(path, [root, child] | [root, child, _] if root == "accounts" && child == "capacity")
-        || matches!(path, [root, child] if root == "agents" && matches!(child.as_str(), "profiles" | "teams" | "commands"))
+        || matches!(path, [root, child] if root == "agents" && child == "commands")
         || matches!(path, [root, child, _, ..] if root == "agents" && child == "commands" && path.len() > 3)
         || matches!(path, [root, child] if root == "tiers" && child == "display")
         || matches!(path, [root, child, _, ..] if root == "tiers" && child == "display" && path.len() > 3)
-        || matches!(path, [root, child, _] if root == "agents" && matches!(child.as_str(), "profiles" | "teams"))
         || matches!(path, [root, child] if root == "theme" && matches!(child.as_str(), "display" | "colors" | "providers" | "animations"))
         || matches!(path, [root, display, child] if root == "theme" && display == "display" && matches!(child.as_str(), "context_meter" | "budget_bar" | "highlight_steps" | "popup"))
         || matches!(path, [root, display, budget, child] if root == "theme" && display == "display" && budget == "budget_bar" && child == "burn_rate")
@@ -2213,7 +2209,6 @@ fn is_disallowed_set_container(path: &[String]) -> bool {
                         && ANIMATION_FIELDS.contains(&field.as_str()))
         )
         || matches!(path, [root, child, _, _, ..] if root == "theme" && child == "animations" && path.len() > 4)
-        || matches!(path, [root, child, set] if root == "theme" && child == "glyphs" && is_named_glyph_set(set))
         || matches!(path, [root, child, set, ..] if root == "theme" && child == "glyphs" && is_named_glyph_set(set) && path.len() < 5)
         || matches!(
             path,
@@ -2246,8 +2241,7 @@ fn parse_edit_value(raw: &str) -> Value {
 /// gets its own branch in `validate_set_value`, pinned beside the `gc.tmp_floor_min` cases in
 /// `crates/rimz/src/config/edit/tests.rs`; otherwise `rimz config set <key> 1024` is refused.
 fn parse_set_value(path: &[String], raw: &str) -> Value {
-    if matches!(path, [root, profiles, _, field] if matches!(root.as_str(), "agents" | "subagents") && profiles == "profiles" && field == "auto-compact")
-        || matches!(path, [root, child, _] if root == "accounts" && child == "use")
+    if matches!(path, [root, child, _] if root == "accounts" && child == "use")
         || matches!(path, [root, kind, _, field] if root == "accounts" && is_named_account_kind(kind) && field == "label")
         || matches!(path, [root, capacity, _, _, field] if root == "accounts" && capacity == "capacity" && field == "until")
         || matches!(path, [root, _, _] if root == "models")
