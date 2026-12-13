@@ -380,12 +380,8 @@ impl<'de> Deserialize<'de> for ThemeGlyphsConfig {
         }
 
         let raw = RawThemeGlyphsConfig::deserialize(deserializer)?;
-        if let Some(set) = raw.set.as_deref()
-            && !is_named_glyph_set(set)
-        {
-            return Err(serde::de::Error::custom(format!(
-                "unknown theme glyph set `{set}`; expected unicode or nerd_font"
-            )));
+        if let Some(set) = raw.set.as_deref() {
+            validate_glyph_source(set).map_err(serde::de::Error::custom)?;
         }
         Ok(Self {
             set: raw.set,
