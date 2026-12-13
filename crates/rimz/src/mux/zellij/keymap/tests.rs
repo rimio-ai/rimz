@@ -767,3 +767,109 @@ fn normal_mode_sorts_first() {
         assert!(KeyMode::Normal < mode, "{mode:?}");
     }
 }
+
+fn zellij_rimz_argv(commands: &[Vec<String>], index: usize) -> Vec<String> {
+    let words = &commands[index];
+    assert_eq!(
+        &words[..4],
+        ["--mux", "zellij", "--root", "/project"],
+        "expected zellij wrapper: {words:?}"
+    );
+    let mut out = Vec::new();
+    let mut idx = 4;
+    while idx < words.len() {
+        if words[idx] == "--session-name" {
+            idx += 2;
+            continue;
+        }
+        out.push(words[idx].clone());
+        idx += 1;
+    }
+    out
+}
+
+#[test]
+fn registry_runs_match_zellij_compile() {
+    use crate::config::keys::registry::{self, ActionRuns};
+
+    for info in registry::actions() {
+        let name = KeyActionName::parse(info.id)
+            .unwrap_or_else(|| panic!("registry id not in KeyActionName: {}", info.id));
+        let mut commands = Vec::new();
+        let compiled = step(
+            &KeyAction::Named(name),
+            Some(KeyChord::Ctrl('b')),
+            "room",
+            Path::new("/project"),
+            &mut commands,
+        );
+        match &info.runs {
+            ActionRuns::Rimz(expected) => {
+                let index = compiled
+                    .get("run")
+                    .or_else(|| compiled.get("run_focused"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| {
+                        panic!("{} expected run/run_focused step, got {compiled}", info.id)
+                    }) as usize;
+                assert_eq!(
+                    zellij_rimz_argv(&commands, index),
+                    *expected,
+                    "{} rimz argv drifted from zellij compile",
+                    info.id
+                );
+            }
+            ActionRuns::PaletteTab(mode) => {
+                assert_eq!(compiled, json!({"palette": mode.as_str()}), "{}", info.id);
+                assert!(commands.is_empty(), "{}", info.id);
+            }
+            ActionRuns::KeysHelp => {
+                let index = compiled
+                    .get("float")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| panic!("{} expected float step, got {compiled}", info.id))
+                    as usize;
+                assert_eq!(
+                    zellij_rimz_argv(&commands, index),
+                    ["keys", "--wait"],
+                    "{}",
+                    info.id
+                );
+            }
+            ActionRuns::Mode(mode) => {
+                assert_eq!(compiled, json!({"mode": mode_word(*mode)}), "{}", info.id);
+                assert!(commands.is_empty(), "{}", info.id);
+            }
+            ActionRuns::Mux { on_sidebar: None } => {
+                let is_mux_native = compiled.get("action").is_some()
+                    || compiled == json!({"mode": "scroll"})
+                    || (compiled.get("guard").is_some() && compiled["guard"].get("run").is_none());
+                assert!(
+                    is_mux_native,
+                    "{} expected mux-native step, got {compiled}",
+                    info.id
+                );
+                assert!(commands.is_empty(), "{}", info.id);
+            }
+            ActionRuns::Mux {
+                on_sidebar: Some(expected),
+            } => {
+                assert!(
+                    compiled["guard"]["action"].is_array(),
+                    "{} expected guarded mux action, got {compiled}",
+                    info.id
+                );
+                let index = compiled["guard"]["run"].as_u64().unwrap_or_else(|| {
+                    panic!("{} expected guard.run index, got {compiled}", info.id)
+                }) as usize;
+                assert_eq!(
+                    zellij_rimz_argv(&commands, index),
+                    *expected,
+                    "{} on_sidebar argv drifted from zellij compile",
+                    info.id
+                );
+            }
+            ActionRuns::Custom(_) => panic!("static registry must not hold Custom: {}", info.id),
+        }
+    }
+}

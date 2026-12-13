@@ -1,8 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use super::sidebar::{self, SidebarAction, SidebarChord, SidebarKeymap};
-use super::{KeyChord, KeyMode, KeyPaletteMode, RoomKeymap};
+use super::{
+    KeyAction, KeyActionName, KeyChord, KeyMode, KeyPaletteMode, KeySplitDirection, RoomKeymap,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ActionFamily {
@@ -526,18 +528,171 @@ pub fn action_info(id: &str) -> Option<&'static ActionInfo> {
 }
 
 pub fn mode_entry_path(keymap: &RoomKeymap, mode: KeyMode) -> Option<Vec<KeyChord>> {
-    let _ = (keymap, mode);
+    if mode == KeyMode::Normal {
+        return Some(Vec::new());
+    }
+    let mut visited = BTreeSet::from([KeyMode::Normal]);
+    let mut queue = VecDeque::from([(KeyMode::Normal, Vec::new())]);
+    while let Some((current, path)) = queue.pop_front() {
+        let Some(bindings) = keymap.modes.get(&current) else {
+            continue;
+        };
+        for (&chord, action) in bindings {
+            let KeyAction::Named(KeyActionName::Mode(next)) = action else {
+                continue;
+            };
+            if !visited.insert(*next) {
+                continue;
+            }
+            let mut next_path = Vec::with_capacity(path.len() + 1);
+            next_path.extend_from_slice(&path);
+            next_path.push(chord);
+            if *next == mode {
+                return Some(next_path);
+            }
+            queue.push_back((*next, next_path));
+        }
+    }
     None
 }
 
+fn action_runs(action: &KeyAction) -> ActionRuns {
+    match action {
+        KeyAction::Run { args } => ActionRuns::Custom(args.clone()),
+        KeyAction::Named(name) => action_info(&name.to_string())
+            .map(|info| info.runs.clone())
+            .unwrap_or_else(|| match *name {
+                KeyActionName::Palette(mode) => ActionRuns::PaletteTab(mode),
+                KeyActionName::KeysHelp => ActionRuns::KeysHelp,
+                KeyActionName::Mode(mode) => ActionRuns::Mode(mode),
+                KeyActionName::Command { args, .. } => ActionRuns::Rimz(args),
+                KeyActionName::CardClose => ActionRuns::Rimz(&["sidebar", "close"]),
+                KeyActionName::TabClose => ActionRuns::Rimz(&["sidebar", "close", "--tab"]),
+                KeyActionName::PaneSplit(KeySplitDirection::Down) => ActionRuns::Mux {
+                    on_sidebar: Some(&["sidebar", "split", "down"]),
+                },
+                KeyActionName::PaneSplit(KeySplitDirection::Right) => ActionRuns::Mux {
+                    on_sidebar: Some(&["sidebar", "split", "right"]),
+                },
+                _ => ActionRuns::Mux { on_sidebar: None },
+            }),
+    }
+}
+
+fn binding_origin(keymap: &RoomKeymap, mode: KeyMode, chord: KeyChord) -> BindingOrigin {
+    if keymap.user_bindings.contains(&(mode, chord)) {
+        BindingOrigin::User(mode)
+    } else if let Some(keymap) = keymap.keymap_name {
+        BindingOrigin::Bundled { keymap }
+    } else {
+        BindingOrigin::Native
+    }
+}
+
+fn resolved_binding(
+    keymap: &RoomKeymap,
+    mode: KeyMode,
+    entry: Option<&[KeyChord]>,
+    chord: KeyChord,
+    action: &KeyAction,
+) -> KeyBinding {
+    let chord_path = entry.map(|prefix| {
+        let mut full = Vec::with_capacity(prefix.len() + 1);
+        full.extend_from_slice(prefix);
+        full.push(chord);
+        full
+    });
+    KeyBinding {
+        mode,
+        chord,
+        chord_path,
+        origin: binding_origin(keymap, mode, chord),
+        runs: action_runs(action),
+    }
+}
+
 pub fn bindings_by_action(keymap: &RoomKeymap) -> BTreeMap<String, Vec<KeyBinding>> {
-    let _ = (keymap.keymap_name, &keymap.user_bindings);
-    BTreeMap::new()
+    let mut out: BTreeMap<String, Vec<KeyBinding>> = BTreeMap::new();
+    for mode in MODE_ORDER {
+        let Some(bindings) = keymap.modes.get(&mode) else {
+            continue;
+        };
+        let entry = mode_entry_path(keymap, mode);
+        for (&chord, action) in bindings {
+            let binding = resolved_binding(keymap, mode, entry.as_deref(), chord, action);
+            out.entry(action.to_string()).or_default().push(binding);
+        }
+    }
+    out
+}
+
+const ROOM_VALUE_FLAGS: &[&str] = &[
+    "--session-name",
+    "--from-pane",
+    "--client",
+    "--mux",
+    "--root",
+];
+const ROOM_BOOL_FLAGS: &[&str] = &["--tmux", "--zellij"];
+
+fn strip_room_flags<'a>(argv: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut iter = argv.into_iter();
+    let mut after_double_dash = false;
+    while let Some(arg) = iter.next() {
+        if after_double_dash {
+            out.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            out.push(arg);
+            continue;
+        }
+        if ROOM_VALUE_FLAGS.contains(&arg) {
+            let _ = iter.next();
+            continue;
+        }
+        if ROOM_VALUE_FLAGS.iter().any(|flag| {
+            arg.strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+        }) {
+            continue;
+        }
+        if ROOM_BOOL_FLAGS.contains(&arg) {
+            continue;
+        }
+        out.push(arg);
+    }
+    out
 }
 
 pub fn bindings_for_argv(keymap: &RoomKeymap, argv: &[&str]) -> Vec<KeyBinding> {
-    let _ = (keymap, argv);
-    Vec::new()
+    let target = strip_room_flags(argv.iter().copied());
+    if target.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for mode in MODE_ORDER {
+        let Some(bindings) = keymap.modes.get(&mode) else {
+            continue;
+        };
+        let entry = mode_entry_path(keymap, mode);
+        for (&chord, action) in bindings {
+            let binding = resolved_binding(keymap, mode, entry.as_deref(), chord, action);
+            let matched = match &binding.runs {
+                ActionRuns::Rimz(cmd) => strip_room_flags(cmd.iter().copied()) == target,
+                ActionRuns::Custom(args) => {
+                    strip_room_flags(args.iter().map(String::as_str)) == target
+                }
+                _ => false,
+            };
+            if matched {
+                matches.push(binding);
+            }
+        }
+    }
+    matches
 }
 
 pub fn sidebar_bindings(keymap: &SidebarKeymap) -> Vec<SidebarEntry> {
@@ -582,9 +737,58 @@ pub fn display_chord_path(path: &[KeyChord]) -> String {
         .join(" ")
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DigitChordKind {
+    Character,
+    Alt,
+    Ctrl,
+}
+
+fn digit_chord(chord: KeyChord) -> Option<(DigitChordKind, u8)> {
+    let (kind, ch) = match chord {
+        KeyChord::Character(ch) => (DigitChordKind::Character, ch),
+        KeyChord::Alt(ch) => (DigitChordKind::Alt, ch),
+        KeyChord::Ctrl(ch) => (DigitChordKind::Ctrl, ch),
+        _ => return None,
+    };
+    ch.is_ascii_digit().then_some((kind, ch as u8 - b'0'))
+}
+
 pub fn display_chord_family(paths: &[&[KeyChord]]) -> Option<String> {
-    let _ = paths;
-    None
+    if paths.len() < 2 {
+        return None;
+    }
+    let (&first_last, prefix) = paths[0].split_last()?;
+    let (kind, first_digit) = digit_chord(first_last)?;
+    let mut digits = Vec::with_capacity(paths.len());
+    digits.push(first_digit);
+    for path in &paths[1..] {
+        let (&last, candidate_prefix) = path.split_last()?;
+        if candidate_prefix != prefix {
+            return None;
+        }
+        let (candidate_kind, digit) = digit_chord(last)?;
+        if candidate_kind != kind {
+            return None;
+        }
+        digits.push(digit);
+    }
+    digits.sort_unstable();
+    if !digits.windows(2).all(|pair| pair[1] == pair[0] + 1) {
+        return None;
+    }
+    let start = char::from(b'0' + digits[0]);
+    let end = char::from(b'0' + *digits.last()?);
+    let range = match kind {
+        DigitChordKind::Character => format!("{start}…{end}"),
+        DigitChordKind::Alt => format!("Alt+{start}…{end}"),
+        DigitChordKind::Ctrl => format!("Ctrl+{start}…{end}"),
+    };
+    if prefix.is_empty() {
+        Some(range)
+    } else {
+        Some(format!("{} {range}", display_chord_path(prefix)))
+    }
 }
 
 pub fn display_sidebar_sequence(sequence: &[SidebarChord]) -> String {
@@ -594,3 +798,6 @@ pub fn display_sidebar_sequence(sequence: &[SidebarChord]) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+#[cfg(test)]
+mod tests;
