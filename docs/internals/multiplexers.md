@@ -25,7 +25,7 @@ Everything in the right column stays above `crates/rimz/src/mux/mod.rs::MuxBacke
 
 ## Choosing a backend
 
-`crates/rimz/src/mux/selection.rs::auto_detect_backend` settles on the `--mux` flag or the enclosing multiplexer's environment before it reads config, so a command run inside a live room always addresses that room.
+`crates/rimz/src/mux/selection.rs::auto_detect_backend` settles on the `--mux` flag or the enclosing multiplexer's environment before it reads config, so a command run inside a live room always addresses that room. When neither is present, it reads `crates/rimz/src/config/mux.rs::MuxConfig::default` and passes it to `crates/rimz/src/mux/selection.rs::select_backend`, which treats an uninstalled configured backend as unset and resolves unset from the installed binaries with tmux as the tiebreak.
 
 Room entry without `--mux` does not trust selection alone, because the room may live on the backend selection would not pick: `crates/rimz/src/room/session.rs::pick_mux_for_session` takes the backend that lists the recorded session. So reset tears the room down on its owner but rebirths it on the resolved default, and `crates/rimz/src/cli/reset.rs::run` runs the birth socket preflight against that default before any teardown when rebirthing.
 
@@ -462,7 +462,7 @@ Session birth proves the property by reading the birth pane's `pane_current_path
 
 ### Room options
 
-Per-window values, rather than global window writes, keep the user's inherited settings (`crates/rimz/src/mux/tmux/options.rs::tmux_window_options`), while server options (clipboard, extended keys, focus events) are global to the RimZ server because tmux has no per-session equivalent.
+Per-window values, rather than global window writes, keep the user's inherited settings (`crates/rimz/src/mux/tmux/options.rs::tmux_window_options`), while server options (clipboard, extended keys, focus events) are global to the RimZ server because tmux has no per-session equivalent. `crates/rimz/src/mux/tmux/options.rs::tmux_server_options` and `crates/rimz/src/mux/tmux/options.rs::tmux_session_options` skip writing `escape-time` or `history-limit` when `escape_time_ms` or `history_limit` exceeds `crates/rimz/src/config/mux.rs::TmuxConfig::INT_MAX` (`i32::MAX`), which is the largest integer tmux accepts.
 
 `rimz reload` reapplies room options to live tmux rooms (`crates/rimz/src/reload.rs::upgrade_live` via `crates/rimz/src/mux/tmux.rs::TmuxBackend::apply_room_options`) and also re-asserts the sidebar's `after-new-window` hook (`crates/rimz/src/mux/tmux/options.rs::after_new_window_hook_set_cmd`) through `crates/rimz/src/mux/tmux/backend.rs::TmuxBackend::reconcile_sidebars` (called by `crates/rimz/src/reload.rs::mount_missing_sidebars` on bare reload and by `crates/rimz/src/reload.rs::repair_live` on `rimz reload --repair`), so updated window settings embedded in that hook reach future windows unless the reconcile pass is skipped (no verified room build or a busy reconcile lock).
 
