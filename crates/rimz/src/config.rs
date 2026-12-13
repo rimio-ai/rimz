@@ -288,6 +288,12 @@ pub(crate) fn forget_loop_memos() {
     }
 }
 
+fn forget_theme_memos() {
+    if let Ok(mut memo) = LOAD_MEMO.lock() {
+        memo.clear();
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct LoadMemoKey {
     config_path: PathBuf,
@@ -481,6 +487,7 @@ type Result<T> = std::result::Result<T, ConfigErr>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfigNotices {
     pub unreadable_files: BTreeMap<PathBuf, String>,
+    unreadable_core_path: Option<PathBuf>,
     legacy_core_roots: bool,
     pub unknown_keys: Vec<UnknownConfigKey>,
     pub key_bindings: BTreeMap<String, String>,
@@ -501,15 +508,7 @@ pub struct UnknownConfigKey {
 
 impl std::fmt::Display for UnknownConfigKey {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.key == "lsp.kill-floor-percent" {
-            return write!(
-                formatter,
-                "config key `{}` in {} is retired and has no effect; the watchdog now stops servers at the reserve (`reserve-percent`, `reserve-min`); run `rimz setup` to remove it",
-                self.key,
-                self.path.display()
-            );
-        }
-        if let Some(fix) = retired_key_fix(&self.key) {
+        if let Some(fix) = retired_key_fix(&self.key, true) {
             return write!(
                 formatter,
                 "config key `{}` in {} is retired and has no effect; {fix}; run `rimz setup` to remove it",
@@ -526,7 +525,13 @@ impl std::fmt::Display for UnknownConfigKey {
     }
 }
 
-fn retired_key_fix(key: &str) -> Option<String> {
+fn retired_key_fix(key: &str, in_named_file: bool) -> Option<String> {
+    if key == "lsp.kill-floor-percent" {
+        return Some(
+            "the watchdog now stops servers at the reserve (`reserve-percent`, `reserve-min`)"
+                .to_owned(),
+        );
+    }
     if key == "sidebar.trunk" {
         return Some(
             "trunk resolves per repository from `origin/HEAD`, then `main`, then `master`; \
@@ -535,9 +540,14 @@ fn retired_key_fix(key: &str) -> Option<String> {
         );
     }
     if matches!(key, "throttle.check" | "throttle.check-timeout") {
-        return Some(
-            "delete it from ~/.rimz/config.toml; `[middleware] launch` replaces it".to_owned(),
-        );
+        let target = if in_named_file {
+            "this file"
+        } else {
+            "~/.rimz/config.toml"
+        };
+        return Some(format!(
+            "delete it from {target}; `[middleware] launch` replaces it"
+        ));
     }
     let new = match key {
         "resume.auto_redeem" => "level",
@@ -717,7 +727,11 @@ pub struct MachineConfig {
 
 impl MachineConfig {
     pub fn require_readable_core(&self, action: &'static str) -> Result<()> {
-        let path = Self::config_path();
+        let path = self
+            .notices
+            .unreadable_core_path
+            .clone()
+            .unwrap_or_else(Self::config_path);
         if let Some(message) = self.notices.unreadable_files.get(&path) {
             return Err(ConfigErr::UnreadableCore {
                 path,
@@ -910,6 +924,9 @@ impl MachineConfig {
                     paths::legacy_roots_fix(&legacy, &home),
                 ),
             );
+        }
+        if notices.unreadable_files.contains_key(files.core_path()) {
+            notices.unreadable_core_path = Some(files.core_path().to_path_buf());
         }
         let theme = recover_parsed(&theme_path, parse_theme_text_collecting, &mut notices);
         let loop_ = recover_parsed(&loop_path, parse_loop_text_collecting, &mut notices);

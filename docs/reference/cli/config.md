@@ -168,6 +168,7 @@ These keys follow the general rule, and `set` checks their format:
 | A key RimZ does not know | `` unknown config key `KEY` `` |
 | A retired `[resume]` redeem key (`resume.auto_redeem`, `resume.auto_redeem_min_gain`, `resume.spend_order`), for `get` and `unset` too | `` config key `KEY` is retired; set `NEW` under `[harness.auto_redeem]`, or under a provider's subtable such as `[harness.auto_redeem.codex]` `` |
 | A retired `[throttle]` check key (`throttle.check`, `throttle.check-timeout`), for `get` and `unset` too | `` config key `KEY` is retired; delete it from ~/.rimz/config.toml; `[middleware] launch` replaces it `` |
+| The retired `lsp.kill-floor-percent` key, for `get` and `unset` too | `` config key `lsp.kill-floor-percent` is retired; the watchdog now stops servers at the reserve (`reserve-percent`, `reserve-min`) `` |
 | A `tiers.display` key whose model name contains a dot, such as `tiers.display.deepseek-v4.1-flash`, for `get` and `unset` too | `` config key `KEY` splits the model name `MODEL` at its dots; write `"MODEL" = "<tier>"` under `[tiers.display]` in ~/.rimz/config.toml instead `` |
 | A whole table, such as `theme.display`, `accounts.use`, or `loop.tasks.<name>`, and any key under `keys.bind` | `` unknown config key `KEY` ``. Set one field inside the table, or edit it in the file. |
 | `notifications`, `palette` | `` config key `KEY` contains the array of tables `TABLE`; edit <path to config.toml> ``, where `TABLE` is `notifications.handler` or `palette.pins` |

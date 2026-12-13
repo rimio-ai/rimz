@@ -3978,6 +3978,25 @@ fn retired_lsp_floor_warns_once_without_changing_other_settings() {
 }
 
 #[test]
+fn retired_throttle_notice_names_its_file_instead_of_default_home() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("custom-config.toml");
+    for key in ["throttle.check", "throttle.check-timeout"] {
+        let rendered = UnknownConfigKey {
+            path: path.clone(),
+            key: key.to_owned(),
+        }
+        .to_string();
+        assert!(
+            rendered.contains(&path.display().to_string())
+                && rendered.contains("delete it from this file")
+                && !rendered.contains("~/.rimz/config.toml"),
+            "{rendered}"
+        );
+    }
+}
+
+#[test]
 fn retired_redeem_keys_and_unknown_auto_redeem_names_warn_without_changing_the_policy() {
     let dir = tempdir().unwrap();
     let path = write(
@@ -4819,6 +4838,32 @@ fn lenient_load_records_malformed_middleware_as_unreadable_core_only() {
         with_semantic_only.notices.unreadable_files
     );
     assert_eq!(with_semantic_only.middleware.launch, vec!["audit"]);
+}
+
+#[test]
+fn require_readable_core_uses_loaded_custom_path() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("custom-config.toml");
+    std::fs::write(&path, "[middleware\n").unwrap();
+    assert_ne!(path, MachineConfig::config_path());
+
+    let loaded = load_lenient_no_fragments(&path);
+    match loaded.require_readable_core("launch") {
+        Err(ConfigErr::UnreadableCore {
+            path: reported,
+            action,
+            show_strict_hint,
+            ..
+        }) => {
+            assert_eq!(reported, path);
+            assert_eq!(action, "launch");
+            assert!(show_strict_hint);
+        }
+        other => panic!(
+            "expected UnreadableCore for {}, got {other:?}",
+            path.display()
+        ),
+    }
 }
 
 #[test]
