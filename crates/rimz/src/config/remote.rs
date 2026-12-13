@@ -2,14 +2,10 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_PASTE_MAX: &str = "1GiB";
 
-/// Laptop-side `rimz remote connect` settings.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct RemoteConfig {
-    /// Relay the keyboard through rimz so Ctrl+V and file drops upload into
-    /// the room; off leaves ssh reading the terminal itself.
     pub paste: bool,
-    /// Total bytes of one upload, written like `gc.tmp_floor_min`.
     #[serde(deserialize_with = "deserialize_paste_max")]
     pub paste_max: String,
 }
@@ -25,7 +21,6 @@ impl Default for RemoteConfig {
 
 impl RemoteConfig {
     pub fn paste_max_bytes(&self) -> u64 {
-        // Deserialization refused any value this parse would refuse.
         crate::utils::size::parse_byte_size(&self.paste_max).unwrap_or(u64::MAX)
     }
 }

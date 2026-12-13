@@ -1,16 +1,10 @@
 use serde::{Deserialize, Serialize, Serializer};
 use std::str::FromStr;
 
-/// Git-worktree launch defaults. Per-machine by design: it names where this
-/// machine stores sibling worktrees and which base ref it prefers for new ones.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WorktreeConfig {
-    /// Directory template for RimZ-owned worktrees. Relative paths resolve from
-    /// the repository root; `{repo}` expands to the root directory basename.
     pub dir: String,
-    /// Base ref for new worktrees. Unset, teams fetch the remote default branch and other callers
-    /// use local `HEAD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<WorktreeBase>,
     pub hooks: WorktreeHooks,

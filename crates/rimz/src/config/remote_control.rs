@@ -2,11 +2,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Opt-in remote-control auto-launch policy keyed by registered agent kind.
-///
-/// Flattening preserves the existing `[remote_control] claude = true` and
-/// `codex = true` TOML while allowing a capable integration to add its key
-/// without extending this config type.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct RemoteControlConfig {
     #[serde(flatten)]
@@ -28,7 +23,6 @@ impl RemoteControlConfig {
         self.enabled.get(kind).copied().unwrap_or(false)
     }
 
-    /// This policy with each named kind turned off.
     pub fn without<'a>(&self, kinds: impl IntoIterator<Item = &'a str>) -> Self {
         let mut config = self.clone();
         for kind in kinds {
@@ -56,8 +50,6 @@ impl<'de> Deserialize<'de> for RemoteControlConfig {
         for (kind, value) in wire.values {
             let known = crate::agents::find_definition(&kind).is_some();
             let Some(enabled) = value.as_bool() else {
-                // Keep machine config forward-compatible with unrelated future
-                // fields while treating boolean keys as agent toggles.
                 if known {
                     return Err(serde::de::Error::custom(format!(
                         "remote-control agent kind `{kind}` must be a boolean (true or false)"
