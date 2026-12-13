@@ -1,5 +1,3 @@
-//! Selectable Alacritty theme catalog and palette loading.
-
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -20,7 +18,6 @@ struct AlacrittyTheme {
     colors: Option<InlinePalette>,
 }
 
-/// Validated colors needed to derive renderer semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedScheme {
     pub(crate) background: (u8, u8, u8),
@@ -35,7 +32,6 @@ pub(crate) struct ParsedScheme {
     pub(crate) selection_background: Option<(u8, u8, u8)>,
 }
 
-/// One bundled scheme's display name and terminal swatch colors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemeSwatch {
     pub name: String,
@@ -55,7 +51,6 @@ struct LoadedScheme {
     parsed: ParsedScheme,
 }
 
-/// Every resolvable bundled scheme and its raw swatch, sorted by name.
 pub fn scheme_swatches() -> Vec<SchemeSwatch> {
     theme_names()
         .filter_map(|name| {
@@ -75,8 +70,6 @@ pub fn scheme_swatches() -> Vec<SchemeSwatch> {
         .collect()
 }
 
-/// Resolve the active scheme as a full Alacritty palette. Inline colors win;
-/// invalid named or path schemes fall back to the bundled default.
 pub fn resolve_inline_palette(theme: &ThemeConfig) -> InlinePalette {
     if let Some(colors) = &theme.colors {
         return colors.clone();
@@ -271,9 +264,6 @@ fn parse_color(key: &str, value: &str) -> Result<(u8, u8, u8), String> {
     parse_hex(value).map_err(|err| format!("{key}: {err}"))
 }
 
-/// Resolve one bundled scheme's TOML without populating the process-wide
-/// [`CATALOG`] map when it has not already been loaded, so thin long-lived
-/// processes (such as the unloaded hibernation hold) retain no catalog heap.
 fn lookup_bundled_scheme(name: &str) -> Option<String> {
     if let Some(map) = CATALOG.get() {
         return map.get(name).cloned();
@@ -448,10 +438,6 @@ foreground = '#d0d0d0'
         assert!(validate_theme(&ThemeConfig::default()).is_empty());
     }
 
-    /// [`validate_theme`] names the palette in effect by repeating the
-    /// precedence in `theme::palette::raw_palette_for_theme`, which is private
-    /// and has no other caller. Pin the two together, one case per branch, so a
-    /// change to the fallback cannot leave the user-facing sentence lying.
     #[test]
     fn the_named_effective_palette_is_the_one_the_renderer_resolves() {
         let depth = crate::config::ColorDepth::Truecolor;
