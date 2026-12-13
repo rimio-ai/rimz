@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use tempfile::tempdir;
 
-use super::diff::{config_value_diff, parse_unbounded_json};
+use super::diff::{config_value_diff, diff_item_content, parse_unbounded_json};
 use super::item::{item_record_filename, toml_to_canonical_json};
 use super::scan::read_repo_config_value;
 use super::store::{
-    GrantedContent, ItemGrantRecord, MAX_STORED_TEXT_BYTES, birth_prompt_path,
+    GrantedContent, ItemGrantRecord, MAX_STORED_TEXT_BYTES, RecordRead, birth_prompt_path,
     granted_roots_with_config, item_record_path, legacy_trust_path, project_record_path,
     read_folder_trust_dismissal, read_item_record, remove_folder_trust_dismissal,
     write_folder_trust_dismissal,
@@ -685,7 +685,7 @@ fn condition_and_fanout_task_fields_stale_granted_task_item() {
 }
 
 #[test]
-fn per_item_record_errors_return_structured_diagnostics() {
+fn per_item_corrupt_records_isolate_item_with_warning() {
     let dir = project_with("[accounts]\nclaude = \"work\"\n");
     let home = tempdir().expect("home");
     let ws = WorkspaceId::from_project_root(dir.path());
@@ -693,8 +693,17 @@ fn per_item_record_errors_return_structured_diagnostics() {
     let path = item_record_path(home.path(), &ws, &id);
 
     write_bytes_atomically(&path, b"not valid = [toml\n").expect("write broken toml");
-    let err = status_with_roots(dir.path(), home.path()).expect_err("must fail on broken record");
-    assert!(matches!(err, TrustErr::RecordParse { path: p, .. } if p == path));
+    let report = status_with_roots(dir.path(), home.path()).expect("broken record warns");
+    assert_eq!(find_item(&report, &id).state, ItemState::New);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains(&path.display().to_string())),
+        "expected warning naming {}: {:?}",
+        path.display(),
+        report.warnings
+    );
 
     let corrupt = ItemGrantRecord {
         project_root: dir.path().to_path_buf(),
@@ -710,8 +719,17 @@ fn per_item_record_errors_return_structured_diagnostics() {
         toml::to_string_pretty(&corrupt).expect("ser").as_bytes(),
     )
     .expect("write corrupt json");
-    let err = status_with_roots(dir.path(), home.path()).expect_err("must fail on corrupt json");
-    assert!(matches!(err, TrustErr::RecordSurfaceJson { path: p, .. } if p == path));
+    let report = status_with_roots(dir.path(), home.path()).expect("corrupt json warns");
+    assert_eq!(find_item(&report, &id).state, ItemState::New);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains(&path.display().to_string())),
+        "expected warning naming {}: {:?}",
+        path.display(),
+        report.warnings
+    );
 }
 
 #[test]
@@ -949,9 +967,11 @@ fn workflow_only_project_lifecycle_text_diff_and_d3_binary_or_large_cap() {
     let granted = grant_with_roots(project.path(), home.path()).expect("grant");
     assert_eq!(find_item(&granted, &wf_id).state, ItemState::Granted);
     let ws = WorkspaceId::from_project_root(project.path());
-    let record = read_item_record(&item_record_path(home.path(), &ws, &wf_id))
-        .expect("read record")
-        .expect("record exists");
+    let super::store::RecordRead::Valid(record) =
+        read_item_record(&item_record_path(home.path(), &ws, &wf_id)).expect("read record")
+    else {
+        panic!("record exists");
+    };
     let GrantedContent::Workflow { files } = &record.content else {
         panic!("expected workflow content");
     };
@@ -1088,9 +1108,11 @@ fn repo_workflow_walk_follows_in_folder_symlinks_and_hashes_mode_and_fifo() {
     let wf_id = ItemId::new(ItemKind::Workflow, "ship");
     assert_eq!(find_item(&granted, &wf_id).state, ItemState::Granted);
     let ws = WorkspaceId::from_project_root(&project);
-    let record = read_item_record(&item_record_path(home.path(), &ws, &wf_id))
-        .expect("read")
-        .expect("record");
+    let super::store::RecordRead::Valid(record) =
+        read_item_record(&item_record_path(home.path(), &ws, &wf_id)).expect("read")
+    else {
+        panic!("record");
+    };
     let GrantedContent::Workflow { files } = &record.content else {
         panic!("expected workflow content");
     };
@@ -1397,9 +1419,9 @@ fn trust_parse_and_record_surface_errors_escape_control_characters_in_paths() {
     grant_item_with_roots(good_project.path(), &bad_home, &id).expect("grant account item");
     let workspace_id = WorkspaceId::from_project_root(good_project.path());
     let record_path = item_record_path(&bad_home, &workspace_id, &id);
-    let mut record = read_item_record(&record_path)
-        .expect("read record")
-        .expect("record present");
+    let RecordRead::Valid(mut record) = read_item_record(&record_path).expect("read record") else {
+        panic!("expected valid record");
+    };
     record.content = GrantedContent::Config {
         json: "not-json".to_owned(),
     };
@@ -1416,22 +1438,20 @@ fn trust_parse_and_record_surface_errors_escape_control_characters_in_paths() {
     )
     .expect("rewrite config");
 
-    let surface_err = status_with_roots(good_project.path(), &bad_home)
-        .expect_err("corrupt stored content json must fail with TrustErr::RecordSurfaceJson");
-    let source_msg = match &surface_err {
-        TrustErr::RecordSurfaceJson { source, .. } => source.to_string(),
-        other => panic!("expected TrustErr::RecordSurfaceJson, got {other:?}"),
-    };
-    let rendered_surface = surface_err.to_string();
-    assert_eq!(
-        rendered_surface,
-        format!(
-            "parsing stored content json in trust record at {}: {source_msg}",
-            display_path(&record_path)
-        )
+    let report = status_with_roots(good_project.path(), &bad_home)
+        .expect("corrupt stored content json must isolate to a warning");
+    assert_eq!(find_item(&report, &id).state, ItemState::New);
+    let warning = report
+        .warnings
+        .iter()
+        .find(|line| line.contains("invalid stored config JSON"))
+        .expect("corrupt stored content json warning");
+    assert!(
+        warning.contains(&display_path(&record_path)),
+        "warning must escape record path: {warning}"
     );
-    assert!(!rendered_surface.contains('\x1b') && !rendered_surface.contains('\n'));
-    assert!(rendered_surface.contains("\\u{1b}") && rendered_surface.contains("\\n"));
+    assert!(!warning.contains('\x1b') && !warning.contains('\n'));
+    assert!(warning.contains("\\u{1b}") && warning.contains("\\n"));
 }
 
 #[test]
@@ -1529,9 +1549,11 @@ fn surface_snapshot_handles_task_values_nested_past_json_parse_depth() {
 
     let workspace_id = WorkspaceId::from_project_root(project.path());
     let record_path = item_record_path(home.path(), &workspace_id, &task_id);
-    let mut corrupt_record = read_item_record(&record_path)
-        .expect("read trust record")
-        .expect("trust record present");
+    let RecordRead::Valid(mut corrupt_record) =
+        read_item_record(&record_path).expect("read trust record")
+    else {
+        panic!("expected valid trust record");
+    };
     let GrantedContent::Config { json } = &mut corrupt_record.content else {
         panic!("expected config granted content");
     };
@@ -1544,15 +1566,32 @@ fn surface_snapshot_handles_task_values_nested_past_json_parse_depth() {
     )
     .expect("write corrupt record");
     std::fs::write(project.path().join(CONFIG_REL), &toml_text).expect("trigger changed check");
-    let trailing_err = status_with_roots(project.path(), home.path())
-        .expect_err("trailing garbage in stored content json must fail");
+    let trailing_report = status_with_roots(project.path(), home.path())
+        .expect("trailing garbage in stored content json must isolate to a warning");
+    assert_eq!(find_item(&trailing_report, &task_id).state, ItemState::New);
     assert!(
-        matches!(trailing_err, TrustErr::RecordSurfaceJson { .. }),
-        "expected RecordSurfaceJson on trailing data, got {trailing_err:?}"
+        trailing_report
+            .warnings
+            .iter()
+            .any(|line| line.contains("invalid stored config JSON")),
+        "expected trailing garbage warning, got {:?}",
+        trailing_report.warnings
     );
 
     let doc: toml::Value = toml::from_str(&toml_text).expect("parse deep config");
     let (deep_json, deep_value) = toml_to_canonical_json(&doc["tasks"]["deep"]);
+    let ItemDiff::Message { detail } = diff_item_content(
+        &corrupt_record.content,
+        &GrantedContent::Config {
+            json: deep_json.clone(),
+        },
+    ) else {
+        panic!("expected ItemDiff::Message on trailing data");
+    };
+    assert!(
+        detail.contains("stored config JSON unreadable"),
+        "unexpected diff detail: {detail}"
+    );
     let reparsed_deep = parse_unbounded_json(&deep_json).expect("deep canonical json parses");
     assert_eq!(deep_value, reparsed_deep);
     let mut cursor = &deep_value["args"];
@@ -3194,15 +3233,20 @@ fn trust_cache_catches_inode_replacement_record_changes_and_unreadable_transitio
     );
 
     write_bytes_atomically(&def_record, b"broken = [toml\n").expect("corrupt record");
-    assert!(matches!(
-        status_with_roots(project.path(), home.path()),
-        Err(TrustErr::RecordParse { .. })
-    ));
-    assert!(matches!(
-        is_item_granted_with_roots(project.path(), home.path(), &def_id),
-        Err(TrustErr::RecordParse { .. })
-    ));
-    std::fs::remove_file(&def_record).expect("remove corrupt record");
+    settle_for_trust_cache();
+    let obs = assert_all_readers_match_uncached(project.path(), home.path(), &ids);
+    assert_eq!(
+        obs.items
+            .iter()
+            .find(|r| r.id == def_id)
+            .expect("def")
+            .state,
+        ItemState::New
+    );
+    assert!(
+        !is_item_granted_with_roots(project.path(), home.path(), &def_id)
+            .expect("corrupt record reads as not granted")
+    );
     grant_with_roots(project.path(), home.path()).expect("recover grant");
     settle_for_trust_cache();
 
@@ -3266,4 +3310,175 @@ fn trust_cache_catches_inode_replacement_record_changes_and_unreadable_transitio
             ItemState::Granted
         );
     }
+}
+
+#[test]
+fn corrupt_grant_record_isolates_item_warns_and_allows_repair_and_home_load() {
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
+    write_definition_file(
+        dir.path(),
+        "agents/coder.md",
+        "---\ndescription: Repo coder\nharness: claude\n---\nRepo coder.\n",
+    );
+    let home = tempdir().expect("home");
+    let home_solo = home.path().join("agents/solo.md");
+    std::fs::create_dir_all(home_solo.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &home_solo,
+        "---\ndescription: Home solo\nharness: claude\n---\nHome solo.\n",
+    )
+    .expect("write solo");
+
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let acc_id = ItemId::new(ItemKind::Account, "claude");
+    let agent_id = ItemId::new(ItemKind::Agent, "coder");
+    let gone_id = ItemId::new(ItemKind::Task, "gone");
+
+    grant_with_roots(dir.path(), home.path()).expect("initial grant");
+
+    let acc_path = item_record_path(home.path(), &ws, &acc_id);
+    let garbage_path = super::store::items_dir(home.path(), &ws).join("unattributable.toml");
+    write_bytes_atomically(&acc_path, &[0xff, 0xfe, 0x00]).expect("non-utf8 account record");
+    let non_utf8_status =
+        status_with_roots(dir.path(), home.path()).expect("status survives non-utf8 record");
+    assert_eq!(find_item(&non_utf8_status, &acc_id).state, ItemState::New);
+    assert!(
+        non_utf8_status
+            .warnings
+            .iter()
+            .any(|w| w.contains(&acc_path.display().to_string()))
+    );
+    write_bytes_atomically(&acc_path, b"not valid = [toml\n").expect("corrupt account record");
+    write_bytes_atomically(&garbage_path, b"also = [broken\n").expect("write garbage record");
+
+    let status = status_with_roots(dir.path(), home.path()).expect("status must survive corrupt");
+    assert_eq!(find_item(&status, &agent_id).state, ItemState::Granted);
+    assert_eq!(find_item(&status, &acc_id).state, ItemState::New);
+    assert!(
+        status
+            .warnings
+            .iter()
+            .any(|w| w.contains(&acc_path.display().to_string())),
+        "expected warning naming {}: {:?}",
+        acc_path.display(),
+        status.warnings
+    );
+    assert!(
+        status
+            .warnings
+            .iter()
+            .any(|w| w.contains(&garbage_path.display().to_string())),
+        "expected warning naming {}: {:?}",
+        garbage_path.display(),
+        status.warnings
+    );
+    assert!(
+        !is_item_granted_with_roots(dir.path(), home.path(), &acc_id)
+            .expect("corrupt record reads as not granted")
+    );
+    assert!(
+        is_item_granted_with_roots(dir.path(), home.path(), &agent_id)
+            .expect("good record stays granted")
+    );
+
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .expect("load machine config");
+    let effective = crate::config::effective::load_with_roots(&machine, dir.path(), home.path())
+        .expect("effective load must survive corrupt grant record");
+    assert!(effective.profiles.0.contains_key("solo"));
+    assert!(effective.profiles.0.contains_key("~coder"));
+    assert_eq!(
+        effective.held_item(&acc_id).map(|refusal| refusal.state()),
+        Some(ItemState::New)
+    );
+
+    let repaired =
+        grant_item_with_roots(dir.path(), home.path(), &acc_id).expect("selector grant repairs");
+    assert_eq!(find_item(&repaired, &acc_id).state, ItemState::Granted);
+    assert!(
+        !repaired
+            .warnings
+            .iter()
+            .any(|w| w.contains(&acc_path.display().to_string()))
+    );
+    assert!(
+        repaired
+            .warnings
+            .iter()
+            .any(|w| w.contains(&garbage_path.display().to_string()))
+    );
+
+    write_bytes_atomically(&acc_path, b"corrupt again = [\n").expect("recorrupt account");
+    let revoked =
+        revoke_item_with_roots(dir.path(), home.path(), &acc_id).expect("selector revoke deletes");
+    assert!(!acc_path.exists());
+    assert_eq!(find_item(&revoked, &acc_id).state, ItemState::New);
+    assert!(
+        !revoked
+            .warnings
+            .iter()
+            .any(|w| w.contains(&acc_path.display().to_string()))
+    );
+
+    let gone_path = item_record_path(home.path(), &ws, &gone_id);
+    write_bytes_atomically(&gone_path, b"corrupt gone = [\n").expect("corrupt gone record");
+    revoke_item_with_roots(dir.path(), home.path(), &gone_id)
+        .expect("selector revoke deletes corrupt removed record");
+    assert!(!gone_path.exists());
+
+    let granted_all = grant_with_roots(dir.path(), home.path()).expect("grant all cleans garbage");
+    assert!(!garbage_path.exists());
+    assert!(
+        granted_all.warnings.is_empty(),
+        "{:?}",
+        granted_all.warnings
+    );
+
+    write_bytes_atomically(&garbage_path, b"broken = [\n").expect("rewrite garbage");
+    let revoked_all =
+        revoke_with_roots(dir.path(), home.path()).expect("revoke all cleans garbage");
+    assert!(!garbage_path.exists());
+    assert!(
+        revoked_all.warnings.is_empty(),
+        "{:?}",
+        revoked_all.warnings
+    );
+
+    std::fs::create_dir_all(&acc_path).expect("eisdir record");
+    assert!(matches!(
+        status_with_roots(dir.path(), home.path()),
+        Err(TrustErr::Io { path, .. }) if path == acc_path
+    ));
+    assert!(matches!(
+        is_item_granted_with_roots(dir.path(), home.path(), &acc_id),
+        Err(TrustErr::Io { path, .. }) if path == acc_path
+    ));
+}
+
+#[test]
+fn malformed_birth_prompt_dismissal_reads_as_no_dismissal() {
+    let dir = project_with("[accounts]\nclaude = \"work\"\n");
+    let home = tempdir().expect("home");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let path = super::store::birth_prompt_path(home.path(), &ws);
+
+    write_bytes_atomically(&path, b"not = [valid toml\n").expect("write malformed dismissal");
+    let offer = birth_prompt_with_roots(dir.path(), home.path())
+        .expect("malformed dismissal must not error")
+        .expect("malformed dismissal must show prompt");
+    assert_eq!(offer.items.len(), 1);
+
+    write_bytes_atomically(&path, &[0xff, 0xfe, 0x00]).expect("write invalid utf8 dismissal");
+    let offer = birth_prompt_with_roots(dir.path(), home.path())
+        .expect("non-utf8 dismissal must not error")
+        .expect("non-utf8 dismissal must show prompt");
+    assert_eq!(offer.items.len(), 1);
+
+    std::fs::remove_file(&path).expect("rm dismissal");
+    std::fs::create_dir(&path).expect("eisdir dismissal");
+    assert!(matches!(
+        birth_prompt_with_roots(dir.path(), home.path()),
+        Err(TrustErr::Io { path: err_path, .. }) if err_path == path
+    ));
 }

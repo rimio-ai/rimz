@@ -9,9 +9,42 @@ use crate::config::ConfigFileDiagnosis;
 use crate::disk::atomic::write_bytes_atomically;
 use crate::ids::WorkspaceId;
 
-pub(super) use super::cache::ItemGrantHeader;
+pub(super) use super::cache::{CachedRecordHeader, ItemGrantHeader};
 use super::item::{ItemId, ItemKind, item_record_filename};
 use super::{Result, TrustErr};
+
+pub(super) enum RecordRead {
+    Missing,
+    Valid(ItemGrantRecord),
+    Corrupt { detail: String },
+}
+
+pub(super) enum RecordHeaderRead {
+    Missing,
+    Valid(Arc<ItemGrantHeader>),
+    Corrupt { detail: String },
+}
+
+impl RecordHeaderRead {
+    pub(super) fn into_valid(self) -> Option<Arc<ItemGrantHeader>> {
+        match self {
+            Self::Valid(header) => Some(header),
+            Self::Missing | Self::Corrupt { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CorruptRecord {
+    pub path: PathBuf,
+    pub detail: String,
+}
+
+#[derive(Default)]
+pub(super) struct LoadedRecordHeaders {
+    pub valid: BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>,
+    pub corrupt: Vec<CorruptRecord>,
+}
 
 pub const LEGACY_TRUST_NOTICE: &str =
     "this RimZ version trusts per item; grant this repo once with `rimz trust grant`";
@@ -117,20 +150,52 @@ pub(super) fn remove_legacy_trust_file(
     }
 }
 
-pub(super) fn read_item_record(path: &Path) -> Result<Option<ItemGrantRecord>> {
+pub(super) fn parse_item_record(
+    path: &Path,
+    text: &str,
+) -> std::result::Result<ItemGrantRecord, String> {
+    let record = toml::from_str::<ItemGrantRecord>(text).map_err(|source| {
+        let diagnosis = ConfigFileDiagnosis::from_toml_de(path, text, &source);
+        crate::packs::one_line(&diagnosis.summary())
+    })?;
+    let expected = item_record_filename(&record.item);
+    if path.file_name().and_then(std::ffi::OsStr::to_str) != Some(expected.as_str()) {
+        return Err(crate::packs::one_line(&format!(
+            "grant record filename does not match item `{}`",
+            record.item.display_escaped(),
+        )));
+    }
+    if let GrantedContent::Config { json } = &record.content
+        && let Err(source) = super::diff::parse_unbounded_json(json)
+    {
+        return Err(crate::packs::one_line(&format!(
+            "invalid stored config JSON: {source}"
+        )));
+    }
+    Ok(record)
+}
+
+pub(super) fn parse_item_record_header(path: &Path, text: &str) -> CachedRecordHeader {
+    match parse_item_record(path, text) {
+        Ok(record) => CachedRecordHeader::Valid(Arc::new(ItemGrantHeader::from(&record))),
+        Err(detail) => CachedRecordHeader::Corrupt { detail },
+    }
+}
+
+pub(super) fn read_item_record(path: &Path) -> Result<RecordRead> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
             #[cfg(any(test, feature = "testkit"))]
             super::testkit::count_record_read();
-            let record = toml::from_str::<ItemGrantRecord>(&text).map_err(|source| {
-                TrustErr::RecordParse {
-                    path: path.to_path_buf(),
-                    diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
-                }
-            })?;
-            Ok(Some(record))
+            match parse_item_record(path, &text) {
+                Ok(record) => Ok(RecordRead::Valid(record)),
+                Err(detail) => Ok(RecordRead::Corrupt { detail }),
+            }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(RecordRead::Missing),
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => Ok(RecordRead::Corrupt {
+            detail: crate::packs::one_line(&err.to_string()),
+        }),
         Err(source) => Err(TrustErr::Io {
             path: path.to_path_buf(),
             source,
@@ -138,14 +203,22 @@ pub(super) fn read_item_record(path: &Path) -> Result<Option<ItemGrantRecord>> {
     }
 }
 
-pub(super) fn read_item_record_header(path: &Path) -> Result<Option<Arc<ItemGrantHeader>>> {
-    super::cache::read_item_record_header_cached(path)
+pub(super) fn read_item_record_header(path: &Path) -> Result<RecordHeaderRead> {
+    match super::cache::read_item_record_header_cached(path)? {
+        None => Ok(RecordHeaderRead::Missing),
+        Some(entry) => match entry.as_ref() {
+            CachedRecordHeader::Valid(header) => Ok(RecordHeaderRead::Valid(Arc::clone(header))),
+            CachedRecordHeader::Corrupt { detail } => Ok(RecordHeaderRead::Corrupt {
+                detail: detail.clone(),
+            }),
+        },
+    }
 }
 
 pub(super) fn read_all_item_record_headers(
     config_root: &Path,
     workspace_id: &WorkspaceId,
-) -> Result<BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>> {
+) -> Result<LoadedRecordHeaders> {
     read_item_record_headers_filtered(config_root, workspace_id, None)
 }
 
@@ -153,7 +226,7 @@ pub(super) fn read_item_record_headers_for_kind(
     config_root: &Path,
     workspace_id: &WorkspaceId,
     kind: ItemKind,
-) -> Result<BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>> {
+) -> Result<LoadedRecordHeaders> {
     read_item_record_headers_filtered(config_root, workspace_id, Some(kind))
 }
 
@@ -161,13 +234,15 @@ fn read_item_record_headers_filtered(
     config_root: &Path,
     workspace_id: &WorkspaceId,
     kind: Option<ItemKind>,
-) -> Result<BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>> {
+) -> Result<LoadedRecordHeaders> {
     let dir = items_dir(config_root, workspace_id);
     #[cfg(any(test, feature = "testkit"))]
     super::testkit::count_record_dir_scan();
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LoadedRecordHeaders::default());
+        }
         Err(source) => return Err(TrustErr::Io { path: dir, source }),
     };
     let prefix = kind.map(|k| format!("{}-", k.as_str()));
@@ -192,16 +267,22 @@ fn read_item_record_headers_filtered(
         paths.push(path);
     }
     paths.sort();
-    let mut records = BTreeMap::new();
+    let mut loaded = LoadedRecordHeaders::default();
     for path in paths {
-        if let Some(header) = read_item_record_header(&path)? {
-            if kind.is_some_and(|expected| header.item.kind != expected) {
-                continue;
+        match read_item_record_header(&path)? {
+            RecordHeaderRead::Valid(header) => {
+                if kind.is_some_and(|expected| header.item.kind != expected) {
+                    continue;
+                }
+                loaded.valid.insert(header.item.clone(), (path, header));
             }
-            records.insert(header.item.clone(), (path, header));
+            RecordHeaderRead::Corrupt { detail } => {
+                loaded.corrupt.push(CorruptRecord { path, detail });
+            }
+            RecordHeaderRead::Missing => {}
         }
     }
-    Ok(records)
+    Ok(loaded)
 }
 
 pub(super) fn write_item_record(
@@ -318,11 +399,18 @@ pub(super) fn granted_roots_with_config(config_root: &Path) -> Result<Vec<PathBu
                 continue;
             }
             match read_item_record_header(&path) {
-                Ok(Some(record)) if record.item.kind == ItemKind::Task => {
+                Ok(RecordHeaderRead::Valid(record)) if record.item.kind == ItemKind::Task => {
                     roots.insert(record.project_root.clone());
                     break;
                 }
-                Ok(Some(_) | None) => {}
+                Ok(RecordHeaderRead::Valid(_) | RecordHeaderRead::Missing) => {}
+                Ok(RecordHeaderRead::Corrupt { detail }) => {
+                    tracing::debug!(
+                        path = %path.display(),
+                        detail = %detail,
+                        "skipping corrupt project trust item record"
+                    );
+                }
                 Err(err) => {
                     tracing::debug!(
                         path = %path.display(),
@@ -338,16 +426,26 @@ pub(super) fn granted_roots_with_config(config_root: &Path) -> Result<Vec<PathBu
 
 pub(super) fn read_birth_prompt_dismissal(path: &Path) -> Result<Option<BirthPromptDismissal>> {
     match std::fs::read_to_string(path) {
-        Ok(text) => {
-            let record = toml::from_str::<BirthPromptDismissal>(&text).map_err(|source| {
-                TrustErr::BirthPromptParse {
-                    path: path.to_path_buf(),
-                    diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
-                }
-            })?;
-            Ok(Some(record))
-        }
+        Ok(text) => match toml::from_str::<BirthPromptDismissal>(&text) {
+            Ok(record) => Ok(Some(record)),
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "ignoring malformed birth prompt dismissal record"
+                );
+                Ok(None)
+            }
+        },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "ignoring non-UTF-8 birth prompt dismissal record"
+            );
+            Ok(None)
+        }
         Err(source) => Err(TrustErr::Io {
             path: path.to_path_buf(),
             source,

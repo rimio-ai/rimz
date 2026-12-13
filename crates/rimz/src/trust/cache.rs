@@ -325,12 +325,18 @@ impl From<&ItemGrantRecord> for ItemGrantHeader {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CachedRecordHeader {
+    Valid(Arc<ItemGrantHeader>),
+    Corrupt { detail: String },
+}
+
 #[derive(Default)]
 struct TrustCache {
     files: BoundedMap<CachedFileEntry>,
     configs: BoundedMap<StampedEntry<CachedConfigOutcome>>,
     workflow_trees: BoundedMap<CachedWorkflowTree>,
-    record_headers: BoundedMap<StampedEntry<ItemGrantHeader>>,
+    record_headers: BoundedMap<StampedEntry<CachedRecordHeader>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -729,28 +735,30 @@ pub(super) fn workflow_tree_digest_cached(
     digest
 }
 
-pub(super) fn read_item_record_header_cached(path: &Path) -> Result<Option<Arc<ItemGrantHeader>>> {
-    read_stamped_cached(
+pub(super) fn read_item_record_header_cached(
+    path: &Path,
+) -> Result<Option<Arc<CachedRecordHeader>>> {
+    match read_stamped_cached(
         path,
         |cache| &mut cache.record_headers,
         || {
             #[cfg(any(test, feature = "testkit"))]
             super::testkit::count_record_read();
         },
-        |text| {
-            let record = toml::from_str::<ItemGrantRecord>(text).map_err(|source| {
-                TrustErr::RecordParse {
-                    path: path.to_path_buf(),
-                    diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, text, &source)),
-                }
-            })?;
-            Ok(ItemGrantHeader::from(&record))
-        },
+        |text| Ok(super::store::parse_item_record_header(path, text)),
         |source| TrustErr::Io {
             path: path.to_path_buf(),
             source,
         },
-    )
+    ) {
+        Ok(value) => Ok(value),
+        Err(TrustErr::Io { source, .. }) if source.kind() == ErrorKind::InvalidData => {
+            Ok(Some(Arc::new(CachedRecordHeader::Corrupt {
+                detail: crate::packs::one_line(&source.to_string()),
+            })))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 pub(super) fn invalidate_record(path: &Path) {
