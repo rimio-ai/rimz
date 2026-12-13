@@ -319,3 +319,177 @@ fn close_for_exit_returns_after_deadline_when_output_pipe_is_blocked() {
     );
     assert!(!server.calls.answerable(seq));
 }
+
+#[test]
+fn read_requests_caps_line_length_and_recovers_on_newline_or_eof() {
+    assert_eq!(MAX_REQUEST_BYTES, 16 * 1024 * 1024);
+
+    let limit = 64;
+    let exact_ping = format!(
+        "{:>width$}",
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        width = limit
+    );
+    assert_eq!(exact_ping.len(), limit);
+    let oversized_ping = format!(" {exact_ping}");
+    assert_eq!(oversized_ping.len(), limit + 1);
+
+    let (server, mut in_write, out_read) = test_server(Arc::new(Flaky));
+    let reader = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || read_requests_with_limit(&server, limit))
+    };
+    write!(
+        in_write,
+        "{exact_ping}\n{oversized_ping}\n{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}}\n"
+    )
+    .unwrap();
+    let multi_chunk = vec![b'x'; 24 * 1024];
+    in_write.write_all(&multi_chunk).unwrap();
+    in_write
+        .write_all(b"\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n")
+        .unwrap();
+    in_write.write_all(oversized_ping.as_bytes()).unwrap();
+    drop(in_write);
+    reader.join().unwrap().unwrap();
+
+    let replies = read_replies(server, out_read);
+    assert_eq!(replies.len(), 6, "{replies:?}");
+    assert_eq!(replies[0], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    assert_eq!(
+        (&replies[1]["id"], replies[1]["error"]["code"].as_i64()),
+        (&Value::Null, Some(INVALID_REQUEST))
+    );
+    assert_eq!(replies[2], json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
+    assert_eq!(
+        (&replies[3]["id"], replies[3]["error"]["code"].as_i64()),
+        (&Value::Null, Some(INVALID_REQUEST))
+    );
+    assert_eq!(replies[4], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+    assert_eq!(
+        (&replies[5]["id"], replies[5]["error"]["code"].as_i64()),
+        (&Value::Null, Some(INVALID_REQUEST))
+    );
+
+    let (server, mut in_write, out_read) = test_server(Arc::new(Flaky));
+    in_write.write_all(exact_ping.as_bytes()).unwrap();
+    drop(in_write);
+    read_requests_with_limit(&server, limit).unwrap();
+    assert_eq!(
+        read_replies(server, out_read),
+        vec![json!({"jsonrpc": "2.0", "id": 1, "result": {}})]
+    );
+}
+
+#[test]
+fn read_requests_holds_build_swap_while_discarding_oversized_line() {
+    use std::io::{BufRead, BufReader};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct SwapWatcher {
+        armed: Arc<AtomicBool>,
+        armed_polls: Arc<AtomicUsize>,
+        rechecks: Arc<AtomicUsize>,
+    }
+
+    impl Runner for SwapWatcher {
+        fn run(
+            &self,
+            _tool: &str,
+            _raw_arguments: Value,
+            _call: Call,
+            _cancelled: &dyn Fn() -> bool,
+        ) -> Answer {
+            Answer::data(&json!({}))
+        }
+
+        fn poll_build(&self, _now: Instant) -> Option<PathBuf> {
+            if self.armed.load(Ordering::Acquire) {
+                self.armed_polls.fetch_add(1, Ordering::AcqRel);
+                Some(PathBuf::from("/nonexistent-rimz-build"))
+            } else {
+                None
+            }
+        }
+
+        fn next_build_poll(&self) -> Option<Instant> {
+            Some(Instant::now() + Duration::from_millis(5))
+        }
+
+        fn recheck_build(&self) -> Option<PathBuf> {
+            self.rechecks.fetch_add(1, Ordering::AcqRel);
+            None
+        }
+    }
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let armed_polls = Arc::new(AtomicUsize::new(0));
+    let rechecks = Arc::new(AtomicUsize::new(0));
+    let runner = Arc::new(SwapWatcher {
+        armed: Arc::clone(&armed),
+        armed_polls: Arc::clone(&armed_polls),
+        rechecks: Arc::clone(&rechecks),
+    });
+    let (server, mut in_write, out_read) = test_server(runner);
+    let mut out_lines = BufReader::new(out_read);
+    let reader = {
+        let server = Arc::clone(&server);
+        std::thread::spawn(move || read_requests_with_limit(&server, 64))
+    };
+
+    let mut initial = b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}\n".to_vec();
+    initial.extend(std::iter::repeat_n(b'x', 100));
+    in_write.write_all(&initial).unwrap();
+    in_write.flush().unwrap();
+
+    let mut line = String::new();
+    out_lines.read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 0, "result": {}})
+    );
+
+    armed.store(true, Ordering::Release);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while armed_polls.load(Ordering::Acquire) < 2 {
+        assert!(Instant::now() < deadline, "build poll loop did not advance");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        rechecks.load(Ordering::Acquire),
+        0,
+        "recheck_build fired while discarding an oversized line"
+    );
+
+    in_write
+        .write_all(b"\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+        .unwrap();
+    in_write.flush().unwrap();
+
+    line.clear();
+    out_lines.read_line(&mut line).unwrap();
+    let err_reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        (&err_reply["id"], err_reply["error"]["code"].as_i64()),
+        (&Value::Null, Some(INVALID_REQUEST))
+    );
+    line.clear();
+    out_lines.read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap(),
+        json!({"jsonrpc": "2.0", "id": 1, "result": {}})
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rechecks.load(Ordering::Acquire) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "recheck_build did not resume after oversized line ended"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    drop(in_write);
+    reader.join().unwrap().unwrap();
+}
