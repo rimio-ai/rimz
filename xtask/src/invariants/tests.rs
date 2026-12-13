@@ -127,12 +127,19 @@ fn mcp_server_reaches_rimz_through_its_runner_and_its_tools_leave_stdout_and_the
     let server = root.join("crates/rimz/src/mcp/server.rs");
     let cli = root.join("crates/rimz/src/cli/mcp.rs");
     let tool = root.join("crates/rimz/src/mcp_tools/wait.rs");
+    let tools_mod = root.join("crates/rimz/src/mcp_tools/mod.rs");
     let elsewhere = root.join("crates/rimz/src/lsp/mod.rs");
-    for path in [&server, &cli, &tool, &elsewhere] {
+    for path in [&server, &cli, &tool, &tools_mod, &elsewhere] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "// clean\n").unwrap();
     }
-    let files = [server.clone(), cli.clone(), tool.clone(), elsewhere.clone()];
+    let files = [
+        server.clone(),
+        cli.clone(),
+        tool.clone(),
+        tools_mod.clone(),
+        elsewhere.clone(),
+    ];
     std::fs::write(
         &elsewhere,
         format!(
@@ -152,6 +159,10 @@ fn mcp_server_reaches_rimz_through_its_runner_and_its_tools_leave_stdout_and_the
         (&tool, concat!("std::process::", "abort()")),
         (&tool, concat!("stdout", "().write_all(b\"x\")")),
         (&tool, concat!("crate::child_process::rimz", "_exe()")),
+        (
+            &tool,
+            concat!("crate::child_process", "::command(\"rimz\")"),
+        ),
         (&server, concat!("std::process::Command", "::new(\"rimz\")")),
     ];
     for (path, entry) in cases {
@@ -184,6 +195,41 @@ fn mcp_server_reaches_rimz_through_its_runner_and_its_tools_leave_stdout_and_the
     assert!(
         ensure_mcp_calls_run_in_process(&root, &files).is_err(),
         "an exec outside `replace`"
+    );
+    std::fs::write(&server, "// clean\n").unwrap();
+
+    let admitted_tools_mod = format!(
+        "pub fn restore_parent_env() {{ let _ = crate::child_process{}(\"x\").{}(); }}\n\
+         impl Tools {{ fn run_host_one_shot(&self) {{ let _ = crate::child_process{}(crate::proc::rimz{}()).{}(Stdio::piped()); }} }}\n",
+        "::command", "exec", "::command", "_exe", "stdout"
+    );
+    std::fs::write(&tools_mod, &admitted_tools_mod).unwrap();
+    ensure_mcp_calls_run_in_process(&root, &files).unwrap();
+
+    std::fs::write(
+        &tools_mod,
+        format!(
+            "{admitted_tools_mod}fn extra() {{ let _ = crate::child_process{}(\"x\"); }}\n",
+            "::command"
+        ),
+    )
+    .unwrap();
+    assert!(
+        ensure_mcp_calls_run_in_process(&root, &files).is_err(),
+        "a spawn outside `restore_parent_env` and `run_host_one_shot`"
+    );
+
+    std::fs::write(
+        &tools_mod,
+        format!(
+            "impl Tools {{ fn run_host_one_shot(&self) {{ let _ = cmd.{}(std::io::{}()); }} }}\n",
+            "stdout", "stdout"
+        ),
+    )
+    .unwrap();
+    assert!(
+        ensure_mcp_calls_run_in_process(&root, &files).is_err(),
+        "a stdout call on the same line as `.stdout(`"
     );
     std::fs::remove_dir_all(root).unwrap();
 }
