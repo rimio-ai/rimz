@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::RuntimePaths;
 use crate::agents::spending::{
     HeadlineSpec, ProviderSpendingCache, SESSION_GAP_SECS, SpendProgress, SpendScope,
-    SpendingCaches, WorkspaceSpendingCache, read_provider_spending_cache, user_input,
+    SpendingCaches, WorkspaceSpendingCache, read_provider_spending_cache,
 };
 
 use crate::utils::time::unix_now_ms;
@@ -454,14 +454,14 @@ fn walk_fleet_spending_files(
     } else {
         pricing::cached_book(&runtime.shared_pricing_table_path())
     };
-    let user_inputs = user_input::load();
+    let user_inputs = walker.user_inputs();
     let req = WalkRequest {
         history: &runtime.spending_history,
         files,
         prices: &prices,
         now_secs,
         origin_overrides: &context.origin_overrides,
-        user_inputs: &user_inputs,
+        user_inputs: user_inputs.as_slice(),
         scope: Some(&scope),
         spec: context.headline,
     };
@@ -472,7 +472,7 @@ fn walk_fleet_spending_files(
             runtime,
             provider_path: provider_path.clone(),
             files,
-            user_inputs: &user_inputs,
+            user_inputs: user_inputs.as_slice(),
             now_secs,
             scope: Some(&scope),
             scope_hash: scope_hash.clone(),
@@ -628,11 +628,11 @@ fn workspace_cache_from_shared_entries_inner(
         publish,
         now_secs,
     );
-    let user_inputs = user_input::load();
+    let user_inputs = walker.user_inputs();
     let cached = walker.scoped_from_cache(
         &runtime.shared_spending_cursor_path(),
         files,
-        &user_inputs,
+        user_inputs.as_slice(),
         scope,
         now_secs,
         spec,
