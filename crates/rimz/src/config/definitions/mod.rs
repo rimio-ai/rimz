@@ -179,23 +179,6 @@ impl From<SkillCheck<'_>> for OwnedSkillCheck {
     }
 }
 
-impl OwnedSkillCheck {
-    fn as_ref(&self) -> SkillCheck<'_> {
-        match self {
-            Self::Skip => SkillCheck::Skip,
-            Self::Check {
-                env,
-                machine_isolation,
-                cwd,
-            } => SkillCheck::Check {
-                env,
-                machine_isolation: *machine_isolation,
-                cwd: cwd.as_deref(),
-            },
-        }
-    }
-}
-
 type SkillInventory = Arc<crate::agents::skills::SkillInventory>;
 type TextRead = Result<Arc<str>, Arc<std::io::Error>>;
 
@@ -501,27 +484,39 @@ pub(in crate::config) struct Namespace {
 
 impl Namespace {
     fn lookup(&self, name: &str, source: &Path) -> Result<Option<&Definition>, DefinitionErr> {
-        if let Some(error) = self.problems.get(name) {
-            return Err(DefinitionErr::new(source, &error.message).with_cause(error.cause.clone()));
-        }
-        if let Some(definition) = self.definitions.get(name) {
-            return Ok(Some(definition));
-        }
-        if let Some((pack, item)) = name.split_once(':') {
-            let message = if self.packs.contains(pack) {
-                format!(
-                    "pack '{pack}' does not ship '{item}' in this namespace; run `rimz packs show {pack}`"
-                )
-            } else {
-                format!(
-                    "unknown pack '{pack}'; installed packs: {}; run `rimz packs list`",
-                    self.packs.iter().cloned().collect::<Vec<_>>().join(", ")
-                )
-            };
-            return Err(DefinitionErr::new(source, message));
-        }
-        Ok(None)
+        let def = self.definitions.get(name);
+        check_lookup_ref(&self.problems, &self.packs, def.is_some(), name, source)?;
+        Ok(def)
     }
+}
+
+fn check_lookup_ref(
+    problems: &BTreeMap<String, DefinitionErr>,
+    packs: &BTreeSet<String>,
+    present: bool,
+    name: &str,
+    source: &Path,
+) -> Result<(), DefinitionErr> {
+    if let Some(error) = problems.get(name) {
+        return Err(DefinitionErr::new(source, &error.message).with_cause(error.cause.clone()));
+    }
+    if present {
+        return Ok(());
+    }
+    if let Some((pack, item)) = name.split_once(':') {
+        let message = if packs.contains(pack) {
+            format!(
+                "pack '{pack}' does not ship '{item}' in this namespace; run `rimz packs show {pack}`"
+            )
+        } else {
+            format!(
+                "unknown pack '{pack}'; installed packs: {}; run `rimz packs list`",
+                packs.iter().cloned().collect::<Vec<_>>().join(", ")
+            )
+        };
+        return Err(DefinitionErr::new(source, message));
+    }
+    Ok(())
 }
 
 /// Markdown files under `home` that are not definitions: contributor notes in
@@ -701,20 +696,31 @@ pub(crate) fn repo_definition_files(
         crate::packs::ItemType::Traits,
     ] {
         let namespace = kind.as_str();
-        let unreadable_dir =
-            |path: PathBuf, error: std::io::Error| RepoDefinitionEntry::Unreadable {
+        let unreadable = |path: PathBuf, relative: Option<String>, error: std::io::Error| {
+            RepoDefinitionEntry::Unreadable {
                 kind,
-                is_file: false,
+                is_file: relative.is_some(),
                 path,
-                relative: namespace.to_owned(),
+                relative: relative.unwrap_or_else(|| namespace.to_owned()),
                 reason: error.to_string(),
-            };
+            }
+        };
+        let refused = |path: PathBuf, relative: Option<String>, symlink_target, reason| {
+            RepoDefinitionEntry::Refused {
+                kind,
+                is_file: relative.is_some(),
+                path,
+                relative: relative.unwrap_or_else(|| namespace.to_owned()),
+                reason,
+                symlink_target,
+            }
+        };
         let dir = dot_rimz.join(namespace);
         let dir_meta = match std::fs::symlink_metadata(&dir) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
-                listed.push(unreadable_dir(dir, error));
+                listed.push(unreadable(dir, None, error));
                 continue;
             }
         };
@@ -728,21 +734,14 @@ pub(crate) fn repo_definition_files(
             ) {
                 Ok(ContainedSymlink::Contained { target, .. }) => target,
                 Ok(ContainedSymlink::Refused {
-                    link_target: symlink_target,
+                    link_target,
                     reason,
                 }) => {
-                    listed.push(RepoDefinitionEntry::Refused {
-                        kind,
-                        is_file: false,
-                        path: dir,
-                        relative: namespace.to_owned(),
-                        reason,
-                        symlink_target,
-                    });
+                    listed.push(refused(dir, None, link_target, reason));
                     continue;
                 }
                 Err((path, error)) => {
-                    listed.push(unreadable_dir(path, error));
+                    listed.push(unreadable(path, None, error));
                     continue;
                 }
             }
@@ -750,7 +749,7 @@ pub(crate) fn repo_definition_files(
             match dir.canonicalize() {
                 Ok(target) => target,
                 Err(error) => {
-                    listed.push(unreadable_dir(dir, error));
+                    listed.push(unreadable(dir, None, error));
                     continue;
                 }
             }
@@ -761,7 +760,7 @@ pub(crate) fn repo_definition_files(
         let entries = match std::fs::read_dir(&target_dir) {
             Ok(entries) => entries,
             Err(error) => {
-                listed.push(unreadable_dir(dir, error));
+                listed.push(unreadable(dir, None, error));
                 continue;
             }
         };
@@ -769,7 +768,7 @@ pub(crate) fn repo_definition_files(
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    listed.push(unreadable_dir(dir.clone(), error));
+                    listed.push(unreadable(dir.clone(), None, error));
                     break;
                 }
             };
@@ -784,13 +783,7 @@ pub(crate) fn repo_definition_files(
             let file_type = match entry.file_type() {
                 Ok(file_type) => file_type,
                 Err(error) => {
-                    listed.push(RepoDefinitionEntry::Unreadable {
-                        kind,
-                        is_file: true,
-                        path,
-                        relative,
-                        reason: error.to_string(),
-                    });
+                    listed.push(unreadable(path, Some(relative), error));
                     continue;
                 }
             };
@@ -823,26 +816,13 @@ pub(crate) fn repo_definition_files(
                         });
                     }
                     Ok(ContainedSymlink::Refused {
-                        link_target: symlink_target,
+                        link_target,
                         reason,
                     }) => {
-                        listed.push(RepoDefinitionEntry::Refused {
-                            kind,
-                            is_file: true,
-                            path,
-                            relative,
-                            reason,
-                            symlink_target,
-                        });
+                        listed.push(refused(path, Some(relative), link_target, reason));
                     }
                     Err((path, error)) => {
-                        listed.push(RepoDefinitionEntry::Unreadable {
-                            kind,
-                            is_file: true,
-                            path,
-                            relative,
-                            reason: error.to_string(),
-                        });
+                        listed.push(unreadable(path, Some(relative), error));
                     }
                 }
             }
@@ -1000,26 +980,8 @@ impl SubagentCheck {
     }
 
     fn check_lookup(&self, name: &str, source: &Path) -> Result<(), DefinitionErr> {
-        if let Some(error) = self.problems.get(name) {
-            return Err(DefinitionErr::new(source, &error.message).with_cause(error.cause.clone()));
-        }
-        if self.defined.contains(name) {
-            return Ok(());
-        }
-        if let Some((pack, item)) = name.split_once(':') {
-            let message = if self.packs.contains(pack) {
-                format!(
-                    "pack '{pack}' does not ship '{item}' in this namespace; run `rimz packs show {pack}`"
-                )
-            } else {
-                format!(
-                    "unknown pack '{pack}'; installed packs: {}; run `rimz packs list`",
-                    self.packs.iter().cloned().collect::<Vec<_>>().join(", ")
-                )
-            };
-            return Err(DefinitionErr::new(source, message));
-        }
-        Ok(())
+        let present = self.defined.contains(name);
+        check_lookup_ref(&self.problems, &self.packs, present, name, source)
     }
 }
 
@@ -1052,39 +1014,24 @@ impl Default for LoadContexts {
                 let skills = Arc::new(SkillCatalog::new(SkillCheck::Skip, home, &packs));
                 let mut bases = BTreeMap::new();
                 let mut failed_bases = BTreeMap::new();
-                let built_in = BaseLoad {
+                let base_load = BaseLoad {
                     home,
                     skills: &skills,
                     tiers: &tiers,
                     auto_compact_default: None,
                     traits: &traits,
-                }
-                .built_ins(&mut bases, &mut failed_bases, None);
-                let shared = Arc::new(SharedLoadState {
-                    home: PathBuf::new(),
-                    bases,
-                    base_paths: BTreeMap::new(),
-                    built_in,
-                    failed_bases,
-                    skills,
-                    tiers,
-                    auto_compact_default: None,
-                });
+                };
+                let built_in = base_load.built_ins(&mut bases, &mut failed_bases, None);
+                let shared = base_load.shared(bases, BTreeMap::new(), built_in, failed_bases);
                 let subagents = Arc::new(LoadContext {
                     shared: Arc::clone(&shared),
                     subagents: None,
                 });
+                let subagent_check =
+                    SubagentCheck::from_namespace(&Namespace::default(), &BTreeSet::new(), home);
                 let agents = Arc::new(LoadContext {
                     shared,
-                    subagents: Some(Arc::new(SubagentCheck {
-                        defined: BTreeSet::new(),
-                        failed: BTreeSet::new(),
-                        problems: BTreeMap::new(),
-                        packs: BTreeSet::new(),
-                        allowed: BTreeSet::new(),
-                        machine_dir: PathBuf::from("subagents"),
-                        project_subagents_dir: None,
-                    })),
+                    subagents: Some(Arc::new(subagent_check)),
                 });
                 LoadContexts {
                     agents,
@@ -1116,6 +1063,25 @@ struct BaseLoad<'a> {
 }
 
 impl BaseLoad<'_> {
+    fn shared(
+        &self,
+        bases: BTreeMap<String, AgentFrontmatter>,
+        base_paths: BTreeMap<String, PathBuf>,
+        built_in: BTreeMap<String, (Profile, Profile)>,
+        failed_bases: BTreeMap<String, DefinitionErr>,
+    ) -> Arc<SharedLoadState> {
+        Arc::new(SharedLoadState {
+            home: self.home.to_owned(),
+            bases,
+            base_paths,
+            built_in,
+            failed_bases,
+            skills: Arc::clone(self.skills),
+            tiers: self.tiers.clone(),
+            auto_compact_default: self.auto_compact_default,
+        })
+    }
+
     /// The harness base `name` from its split text, checked as every harness base is, with its
     /// row in each namespace. A built-in base (`builtin`) may leave its body empty.
     fn rows(
@@ -1197,16 +1163,12 @@ impl BaseLoad<'_> {
             frontmatter: fm.clone(),
         };
         let context = Arc::new(LoadContext {
-            shared: Arc::new(SharedLoadState {
-                home: self.home.to_owned(),
-                bases: BTreeMap::from([(name.to_owned(), fm.clone())]),
-                base_paths: BTreeMap::from([(name.to_owned(), path.to_owned())]),
-                built_in: BTreeMap::new(),
-                failed_bases: BTreeMap::new(),
-                skills: Arc::clone(self.skills),
-                tiers: self.tiers.clone(),
-                auto_compact_default: self.auto_compact_default,
-            }),
+            shared: self.shared(
+                BTreeMap::from([(name.to_owned(), fm.clone())]),
+                BTreeMap::from([(name.to_owned(), path.to_owned())]),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
             subagents: None,
         });
         let scope = LoadScope {
@@ -1804,6 +1766,13 @@ fn load_resolved(
     }
     let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut base_paths: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let base_load = BaseLoad {
+        home: agents_home,
+        skills: &catalog,
+        tiers,
+        auto_compact_default,
+        traits: &sources.claims["traits"],
+    };
     for (namespace, tree) in [("agents", &mut agents), ("subagents", &mut subagents)] {
         for item in sources
             .items
@@ -1879,13 +1848,6 @@ fn load_resolved(
                         .read_text(path)
                         .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
                     let (yaml, body) = frontmatter::split(path, &text)?;
-                    let base_load = BaseLoad {
-                        home: agents_home,
-                        skills: &catalog,
-                        tiers,
-                        auto_compact_default,
-                        traits: &sources.claims["traits"],
-                    };
                     let (fm, rows) = base_load.rows(
                         path,
                         item.pack.as_ref(),
@@ -1969,14 +1931,7 @@ fn load_resolved(
     });
     // Every kind left without a base takes its built-in one before the probe below, since a
     // base's child can run on another kind's built-in base.
-    let built_in = BaseLoad {
-        home: agents_home,
-        skills: &catalog,
-        tiers,
-        auto_compact_default,
-        traits: &sources.claims["traits"],
-    }
-    .built_ins(&mut bases, &mut failed_bases, broken_pack.as_ref());
+    let built_in = base_load.built_ins(&mut bases, &mut failed_bases, broken_pack.as_ref());
     // A base's `subagents:` names a subagent that loads. A base that names a failed one fails,
     // which fails its kind's subagents in turn, so this settles before either tree resolves.
     // A subagent's first error here predates any refusal its own failure causes.
@@ -1986,16 +1941,12 @@ fn load_resolved(
     };
     while pending.iter().any(|base| written(&bases, base).is_some()) {
         let probe_ctx = Arc::new(LoadContext {
-            shared: Arc::new(SharedLoadState {
-                home: agents_home.to_owned(),
-                bases: bases.clone(),
-                base_paths: base_paths.clone(),
-                built_in: built_in.clone(),
-                failed_bases: failed_bases.clone(),
-                skills: Arc::clone(&catalog),
-                tiers: tiers.clone(),
-                auto_compact_default,
-            }),
+            shared: base_load.shared(
+                bases.clone(),
+                base_paths.clone(),
+                built_in.clone(),
+                failed_bases.clone(),
+            ),
             subagents: None,
         });
         let scope = LoadScope {
@@ -2076,16 +2027,7 @@ fn load_resolved(
             subagents.failed.insert(name.clone());
         }
     }
-    let shared = Arc::new(SharedLoadState {
-        home: agents_home.to_owned(),
-        bases,
-        base_paths,
-        built_in,
-        failed_bases,
-        skills: Arc::clone(&catalog),
-        tiers: tiers.clone(),
-        auto_compact_default,
-    });
+    let shared = base_load.shared(bases, base_paths, built_in, failed_bases);
     let subagents_ctx = Arc::new(LoadContext {
         shared: Arc::clone(&shared),
         subagents: None,
@@ -2191,26 +2133,12 @@ fn load_resolved(
             error.cause = DefinitionCause::PackProblem;
         }
     }
-    let strip_embedded = |ns: &Namespace| Namespace {
-        definitions: ns
-            .definitions
-            .iter()
-            .filter(|(name, _)| super::split_embedded_profile(name).is_none())
-            .map(|(name, def)| (name.clone(), def.clone()))
-            .collect(),
-        failed: ns
-            .failed
-            .iter()
-            .filter(|name| super::split_embedded_profile(name).is_none())
-            .cloned()
-            .collect(),
-        problems: ns
-            .problems
-            .iter()
-            .filter(|(name, _)| super::split_embedded_profile(name).is_none())
-            .map(|(name, err)| (name.clone(), err.clone()))
-            .collect(),
-        packs: ns.packs.clone(),
+    let strip_embedded = |mut ns: Namespace| {
+        let keep = |name: &String| super::split_embedded_profile(name).is_none();
+        ns.definitions.retain(|name, _| keep(name));
+        ns.failed.retain(keep);
+        ns.problems.retain(|name, _| keep(name));
+        ns
     };
     let mut machine_agent_profiles = loaded.agent_profiles.clone();
     machine_agent_profiles
@@ -2219,8 +2147,8 @@ fn load_resolved(
     loaded.contexts = LoadContexts {
         agents: Arc::clone(&agents_ctx),
         subagents: Arc::clone(&subagents_ctx),
-        agents_ns: Arc::new(strip_embedded(&agents)),
-        subagents_ns: Arc::new(strip_embedded(&subagents)),
+        agents_ns: Arc::new(strip_embedded(agents)),
+        subagents_ns: Arc::new(strip_embedded(subagents)),
         agent_profiles: Arc::new(machine_agent_profiles),
         traits: Arc::new(sources.claims["traits"].clone()),
     };

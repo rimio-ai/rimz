@@ -14,7 +14,7 @@ use super::contest::{self, ListWriters};
 use super::frontmatter::{AddedNames, AgentFrontmatter};
 use super::{
     Definition, DefinitionCause, DefinitionErr, LoadContext, LoadScope, LoadedDefinitions,
-    Namespace, SkillCatalog, SkillCheck, SubagentCheck, frontmatter, traits,
+    Namespace, OwnedSkillCheck, SkillCatalog, SubagentCheck, frontmatter, traits,
 };
 
 /// Chain member names that wrote each tuning field on a definition, and the files of the chain
@@ -1606,16 +1606,15 @@ fn finish_profile(
             let subagents = context.subagents.as_deref();
             profile.subagents = subagent_list(path, listed, profile.kind_base, subagents)?;
         }
-        let scoped = match shared.skills.check.as_ref() {
-            SkillCheck::Check {
+        let skill_check = match &shared.skills.check {
+            OwnedSkillCheck::Check {
                 machine_isolation, ..
-            } => {
+            } => Some(
                 cfg!(target_os = "linux")
-                    && Isolation::resolve(None, fm.isolation, machine_isolation).is_scoped()
-            }
-            SkillCheck::Skip => false,
+                    && Isolation::resolve(None, fm.isolation, *machine_isolation).is_scoped(),
+            ),
+            OwnedSkillCheck::Skip => None,
         };
-        let skill_check = (shared.skills.check.as_ref(), scoped);
         profile.skills = match fm.skills.as_deref() {
             // `capabilities:` beside `skills: []` keeps the empty list; its RimZ capabilities
             // live in the grant.
@@ -1652,20 +1651,8 @@ fn finish_profile(
             profile.seat_consensus_skill = true;
         }
     } else {
-        profile.skills = skill_policy(
-            path,
-            "",
-            fm.skills.as_deref(),
-            (SkillCheck::Skip, false),
-            &shared.skills,
-        )?;
-        skill_policy(
-            path,
-            "",
-            added.skills.as_deref(),
-            (SkillCheck::Skip, false),
-            &shared.skills,
-        )?;
+        profile.skills = skill_policy(path, "", fm.skills.as_deref(), None, &shared.skills)?;
+        skill_policy(path, "", added.skills.as_deref(), None, &shared.skills)?;
     }
     profile.mcps = fm
         .mcps
@@ -2170,15 +2157,11 @@ fn lower_capabilities(
         .with_rimz(grant))
 }
 
-/// Under [`SkillCheck::Check`], each listed skill resolves as a launch, in a scoped view when
-/// `scoped`, finds it from the check's `cwd`. The winning `SKILL.md` carries the marker check;
-/// an unreadable copy fails rather than letting a shadowed copy speak for it. With no `cwd`, a
-/// name no root holds is left for the launch's own checkout to decide.
 fn skill_policy(
     path: &Path,
     kind: &str,
     listed: Option<&[String]>,
-    (check, scoped): (SkillCheck<'_>, bool),
+    check: Option<bool>,
     catalog: &SkillCatalog,
 ) -> Result<Option<Vec<SkillName>>, DefinitionErr> {
     let Some(listed) = listed else {
@@ -2186,6 +2169,7 @@ fn skill_policy(
     };
     let mut skills = Vec::new();
     let definition = agents::find_definition(kind);
+    let scoped = check.unwrap_or(false);
     // A host kind without a switch enforces no list, so its launch refuses only a listed name
     // whose copy sits in a project folder the kind never reads.
     let enforced = scoped
@@ -2195,15 +2179,19 @@ fn skill_policy(
                 agents::skills::HostSkills::Switch { .. }
             )
         });
-    let discovered = match check {
-        SkillCheck::Check { .. } if enforced => catalog
+    let check_env = match (check, &catalog.check) {
+        (Some(_), OwnedSkillCheck::Check { env, .. }) => Some(env),
+        _ => None,
+    };
+    let discovered = match check_env {
+        Some(_) if enforced => catalog
             .enumerate(kind, scoped)
             .map_err(|error| DefinitionErr::new(path, error))?,
         _ => None,
     };
     for name in names(path, "skills", listed)? {
         let skill: SkillName = name.parse().map_err(|_| DefinitionErr::new(path, format!("lists skill {name:?}; rimz reads one bare directory name, so a `<name>:<mode>` suffix, a path, or whitespace is refused")))?;
-        if let SkillCheck::Check { env, .. } = check
+        if let Some(env) = check_env
             && !enforced
         {
             let project = catalog
@@ -2226,7 +2214,7 @@ fn skill_policy(
                     return Err(DefinitionErr::new(path, refusal.to_string()));
                 }
             }
-        } else if let SkillCheck::Check { env, .. } = check {
+        } else if let Some(env) = check_env {
             if let Some(conflict) = discovered
                 .as_ref()
                 .and_then(|skills| skills.conflicts.get(&name))
