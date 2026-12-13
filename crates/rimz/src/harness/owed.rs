@@ -117,7 +117,7 @@ pub(super) fn read_owed_wake<T>(
                 return Ok(OwedReading::Owed(OwedWake::Team));
             }
         }
-        if crate::store::workflow_run::list(store.paths())?
+        if crate::store::workflow_run::listing(store.paths())?
             .iter()
             .any(|run| owes_report_to(run, launcher))
         {

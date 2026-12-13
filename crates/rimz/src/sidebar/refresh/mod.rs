@@ -524,8 +524,11 @@ pub(super) fn refresh_heavy_lanes(
             &mut state.auto_gc,
         );
     });
-    steps.step("diff_stats", || {
-        refresh_diff_stats_for(base, runtime, pass, &mut state.git)
+    let probe_demand = steps.step("diff_stats", || {
+        let demand =
+            crate::harness::schedule::probe::probe_demand(runtime, base.project_root.as_deref());
+        refresh_diff_stats_for(base, runtime, pass, &mut state.git, &demand);
+        demand
     });
     steps.step("cohort_spend", || {
         refresh_cohort_spend_for(
@@ -561,7 +564,7 @@ pub(super) fn refresh_heavy_lanes(
         )
     });
     let pr_cache = steps.step("pr_states", || {
-        produce_pr_states(base, runtime, pass, state)
+        produce_pr_states(base, runtime, pass, state, probe_demand)
     });
     steps.step("trunk", || trunk::produce_trunk_state(base, runtime));
     state.pass_steps = steps;

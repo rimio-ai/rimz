@@ -263,9 +263,10 @@ impl Lane<'_> {
             Vec::new()
         };
         let teams = teams();
+        let runs = crate::store::run::listing(&state.runs_dir).unwrap_or_default();
         let records = RoomRecords {
             source: CiSource::read(runtime),
-            runs: crate::store::run::list(&state.runs_dir).unwrap_or_default(),
+            runs: &runs,
             rows: &rows,
             worktrees: self.worktrees,
         };
@@ -311,7 +312,7 @@ pub(super) fn audit_rows(store: Option<&Store>) -> Option<Vec<AgentState>> {
 /// The room's records a booking's facts read beyond its verdict.
 pub(super) struct RoomRecords<'a> {
     pub source: CiSource,
-    pub runs: Vec<crate::store::run::RunRecord>,
+    pub runs: &'a [crate::store::run::RunRecord],
     /// The room's Audit rows, ended and replaced ones included.
     pub rows: &'a [AgentState],
     /// Where a named worktree's checkout lies.

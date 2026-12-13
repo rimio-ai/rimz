@@ -6,7 +6,10 @@ use std::time::{Duration, SystemTime};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, RollupCursor};
 use rimz::sidebar::produce::refresh_producer_caches;
 use rimz::sidebar::refresh::ProducerRefreshState;
-use rimz::testkit::{parse_cache_read_counts, read_cached_json, task_record_read_counts};
+use rimz::testkit::{
+    parse_cache_read_counts, read_cached_json, run_record_reads, task_record_read_counts,
+    workflow_run_record_reads,
+};
 use sha2::{Digest, Sha256};
 
 #[test]
@@ -524,8 +527,8 @@ fn warm_idle_refresher_and_timer_maintenance_parse_task_record_zero_times() {
     let after = task_record_read_counts();
 
     assert!(
-        after_refresh.0 - before.0 >= 3,
-        "warm idle refresh must load tasks.json (pr_states, diff_stats, bookings): loads={} parses={}",
+        after_refresh.0 - before.0 >= 2,
+        "warm idle refresh must load tasks.json (shared probe_demand, bookings): loads={} parses={}",
         after_refresh.0 - before.0,
         after_refresh.1 - before.1,
     );
@@ -544,4 +547,279 @@ fn warm_idle_refresher_and_timer_maintenance_parse_task_record_zero_times() {
         after.0 - after_refresh.0,
         after.1 - after_refresh.1,
     );
+}
+
+struct StoreScanRoom {
+    project_root: std::path::PathBuf,
+    store: rimz::Store,
+    runtime: rimz::RuntimePaths,
+    frame: rimz::sidebar::frame::PaneFrame,
+    open_workflows: Vec<rimz::store::workflow_run::Record>,
+}
+
+fn seed_store_scan_room(
+    home: &std::path::Path,
+    work: &std::path::Path,
+    workflow_runs: usize,
+    open_watches: usize,
+    terminal_runs: usize,
+    tick_at: jiff::Timestamp,
+) -> StoreScanRoom {
+    let project_root = work.join("project");
+    fs::create_dir_all(&project_root).unwrap();
+    let resolved =
+        rimz::workspace::WorkspaceResolver::resolve_under(&project_root, None, home).unwrap();
+    let state_paths = rimz::StatePaths::for_project_root_under(&project_root, home).unwrap();
+    let runtime = rimz::RuntimePaths::for_state_under(&state_paths, &work.join("runtime"));
+    let store = rimz::Store::open(state_paths, runtime.clone()).unwrap();
+    store.record_workspace(&resolved).unwrap();
+    let frame = rimz::testkit::fleet::seed_scale_room(
+        store.paths(),
+        &runtime,
+        rimz::testkit::fleet::ScaleRoom {
+            agents: 0,
+            panes: 1,
+            ended_sessions: 0,
+            orphan_contexts: 0,
+        },
+    )
+    .unwrap();
+    let mut open_workflows = Vec::new();
+    let mut tick_stamps = std::collections::BTreeMap::new();
+    for slot in 0..workflow_runs {
+        let mut rec = crate::common::workflow_run::record(
+            &format!("flow-{slot}"),
+            &project_root,
+            rimz::store::workflow_run::Starter::Hand,
+        );
+        rec.created_at = jiff::Timestamp::from_second(5_000 + slot as i64).unwrap();
+        if slot < open_watches {
+            let step = rimz::store::workflow_run::OpenStep {
+                number: 1,
+                parent: None,
+                block: "watch".to_owned(),
+                object: serde_json::json!({ "when": "pr[main]=open" }),
+                digest: String::new(),
+                phase: None,
+                summary: "watch pr".to_owned(),
+                opened: rec.created_at,
+                attempt: 0,
+                expires: None,
+                paused: None,
+                work: rimz::store::workflow_run::Work::Watch,
+                last_look: None,
+            };
+            rec.open.insert(1, step);
+            tick_stamps.insert(rec.id.clone(), tick_at);
+            crate::common::workflow_run::seed(store.paths(), &rec);
+            open_workflows.push(rec);
+        } else {
+            let rec = crate::common::workflow_run::ended(
+                rec,
+                rimz::store::workflow_run::Ending::Done {
+                    result: serde_json::Value::Null,
+                },
+            );
+            crate::common::workflow_run::seed(store.paths(), &rec);
+        }
+    }
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("workflow-tick.json"),
+        &tick_stamps,
+    )
+    .unwrap();
+    for slot in 0..terminal_runs {
+        let mut run = rimz::store::run::RunRecord::new(
+            store.paths().workspace_id.clone(),
+            rimz::ids::AgentKind::new_unchecked("claude"),
+            rimz::agents::PermissionMode::Auto,
+            format!("task-{slot}"),
+            project_root.clone(),
+        );
+        run.status = rimz::store::run::RunStatus::Completed;
+        run.completed_at = Some(tick_at);
+        rimz::harness::run::create(store.paths(), &run).unwrap();
+    }
+    StoreScanRoom {
+        project_root,
+        store,
+        runtime,
+        frame,
+        open_workflows,
+    }
+}
+
+#[derive(Debug)]
+struct StoreScanCounts {
+    workflow_runs: usize,
+    terminal_runs: usize,
+    cold_workflows: usize,
+    cold_runs: usize,
+    warm_workflows: usize,
+    warm_runs: usize,
+    commit_workflows: usize,
+    commit_runs: usize,
+}
+
+fn measure_store_scan_size(
+    home: &std::path::Path,
+    workflow_runs: usize,
+    open_watches: usize,
+    terminal_runs: usize,
+) -> StoreScanCounts {
+    let work = tempfile::Builder::new()
+        .prefix("ss")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let tick_base = jiff::Timestamp::from_second(10_000).unwrap();
+    let room = seed_store_scan_room(
+        home,
+        work.path(),
+        workflow_runs,
+        open_watches,
+        terminal_runs,
+        tick_base,
+    );
+    let paths = room.store.paths();
+    let runtime = &room.runtime;
+    let mut cursor = RollupCursor::new();
+    let mut refresh = ProducerRefreshState::default();
+    let mut run_round = |second: i64| -> (usize, usize) {
+        let now = jiff::Timestamp::from_second(second)
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let wf_before = workflow_run_record_reads();
+        let run_before = run_record_reads();
+        let workspace = super::workspace_for_refresh(&mut cursor, paths, runtime, &room.frame);
+        refresh_producer_caches(
+            workspace,
+            Some(&room.frame),
+            paths,
+            runtime,
+            &rimz::diag::DiagSink::disabled(),
+            &mut refresh,
+        )
+        .unwrap();
+        let ci_source = rimz::harness::when::CiSource::read(runtime);
+        rimz::harness::schedule::fire::fire_due_tasks(
+            runtime,
+            Some(&room.project_root),
+            &now,
+            rimz::harness::schedule::fire::LoopRunHost::Detached,
+            Some(&ci_source),
+        );
+        (
+            workflow_run_record_reads() - wf_before,
+            run_record_reads() - run_before,
+        )
+    };
+
+    let (cold_workflows, cold_runs) = run_round(10_000);
+    let (warm_workflows, warm_runs) = run_round(10_001);
+
+    let target = &room.open_workflows[0];
+    let mut next = target.clone();
+    next.covered = Some(next.covered.unwrap_or(0) + 1);
+    let guard = rimz::disk::lock::WorkspaceLock::acquire(&paths.workspace_lock).unwrap();
+    rimz::store::workflow_run::commit(
+        &paths.workflow_run(&target.id),
+        target,
+        next,
+        &[],
+        &[],
+        &[],
+        &guard,
+    )
+    .unwrap();
+    drop(guard);
+
+    let (commit_workflows, commit_runs) = run_round(10_002);
+    StoreScanCounts {
+        workflow_runs,
+        terminal_runs,
+        cold_workflows,
+        cold_runs,
+        warm_workflows,
+        warm_runs,
+        commit_workflows,
+        commit_runs,
+    }
+}
+
+#[test]
+#[allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "emits store-scan parse counts for --no-capture proof output"
+)]
+fn warm_fold_refresh_and_tick_parse_zero_workflow_and_run_records() {
+    const PRIVATE_HOME_ENV: &str = "RIMZ_TEST_STORE_SCAN_PARSE_CACHE_CHILD";
+    if std::env::var_os(PRIVATE_HOME_ENV).is_none() {
+        let env = crate::common::Env::new();
+        let output = env
+            .rimz_at(&std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "performance::parse_cache::warm_fold_refresh_and_tick_parse_zero_workflow_and_run_records",
+                "--nocapture",
+            ])
+            .env(PRIVATE_HOME_ENV, "1")
+            .env("RIMZ_OAUTH_USAGE_OFFLINE", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        print!("{stdout}");
+        eprint!("{stderr}");
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+            "the child must run exactly this test:\n{stdout}\n{stderr}",
+        );
+        return;
+    }
+
+    let home = std::path::PathBuf::from(std::env::var_os("RIMZ_HOME").unwrap());
+    let small = measure_store_scan_size(&home, 8, 2, 12);
+    let large = measure_store_scan_size(&home, 32, 8, 48);
+    for counts in [&small, &large] {
+        println!(
+            "store-scans W={} R={}: cold=(wf={}, run={}) warm=(wf={}, run={}) after_commit=(wf={}, run={})",
+            counts.workflow_runs,
+            counts.terminal_runs,
+            counts.cold_workflows,
+            counts.cold_runs,
+            counts.warm_workflows,
+            counts.warm_runs,
+            counts.commit_workflows,
+            counts.commit_runs,
+        );
+    }
+    for counts in [&small, &large] {
+        assert!(
+            counts.cold_workflows >= counts.workflow_runs,
+            "cold round must read all {} workflow runs: {counts:?}",
+            counts.workflow_runs
+        );
+        assert!(
+            counts.cold_runs >= counts.terminal_runs,
+            "cold round must read all {} terminal runs: {counts:?}",
+            counts.terminal_runs
+        );
+        assert_eq!(
+            counts.warm_workflows, 0,
+            "warm round must parse zero workflow records: {counts:?}"
+        );
+        assert_eq!(
+            counts.warm_runs, 0,
+            "warm round must parse zero run records: {counts:?}"
+        );
+        assert_eq!(
+            counts.commit_workflows, 1,
+            "round after one commit must reparse exactly that workflow record: {counts:?}"
+        );
+        assert_eq!(
+            counts.commit_runs, 0,
+            "round after one workflow commit must parse zero run records: {counts:?}"
+        );
+    }
 }

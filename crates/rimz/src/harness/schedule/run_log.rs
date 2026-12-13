@@ -1725,10 +1725,10 @@ fn in_flight(
     let runs = crate::StatePaths::for_project_root(root)
         .ok()
         .filter(|state| state.root.exists())
-        .and_then(|state| crate::store::workflow_run::list(&state).ok())
+        .and_then(|state| crate::store::workflow_run::listing(&state).ok())
         .unwrap_or_default();
     let mut rows: Vec<_> = runs
-        .into_iter()
+        .iter()
         .filter(|run| run.report && run.parent_run.is_none())
         .filter_map(|run| {
             let fire = run.starter.fire()?.clone();
@@ -1740,7 +1740,7 @@ fn in_flight(
                 .and_then(|record| record.quiet.as_ref())
                 .is_some_and(|quiet| quiet.last.run_id.as_deref() == Some(id.as_str()));
             (!collected && !reported.contains(&(Some(root.to_path_buf()), id)))
-                .then(|| launch_row(&run, &fire, name, root))
+                .then(|| launch_row(run, &fire, name, root))
         })
         .collect();
     rows.sort_by_key(|row| row.at);

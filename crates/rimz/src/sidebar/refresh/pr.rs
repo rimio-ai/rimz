@@ -221,8 +221,16 @@ fn refresh_pr_state_for_snapshot(
     let diff_cache: DiffStatsCache =
         crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
     let now_ms = unix_now_ms();
-    let (condition_scopes, needed) =
-        collect_pr_demand(snapshot, runtime, Some(&checkout_key), branch, Some(&prior));
+    let probe_demand =
+        crate::harness::schedule::probe::probe_demand(runtime, snapshot.project_root.as_deref());
+    let (condition_scopes, needed) = collect_pr_demand(
+        snapshot,
+        runtime,
+        probe_demand,
+        Some(&checkout_key),
+        branch,
+        Some(&prior),
+    );
     let hot = hot_worktree_paths(snapshot).into_keys().collect();
     let focused = focused_worktree_paths(snapshot);
     let discovered = build_targets(&condition_scopes, &needed, &diff_cache, &mut state);
@@ -266,12 +274,11 @@ fn refresh_pr_state_for_snapshot(
 fn collect_pr_demand(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
+    mut condition_scopes: BTreeMap<String, BTreeSet<String>>,
     extra_path: Option<&str>,
     extra_branch: Option<&str>,
     preserve_from: Option<&PrStateCache>,
 ) -> (BTreeMap<String, BTreeSet<String>>, Vec<String>) {
-    let mut condition_scopes =
-        crate::harness::schedule::probe::probe_demand(runtime, snapshot.project_root.as_deref());
     add_booking_demand(
         &mut condition_scopes,
         &super::bookings::read_bookings_cache(&runtime.bookings_path()),
@@ -693,8 +700,16 @@ pub(super) fn produce_pr_states(
     runtime: &RuntimePaths,
     pass: super::RefreshPass,
     state: &mut super::ProducerRefreshState,
+    probe_demand: BTreeMap<String, BTreeSet<String>>,
 ) -> PrStateCache {
-    produce_pr_states_with(snapshot, runtime, pass, state, probe_repo_group)
+    produce_pr_states_with(
+        snapshot,
+        runtime,
+        pass,
+        state,
+        probe_demand,
+        probe_repo_group,
+    )
 }
 
 fn produce_pr_states_with(
@@ -702,6 +717,7 @@ fn produce_pr_states_with(
     runtime: &RuntimePaths,
     pass: super::RefreshPass,
     state: &mut super::ProducerRefreshState,
+    probe_demand: BTreeMap<String, BTreeSet<String>>,
     probe_group: impl Fn(&str, &RepoGroup, &BTreeMap<String, PrLink>) -> RepoGroupProbe
     + Send
     + Sync
@@ -713,7 +729,8 @@ fn produce_pr_states_with(
     }
     let cache = read_pr_state_cache(&path);
     let now_ms = unix_now_ms();
-    let (condition_scopes, needed) = collect_pr_demand(snapshot, runtime, None, None, None);
+    let (condition_scopes, needed) =
+        collect_pr_demand(snapshot, runtime, probe_demand, None, None, None);
     let diff_cache: DiffStatsCache =
         crate::disk::atomic::read_json_cache(&runtime.diff_stats_path());
     let hot = hot_worktree_paths(snapshot).into_keys().collect();

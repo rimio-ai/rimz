@@ -17,7 +17,7 @@ use crate::config::TaskEntry;
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::harness::when::{self, CiSource, Verdict, WhenExpr, WindowReadings};
 use crate::ids::{HoldKind, TaskId};
-use crate::store::run::RunRecord;
+use crate::store::run::RunListing;
 use crate::store::workflow_run::{OpenStep, Record, StepAgents, Work, waits_on_user};
 use crate::theme::fmt::{age_label, checkout_name, one_line};
 
@@ -639,7 +639,7 @@ pub struct TaskInput<'a, H = ()> {
 
 #[derive(Default)]
 pub struct RoomStepAgents {
-    runs: Vec<RunRecord>,
+    runs: RunListing,
     agents: Arc<Vec<AgentState>>,
 }
 
@@ -652,7 +652,7 @@ impl RoomStepAgents {
                 snapshot.agents
             })
             .unwrap_or_default();
-        let runs = crate::store::run::list(&state.runs_dir).unwrap_or_default();
+        let runs = crate::store::run::listing(&state.runs_dir).unwrap_or_default();
         Self { runs, agents }
     }
 
@@ -673,7 +673,7 @@ pub struct RoomReader<'a> {
     now: &'a ZonedDateTime,
     stamps: OnceCell<BTreeMap<String, Timestamp>>,
     conditions: OnceCell<ConditionReadings<'a>>,
-    workflows: OnceCell<Vec<Record>>,
+    workflows: OnceCell<Arc<[Record]>>,
     agents: OnceCell<RoomStepAgents>,
 }
 
@@ -937,10 +937,10 @@ pub fn read_catalog(
 }
 
 /// The room's workflow runs, listed once per [`RoomReader`].
-fn list_runs(state: &StatePaths) -> Vec<Record> {
+fn list_runs(state: &StatePaths) -> Arc<[Record]> {
     #[cfg(test)]
     tests::RUN_LISTINGS.set(tests::RUN_LISTINGS.get() + 1);
-    crate::store::workflow_run::list(state).unwrap_or_default()
+    crate::store::workflow_run::listing(state).unwrap_or_default()
 }
 
 /// `<run id> step <n> asking: <summary>` for a run's step that waits on the user, and its age.

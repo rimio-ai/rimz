@@ -89,7 +89,7 @@ fn worktrees() -> &'static WorktreeConfig {
 fn records(runtime: &RuntimePaths) -> RoomRecords<'static> {
     RoomRecords {
         source: CiSource::read(runtime),
-        runs: Vec::new(),
+        runs: &[],
         rows: &[],
         worktrees: worktrees(),
     }
@@ -375,13 +375,14 @@ fn facts_name_the_team_branch_fire_and_end() {
     let other = FireId::new(&fire.fire.task());
     // A `-p` launch runs as a supervised run carrying the fire's id; a run of another fire of
     // the same task, or of none, is not this fire's.
+    let runs = [
+        supervised("2026-11-13T11:00:00Z", Some(&fire.fire), "a"),
+        supervised("2026-11-13T11:30:00Z", Some(&fire.fire), "b"),
+        supervised("2026-11-13T12:30:00Z", Some(&other), "earlier"),
+        supervised("2026-11-13T12:00:00Z", None, "unrelated"),
+    ];
     let records = RoomRecords {
-        runs: vec![
-            supervised("2026-11-13T11:00:00Z", Some(&fire.fire), "a"),
-            supervised("2026-11-13T11:30:00Z", Some(&fire.fire), "b"),
-            supervised("2026-11-13T12:30:00Z", Some(&other), "earlier"),
-            supervised("2026-11-13T12:00:00Z", None, "unrelated"),
-        ],
+        runs: &runs,
         ..records(&runtime)
     };
     let teams = TeamsConfig(BTreeMap::from([(
