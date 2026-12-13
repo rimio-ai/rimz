@@ -383,11 +383,11 @@ fn config_set_prints_value_receipts_for_defaults_unset_and_unchanged_keys() {
         [
             "set agents.startup-relaunches = 5  (was 3, the default)\n",
             "set harness.idle_compact = \"off\"  (was \"100k\", the default)\n",
-            "set theme.scheme = \"Catppuccin Mocha\"  (was unset)\n",
+            "set theme.scheme = \"Catppuccin Mocha\"  (was \"TokyoNight Night\", the default)\n",
             "set notifications.triggers = [\"waiting\"]  (was [\"waiting\", \"failed\"])\n",
             "set agents.startup-relaunches = 5  (unchanged)\n",
             "set loop.default-timeout = \"15m\"  (was unset)\n",
-            "set theme.pets.enabled = false  (was unset)\n",
+            "set theme.pets.enabled = false  (unchanged)\n",
             "set agents.isolation = \"host\"  (unchanged)\n",
         ]
     );

@@ -79,7 +79,7 @@ A key RimZ knows but that has no stored value and no printed default fails with 
 
 ```console
 $ rimz config set theme "Catppuccin Mocha"
-set theme.scheme = "Catppuccin Mocha"  (was unset)
+set theme.scheme = "Catppuccin Mocha"  (was "TokyoNight Night", the default)
 ```
 
 It runs these steps, and stops without writing at the first one that fails:
@@ -198,7 +198,7 @@ Four keys check or change the machine beyond the file.
 
 ```console
 $ rimz config set theme.display.highlight_steps.band 128
-set theme.display.highlight_steps.band = 128  (was unset)
+set theme.display.highlight_steps.band = 128  (was 5, the default)
 $ rimz config unset theme.display.highlight_steps.band
 unset theme.display.highlight_steps.band  (was 128; default 5)
 $ rimz config unset theme.display.highlight_steps.band
