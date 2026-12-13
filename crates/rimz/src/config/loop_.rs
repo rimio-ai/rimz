@@ -311,12 +311,17 @@ fn shell_command_preview(command: &str) -> std::borrow::Cow<'_, str> {
     };
     let prefix = command[..start].trim_end();
     let suffix = &command[start..];
+    if prefix.is_empty() {
+        return std::borrow::Cow::Borrowed(suffix);
+    }
     let budget = 120_usize.saturating_sub(suffix.chars().count() + 1).max(3);
     let count = prefix.chars().count();
     if count <= budget {
-        return std::borrow::Cow::Borrowed(command);
+        return std::borrow::Cow::Owned(format!("{prefix} {suffix}"));
     }
-    let head = 60.min(count.saturating_sub(3));
+    let head = 60
+        .min(count.saturating_sub(3))
+        .min(budget.saturating_sub(1));
     let tail = budget.saturating_sub(head + 1);
     let head = prefix.chars().take(head).collect::<String>();
     let tail = prefix.chars().skip(count - tail).collect::<String>();
