@@ -1194,7 +1194,7 @@ pub struct Profile {
     pub auto_compact: Option<String>,
     /// Load-injected machine ceiling default, mapped when the final adapter is known.
     #[serde(skip)]
-    pub auto_compact_default: Option<super::AutoCompactDefault>,
+    pub auto_compact_default: Option<u64>,
     /// A file whose contents replace the agent's base system prompt, giving the
     /// profile its own voice. Resolved relative to the config file and
     /// existence-checked when the profile launches.

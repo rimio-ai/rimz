@@ -304,7 +304,7 @@ pub struct ResolvedProfile {
     pub layers: Vec<String>,
     pub launch: crate::agents::LaunchParams,
     pub auto_compact: Option<String>,
-    pub auto_compact_default: Option<crate::config::AutoCompactDefault>,
+    pub auto_compact_default: Option<u64>,
     /// Fast mode as the chain set it. A nearer layer's off or `auto` wins
     /// over a farther on; on forces the switch, off forces it off, and auto
     /// or absent leaves the provider's default.
@@ -517,9 +517,9 @@ impl ResolvedProfile {
 
     fn effective_auto_compact(&self) -> Option<String> {
         self.auto_compact.clone().or_else(|| {
-            self.auto_compact_default?
-                .resolve_for_kind(&self.kind)
-                .map(|tokens| tokens.to_string())
+            let tokens = self.auto_compact_default?;
+            crate::agents::auto_compact_enforcer(crate::agents::find_definition(&self.kind)?)?;
+            Some(tokens.to_string())
         })
     }
 

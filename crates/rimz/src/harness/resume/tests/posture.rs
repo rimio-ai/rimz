@@ -1729,7 +1729,7 @@ fn resume_preserves_a_stamped_model_after_a_tier_rebind() {
             &crate::config::CommandsConfig::default(),
             &path,
             tiers,
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         )
     };
     let initial = load(&crate::config::tiers::TierConfig::default());

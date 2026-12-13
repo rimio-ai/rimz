@@ -4810,7 +4810,7 @@ fn unpinned_kind_move_of_sourceless_profile_drops_row_while_harness_pin_keeps_po
 
 #[test]
 fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
-    use crate::config::AutoCompactDefault;
+    use crate::config::AutoCompactWindow;
 
     let root = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
@@ -4861,101 +4861,51 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
 
     let cases = [
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "md_claude",
-            None,
-            Some("272000"),
-        ),
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "md_agy",
-            None,
-            Some("272000"),
-        ),
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "md_pi",
-            None,
-            Some("272000"),
-        ),
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "md_claude",
-            Some("antigravity"),
-            Some("272000"),
-        ),
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "md_agy",
-            Some("claude"),
-            Some("272000"),
-        ),
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "md_pi",
-            Some("antigravity"),
-            Some("272000"),
-        ),
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "md_agy",
-            Some("pi"),
-            Some("272000"),
-        ),
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "~repo_claude",
-            Some("antigravity"),
-            Some("272000"),
-        ),
-        (
-            Some(AutoCompactDefault::BuiltIn),
-            "~repo_agy",
-            Some("claude"),
-            Some("272000"),
-        ),
+        (None, "md_claude", None, Some("272000")),
+        (None, "md_agy", None, Some("272000")),
+        (None, "md_pi", None, Some("272000")),
+        (None, "md_claude", Some("antigravity"), Some("272000")),
+        (None, "md_agy", Some("claude"), Some("272000")),
+        (None, "md_pi", Some("antigravity"), Some("272000")),
+        (None, "md_agy", Some("pi"), Some("272000")),
+        (None, "~repo_claude", Some("antigravity"), Some("272000")),
+        (None, "~repo_agy", Some("claude"), Some("272000")),
         // A switch onto a kind with no enforcer drops the injected default.
+        (None, "~repo_agy", Some("amp"), None),
+        (None, "~repo_amp", None, None),
         (
-            Some(AutoCompactDefault::BuiltIn),
-            "~repo_agy",
-            Some("amp"),
-            None,
-        ),
-        (Some(AutoCompactDefault::BuiltIn), "~repo_amp", None, None),
-        (
-            Some(AutoCompactDefault::Tokens(300_000)),
+            Some(AutoCompactWindow::Tokens(300_000)),
             "md_claude",
             None,
             Some("300000"),
         ),
         (
-            Some(AutoCompactDefault::Tokens(300_000)),
+            Some(AutoCompactWindow::Tokens(300_000)),
             "md_agy",
             None,
             Some("300000"),
         ),
         (
-            Some(AutoCompactDefault::Tokens(300_000)),
+            Some(AutoCompactWindow::Tokens(300_000)),
             "md_pi",
             None,
             Some("300000"),
         ),
-        (None, "md_claude", None, None),
-        (None, "md_agy", None, None),
+        (Some(AutoCompactWindow::Off), "md_claude", None, None),
+        (Some(AutoCompactWindow::Off), "md_agy", None, None),
         // Harness bases and bare launches get no machine default on any kind.
-        (Some(AutoCompactDefault::BuiltIn), "claude", None, None),
-        (Some(AutoCompactDefault::BuiltIn), "antigravity", None, None),
-        (Some(AutoCompactDefault::BuiltIn), "pi", None, None),
+        (None, "claude", None, None),
+        (None, "antigravity", None, None),
+        (None, "pi", None, None),
     ];
 
     let mut actual = Vec::new();
     let mut expected = Vec::new();
     for (default, target, agent_override, want) in cases {
         let machine_toml = match default {
-            Some(AutoCompactDefault::BuiltIn) => String::new(),
-            Some(AutoCompactDefault::Tokens(n)) => format!("[harness]\nauto_compact = '{n}'\n"),
-            None => "[harness]\nauto_compact = 'off'\n".to_owned(),
+            None => String::new(),
+            Some(AutoCompactWindow::Tokens(n)) => format!("[harness]\nauto_compact = '{n}'\n"),
+            Some(AutoCompactWindow::Off) => "[harness]\nauto_compact = 'off'\n".to_owned(),
         };
         let cfg_path = root.path().join("config.toml");
         std::fs::write(&cfg_path, &machine_toml).unwrap();
@@ -5025,7 +4975,7 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let base_cell = profile_cell("antigravity", &loaded.agent_profiles).unwrap();

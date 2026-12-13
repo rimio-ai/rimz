@@ -521,10 +521,7 @@ fn narrow_smart_compact_matches_full_lenient_config() {
 fn compaction_defaults_apply_when_unset() {
     for config in [HarnessConfig::default(), toml::from_str("").unwrap()] {
         assert_eq!(config.auto_compact, None);
-        assert_eq!(
-            config.auto_compact_default(),
-            Some(AutoCompactDefault::BuiltIn)
-        );
+        assert_eq!(config.auto_compact_default(), Some(272_000));
         let encoded = toml::to_string(&config).unwrap();
         assert!(!encoded.contains("auto_compact"), "{encoded}");
         assert_eq!(config.smart_compact, Some(AutoCompact::Tokens(258 * 1_000)));

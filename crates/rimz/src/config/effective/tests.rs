@@ -1812,7 +1812,7 @@ fn load_project_tasks(
 
 #[test]
 fn trusted_repo_profiles_inherit_native_compaction_defaults() {
-    use crate::config::{AutoCompactDefault, AutoCompactWindow};
+    use crate::config::AutoCompactWindow;
 
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
@@ -1901,17 +1901,12 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
     }
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
     for (setting, expected_default, expected_codex, expected_agy) in [
-        (
-            None,
-            Some(AutoCompactDefault::BuiltIn),
-            Some(272_000),
-            Some(272_000),
-        ),
+        (None, Some(272_000), Some("272000"), Some("272000")),
         (
             Some(AutoCompactWindow::Tokens(300_000)),
-            Some(AutoCompactDefault::Tokens(300_000)),
             Some(300_000),
-            Some(300_000),
+            Some("300000"),
+            Some("300000"),
         ),
         (Some(AutoCompactWindow::Off), None, None, None),
     ] {
@@ -1924,6 +1919,22 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
         std::fs::write(&cfg_path, &machine_toml).unwrap();
         let machine = MachineConfig::parse_text(&cfg_path, &machine_toml, config.path()).unwrap();
         let effective = load_with_roots(&machine, project.path(), config.path()).unwrap();
+        let effective_auto_compact = |name: &str, profiles: &crate::config::ProfilesConfig| {
+            agents_spec::resolve_spec_with_selection(
+                Some(name),
+                profiles,
+                profiles,
+                &crate::config::CommandsConfig::default(),
+                &crate::config::TeamsConfig::default(),
+                crate::config::Selection::default(),
+            )
+            .unwrap()
+            .agent_cells()
+            .next()
+            .unwrap()
+            .auto_compact
+            .clone()
+        };
         let md_worker = agents_spec::resolve_profile("md-worker", &effective.profiles).unwrap();
         let md_agy = agents_spec::resolve_profile("md-agy", &effective.profiles).unwrap();
         let md_agy_explicit =
@@ -1936,9 +1947,7 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
             assert_eq!(worker.auto_compact_default, expected_default);
             assert_eq!(worker.auto_compact_default, md_worker.auto_compact_default);
             assert_eq!(
-                worker
-                    .auto_compact_default
-                    .and_then(|d| d.resolve_for_kind(&worker.kind)),
+                effective_auto_compact(name, profiles).as_deref(),
                 expected_codex
             );
         }
@@ -1946,24 +1955,19 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
         assert_eq!(agy.auto_compact_default, expected_default);
         assert_eq!(agy.auto_compact_default, md_agy.auto_compact_default);
         assert_eq!(
-            agy.auto_compact_default
-                .and_then(|d| d.resolve_for_kind(&agy.kind)),
+            effective_auto_compact("~agy-row", &effective.profiles).as_deref(),
             expected_agy
         );
         let agy_explicit =
             agents_spec::resolve_profile("~agy-explicit", &effective.profiles).unwrap();
         assert_eq!(agy_explicit.auto_compact.as_deref(), Some("400000"));
         assert_eq!(agy_explicit.auto_compact, md_agy_explicit.auto_compact);
-        let pi = agents_spec::resolve_profile("~pi-row", &effective.profiles).unwrap();
         assert_eq!(
-            pi.auto_compact_default
-                .and_then(|d| d.resolve_for_kind(&pi.kind)),
+            effective_auto_compact("~pi-row", &effective.profiles).as_deref(),
             expected_agy
         );
-        let amp = agents_spec::resolve_profile("~amp-row", &effective.profiles).unwrap();
         assert_eq!(
-            amp.auto_compact_default
-                .and_then(|d| d.resolve_for_kind(&amp.kind)),
+            effective_auto_compact("~amp-row", &effective.profiles),
             None,
             "a kind with no enforcer takes no default"
         );
@@ -3294,14 +3298,23 @@ fn repo_markdown_profiles_resolve_inheritance_defaults_and_tiers() {
     assert_eq!(r17_row.keep_warm, None);
 
     let r18 = agents_spec::resolve_profile("~r18_chain", &launch.profiles).unwrap();
+    assert_eq!(r18.auto_compact_default, Some(272_000));
     assert_eq!(
-        r18.auto_compact_default,
-        Some(crate::config::AutoCompactDefault::BuiltIn)
-    );
-    assert_eq!(
-        r18.auto_compact_default
-            .and_then(|d| d.resolve_for_kind(&r18.kind)),
-        Some(272_000)
+        agents_spec::resolve_spec_with_selection(
+            Some("~r18_chain"),
+            &launch.profiles,
+            &launch.profiles,
+            &crate::config::CommandsConfig::default(),
+            &crate::config::TeamsConfig::default(),
+            crate::config::Selection::default(),
+        )
+        .unwrap()
+        .agent_cells()
+        .next()
+        .unwrap()
+        .auto_compact
+        .as_deref(),
+        Some("272000")
     );
 
     let team_resolved = launch_under(

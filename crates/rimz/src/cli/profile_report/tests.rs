@@ -468,7 +468,7 @@ fn subagent_reports_read_embedded_path_origin_and_tuning_under_bare_name() {
         &commands,
         &home.path().join("config.toml"),
         &rimz::config::tiers::TierConfig::default(),
-        Some(rimz::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let catalog = rimz::harness::subagent_policy::catalog(

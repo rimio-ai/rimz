@@ -822,7 +822,7 @@ struct SharedLoadState {
     failed_bases: BTreeMap<String, DefinitionErr>,
     skills: Arc<SkillCatalog>,
     tiers: super::tiers::TierConfig,
-    auto_compact_default: Option<super::AutoCompactDefault>,
+    auto_compact_default: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -984,7 +984,7 @@ struct BaseLoad<'a> {
     home: &'a Path,
     skills: &'a Arc<SkillCatalog>,
     tiers: &'a super::tiers::TierConfig,
-    auto_compact_default: Option<super::AutoCompactDefault>,
+    auto_compact_default: Option<u64>,
     traits: &'a BTreeMap<String, ClaimResolution>,
 }
 
@@ -1571,7 +1571,7 @@ pub fn load(
     commands: &CommandsConfig,
     config_path: &Path,
     tiers: &super::tiers::TierConfig,
-    auto_compact_default: Option<super::AutoCompactDefault>,
+    auto_compact_default: Option<u64>,
 ) -> LoadedDefinitions {
     load_resolved(
         agents_home,
@@ -1590,7 +1590,7 @@ fn load_resolved(
     commands: &CommandsConfig,
     config_path: &Path,
     tiers: &super::tiers::TierConfig,
-    auto_compact_default: Option<super::AutoCompactDefault>,
+    auto_compact_default: Option<u64>,
     packs: &ResolvedPacks,
 ) -> LoadedDefinitions {
     let catalog = Arc::new(SkillCatalog::new(skills, agents_home, packs));
