@@ -1057,6 +1057,7 @@ pub(crate) fn enforce(
     runtime: &RuntimePaths,
     store: Option<&Store>,
     config: &MachineConfig,
+    fleet_day_spend: Option<(f64, u64)>,
 ) {
     let now = snapshot.now;
     let zone = config.time_zone();
@@ -1069,6 +1070,7 @@ pub(crate) fn enforce(
         config,
         now,
         day_cutoff,
+        fleet_day_spend,
     );
     let mut scope_state = (*cached_scope_state(runtime)).clone();
     let scope_before = scope_state.clone();
@@ -1132,15 +1134,15 @@ fn evaluate_scopes(
     config: &MachineConfig,
     now: Timestamp,
     day_cutoff: Option<u64>,
+    fleet_day_spend: Option<(f64, u64)>,
 ) -> ScopeVerdicts {
     let in_current_window = |parked: &BudgetParkStamp, window| {
         window_cutoff_secs(window, now, &config.time_zone())
             .is_none_or(|cutoff| parked.at.as_second() >= cutoff as i64)
     };
-    let fleet_spend = if snapshot.fleet_day_spend_epoch_secs == day_cutoff {
-        snapshot.fleet_day_spend_usd.unwrap_or_default()
-    } else {
-        current_workspace_day(runtime, day_cutoff).unwrap_or_default()
+    let fleet_spend = match fleet_day_spend {
+        Some((usd, epoch)) if Some(epoch) == day_cutoff => usd,
+        _ => current_workspace_day(runtime, day_cutoff).unwrap_or_default(),
     };
     let fleet_scope = DailyBudgetScope::Fleet;
     let mut fleet = fleet_scope.cached_ledger(runtime, state);

@@ -32,12 +32,20 @@ pub(in crate::sidebar) fn apply_live_today_spend(
     snapshot.today_spend_epoch_secs = Some(workspace.headline_cutoff_secs);
 }
 
+pub(super) fn live_day_spend(
+    snapshot: &SidebarSnapshot,
+    workspace: &WorkspaceSpendingCache,
+) -> (f64, u64) {
+    let live = live_spend_addback(snapshot, workspace, &BTreeMap::new());
+    (workspace.day.usd + live, workspace.day_cutoff_secs)
+}
+
 /// Stamp the room's local-calendar-day spend independently of the configured
 /// headline window. This is the enforcement and daily-cap display figure.
 pub fn apply_live_day_spend(snapshot: &mut SidebarSnapshot, workspace: &WorkspaceSpendingCache) {
-    let live = live_spend_addback(snapshot, workspace, &BTreeMap::new());
-    snapshot.fleet_day_spend_usd = Some(workspace.day.usd + live);
-    snapshot.fleet_day_spend_epoch_secs = Some(workspace.day_cutoff_secs);
+    let (usd, epoch) = live_day_spend(snapshot, workspace);
+    snapshot.fleet_day_spend_usd = Some(usd);
+    snapshot.fleet_day_spend_epoch_secs = Some(epoch);
 }
 
 /// Each live card's cost above its session's walked baseline. A session in

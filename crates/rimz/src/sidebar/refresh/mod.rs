@@ -448,8 +448,7 @@ pub(super) fn refresh_heavy_lanes(
         state
             .budget_checks
             .retain(|(kind, id), _| active.contains(&(kind, id)));
-        let mut budget_snapshot = base.clone();
-        apply_live_day_spend(&mut budget_snapshot, &spending.workspace);
+        let fleet_day_spend = live_spend::live_day_spend(base, &spending.workspace);
         crate::harness::budget::enforce(
             |agent| {
                 !super::cache::hibernated_check_due(
@@ -459,10 +458,11 @@ pub(super) fn refresh_heavy_lanes(
                     Instant::now(),
                 )
             },
-            &budget_snapshot,
+            base,
             runtime,
             store.as_ref(),
             config,
+            Some(fleet_day_spend),
         )
     });
     let runs = steps.step("run_timeout", || {
