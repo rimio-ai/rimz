@@ -2114,7 +2114,18 @@ fn is_string_set_key(path: &[&str]) -> bool {
 }
 
 fn parse_set_value(path: &[String], raw: &str) -> Value {
-    if is_string_set_key(&path_segments(path)) {
+    let segments = path_segments(path);
+    if matches!(segments.as_slice(), ["harness", "keep_warm"])
+        && raw
+            .trim()
+            .parse::<Value>()
+            .ok()
+            .and_then(|value| value.as_bool())
+            == Some(false)
+    {
+        return Value::from("off");
+    }
+    if is_string_set_key(&segments) {
         return parse_string_edit_value(raw);
     }
     parse_edit_value(raw)

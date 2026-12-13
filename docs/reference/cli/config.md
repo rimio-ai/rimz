@@ -122,7 +122,7 @@ These keys always take a string: a value that parses as another TOML type is wri
 | `harness.prompt_cache_ttl.<kind>.<sign-in>` | the same, for one sign-in: `<sign-in>` is `subscription` or `api-key`, never an account name; refused with `` `<kind>` is not a table `` when `<kind>` already holds a plain value |
 | `harness.prompt_cache_ttl.fallback` | `off` (default), `infinite`, or a duration longer than the margin |
 | `harness.cache_keepalive_max` | `off` or a non-zero duration longer than the margin (default `6h`); stops keepalive pings that would start this long after the agent's last request of its own. The same value is how far off a [limit-parked subagent's](./subagents.md#a-child-paused-on-a-provider-limit) reset may be for its run to be held (`6h` when `off`), even with `harness.cache_keepalive` set to `false` |
-| `harness.keep_warm` | `off` (default) or a duration such as `2h`; global idle keep-warm maximum, overridden by profiles, teams, or roles; no block form; see [keep-warm](../../guide/configuration.md#keep-warm) |
+| `harness.keep_warm` | `off` (default; bare `false` is accepted and written as `"off"`) or a duration such as `2h`; global idle keep-warm maximum, overridden by profiles, teams, or roles; no block form; see [keep-warm](../../guide/configuration.md#keep-warm) |
 | `harness.keep_warm_min_ttl` | `off` or a duration (default `30m`); see [keep-warm](../../guide/configuration.md#keep-warm) |
 | `harness.budget` | an amount ending in `/day` |
 | `harness.turn_budget` | a dollar amount such as `3` or `$2.50` |
