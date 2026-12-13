@@ -755,20 +755,8 @@ fn roster(
         .chain(texts)
         .chain([body])
     {
-        for tail in text.split('@').skip(1) {
-            if !tail.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                continue;
-            }
-            let end = tail
-                .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                .unwrap_or(tail.len());
-            let handle = &tail[..end];
-            if !handles.contains(handle)
-                && !matches!(handle, "all" | "rimz" | "leader")
-                && agents::find_definition(handle).is_none()
-            {
-                return Err(fail(format!("references undeclared handle '@{handle}'")));
-            }
+        if let Some(handle) = undeclared_handle(text, &handles) {
+            return Err(fail(format!("references undeclared handle '@{handle}'")));
         }
     }
     let mut files = pieces.sources;
@@ -786,6 +774,71 @@ fn roster(
         append_system_prompt_files: files,
     };
     Ok((team, pieces.shipped_reflect))
+}
+
+fn undeclared_handle<'a>(text: &'a str, handles: &BTreeSet<&str>) -> Option<&'a str> {
+    let mut fence = None;
+    for line in text.lines() {
+        if let Some((ch, len)) = fence {
+            if is_closing_fence(line, ch, len) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(line) {
+            fence = Some(opened);
+            continue;
+        }
+        for (at, _) in line.match_indices('@') {
+            if line[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'))
+            {
+                continue;
+            }
+            let tail = &line[at + 1..];
+            if !tail.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                continue;
+            }
+            let end = tail
+                .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                .unwrap_or(tail.len());
+            if tail[end..].starts_with('/') {
+                continue;
+            }
+            let handle = &tail[..end];
+            if !handles.contains(handle)
+                && !matches!(handle, "all" | "rimz" | "leader")
+                && agents::find_definition(handle).is_none()
+            {
+                return Some(handle);
+            }
+        }
+    }
+    None
+}
+
+fn opening_fence(line: &str) -> Option<(u8, usize)> {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let ch = *trimmed.as_bytes().first()?;
+    if !matches!(ch, b'`' | b'~') {
+        return None;
+    }
+    let len = trimmed.bytes().take_while(|&b| b == ch).count();
+    if len < 3 {
+        return None;
+    }
+    if ch == b'`' && trimmed[len..].contains('`') {
+        return None;
+    }
+    Some((ch, len))
+}
+
+fn is_closing_fence(line: &str, ch: u8, open_len: usize) -> bool {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let len = trimmed.bytes().take_while(|&b| b == ch).count();
+    len >= open_len && trimmed[len..].bytes().all(|b| matches!(b, b' ' | b'\t'))
 }
 
 impl SeatLoader<'_> {

@@ -2729,6 +2729,101 @@ fn team_consensus_pieces_refuse_the_team_with_the_trait_wording() {
 }
 
 #[test]
+fn team_handle_scan_skips_fences_emails_and_scoped_packages() {
+    let root = team_fixture();
+    write(
+        root.path(),
+        "traits/rules.md",
+        "Contact ops.team+alerts@example.com or `@types/node`.\n\
+         ```python\n\
+         @dataclass\n\
+         # @ghost\n\
+         ```\n",
+    );
+    let body = "\
+Ping @lead, `@judge`, @all, @leader, @rimz, and @claude.
+Mail user@example.com, first.last+tag@example.com, foo_@host, foo-@host, foo.@host, foo+@host.
+Clone git@github.com:org/repo.git and install @scope/pkg or `@rimio/cli`.
+
+```python
+@dataclass
+def check():
+    return '@ghost'
+```
+
+````markdown
+```text
+@ghost
+```
+````
+
+~~~sh
+echo @ghost
+~~~
+
+- Example in a list:
+  ```rust
+  @ghost
+  ```
+";
+    team_definition(
+        root.path(),
+        &format!("{TEAM_STAGES}\nconsensus: [rules]"),
+        TEAM_ROLES,
+        body,
+    );
+    let loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        Some(272_000),
+    );
+    assert!(loaded.errors.is_empty(), "{:#?}", loaded.errors);
+    assert!(loaded.teams.0.contains_key("probe"));
+}
+
+#[test]
+fn team_handle_scan_still_refuses_inline_code_and_post_fence_typos() {
+    let root = team_fixture();
+    write(root.path(), "traits/loud.md", "Notify `@ghost` on failure.");
+
+    let run = |extra: &str, body: &str| {
+        team_definition(
+            root.path(),
+            &format!("{TEAM_STAGES}{extra}"),
+            TEAM_ROLES,
+            body,
+        );
+        let loaded = load(
+            root.path(),
+            SkillCheck::Skip,
+            &CommandsConfig::default(),
+            &root.path().join("config.toml"),
+            &crate::config::tiers::TierConfig::default(),
+            Some(272_000),
+        );
+        assert!(
+            !loaded.teams.0.contains_key("probe"),
+            "expected refusal for extra={extra:?} body={body:?}"
+        );
+        assert_eq!(loaded.errors.len(), 1, "{:#?}", loaded.errors);
+        assert_eq!(
+            loaded.errors[0].message, "team 'probe' references undeclared handle '@ghost'",
+            "extra={extra:?} body={body:?}"
+        );
+    };
+
+    run("", "Hand off to `@ghost` after checks.");
+    run("", "Hand off to ```@ghost``` after checks.");
+    run("", "```@ghost``` on its own line.");
+    run("", "```python\n@dataclass\n```\nPing @ghost.");
+    run("", "~~~sh\n@ignored\n~~~\nPing `@ghost`.");
+    run("\nconsensus: [loud]", "Pipeline.");
+}
+
+#[test]
 fn a_conflicting_consensus_piece_claim_refuses_the_team() {
     let home = team_fixture();
     let packs = ["one", "two"].map(|name| {
