@@ -1,6 +1,13 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::{AgentFrontmatter, IdleCompact, IdleCompactParseError, parse};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+
+use super::{
+    AgentFrontmatter, EnvScalar, IdleCompact, IdleCompactParseError, blank_as_empty, from_yaml,
+    has_key, parse, parse_options, span_slice,
+};
 
 #[test]
 fn idle_compact_frontmatter_reads_integer_false_and_refuses_null() {
@@ -23,4 +30,192 @@ fn idle_compact_frontmatter_reads_integer_false_and_refuses_null() {
         null_err.message,
         format!("malformed frontmatter at line 2, column 13: {IdleCompactParseError}")
     );
+}
+
+#[test]
+fn serde_saphyr_2_2_0_reads_plain_scalars_as_text_into_string_and_yaml_1_1_booleans_into_untagged_and_any()
+ {
+    #[derive(Deserialize)]
+    struct TextDoc {
+        value: String,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    #[serde(untagged)]
+    enum BoolOrText {
+        Bool(bool),
+        Text(String),
+    }
+
+    for (yaml, expected) in [
+        ("value: true\n", "true"),
+        ("value: on\n", "on"),
+        ("value: 1.5\n", "1.5"),
+    ] {
+        let doc: TextDoc = from_yaml(yaml).expect("String target must read plain scalar as text");
+        assert_eq!(doc.value, expected, "{yaml:?}");
+    }
+
+    let fm: AgentFrontmatter = parse(
+        Path::new("probe.md"),
+        "description: true\nmodel: on\neffort: 1.5\n",
+    )
+    .expect("AgentFrontmatter String fields must accept plain scalars");
+    assert_eq!(fm.description.as_deref(), Some("true"));
+    assert_eq!(fm.model.as_deref(), Some("on"));
+    assert_eq!(fm.effort.as_deref(), Some("1.5"));
+
+    for (word, expected) in [
+        ("yes", true),
+        ("no", false),
+        ("on", true),
+        ("off", false),
+        ("y", true),
+        ("n", false),
+    ] {
+        let untagged: BoolOrText = from_yaml(word).expect("untagged enum must deserialize");
+        assert_eq!(untagged, BoolOrText::Bool(expected), "untagged {word:?}");
+        let any: EnvScalar = from_yaml(word).expect("EnvScalar visitor must deserialize");
+        assert!(matches!(any, EnvScalar::Bool), "deserialize_any {word:?}");
+    }
+
+    let idle_off: AgentFrontmatter =
+        parse(Path::new("probe.md"), "idle-compact: off\n").expect("bare off must parse");
+    assert_eq!(idle_off.idle_compact, Some(IdleCompact::Off));
+    assert!(parse::<AgentFrontmatter>(Path::new("probe.md"), "idle-compact: on\n").is_err());
+}
+
+#[test]
+fn serde_saphyr_2_2_0_refuses_null_for_vec_unless_wrapped_by_blank_as_empty() {
+    #[derive(Deserialize)]
+    struct PlainVec {
+        #[expect(dead_code)]
+        items: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct BlankVec {
+        #[serde(deserialize_with = "blank_as_empty")]
+        items: Vec<String>,
+    }
+
+    for yaml in ["items: null\n", "items:\n"] {
+        assert!(from_yaml::<PlainVec>(yaml).is_err(), "{yaml:?}");
+        let blank: BlankVec = from_yaml(yaml).expect("blank_as_empty must accept null");
+        assert!(blank.items.is_empty(), "{yaml:?}");
+    }
+
+    let fm: AgentFrontmatter = parse(Path::new("probe.md"), "skills:\nsubagents: null\n")
+        .expect("list fields must read blank and null as empty");
+    assert_eq!(fm.skills, Some(Vec::new()));
+    assert_eq!(fm.subagents, Some(Vec::new()));
+}
+
+#[test]
+fn serde_saphyr_2_2_0_routes_leading_zero_over_range_and_tagged_floats_through_float_visitor() {
+    let parse_scalar = |raw: &str| {
+        let yaml = format!("k: {raw}\n");
+        let mut map: BTreeMap<String, serde_saphyr::Spanned<EnvScalar>> =
+            from_yaml(&yaml).unwrap_or_else(|err| panic!("{raw:?} failed: {err}"));
+        let spanned = map.remove("k").expect("key k");
+        let slice = span_slice(&yaml, spanned.defined).map(str::to_owned);
+        (spanned.value, slice)
+    };
+
+    for raw in ["0", "-9223372036854775808", "18446744073709551615"] {
+        let (scalar, slice) = parse_scalar(raw);
+        assert!(matches!(scalar, EnvScalar::Int), "{raw:?}");
+        assert_eq!(slice.as_deref(), Some(raw), "{raw:?}");
+    }
+
+    for raw in ["007", "-007", "+007", "00"] {
+        let (scalar, slice) = parse_scalar(raw);
+        assert!(matches!(scalar, EnvScalar::Float), "{raw:?}");
+        assert_eq!(slice.as_deref(), Some(raw), "{raw:?}");
+    }
+
+    for raw in ["18446744073709551616", "-9223372036854775809"] {
+        let (scalar, slice) = parse_scalar(raw);
+        assert!(matches!(scalar, EnvScalar::Float), "{raw:?}");
+        assert_eq!(slice.as_deref(), Some(raw), "{raw:?}");
+    }
+
+    let (tagged, tagged_slice) = parse_scalar("!!float 1");
+    assert!(matches!(tagged, EnvScalar::Float));
+    assert_eq!(tagged_slice.as_deref(), Some("1"));
+}
+
+#[test]
+fn serde_saphyr_2_2_0_non_finite_and_overflow_floats_require_passthrough_for_ignored_any() {
+    for yaml in [
+        "env:\n  BAD: .inf\n",
+        "env:\n  BAD: .nan\n",
+        "env:\n  BAD: 1e999\n",
+    ] {
+        assert!(
+            serde_saphyr::from_str::<BTreeMap<String, IgnoredAny>>(yaml).is_err(),
+            "default options should reject {yaml:?}"
+        );
+        assert!(
+            serde_saphyr::from_str_with_options::<BTreeMap<String, IgnoredAny>>(
+                yaml,
+                parse_options()
+            )
+            .is_ok(),
+            "parse_options should accept {yaml:?}"
+        );
+        assert!(
+            from_yaml::<BTreeMap<String, IgnoredAny>>(yaml).is_ok(),
+            "from_yaml should accept {yaml:?}"
+        );
+    }
+}
+
+#[test]
+fn serde_saphyr_2_2_0_bare_message_escapes_control_chars_without_trailing_location() {
+    let err = parse::<AgentFrontmatter>(Path::new("probe.md"), "mode: \"bad\\x1bval\"\n")
+        .expect_err("unknown mode with control char must refuse");
+    assert!(
+        !err.message.chars().any(char::is_control),
+        "raw control character leaked: {:?}",
+        err.message
+    );
+    assert_eq!(
+        err.message,
+        "malformed frontmatter at line 2, column 7: unknown variant `bad\\u{1b}val`, expected one of auto, auto-approve, ask, yolo, plan"
+    );
+}
+
+#[test]
+fn serde_saphyr_2_2_0_retired_key_mapping_coerces_non_null_scalar_keys_and_refuses_null_or_complex_keys()
+ {
+    let path = Path::new("probe.md");
+    let generic =
+        "`agent:` was replaced by `harness:` (provider runtime) and `extends:` (parent profile)";
+
+    for (yaml, reason) in [
+        ("agent:\n  1: a\n", generic),
+        ("agent:\n  true: a\n", generic),
+        (
+            "agent:\n  null: a\n",
+            "cannot deserialize null into string; use Option<String>",
+        ),
+        ("agent:\n  [1]: a\n", "expected string scalar"),
+        ("agent:\n  {a: 1}: b\n", "expected string scalar"),
+    ] {
+        let err =
+            parse::<AgentFrontmatter>(path, yaml).expect_err("retired agent mapping must refuse");
+        assert_eq!(
+            err.message,
+            format!("malformed frontmatter at line 3, column 3: {reason}"),
+            "{yaml:?}"
+        );
+    }
+}
+
+#[test]
+fn serde_saphyr_2_2_0_has_key_sees_declared_null_key() {
+    assert!(has_key("env:\n", "env"));
+    assert!(has_key("env: null\n", "env"));
+    assert!(!has_key("harness: pi\n", "env"));
 }
