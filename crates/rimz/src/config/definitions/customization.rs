@@ -242,14 +242,6 @@ impl<'a> PackOverride<'a> {
         })
     }
 
-    pub fn identical(&self) -> Result<bool, OverrideErr> {
-        self.require_included()?;
-        let Some(path) = self.own_path()? else {
-            return Ok(false);
-        };
-        self.identical_at(&path)
-    }
-
     fn identical_at(&self, path: &Path) -> Result<bool, OverrideErr> {
         if !is_tree(self.item.kind) {
             return Ok(read(&self.item.path)? == read(path)?);
@@ -263,14 +255,30 @@ impl<'a> PackOverride<'a> {
         }
     }
 
-    pub fn reset(&self, identical: bool) -> Result<Option<PathBuf>, OverrideErr> {
+    pub fn reset(
+        &self,
+        identical_peers: Option<&[PackItem]>,
+    ) -> Result<Option<PathBuf>, OverrideErr> {
         self.require_included()?;
         let Some(path) = self.own_path()? else {
             return Ok(None);
         };
         let metadata = fs::symlink_metadata(&path).map_err(|error| io(&path, error))?;
-        if identical && !self.identical_at(&path)? {
-            return Ok(None);
+        if let Some(peers) = identical_peers {
+            let key = resolved_entry(&path)?;
+            let (entries, _) = group_overridden_entries(peers);
+            let mut group = entries.get(&key).cloned().unwrap_or_default();
+            if !group
+                .iter()
+                .any(|peer| peer.kind == self.item.kind && peer.path == self.item.path)
+            {
+                group.push(self.item);
+            }
+            match inspect_identical_entry(self.home, &group) {
+                IdenticalEntry::Removable(_) => {}
+                IdenticalEntry::Differing => return Ok(None),
+                IdenticalEntry::Refused(error) => return Err(error),
+            }
         }
         remove_entry(&path, &metadata)?;
         Ok(Some(path))
@@ -446,45 +454,70 @@ pub fn customize(
     staged.into_iter().map(Staged::publish).collect()
 }
 
+pub fn identical_override_count<'a>(
+    home: &Path,
+    items: impl IntoIterator<Item = &'a PackItem>,
+) -> usize {
+    let (entries, _) = group_overridden_entries(items);
+    entries
+        .into_values()
+        .filter(|items| {
+            matches!(
+                inspect_identical_entry(home, items),
+                IdenticalEntry::Removable(_)
+            )
+        })
+        .count()
+}
+
 pub fn reset_identical<'a>(
     home: &Path,
     items: impl IntoIterator<Item = &'a PackItem>,
 ) -> Vec<ResetOutcome<'a>> {
-    let mut entries = BTreeMap::<PathBuf, Vec<&PackItem>>::new();
-    let mut outcomes = Vec::new();
-    for item in items {
-        let ItemFate::Overridden { path } = &item.fate else {
-            continue;
-        };
-        match resolved_entry(override_entry(item.kind, path)) {
-            Ok(entry) => entries.entry(entry).or_default().push(item),
-            Err(reason) => outcomes.push(ResetOutcome::Kept {
-                item,
-                reason: Some(reason.to_string()),
-            }),
-        }
-    }
+    let (entries, mut outcomes) = group_overridden_entries(items);
     for items in entries.into_values() {
-        let outcome = reset_identical_entry(home, &items);
-        for item in items {
-            outcomes.push(match &outcome {
-                ResetOutcome::Removed { path, .. } => ResetOutcome::Removed {
+        match inspect_identical_entry(home, &items) {
+            IdenticalEntry::Removable(path) => match fs::symlink_metadata(&path)
+                .map_err(|error| io(&path, error))
+                .and_then(|metadata| remove_entry(&path, &metadata))
+            {
+                Ok(()) => outcomes.extend(items.into_iter().map(|item| ResetOutcome::Removed {
                     item,
                     path: path.clone(),
-                },
-                ResetOutcome::Kept { reason, .. } => ResetOutcome::Kept {
-                    item,
-                    reason: PackOverride::new(home, item)
-                        .own_path()
-                        .err()
-                        .map(|error| error.to_string())
-                        .or_else(|| reason.clone()),
-                },
-                ResetOutcome::Failed { error, .. } => ResetOutcome::Failed {
-                    item,
-                    error: error.clone(),
-                },
-            });
+                })),
+                Err(error) => {
+                    let error = error.to_string();
+                    outcomes.extend(items.into_iter().map(|item| ResetOutcome::Failed {
+                        item,
+                        error: error.clone(),
+                    }));
+                }
+            },
+            IdenticalEntry::Differing => {
+                outcomes.extend(items.into_iter().map(|item| {
+                    ResetOutcome::Kept {
+                        item,
+                        reason: PackOverride::new(home, item)
+                            .own_path()
+                            .err()
+                            .map(|error| error.to_string()),
+                    }
+                }));
+            }
+            IdenticalEntry::Refused(error) => {
+                let reason = error.to_string();
+                outcomes.extend(items.into_iter().map(|item| {
+                    ResetOutcome::Kept {
+                        item,
+                        reason: Some(
+                            PackOverride::new(home, item)
+                                .own_path()
+                                .err()
+                                .map_or_else(|| reason.clone(), |error| error.to_string()),
+                        ),
+                    }
+                }));
+            }
         }
     }
     outcomes
@@ -531,50 +564,69 @@ fn yaml_lines(entries: &[(String, serde_json::Value)]) -> String {
         .collect()
 }
 
-fn reset_identical_entry<'a>(home: &Path, items: &[&'a PackItem]) -> ResetOutcome<'a> {
-    let mut eligible = None;
+enum IdenticalEntry {
+    Removable(PathBuf),
+    Differing,
+    Refused(OverrideErr),
+}
+
+fn group_overridden_entries<'a>(
+    items: impl IntoIterator<Item = &'a PackItem>,
+) -> (BTreeMap<PathBuf, Vec<&'a PackItem>>, Vec<ResetOutcome<'a>>) {
+    let mut entries = BTreeMap::<PathBuf, Vec<&PackItem>>::new();
+    let mut outcomes = Vec::new();
+    for item in items {
+        let ItemFate::Overridden { path } = &item.fate else {
+            continue;
+        };
+        match resolved_entry(override_entry(item.kind, path)) {
+            Ok(entry) => entries.entry(entry).or_default().push(item),
+            Err(reason) => outcomes.push(ResetOutcome::Kept {
+                item,
+                reason: Some(reason.to_string()),
+            }),
+        }
+    }
+    (entries, outcomes)
+}
+
+fn inspect_identical_entry(home: &Path, items: &[&PackItem]) -> IdenticalEntry {
+    let mut eligible = Vec::new();
     let mut refusal = None;
     for &item in items {
         match PackOverride::new(home, item).own_path() {
-            Ok(Some(path)) => {
-                eligible.get_or_insert((item, path));
-            }
+            Ok(Some(path)) => eligible.push((item, path)),
             Err(reason @ OverrideErr::OutsideTree { .. }) => {
-                refusal.get_or_insert((item, reason));
+                refusal.get_or_insert(reason);
             }
-            Err(reason) => {
-                return ResetOutcome::Kept {
-                    item,
-                    reason: Some(reason.to_string()),
-                };
-            }
+            Err(reason) => return IdenticalEntry::Refused(reason),
             Ok(None) => {}
         }
     }
-    let Some((item, path)) = eligible else {
+    let Some((_, first_path)) = eligible.first() else {
         // Each group contains immutable Overridden inventory items.
-        let (item, reason) = refusal.expect("an override group has an entry or a refusal");
-        return ResetOutcome::Kept {
-            item,
-            reason: Some(reason.to_string()),
-        };
+        let reason = refusal.expect("an override group has an entry or a refusal");
+        return IdenticalEntry::Refused(reason);
     };
-    match PackOverride::new(home, item).identical_at(&path) {
-        Ok(true) => match fs::symlink_metadata(&path)
-            .map_err(|error| io(&path, error))
-            .and_then(|metadata| remove_entry(&path, &metadata))
-        {
-            Ok(()) => ResetOutcome::Removed { item, path },
-            Err(error) => ResetOutcome::Failed {
-                item,
-                error: error.to_string(),
-            },
-        },
-        Ok(false) => ResetOutcome::Kept { item, reason: None },
-        Err(reason) => ResetOutcome::Kept {
-            item,
-            reason: Some(reason.to_string()),
-        },
+    let first_path = first_path.clone();
+    let mut first_error = None;
+    let mut all_identical = true;
+    for (item, path) in &eligible {
+        match PackOverride::new(home, item).identical_at(path) {
+            Ok(true) => {}
+            Ok(false) => all_identical = false,
+            Err(reason) => {
+                all_identical = false;
+                first_error.get_or_insert(reason);
+            }
+        }
+    }
+    if all_identical {
+        IdenticalEntry::Removable(first_path)
+    } else if let Some(reason) = first_error {
+        IdenticalEntry::Refused(reason)
+    } else {
+        IdenticalEntry::Differing
     }
 }
 

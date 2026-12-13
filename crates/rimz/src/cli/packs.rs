@@ -223,16 +223,7 @@ pub(super) fn run(args: PacksArgs) -> Result<()> {
         .filter(|pack| installed.contains(&pack.name))
     {
         let name = &pack.name;
-        let count = pack
-            .items
-            .iter()
-            .filter(|item| {
-                matches!(item.fate, ItemFate::Overridden { .. })
-                    && PackOverride::new(&home, item)
-                        .identical()
-                        .is_ok_and(|same| same)
-            })
-            .count();
+        let count = customization::identical_override_count(&home, &pack.items);
         if count > 0 {
             writeln!(
                 receipt,
@@ -940,7 +931,7 @@ fn reset(
     let pack = inventory.pack(&pack_name)?;
     let mut outcomes = if let Some(name) = name {
         let item = pack.item(name, selection.kind).map_err(item_match_error)?;
-        match PackOverride::new(home, item).reset(identical)? {
+        match PackOverride::new(home, item).reset(identical.then_some(&pack.items))? {
             Some(path) => vec![ResetOutcome::Removed { item, path }],
             None if matches!(item.fate, ItemFate::Overridden { .. }) => {
                 vec![ResetOutcome::Kept { item, reason: None }]
