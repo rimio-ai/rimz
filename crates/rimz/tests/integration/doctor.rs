@@ -5101,3 +5101,107 @@ fn doctor_json_reports_extra_unreadable_count_beside_granted_items() {
         "broken config.toml and non-directory workflows beside granted items must appear in doctor JSON:\n{broken}"
     );
 }
+
+#[test]
+fn doctor_checks_each_listed_launch_middleware_file_loads() {
+    let env = Env::new();
+    let config = env.rimz_home().join("config.toml");
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        &config,
+        "[middleware]\nlaunch = [\"ok\", \"missing\", \"syntax\", \"no_default\", \"escape\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("ok.js"),
+        "export default function (req, ctx, next) { return next(req); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("syntax.js"),
+        "export default function (req, ctx, next) {\n  const = 1;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(mw_dir.join("no_default.js"), "export const x = 1;\n").unwrap();
+    std::fs::write(
+        mw_dir.join("escape.js"),
+        "import x from '../outside.js';\nexport default (r, c, n) => n(r);\n",
+    )
+    .unwrap();
+
+    let json = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    let checks = json["machine_config"]["launch_middleware_checks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected launch_middleware_checks array:\n{json}"));
+    assert_eq!(checks.len(), 5, "{json}");
+
+    assert_eq!(checks[0]["stem"], "ok");
+    assert_eq!(checks[0]["ok"], true);
+    assert!(checks[0].get("error").is_none(), "{checks:?}");
+
+    assert_eq!(checks[1]["stem"], "missing");
+    assert_eq!(checks[1]["ok"], false);
+    assert!(
+        checks[1]["file"]
+            .as_str()
+            .is_some_and(|file| file.ends_with("middleware/missing.js")),
+        "{checks:?}"
+    );
+    assert!(
+        checks[1]["error"]
+            .as_str()
+            .is_some_and(|err| !err.is_empty()),
+        "{checks:?}"
+    );
+
+    assert_eq!(checks[2]["stem"], "syntax");
+    assert_eq!(checks[2]["ok"], false);
+    assert!(
+        checks[2]["error"]
+            .as_str()
+            .is_some_and(|err| err.contains("line 2")),
+        "syntax error must name its line: {checks:?}"
+    );
+
+    assert_eq!(checks[3]["stem"], "no_default");
+    assert_eq!(checks[3]["ok"], false);
+    assert!(
+        checks[3]["error"]
+            .as_str()
+            .is_some_and(|err| err.to_ascii_lowercase().contains("default")),
+        "missing default export error must explain why: {checks:?}"
+    );
+
+    assert_eq!(checks[4]["stem"], "escape");
+    assert_eq!(checks[4]["ok"], false);
+    assert!(
+        checks[4]["error"]
+            .as_str()
+            .is_some_and(|err| err.contains("leaves the middleware directory")),
+        "escaping import must report load error: {checks:?}"
+    );
+
+    let human = env
+        .rimz()
+        .args(["--color", "never", "doctor"])
+        .output()
+        .unwrap();
+    assert!(human.status.success(), "{human:?}");
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        text.contains("ok (") && text.contains("middleware/ok.js): loads"),
+        "human report should show valid middleware loads:\n{text}"
+    );
+    for stem in ["missing", "syntax", "no_default", "escape"] {
+        assert!(
+            text.contains(&format!("middleware/{stem}.js): "))
+                && text.contains("launches refuse until it loads"),
+            "human report should warn on failing middleware `{stem}`:\n{text}"
+        );
+    }
+    assert!(
+        text.contains("fix: repair or create the middleware file"),
+        "human report tally should offer middleware fix:\n{text}"
+    );
+}
