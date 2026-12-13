@@ -163,9 +163,12 @@ impl<'de> Deserialize<'de> for TierConfig {
         let mut seen = BTreeMap::new();
         for (tier, models) in &table.rows {
             for model in models {
-                if let Some(previous) = seen.insert(model.as_str(), tier)
-                    && previous != tier
-                {
+                if let Some(previous) = seen.insert(model.as_str(), tier) {
+                    if previous == tier {
+                        return Err(serde::de::Error::custom(format!(
+                            "model {model:?} appears more than once in {tier}; keep it once"
+                        )));
+                    }
                     return Err(serde::de::Error::custom(format!(
                         "model {model:?} appears in both {previous} and {tier}; keep it in one tier"
                     )));
