@@ -814,10 +814,10 @@ fn render_machine_config(
         let is_core = Path::new(&problem.path)
             .file_name()
             .is_some_and(|name| name == "config.toml");
-        let effect = if is_core && !matches!(problem.kind, MachineConfigProblemKind::Semantic) {
-            "built-in defaults apply to the room, and launches refuse"
-        } else {
-            "settings in this file use built-in defaults"
+        let effect = match (is_core, &problem.kind) {
+            (true, MachineConfigProblemKind::Semantic) => "other settings in this file apply",
+            (true, _) => "built-in defaults apply to the room, and launches refuse",
+            (false, _) => "settings in this file use built-in defaults",
         };
         let detail = match problem.kind {
             MachineConfigProblemKind::Definition => {

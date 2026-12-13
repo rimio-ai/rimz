@@ -902,8 +902,16 @@ fn invalid_kind_report(doctor: bool) {
         assert!(
             human.lines().any(|row| row.contains("codex")
                 && row.contains("default")
-                && row.contains("give each account its own directory")),
-            "failed kind retains its unavailable default row and error: {human}"
+                && row.contains("already used by")),
+            "failed kind retains its default ACCOUNTS row and error: {human}"
+        );
+        assert!(
+            human
+                .lines()
+                .any(|row| row.contains("config.toml is invalid")
+                    && row.contains("give each account its own directory")
+                    && row.contains("other settings in this file apply")),
+            "MACHINE CONFIG row carries the fix and keeps the file's other settings: {human}"
         );
         for output in [&output, &human_output] {
             let stderr = String::from_utf8_lossy(&output.stderr);
