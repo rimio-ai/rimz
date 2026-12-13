@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 425
+surface-budget = 415
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -2396,3 +2396,28 @@ reason = "Private serde helper struct (108c6f65da) kept beside CombinationFields
 kind = "item"
 key = "config::remote_control::RemoteControlConfig::deserialize"
 reason = "Local serde Wire helper struct inside RemoteControlConfig::deserialize (0022abeca3) is kept rather than deserializing a bare BTreeMap because its name is part of frozen serde wrong-type error wording (expected struct Wire) (pass r1-011)."
+
+[[verdict]]
+kind = "guard"
+key = "ptr::eq($0,&$1.machine_teams)"
+reason = "Three sites (config::effective::LaunchAgents::cohort_team, harness::plan::qualify_spec_in_lane, launcher::molt::replacement_posture) use pointer identity against machine_teams to recover whether a cohort's team table is the machine tier (7e907ce8ae, 4eed032dd8); introducing a typed cohort tier adds a type across seven caller files without removing machine_teams, which five other sites still read (pass r1-010)."
+
+[[verdict]]
+kind = "shape"
+key = "Answer::data+CollectedNotices::default+Failure::new+Start::running+into_lines+with_hint+with_warnings"
+reason = "Atlas artifact: config::engine::launch and config::engine::resume merge with mcp_tools::layout::launch_worker, mcp_tools::subagent::launch and mcp_tools::workflow::start on the bare name launch and share no callee (pass r1-010)."
+
+[[verdict]]
+kind = "item"
+key = "config::edit::normalize_set_key"
+reason = "Keeps its unreachable !value.is_str() guards on the theme and theme.glyphs shorthands because two unit tests in config::edit::tests call normalize_set_key directly and assert those refusals (pass r1-010)."
+
+[[verdict]]
+kind = "item"
+key = "config::engine::HarnessRefusal"
+reason = "Keeps NeedsModel::harness (unread in production write_for, constructed and asserted in cli::agents_cmd::molt, cli::render::harness_refusal, harness::plan::tests, harness::spec::tests and config::engine::tests) and the repeated check_pin and check_flags calls in config::engine::launch and config::engine::resume that preserve refusal ordering (pass r1-010)."
+
+[[verdict]]
+kind = "item"
+key = "config::engine::pick_tier"
+reason = "Keeps the unreachable no-eligible-build EngineErr::Conflict fallback after TierConfig::walk rather than replacing an error return with a panic (pass r1-010)."
