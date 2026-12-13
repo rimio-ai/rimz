@@ -428,20 +428,23 @@ fn validate_budget_descriptor(
 }
 
 /// One valid machine-config override for a plan's weekly capacity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct AccountCapacityOverride {
     /// Positive weekly capacity in the provider's unit, replacing the built-in while active.
     pub units: u32,
     /// Optional inclusive end date in the configured machine timezone (`YYYY-MM-DD`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<jiff::civil::Date>,
 }
 
 /// Machine-config weekly capacity overrides (`[accounts.capacity.<kind>]`).
 /// Invalid entries are kept as warnings and ignored during deserialization so a
 /// broken override never fails `config.toml`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
 pub struct AccountCapacityOverrides {
     entries: BTreeMap<String, BTreeMap<String, AccountCapacityOverride>>,
+    #[serde(skip_serializing)]
     invalid: Vec<(String, String)>,
 }
 
@@ -659,41 +662,6 @@ impl AccountCapacityOverrides {
             }
         }
         out
-    }
-}
-
-#[derive(Serialize)]
-struct SerializedCapacityEntry {
-    units: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    until: Option<String>,
-}
-
-impl Serialize for AccountCapacityOverrides {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let non_empty: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|(_, plans)| !plans.is_empty())
-            .collect();
-        let mut map = serializer.serialize_map(Some(non_empty.len()))?;
-        for (kind, plans) in non_empty {
-            let serialized: BTreeMap<&str, SerializedCapacityEntry> = plans
-                .iter()
-                .map(|(plan_key, entry)| {
-                    (
-                        plan_key.as_str(),
-                        SerializedCapacityEntry {
-                            units: entry.units,
-                            until: entry.until.map(|date| date.to_string()),
-                        },
-                    )
-                })
-                .collect();
-            map.serialize_entry(kind, &serialized)?;
-        }
-        map.end()
     }
 }
 
