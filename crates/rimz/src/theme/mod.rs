@@ -25,9 +25,8 @@ pub use glyphs::{
     status_head_tone, strip_status_glyph_suffix, theme_glyphs,
 };
 pub use identity::Identity;
-pub(crate) use palette::HEAT_RAMP_WARM_START;
 pub use palette::Palette;
-pub(crate) use palette::{interpolate_heat, ramp_tone};
+pub(crate) use palette::interpolate_heat;
 pub use provider::{
     BrandColor, ResolvedProviderIdentity, resolve_provider_brand, resolve_provider_identity,
 };

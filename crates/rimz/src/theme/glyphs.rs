@@ -5,7 +5,8 @@ use std::borrow::Cow;
 use crate::agents::{AgentStatus, TurnPhase};
 use crate::config::{AnimationColor, AnimationRole, GlyphRole, ThemeConfig};
 
-use super::{Palette, Tone, ramp_tone};
+use super::palette::ramp_tone;
+use super::{Palette, Tone};
 
 #[derive(Clone, Copy, Debug)]
 struct GlyphCatalogRow {
