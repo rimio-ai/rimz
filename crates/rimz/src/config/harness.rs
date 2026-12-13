@@ -30,14 +30,19 @@ pub enum AutoCompactWindow {
     Tokens(u64),
 }
 
+fn fmt_token_setting(f: &mut fmt::Formatter<'_>, tokens: Option<u64>) -> fmt::Result {
+    match tokens {
+        None => f.write_str("off"),
+        Some(tokens) if tokens.is_multiple_of(1_000) => write!(f, "{}k", tokens / 1_000),
+        Some(tokens) => write!(f, "{tokens}"),
+    }
+}
+
 impl fmt::Display for AutoCompactWindow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Off => f.write_str("off"),
-            Self::Tokens(tokens) if tokens.is_multiple_of(1_000) => {
-                write!(f, "{}k", tokens / 1_000)
-            }
-            Self::Tokens(tokens) => write!(f, "{tokens}"),
+            Self::Off => fmt_token_setting(f, None),
+            Self::Tokens(tokens) => fmt_token_setting(f, Some(*tokens)),
         }
     }
 }
@@ -290,11 +295,8 @@ impl Default for IdleCompact {
 impl fmt::Display for IdleCompact {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Off => f.write_str("off"),
-            Self::Tokens(tokens) if tokens.is_multiple_of(1_000) => {
-                write!(f, "{}k", tokens / 1_000)
-            }
-            Self::Tokens(tokens) => write!(f, "{tokens}"),
+            Self::Off => fmt_token_setting(f, None),
+            Self::Tokens(tokens) => fmt_token_setting(f, Some(*tokens)),
         }
     }
 }
@@ -365,13 +367,8 @@ impl FromStr for KeepWarm {
     type Err = KeepWarmParseError;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        if raw == "off" {
-            return Ok(Self::Off);
-        }
-        parse_duration_units(raw, DURATION_UNITS)
-            .ok()
-            .filter(|horizon| !horizon.is_zero())
-            .map(Self::For)
+        parse_off_or_duration(raw)
+            .map(|horizon| horizon.map_or(Self::Off, Self::For))
             .ok_or(KeepWarmParseError)
     }
 }
@@ -501,7 +498,10 @@ impl<'de> Deserialize<'de> for KeepWarmPolicy {
 pub struct HarnessConfig {
     /// Hold writes after counted pane input on Linux, or viewing-client input elsewhere.
     /// `off` disables it.
-    #[serde(with = "typing_hold_serde")]
+    #[serde(
+        deserialize_with = "deserialize_typing_hold",
+        serialize_with = "serialize_off_or_duration"
+    )]
     pub typing_hold: Option<Duration>,
     /// Keep waiting agents' provider prompt caches warm.
     pub cache_keepalive: bool,
@@ -510,7 +510,10 @@ pub struct HarnessConfig {
     pub stall_nudge: bool,
     /// Stop keepalive pings that would start this long after the agent's last request of its own;
     /// `None` (`off`) never stops them.
-    #[serde(with = "cache_keepalive_max_serde")]
+    #[serde(
+        deserialize_with = "deserialize_cache_keepalive_max",
+        serialize_with = "serialize_off_or_duration"
+    )]
     pub cache_keepalive_max: Option<Duration>,
     #[serde(
         default,
@@ -551,7 +554,10 @@ pub struct HarnessConfig {
     #[serde(default)]
     pub keep_warm: KeepWarm,
     /// The shortest lifetime admitted for any cache ping; `None` (`off`) removes the floor.
-    #[serde(with = "keep_warm_min_ttl_serde")]
+    #[serde(
+        deserialize_with = "deserialize_keep_warm_min_ttl",
+        serialize_with = "serialize_off_or_duration"
+    )]
     pub keep_warm_min_ttl: Option<Duration>,
     /// How long before a prompt cache expires cache pings and idle
     /// compaction fire. Request anchoring excludes final generation, so this
@@ -782,10 +788,54 @@ fn parse_nonzero_duration(raw: &str) -> Option<Duration> {
         .filter(|duration| !duration.is_zero())
 }
 
-fn format_off_or_duration(duration: Option<Duration>) -> String {
-    duration.map_or_else(
+fn deserialize_off_or_duration<'de, D>(
+    deserializer: D,
+    error: &str,
+) -> Result<Option<Duration>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    parse_off_or_duration(&String::deserialize(deserializer)?)
+        .ok_or_else(|| serde::de::Error::custom(error))
+}
+
+fn serialize_off_or_duration<S>(
+    duration: &Option<Duration>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_str(&duration.map_or_else(
         || "off".to_owned(),
         crate::utils::time::format_duration_compact,
+    ))
+}
+
+fn deserialize_typing_hold<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Duration>, D::Error> {
+    deserialize_off_or_duration(
+        deserializer,
+        "harness.typing_hold must be off or a non-zero duration such as 30s",
+    )
+}
+
+fn deserialize_cache_keepalive_max<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Duration>, D::Error> {
+    deserialize_off_or_duration(
+        deserializer,
+        "harness.cache_keepalive_max must be off or a non-zero duration such as 6h",
+    )
+}
+
+fn deserialize_keep_warm_min_ttl<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Duration>, D::Error> {
+    deserialize_off_or_duration(
+        deserializer,
+        "harness.keep_warm_min_ttl must be off or a duration such as 15m",
     )
 }
 
@@ -808,50 +858,6 @@ mod prompt_cache_margin_serde {
         S: Serializer,
     {
         serializer.serialize_str(&crate::utils::time::format_duration_compact(*margin))
-    }
-}
-
-mod typing_hold_serde {
-    use super::*;
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        parse_off_or_duration(&String::deserialize(deserializer)?).ok_or_else(|| {
-            serde::de::Error::custom(
-                "harness.typing_hold must be off or a non-zero duration such as 30s",
-            )
-        })
-    }
-
-    pub fn serialize<S>(hold: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&format_off_or_duration(*hold))
-    }
-}
-
-mod cache_keepalive_max_serde {
-    use super::*;
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        parse_off_or_duration(&String::deserialize(deserializer)?).ok_or_else(|| {
-            serde::de::Error::custom(
-                "harness.cache_keepalive_max must be off or a non-zero duration such as 6h",
-            )
-        })
-    }
-
-    pub fn serialize<S>(max: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&format_off_or_duration(*max))
     }
 }
 
@@ -950,32 +956,6 @@ mod prompt_cache_ttl_serde {
 }
 
 const DEFAULT_KEEP_WARM_MIN_TTL: Duration = Duration::from_secs(30 * 60);
-
-mod keep_warm_min_ttl_serde {
-    use super::*;
-
-    pub(super) const FLOOR_ERROR: &str =
-        "harness.keep_warm_min_ttl must be off or a duration such as 15m";
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = String::deserialize(deserializer)?;
-        match raw.parse::<KeepWarm>() {
-            Ok(KeepWarm::Off) => Ok(None),
-            Ok(KeepWarm::For(floor)) => Ok(Some(floor)),
-            Err(_) => Err(serde::de::Error::custom(FLOOR_ERROR)),
-        }
-    }
-
-    pub fn serialize<S>(floor: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.collect_str(&floor.map_or(KeepWarm::Off, KeepWarm::For))
-    }
-}
 
 mod smart_compact_serde {
     use super::*;
