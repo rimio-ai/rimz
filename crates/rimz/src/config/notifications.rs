@@ -9,8 +9,6 @@ const KNOWN_TEMPLATE_VARS: &[&str] = &[
     "kind", "agent", "handle", "status", "worktree", "task", "count", "unread", "pane", "root",
     "title", "body",
 ];
-const KNOWN_TEMPLATE_VARS_LIST: &str =
-    "kind, agent, handle, status, worktree, task, count, unread, pane, root, title, body";
 
 /// Best-effort attention delivery preferences. These are per-machine because
 /// they describe how this terminal or host should reach this user; a clone never
@@ -30,7 +28,6 @@ pub struct NotificationsPrefs {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
-    #[serde(default)]
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handler: Vec<NotifyHandler>,
@@ -108,7 +105,6 @@ impl NotificationsPrefs {
 pub struct NotifyHandler {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default)]
     pub when: NotifyCondition,
     pub command: String,
 }
@@ -133,20 +129,28 @@ impl NotifyCondition {
         let agents = agents.into_iter().collect::<Vec<_>>();
         let worktree_matches = self.worktree.is_empty()
             || agents.iter().any(|agent| {
-                agent
-                    .worktree
-                    .is_some_and(|worktree| any_pattern_matches(&self.worktree, worktree))
+                agent.worktree.is_some_and(|worktree| {
+                    any_pattern_matches(&self.worktree, worktree, |pattern| pattern)
+                })
             });
         let handle_matches = self.handle.is_empty()
-            || agents
-                .iter()
-                .any(|agent| any_handle_pattern_matches(&self.handle, agent.handle));
+            || agents.iter().any(|agent| {
+                any_pattern_matches(&self.handle, agent.handle, normalize_handle_pattern)
+            });
         worktree_matches && handle_matches
     }
 
     fn validate(&self, label: &str) -> Result<(), NotificationsConfigErr> {
-        validate_patterns(format!("{label}.when.worktree"), &self.worktree)?;
-        validate_handle_patterns(format!("{label}.when.handle"), &self.handle)
+        validate_patterns(
+            format!("{label}.when.worktree"),
+            &self.worktree,
+            |pattern| pattern,
+        )?;
+        validate_patterns(
+            format!("{label}.when.handle"),
+            &self.handle,
+            normalize_handle_pattern,
+        )
     }
 }
 
@@ -289,13 +293,10 @@ pub enum NotificationSoundMode {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum NotificationsConfigErr {
     #[error(
-        "unknown notification template variable `{{{{{var}}}}}` in {field}; supported variables: {known}"
+        "unknown notification template variable `{{{{{var}}}}}` in {field}; supported variables: {known}",
+        known = KNOWN_TEMPLATE_VARS.join(", ")
     )]
-    UnknownTemplateVar {
-        field: String,
-        var: String,
-        known: &'static str,
-    },
+    UnknownTemplateVar { field: String, var: String },
     #[error("notification template variable `{{{{{var}}}}}` is not available in {field}")]
     ReservedTemplateVar { field: String, var: String },
     #[error("notification command in {field} must not be empty")]
@@ -321,7 +322,6 @@ fn validate_template(
             return Err(NotificationsConfigErr::UnknownTemplateVar {
                 field: field.to_owned(),
                 var,
-                known: KNOWN_TEMPLATE_VARS_LIST,
             });
         }
         if !allow_rendered_text_vars && matches!(var.as_str(), "title" | "body") {
@@ -334,24 +334,13 @@ fn validate_template(
     Ok(())
 }
 
-fn validate_patterns(field: String, patterns: &[String]) -> Result<(), NotificationsConfigErr> {
-    for pattern in patterns {
-        Pattern::new(pattern).map_err(|source| NotificationsConfigErr::InvalidGlob {
-            field: field.clone(),
-            pattern: pattern.clone(),
-            error: source.to_string(),
-        })?;
-    }
-    Ok(())
-}
-
-fn validate_handle_patterns(
+fn validate_patterns(
     field: String,
     patterns: &[String],
+    normalize: fn(&str) -> &str,
 ) -> Result<(), NotificationsConfigErr> {
     for pattern in patterns {
-        let normalized = normalize_handle_pattern(pattern);
-        Pattern::new(normalized).map_err(|source| NotificationsConfigErr::InvalidGlob {
+        Pattern::new(normalize(pattern)).map_err(|source| NotificationsConfigErr::InvalidGlob {
             field: field.clone(),
             pattern: pattern.clone(),
             error: source.to_string(),
@@ -360,17 +349,9 @@ fn validate_handle_patterns(
     Ok(())
 }
 
-fn any_pattern_matches(patterns: &[String], value: &str) -> bool {
+fn any_pattern_matches(patterns: &[String], value: &str, normalize: fn(&str) -> &str) -> bool {
     patterns.iter().any(|pattern| {
-        Pattern::new(pattern)
-            .map(|pattern| pattern.matches(value))
-            .unwrap_or(false)
-    })
-}
-
-fn any_handle_pattern_matches(patterns: &[String], value: &str) -> bool {
-    patterns.iter().any(|pattern| {
-        Pattern::new(normalize_handle_pattern(pattern))
+        Pattern::new(normalize(pattern))
             .map(|pattern| pattern.matches(value))
             .unwrap_or(false)
     })
