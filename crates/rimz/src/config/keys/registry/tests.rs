@@ -584,5 +584,13 @@ fn display_chord_family_collapses_contiguous_digit_ranges_and_rejects_others() {
         display_chord_family(&[&[KeyChord::Alt('a')], &[KeyChord::Alt('b')]]),
         None
     );
+    assert_eq!(
+        display_chord_family(&[&[KeyChord::Alt('/')], &[KeyChord::Alt('2')]]),
+        None
+    );
+    assert_eq!(
+        display_chord_family(&[&[KeyChord::Character('!')], &[KeyChord::Character('2')]]),
+        None
+    );
     assert_eq!(display_chord_family(&[&[], &[]]), None);
 }
