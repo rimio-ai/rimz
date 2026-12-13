@@ -59,6 +59,8 @@ impl std::fmt::Debug for SeatPolicy {
 
 impl SeatPolicy {
     pub fn load(machine: &MachineConfig, project_root: Option<&Path>) -> Self {
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::host_pass::count(crate::testkit::host_pass::Counter::SeatPolicyLoad);
         Self::from_launch(crate::config::effective::load_seat_tables(
             machine,
             project_root,

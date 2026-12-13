@@ -47,9 +47,11 @@ pub enum Counter {
     PaneBindingIndexBuild,
     PaneFrameToRefs,
     ApplyMachineConfig,
+    RateLimitPublish,
+    SeatPolicyLoad,
 }
 
-const COUNTERS: usize = Counter::ApplyMachineConfig as usize + 1;
+const COUNTERS: usize = Counter::SeatPolicyLoad as usize + 1;
 
 pub struct Counters([AtomicU64; COUNTERS]);
 

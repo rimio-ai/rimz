@@ -50,6 +50,10 @@ fn write_rate_limits_cache(
     cache: &RateLimitsCache,
 ) -> Result<(), crate::disk::atomic::AtomicErr> {
     let written = crate::disk::atomic::write_temp_then_rename_cache(path, cache);
+    if written.is_ok() {
+        #[cfg(any(test, feature = "testkit"))]
+        crate::testkit::host_pass::count(crate::testkit::host_pass::Counter::RateLimitPublish);
+    }
     if let Err(err) = &written {
         tracing::warn!(
             path = %path.display(),

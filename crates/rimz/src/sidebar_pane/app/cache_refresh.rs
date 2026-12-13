@@ -161,7 +161,7 @@ fn refresh_loop(
     }
 }
 
-fn fire_timers(
+pub(super) fn fire_timers(
     runtime: &RuntimePaths,
     mux: crate::ids::MuxName,
     now: &jiff::ZonedDateTime,
