@@ -272,7 +272,7 @@ fn tab_status_always_uses_unicode_glyphs() {
             TabStatus::from_headline(status, true)
                 .expect("tab status fixture")
                 .glyph(),
-            theme::unicode_glyph(theme::agent_status_glyph_role(status)),
+            theme::unicode_glyph(theme::status_head_glyph(theme::agent_status_head(status))),
         );
         let mut snapshot = snapshot(vec![(status, "%1", now)], now);
         snapshot.theme.glyphs = toml::from_str(

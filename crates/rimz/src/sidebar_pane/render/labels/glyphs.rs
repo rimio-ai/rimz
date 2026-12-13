@@ -21,7 +21,9 @@ pub(in crate::sidebar_pane::render) const PAUSED_GLYPH: &str = "⏸\u{FE0E}";
 /// live in the role-specific helpers below and ride `[theme.animations]`.
 pub(in crate::sidebar_pane::render) fn status_glyph(theme: &Theme, status: AgentStatus) -> String {
     theme
-        .glyph(crate::theme::agent_status_glyph_role(status))
+        .glyph(crate::theme::status_head_glyph(
+            crate::theme::agent_status_head(status),
+        ))
         .to_owned()
 }
 
