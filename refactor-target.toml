@@ -2341,3 +2341,23 @@ reason = "Keeps its 13-parameter signature (with the redundant subagents paramet
 kind = "item"
 key = "trust::grant_with_roots"
 reason = "Production trust::grant is its sole non-test caller so inspect proposes private, while 97 test sites across 20 files in other modules use it as the config-root seam without mutating global config (90853bc107; pass r1-006)."
+
+[[verdict]]
+kind = "item"
+key = "config::definitions::team::load"
+reason = "Complexity stays inherent to this pass: load and load_repo already share load_team_file (3487ee1ca6), and collapsing their remaining row-removal and fixpoint bookkeeping requires one output shape in place of LoadedDefinitions (config::definitions) and RepoTeamsOutput (config::definitions::team, folded into RepoDefinitionsOutput by config::definitions::project), deferred across areas (pass r1-009)."
+
+[[verdict]]
+kind = "item"
+key = "config::definitions::project::resolve_repo_definitions"
+reason = "The repository resolver from 11b78d9e6c keeps its length in this pass: both repository profile overlays share one private helper, while folding the two-phase pipeline with resolve_repo_workflows and collapsing the near-duplicate namespace resolvers require cross-area edits in config::effective and config::definitions::agent, deferred in the ledger (pass r1-009)."
+
+[[verdict]]
+kind = "item"
+key = "config::definitions::frontmatter::Frontmatter"
+reason = "The Frontmatter::finish post-parse hook stays because raw-YAML env span validation (5acb8342e9) must inspect the source text after serde_saphyr parses the document; removing the throwaway Frontmatter impl in config::definitions::customization waits on cross-area typed frontmatter readers (pass r1-009)."
+
+[[verdict]]
+kind = "item"
+key = "config::definitions::frontmatter::token_count"
+reason = "Stays separate from the shared off_or_count reader (f7aec1404e): it has no YAML boolean arm and must surface serde's default deserialization error rather than a custom compaction error (pass r1-009)."
