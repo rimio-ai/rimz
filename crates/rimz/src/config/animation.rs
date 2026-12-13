@@ -11,25 +11,65 @@ pub struct ThemeAnimationsConfig {
     pub unread: Option<UnreadEffect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redeem_breath: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub thinking: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub working: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub compacting: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub delegating: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub idle: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub success: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub paused: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub sleeping: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub waiting: Option<AnimationSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_spec",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub failed: Option<AnimationSpec>,
 }
 
@@ -114,6 +154,14 @@ pub struct AnimationSpec {
     pub speed: Option<AnimationSpeed>,
 }
 
+fn deserialize_optional_spec<'de, D>(deserializer: D) -> Result<Option<AnimationSpec>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let spec = AnimationSpec::deserialize(deserializer)?;
+    Ok((spec != AnimationSpec::default()).then_some(spec))
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct AnimationFrames(Vec<String>);
 
@@ -136,6 +184,12 @@ impl AnimationFrames {
 fn validate_cell_width(value: &str, max_cells: usize, expected: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("must not contain empty glyphs".to_owned());
+    }
+    if value.chars().any(crate::packs::breaks_line) {
+        return Err(format!(
+            "must not contain control characters; got `{}`",
+            crate::packs::one_line(value)
+        ));
     }
     let width = unicode_width::UnicodeWidthStr::width(value);
     if !(1..=max_cells).contains(&width) {
@@ -505,7 +559,47 @@ mod tests {
         );
     }
 
-    #[derive(Deserialize)]
+    #[test]
+    fn empty_animation_role_table_stays_unset_while_preserving_unknown_keys() {
+        let parsed: ThemeAnimationsConfig = toml::from_str("[thinking]\n").expect("empty table");
+        assert!(
+            parsed.is_unset(),
+            "empty role table must stay unset: {parsed:?}"
+        );
+        assert_eq!(parsed.get(AnimationRole::Thinking), None);
+        assert_eq!(toml::to_string(&parsed).expect("serialize"), "");
+
+        let parsed = super::super::parse_theme_text_collecting(
+            std::path::Path::new("theme.toml"),
+            "[theme.animations.thinking]\nbogus = 1\n",
+        )
+        .expect("parse theme with unknown animation key");
+        assert!(parsed.value.animations.is_unset());
+        assert!(parsed.value.is_unset());
+        assert_eq!(parsed.unknown_keys, vec!["theme.animations.thinking.bogus"]);
+    }
+
+    #[test]
+    fn animation_frames_and_glyph_cells_reject_control_characters() {
+        for bad in ["a\n", "a\r", "a\t", "a\u{001b}", "a\u{0085}", "a\u{2028}"] {
+            let toml = format!("value = [{bad:?}]\n");
+            let frame_err = toml::from_str::<FrameWrap>(&toml)
+                .expect_err(&format!("frame {bad:?} must fail"))
+                .to_string();
+            assert!(!frame_err.contains('\u{001b}'), "{frame_err:?}");
+
+            let glyph_err =
+                validate_glyph_cells(bad).expect_err(&format!("glyph {bad:?} must fail"));
+            assert!(
+                !glyph_err.contains('\n')
+                    && !glyph_err.contains('\r')
+                    && !glyph_err.contains('\u{001b}'),
+                "{glyph_err:?}"
+            );
+        }
+    }
+
+    #[derive(Debug, Deserialize)]
     struct FrameWrap {
         value: AnimationFrames,
     }
