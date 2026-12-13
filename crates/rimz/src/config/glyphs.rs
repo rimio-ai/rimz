@@ -7,16 +7,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::validate_glyph_cells;
 
-/// A configurable sidebar glyph role. The namespaces mirror the on-screen
-/// reading order, so `[theme.glyphs.<set>.<namespace>]` groups the glyphs the
-/// way the sidebar lays them out: `status` heads, the `cockpit` summaries,
-/// `tokens`, `meter` bars, the age `clock`, compact `value` qualifiers, the
-/// `worktree` header, the agent `card`, `process` rows, help `keys`, and
-/// `chrome`.
-///
-/// A new role also lands in `config/templates/theme.template.toml` under both
-/// glyph sets, in catalog order; `template_lists_every_glyph_role_in_both_sets`
-/// fails the gate otherwise.
 macro_rules! glyph_roles {
     ($($namespace:literal { $($variant:ident => $name:literal,)+ })+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -219,7 +209,6 @@ impl GlyphRole {
     }
 }
 
-/// Sparse glyph overrides for one named glyph set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GlyphOverrides(BTreeMap<GlyphRole, String>);
 
@@ -338,9 +327,6 @@ impl GlyphOverrides {
     }
 }
 
-/// `[theme.glyphs]`: the selected glyph preset and both first-class glyph sets.
-/// The selected set starts from the built-in preset, then overlays the matching
-/// inline namespace table.
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ThemeGlyphsConfig {
@@ -491,9 +477,8 @@ mod tests {
             .to_string();
         assert!(err.contains("must occupy one or two terminal cells"));
 
-        // A double-width glyph padded to two cells is accepted.
         toml::from_str::<ThemeGlyphsConfig>("[unicode.tokens]\ntotal = \"\u{efa0} \"\n")
-            .expect("double-width glyph");
+            .expect("double-width glyph padded to two cells is accepted");
 
         let err = toml::from_str::<ThemeGlyphsConfig>("[unicode.tokens]\ntotal = \"\"\n")
             .expect_err("empty glyph")
