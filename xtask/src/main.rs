@@ -224,6 +224,11 @@ const TASKS: &[TaskInfo] = &[
         runs: "run `checked_in_samples_are_minimal` via isolated nextest (`--run-ignored all --no-capture`) with `RIMZ_SAMPLE_TRIM=trim|check[:<adapter>[/<version>]]` in the task sandbox env",
     },
     TaskInfo {
+        name: "support-diff",
+        summary: "Diff adapter support between two sample sets; exits non-zero if any observed element is lost.",
+        runs: "cargo xtask support-diff <adapter> --from <version> --to <version|dir>: run `run_support_diff_from_env` via isolated nextest (`--run-ignored all --no-capture`) with `RIMZ_SUPPORT_DIFF` in the task sandbox env",
+    },
+    TaskInfo {
         name: "screenshot",
         summary: "Render sidebar ANSI captures to PNG, contact sheets, and MP4/GIF clips.",
         runs: "list, live, pane <id>, scenario <file.scn> [--at TIME], frames <dir>, sheet <dir>, or clip <dir>",
@@ -267,6 +272,7 @@ const OWN_SESSION_TASKS: &[&str] = &[
     "loop-tests",
     "support-report",
     "sample-trim",
+    "support-diff",
 ];
 
 fn should_reenter_own_session(in_session: bool, action: &Action<'_>) -> bool {
@@ -374,6 +380,7 @@ fn task_accepts_args(task: &str) -> bool {
             | "palette-latency"
             | "gate"
             | "sample-trim"
+            | "support-diff"
     )
 }
 
@@ -465,6 +472,7 @@ fn dispatch(task: &str, args: &[String], root: &Path) -> Result<()> {
         "theme-refresh" => theme::theme_refresh(root),
         "support-report" => gates::support_report(root),
         "sample-trim" => gates::sample_trim(root, args),
+        "support-diff" => gates::support_diff(root, args),
         "screenshot" => screenshot::screenshot(root, args),
         "palette-latency" => palette_latency::run(root, args),
         "ci" => gates::ci(root),
@@ -493,10 +501,10 @@ fn print_xtask_help() {
     println!("=off to change it for one run.");
     println!();
     println!(
-        "Test tasks (gate, test, stress, coverage, ci, loop-tests, support-report, sample-trim) run in a"
+        "Test tasks (gate, test, stress, coverage, ci, loop-tests, support-report, sample-trim,"
     );
-    println!("session of their own with no controlling terminal; SIGINT, SIGTERM,");
-    println!("and SIGHUP are forwarded to the session's process group.");
+    println!("support-diff) run in a session of their own with no controlling terminal;");
+    println!("SIGINT, SIGTERM, and SIGHUP are forwarded to the session's process group.");
     println!();
     println!("Tasks:");
     for task in TASKS {

@@ -7,6 +7,8 @@
 mod account_tests;
 mod collector;
 #[cfg(test)]
+mod diff;
+#[cfg(test)]
 mod history_tests;
 #[cfg(test)]
 mod tests;

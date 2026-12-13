@@ -196,6 +196,38 @@ fn only_a_sample_trim_sandbox_exports_and_keeps_sample_trim_env() {
 }
 
 #[test]
+fn only_a_support_diff_sandbox_exports_and_keeps_support_diff_env() {
+    let workspace = TempDir::new().unwrap();
+    let plain = HostSandbox::for_tests(workspace.path()).unwrap();
+    assert!(
+        plain
+            .command_env()
+            .iter()
+            .all(|(key, _)| *key != SUPPORT_DIFF_ENV)
+    );
+    let ambient = [std::ffi::OsString::from(SUPPORT_DIFF_ENV)];
+    assert_eq!(
+        test_removed_env(ambient.clone().into_iter(), &plain.env, &[]),
+        ["NO_COLOR", "INVOCATION_ID", SUPPORT_DIFF_ENV]
+    );
+
+    let payload =
+        r#"{"adapter":"antigravity","from":"1.5.25","to":{"kind":"version","version":"1.5.29"}}"#;
+    let diff =
+        HostSandbox::for_tests_with_env(workspace.path(), SUPPORT_DIFF_ENV, payload).unwrap();
+    assert_eq!(
+        diff.command_env()
+            .iter()
+            .find_map(|(key, value)| (*key == SUPPORT_DIFF_ENV).then_some(value)),
+        Some(&PathBuf::from(payload))
+    );
+    assert_eq!(
+        test_removed_env(ambient.into_iter(), &diff.env, &[]),
+        ["NO_COLOR", "INVOCATION_ID"]
+    );
+}
+
+#[test]
 fn only_a_test_sandbox_exports_unit_test_roots_and_its_runs_keep_them() {
     let workspace = TempDir::new().unwrap();
     let sandbox = HostSandbox::for_tests(workspace.path()).unwrap();
