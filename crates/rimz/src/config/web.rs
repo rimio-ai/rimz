@@ -1,13 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// Browser-access preferences for the writable and broadcast daemons.
-///
-/// These are per-machine preferences: the interface and port select the
-/// writable and broadcast listeners, trusted-header authentication, user
-/// allowlists, and proxy CIDRs constrain writable access, base URLs can name
-/// private hostnames or reverse-proxy paths, font sources name read-only paths
-/// or HTTPS URLs, and no field executes a command. The section therefore stays
-/// outside the project trust hash.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WebPrefs {
