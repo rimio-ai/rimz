@@ -15,12 +15,13 @@ pub(crate) enum KillScope {
     Group,
 }
 
-const PIPE_READ_BUFFER_BYTES: usize = 8192;
+pub(super) const PIPE_READ_BUFFER_BYTES: usize = 8192;
 const DEFAULT_PIPE_CAPACITY_BYTES: usize = 64 * 1024;
-const MAX_TIMEOUT_DRAIN_READS: usize = DEFAULT_PIPE_CAPACITY_BYTES / PIPE_READ_BUFFER_BYTES;
+pub(super) const MAX_TIMEOUT_DRAIN_READS: usize =
+    DEFAULT_PIPE_CAPACITY_BYTES / PIPE_READ_BUFFER_BYTES;
 
-const REAP_STEP_MIN: Duration = Duration::from_micros(40);
-const REAP_STEP_MAX: Duration = Duration::from_millis(1);
+pub(super) const REAP_STEP_MIN: Duration = Duration::from_micros(40);
+pub(super) const REAP_STEP_MAX: Duration = Duration::from_millis(1);
 
 #[derive(Debug)]
 pub(crate) struct BoundedOutput {
@@ -178,16 +179,34 @@ fn pump_child_with(
     })
 }
 
-fn kill_and_reap(child: &mut Child, kill_scope: &KillScope) -> io::Result<ExitStatus> {
-    let pid = Pid::from_raw(child.id() as i32);
-    let _ = match kill_scope {
-        KillScope::Process => kill(pid, Signal::SIGKILL),
-        KillScope::Group => killpg(pid, Signal::SIGKILL),
+pub(super) fn signal_group(pid: u32, signal: Signal) {
+    let Ok(raw) = i32::try_from(pid) else {
+        return;
     };
+    if raw <= 0 {
+        return;
+    }
+    let pid = Pid::from_raw(raw);
+    if killpg(pid, signal) == Err(Errno::ESRCH) {
+        let _ = kill(pid, signal);
+    }
+}
+
+pub(super) fn kill_and_reap(child: &mut Child, kill_scope: &KillScope) -> io::Result<ExitStatus> {
+    match kill_scope {
+        KillScope::Process => {
+            if let Ok(raw) = i32::try_from(child.id())
+                && raw > 0
+            {
+                let _ = kill(Pid::from_raw(raw), Signal::SIGKILL);
+            }
+        }
+        KillScope::Group => signal_group(child.id(), Signal::SIGKILL),
+    }
     child.wait()
 }
 
-fn poll_timeout(remaining: Duration) -> PollTimeout {
+pub(super) fn poll_timeout(remaining: Duration) -> PollTimeout {
     PollTimeout::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap_or(PollTimeout::MAX)
 }
 
@@ -201,13 +220,13 @@ fn nonblocking<T: AsFd>(
     Ok(pipe)
 }
 
-fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+pub(super) fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
     let flags = OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL)?);
     fcntl(fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
     Ok(())
 }
 
-fn read_pipe(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> bool {
+pub(super) fn read_pipe(pipe: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> bool {
     let Some(reader) = pipe.as_mut() else {
         return false;
     };
