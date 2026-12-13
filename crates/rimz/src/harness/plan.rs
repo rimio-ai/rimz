@@ -439,12 +439,13 @@ impl<'a> LaunchCompactPolicy<'a> {
         cohort_cells: &[(Option<String>, Option<String>)],
         warnings: &mut Vec<LaunchFinalizeWarning>,
     ) {
-        let seat = crate::config::effective::SmartCompactSeat {
+        let seat = crate::config::effective::ConfiguredSeat {
             team: cell.launch.team.as_deref().or(self.team),
             role: cell.launch.role.as_deref(),
             profile: cell.launch.profile.as_deref(),
             kind: Some(cell.kind.as_str()),
             scope: cell.launch.profile_scope.unwrap_or(self.scope),
+            launched_child: false,
         };
         let cohort_profiles = cohort_cells
             .iter()
@@ -454,7 +455,7 @@ impl<'a> LaunchCompactPolicy<'a> {
             seat.team,
             std::iter::once(seat.profile).chain(cohort_profiles),
         );
-        let Some(line) = seat.resolve(
+        let Some(line) = seat.smart_compact(
             teams,
             &self.effective.profiles,
             &self.effective.subagent_profiles,
@@ -466,7 +467,7 @@ impl<'a> LaunchCompactPolicy<'a> {
             cell.launch.profile.as_deref().unwrap_or(cell.kind.as_str()),
         );
         let explicit = seat
-            .explicit(
+            .smart_compact_explicit(
                 teams,
                 &self.effective.profiles,
                 &self.effective.subagent_profiles,

@@ -1311,8 +1311,7 @@ pub(crate) fn resolve_seat_setting<T>(
     agents_spec::pick_in_launch_chain(profile, own, fallback, target_kind, subagent_scope, pick)
 }
 
-/// A seat's declared keep-warm rule, before TTL admission and live stage evaluation.
-pub(crate) struct KeepWarmSeat<'a> {
+pub(crate) struct ConfiguredSeat<'a> {
     pub team: Option<&'a str>,
     pub role: Option<&'a str>,
     pub profile: Option<&'a str>,
@@ -1321,7 +1320,7 @@ pub(crate) struct KeepWarmSeat<'a> {
     pub launched_child: bool,
 }
 
-impl<'a> From<&'a crate::agents::AgentState> for KeepWarmSeat<'a> {
+impl<'a> From<&'a crate::agents::AgentState> for ConfiguredSeat<'a> {
     fn from(agent: &'a crate::agents::AgentState) -> Self {
         Self {
             team: agent.team.as_deref(),
@@ -1334,7 +1333,7 @@ impl<'a> From<&'a crate::agents::AgentState> for KeepWarmSeat<'a> {
     }
 }
 
-impl KeepWarmSeat<'_> {
+impl ConfiguredSeat<'_> {
     pub fn declared_horizon(
         &self,
         teams: &TeamsConfig,
@@ -1379,33 +1378,8 @@ impl KeepWarmSeat<'_> {
         }?;
         Some((horizon, setting.while_clause))
     }
-}
 
-/// A seat's idle-compaction floor, also resolvable before a launch has a row.
-pub(crate) struct IdleCompactSeat<'a> {
-    pub team: Option<&'a str>,
-    pub role: Option<&'a str>,
-    pub profile: Option<&'a str>,
-    pub kind: Option<&'a str>,
-    pub scope: ProfileScope,
-    pub launched_child: bool,
-}
-
-impl<'a> From<&'a crate::agents::AgentState> for IdleCompactSeat<'a> {
-    fn from(agent: &'a crate::agents::AgentState) -> Self {
-        Self {
-            team: agent.team.as_deref(),
-            role: agent.role.as_deref(),
-            profile: agent.profile.as_deref(),
-            kind: Some(agent.kind.as_str()),
-            scope: ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child()),
-            launched_child: agent.is_launched_child(),
-        }
-    }
-}
-
-impl IdleCompactSeat<'_> {
-    pub fn resolve(
+    pub fn idle_compact_floor(
         &self,
         teams: &TeamsConfig,
         profiles: &ProfilesConfig,
@@ -1442,31 +1416,8 @@ impl IdleCompactSeat<'_> {
             super::IdleCompact::Tokens(floor) => Some(floor),
         }
     }
-}
 
-/// A seat's live configuration identity, also constructible before a launch has a row.
-pub(crate) struct SmartCompactSeat<'a> {
-    pub team: Option<&'a str>,
-    pub role: Option<&'a str>,
-    pub profile: Option<&'a str>,
-    pub kind: Option<&'a str>,
-    pub scope: ProfileScope,
-}
-
-impl<'a> From<&'a crate::agents::AgentState> for SmartCompactSeat<'a> {
-    fn from(agent: &'a crate::agents::AgentState) -> Self {
-        Self {
-            team: agent.team.as_deref(),
-            role: agent.role.as_deref(),
-            profile: agent.profile.as_deref(),
-            kind: Some(agent.kind.as_str()),
-            scope: ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child()),
-        }
-    }
-}
-
-impl SmartCompactSeat<'_> {
-    pub fn explicit(
+    pub fn smart_compact_explicit(
         &self,
         teams: &TeamsConfig,
         profiles: &ProfilesConfig,
@@ -1494,14 +1445,14 @@ impl SmartCompactSeat<'_> {
         })
     }
 
-    pub fn resolve(
+    pub fn smart_compact(
         &self,
         teams: &TeamsConfig,
         profiles: &ProfilesConfig,
         subagent_profiles: &ProfilesConfig,
         harness: &super::HarnessConfig,
     ) -> Option<crate::store::message::AutoCompact> {
-        match self.explicit(teams, profiles, subagent_profiles) {
+        match self.smart_compact_explicit(teams, profiles, subagent_profiles) {
             Some(super::FlipCompact::Off) => None,
             Some(super::FlipCompact::Threshold(line)) => Some(line),
             None => harness.smart_compact,

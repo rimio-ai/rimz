@@ -807,7 +807,7 @@ fn long_cache_requested(
     );
     let params = &request.identity.params;
     let launched_child = params.parent_agent_id.is_some() && params.launch_depth.is_some();
-    crate::config::effective::KeepWarmSeat {
+    crate::config::effective::ConfiguredSeat {
         team: params.team.as_deref(),
         role: params.role.as_deref(),
         profile: params.profile.as_deref(),
@@ -841,7 +841,7 @@ fn idle_compact_covered(
     );
     let params = &request.identity.params;
     let launched_child = params.parent_agent_id.is_some() && params.launch_depth.is_some();
-    let floor = crate::config::effective::IdleCompactSeat {
+    let floor = crate::config::effective::ConfiguredSeat {
         team: params.team.as_deref(),
         role: params.role.as_deref(),
         profile: params.profile.as_deref(),
@@ -849,7 +849,7 @@ fn idle_compact_covered(
         scope: ProfileScope::for_launch(params.profile_scope, request.subagent || launched_child),
         launched_child,
     }
-    .resolve(teams, profiles, subagent_profiles, &machine.harness);
+    .idle_compact_floor(teams, profiles, subagent_profiles, &machine.harness);
     // Sign-in arrives after launch, so every possible reading must admit compaction.
     floor.is_some()
         && [None, Some(SignIn::Subscription), Some(SignIn::ApiKey)]

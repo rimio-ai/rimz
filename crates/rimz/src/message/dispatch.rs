@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use crate::Store;
 use crate::address::{AddressContext, TargetErr};
 use crate::agents::{AgentState, AgentStatus};
-use crate::config::effective::SmartCompactSeat;
+use crate::config::effective::ConfiguredSeat;
 use crate::config::{HarnessConfig, MachineConfig};
 use crate::harness::auto_continue::CardStatus;
 use crate::ids::LaneName;
@@ -1079,7 +1079,7 @@ impl CompactDefaults {
                         return self.harness.smart_compact;
                     };
                     let teams = launch.teams_for_agent(agent, snapshot.agents.iter());
-                    SmartCompactSeat::from(agent).resolve(
+                    ConfiguredSeat::from(agent).smart_compact(
                         teams,
                         &launch.profiles,
                         &launch.subagent_profiles,
