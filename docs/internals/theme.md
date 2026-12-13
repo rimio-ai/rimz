@@ -41,12 +41,12 @@ Each kind of change lands in one layer. A scheme switch replaces Layer 1, and a 
 | --- | --- |
 | [`mod.rs`](../../crates/rimz/src/theme/mod.rs) | The public surface the CLI and sidebar import. |
 | [`raw.rs`](../../crates/rimz/src/theme/raw.rs) | `RawPalette`, the imported scheme colors, and `derive_tones`, the one place raw hues gain semantic meaning. `RawPalette::DEFAULT` holds the default scheme's colors. |
-| [`palette.rs`](../../crates/rimz/src/theme/palette.rs) | `Palette::resolve`: raw palette selection, slot overrides, depth quantization, the heat and calm ramps, the expense, fast-mode, cache-expired, and exhausted-budget tones, `model_tones`, `forecast_tone`, and `ramp_tone`. |
+| [`palette.rs`](../../crates/rimz/src/theme/palette.rs) | `Palette::resolve`: raw palette selection, slot overrides, depth quantization, the heat and calm ramps (`heat_tone`, `warm_heat_tone`, `calm_tone`, `budget_tone`, `pace_tone`), derived tones, `model_tones`, and `forecast_tone`. |
 | [`tone.rs`](../../crates/rimz/src/theme/tone.rs) | `Tone`, a resolved `Rgb` or `Indexed` color awaiting a renderer. |
 | [`oklab.rs`](../../crates/rimz/src/theme/oklab.rs) | Perceptual color math: `blend`, `lift_lightness`, `warm_toward`, `chromatic_distance`, and the gamut fit, plus WCAG contrast from linearized sRGB. |
 | [`glyphs.rs`](../../crates/rimz/src/theme/glyphs.rs) | The glyph catalog (one row per `GlyphRole`), `GlyphSet::resolve`, and the first-run Nerd Font probes. |
 | [`provider.rs`](../../crates/rimz/src/theme/provider.rs) | Provider display identity: name, emblem, emblem tints, brand color, and the pixel logo sources in tier order. |
-| [`identity.rs`](../../crates/rimz/src/theme/identity.rs) | `Identity`, the two scheme-independent tones: Claude clay (`#d97757`) and dollar green (`#85bb65`). |
+| [`identity.rs`](../../crates/rimz/src/theme/identity.rs) | `Identity`, the two scheme-independent tones: Claude clay (`Identity::Claude`) and dollar green (`Identity::Money`). |
 | [`fmt.rs`](../../crates/rimz/src/theme/fmt.rs) | Renderer-independent value formats (see [Shared value formats](#shared-value-formats)). |
 
 The serialized config shape lives in [`config/`](../../crates/rimz/src/config/), so the theme core resolves types it does not define:
@@ -58,11 +58,12 @@ The serialized config shape lives in [`config/`](../../crates/rimz/src/config/),
 
 ## Perceptual color math
 
-Every derived tone goes through [`oklab.rs`](../../crates/rimz/src/theme/oklab.rs) instead of sRGB arithmetic, because an sRGB midpoint does not look like a midpoint. Inputs and outputs are 8-bit sRGB tuples, and the OKLab forms stay internal. Three operations do the work:
+Every derived tone goes through [`oklab.rs`](../../crates/rimz/src/theme/oklab.rs) (using Björn Ottosson's OKLab coefficients) instead of sRGB arithmetic, because an sRGB midpoint does not look like a midpoint. The three color transforms take and return 8-bit sRGB tuples with OKLab forms kept internal and plain round-trips clamping channels into sRGB, while the perceptual and contrast measures (`chromatic_distance`, `lightness`, and `contrast_ratio`) take 8-bit sRGB tuples and return `f32`. Four operations carry non-obvious design rules:
 
 - `blend(left, right, amount)` interpolates in OKLab, so the visual midpoint lands where `amount` says.
 - `lift_lightness(rgb, delta)` shifts lightness and holds hue. A brightening lift can overshoot the sRGB ceiling, where a per-channel clamp would skew hue (red toward pink, blue toward cyan), so chroma eases toward neutral just enough to fit. A dimming lift is a plain lightness drop.
 - `warm_toward(base, target, rotate, chroma_scale)` rotates `base` a fraction of the way toward `target`'s hue, scales chroma, and holds `base`'s lightness. It keeps a derived hue vivid where `blend` would desaturate through the midpoint.
+- `chromatic_distance(left, right)` measures Euclidean distance in the OKLab a-b plane; unlike hue angle, it stays defined for achromatic colors.
 
 ## Resolving a palette
 
@@ -70,12 +71,11 @@ Every derived tone goes through [`oklab.rs`](../../crates/rimz/src/theme/oklab.r
 
 ### 1. Pick the raw palette
 
-`raw_palette_for_theme` takes the first source that parses:
+`raw_palette_for_theme` resolves a raw palette in three steps:
 
 1. an inline Alacritty `[colors.*]` table at the root of `theme.toml` (`config::parse_colors`)
-2. `[theme] scheme`, a bundled scheme name or a file path (`config::explicit_scheme`)
-3. the bundled default, `TokyoNight Night` (`DEFAULT_SCHEME`)
-4. `RawPalette::DEFAULT`, the same colors compiled into the binary, used when the embedded catalog cannot be read
+2. `[theme] scheme`, a bundled scheme name or a file path (`config::explicit_scheme`), skipped when it names `config::DEFAULT_SCHEME`
+3. `RawPalette::DEFAULT`, the compiled-in `TokyoNight Night` (`config::DEFAULT_SCHEME`) colors, used when neither step applies (pinned equal to the bundled file by `crates/rimz/src/theme/raw.rs::tests::default_raw_palette_matches_default_bundled_scheme`)
 
 A malformed inline table or an unresolvable scheme name falls through to the next source, so resolution always returns a palette and never fails a render. The bundled catalog is the Alacritty files under [`crates/rimz/themes/alacritty/`](../../crates/rimz/themes/alacritty/). `crates/rimz/build.rs` compresses them into one embedded map that `config/scheme.rs` reads, and `cargo xtask theme-refresh` re-imports them from upstream.
 
@@ -87,12 +87,11 @@ The config health path reports what the fall-through hides. `broken_machine_file
 
 | slot | derivation |
 | --- | --- |
-| `good`, `warn`, `alarm` | green, yellow, red, unchanged |
-| `accent`, `cool`, `meta` | cyan, blue, magenta, unchanged |
-| `caution` | `warm_toward(yellow, red, 0.22, 1.35)`: yellow rotated about a fifth of the way to red's hue with richer chroma, an amber-orange on every scheme where a blend would give a washed-out coral |
-| `body`, `muted`, `faint`, `rule` | `blend(background, foreground, t)` with `t` = 0.82, 0.6, 0.38, 0.28 |
-| `selection` | `blend(bright_blue, foreground, 0.42)` lifted by 0.05, so the selected card never borrows a data hue |
-| `selection_bg` | `blend(background, selection_background, 0.22)` when the scheme ships a selection background, else `blend(background, blue, 0.12)` |
+| `good`, `warn`, `alarm`, `accent`, `cool`, `meta` | the scheme's six ANSI hues directly |
+| `caution` | `warm_toward` from yellow toward red with richer chroma, giving an amber-orange on every scheme where a linear blend would wash out to coral |
+| `body`, `muted`, `faint`, `rule` | four `blend` steps along the neutral ladder from background toward foreground |
+| `selection` | `bright_blue` blended toward foreground and lifted in lightness, so a selected card never borrows a data hue |
+| `selection_bg` | background blended gently toward the scheme's `selection_background` when supplied, else toward `blue` |
 
 The neutral ladder steps from background toward foreground, which is why it darkens on a light scheme and brightens on a dark one. `selection_bg` stays close to the background because it fills a whole card, which wants far less contrast than a text-selection highlight.
 
@@ -106,26 +105,26 @@ Beside the flat slots, `Palette` carries two ramps and four derived tones. None 
 
 | derived | built from | worn by |
 | --- | --- | --- |
-| heat ramp | stops `good → warn → caution → alarm` | the accessors in the next table |
-| calm ramp | stops `body → good` | the accessors in the next table |
-| `expense` | the ramp's `alarm` stop, chroma scaled by `INPUT_EXPENSE_CHROMA` (1.30), then lightness shifted by `INPUT_EXPENSE_DEEPEN` (-0.09) | `Component::Input`, the `↘` fresh-input marker and the reddest tone on screen |
-| `cache_expired` | the ramp's `alarm` stop blended halfway to `muted` (`CACHE_EXPIRED_GREY`, 0.5), then depth-quantized | `Component::CacheExpired`: the context meter's expired-cache fill and lead glyph, its age clock, the stale line's age past the resolved or assumed ceiling when the card has a cache, and the card's expired-cache notice |
-| `budget_exhausted` | the ramp's `alarm` stop blended toward the raw scheme background (`BUDGET_EXHAUSTED_DIM`, 0.55), then depth-quantized | `Component::BudgetExhausted`: the strip of a fully spent pixel budget bar; the text bar keeps `alarm` |
-| `fast_mode` | `warm_toward(warn, raw red, 0.10, 1.15)`, then the contrast walk below | `Component::FastMode` and the CLI's bold fast-mode badge (`crates/rimz/src/cli/render/palette.rs::fast_mode`) |
+| heat ramp | stops `good → warn → caution → alarm` | the five ramp methods in the next table |
+| calm ramp | stops `body → good` | the five ramp methods in the next table |
+| `expense` | the heat ramp's `alarm` stop with chroma scaled (`INPUT_EXPENSE_CHROMA`) and lightness deepened (`INPUT_EXPENSE_DEEPEN`), so fresh input reads redder than a full context bar and lands on its own xterm cell at indexed depth | `Component::Input`, the `↘` fresh-input marker and the reddest tone on screen |
+| `cache_expired` | the heat ramp's `alarm` stop blended toward `muted` by `CACHE_EXPIRED_GREY`, then depth-quantized | `Component::CacheExpired`: the context meter's expired-cache fill and lead glyph, its age clock, the stale line's age past the resolved or assumed ceiling when the card has a cache, and the card's expired-cache notice |
+| `budget_exhausted` | the heat ramp's `alarm` stop blended toward the raw scheme background by `BUDGET_EXHAUSTED_DIM`, then depth-quantized | `Component::BudgetExhausted`: the strip of a fully spent pixel budget bar; the text bar keeps `alarm` |
+| `fast_mode` | `warm_toward` from `warn` toward raw red, stepped in lightness (`FAST_MODE_LIGHTNESS_STEP`) and passed through the contrast walk below | `Component::FastMode` and the CLI's bold fast-mode badge (`crates/rimz/src/cli/render/palette.rs::fast_mode`) |
 
-The fast-mode amber first steps `FAST_MODE_LIGHTNESS_STEP` (0.04) in OKLab lightness toward whichever of white or black contrasts more with the scheme background, with white winning ties. It then uses the readability walk shared with model tones: `READABLE_CONTRAST_STEP` (0.01) lifts until the emitted color clears WCAG `MIN_READABLE_CONTRAST` (3:1). When a lift rounds back to the same 8-bit RGB, the next attempt accumulates another step instead of stalling. The walk makes at most 100 attempts, with lightness clamped to 0 or 1. At indexed depth the contrast check reads the quantized cell's RGB.
+The fast-mode amber steps `FAST_MODE_LIGHTNESS_STEP` in OKLab lightness toward whichever of white or black contrasts more with the scheme background (white wins ties), then passes through `readable_rgb`, the bounded readability walk shared with `model_tones`. That walk lifts by `READABLE_CONTRAST_STEP` until the emitted color clears `MIN_READABLE_CONTRAST` (measuring the quantized cell's RGB at indexed depth), accumulating extra steps when a lift rounds back to the same 8-bit RGB so quantization plateaus do not stall it.
 
-The ramps reach the screen through five accessors, and nothing else reads them:
+The ramps reach callers through five methods on `Palette`, and nothing outside `theme/` reads the stop arrays or `ramp_tone`:
 
-| accessor | input | colors |
+| method | input | colors |
 | --- | --- | --- |
 | `Palette::budget_tone` | a remaining percent and the `[theme.display.budget_bar]` zones | the sidebar's provider budget bar and its window label, and the window percentages of `rimz accounts` |
-| `Palette::pace_tone` | a `PaceReading` and the `[theme.display.budget_bar.burn_rate]` bands | the sidebar reset marker and the CLI pace reading: the heat ramp's warm tail for overburn, the calm ramp for underspend once 40% of the window has elapsed (`COOL_PACE_MIN_ELAPSED`), and no tone at rest |
-| `Theme::heat_tone` | an amount from 0 to 1 | the context meter, the remote link badge, and a reset-credit expiry within a week where redeeming is the user's (`▬`) |
-| `Theme::warm_heat_tone` | an amount from 0 to 1, mapped into the warm tail | the child quiet clock, and the card age clock's `warn → caution → alarm` cache warning band ([band width](./sidebar/sidebar.md#the-line-template)). An assumed clock stays muted until its ceiling (then takes `Component::CacheExpired` with no warning band), a card without a clock stays muted, and a no-cache card has no pin and keeps its stale-line digits muted. |
-| `Theme::calm_tone` | an amount from 0 to 1 | a reset-credit expiry within a week where RimZ redeems (`⟳`), and the redeem-now glyph's breath between the body tone and `good` |
+| `Palette::pace_tone` | a `PaceReading` and the `[theme.display.budget_bar.burn_rate]` bands | the sidebar reset marker and the CLI pace reading: the heat ramp's warm tail for overburn, the calm ramp for underspend once elapsed share clears `COOL_PACE_MIN_ELAPSED`, and no tone at rest |
+| `Palette::heat_tone` (via `Theme::heat_tone`) | an amount from 0 to 1 | the context meter, the remote link badge, and a reset-credit expiry within a week where redeeming is the user's (`▬`) |
+| `Palette::warm_heat_tone` (via `Theme::warm_heat_tone`) | an amount from 0 to 1, mapped into the warm tail | the child quiet clock, and the card age clock's `warn → caution → alarm` cache warning band ([band width](./sidebar/sidebar.md#the-line-template)). An assumed clock stays muted until its ceiling (then takes `Component::CacheExpired` with no warning band), a card without a clock stays muted, and a no-cache card has no pin and keeps its stale-line digits muted. |
+| `Palette::calm_tone` (via `Theme::calm_tone`) | an amount from 0 to 1 | a reset-credit expiry within a week where RimZ redeems (`⟳`), and the redeem-now glyph's breath between the body tone and `good` |
 
-The two `Palette` accessors serve the CLI and the sidebar, and the three `Theme` accessors live in `sidebar_pane/render/theme.rs`. `ramp_tone(ramp, amount)` interpolates piecewise across any number of stops in OKLab, so a ramp can gain or lose stops without touching the math. The warm tail is the span `[HEAT_RAMP_WARM_START, 1.0]`, from `warn` onward. It is for readers whose low end should rest warm instead of healthy green: an idle agent is stale, not optimal.
+`Palette::budget_tone` and `Palette::pace_tone` serve the CLI and the sidebar directly, while `Theme::heat_tone`, `Theme::warm_heat_tone`, and `Theme::calm_tone` in `sidebar_pane/render/theme.rs` delegate to the matching `Palette` methods and convert the `Tone`. Internal `ramp_tone` (`pub(super)`) interpolates piecewise in OKLab across any number of stops, serving `Palette` and `theme/glyphs.rs::nerd_font_probe_gradient`. `Palette::warm_heat_tone` maps `[0, 1]` into the warm tail starting at `HEAT_RAMP_WARM_START` (from `warn` onward) for readers whose low end should rest warm instead of healthy green: an idle agent is stale, not optimal.
 
 Ramp stops resolve through `derived_rgb_slot`, which differs from a flat slot in one case. An override naming a raw xterm index 0 to 15 has a terminal-defined RGB value the core cannot know, so the ramp keeps the derived tone while the flat slot wears the override. An index of 16 or above converts through `xterm_rgb` and joins the ramp. The derived tones read their sources through the same rule: `expense` reads `alarm`, `cache_expired` reads `alarm` and `muted`, `budget_exhausted` reads `alarm`, and `fast_mode` reads `warn`. A user recolors a derived tone only through its source slot, so a new derived tone is also named in that slot's row of the [guide's slot table](../guide/theme.md#color-slots).
 
@@ -161,19 +160,19 @@ These helpers round-trip a color through RGB (`color_to_rgb`) and quantize it ag
 2. Every role takes the preset's glyph, falling back to Unicode where the Nerd Font column is `None`.
 3. Each inline override under `[theme.glyphs.<set>]` for the chosen set replaces its role.
 
-The sidebar reads glyphs through `Theme::glyph(GlyphRole)`. CLI renderers call `theme_glyphs(&ThemeConfig)`, which resolves the set once and returns a lookup closure. `crates/rimz/src/theme/glyphs.rs` holds the shared status-head glyph and tone defaults (`agent_status_head`, `agent_phase_head`, `status_head_glyph`, `status_head_tone`, with `agent_status_glyph_role` composing `agent_status_head` and `status_head_glyph`), `crates/rimz/src/store/snapshot/row.rs::SidebarRow::status_head` maps agent and process rows onto those heads (applying compacting, delegating, thinking, and foreign-user process precedence), and `crates/rimz/src/store/snapshot/view/model.rs` holds the worktree and CI marker rules (`SidebarWorktreeGroup::pr_marker`, `SidebarWorktreeGroup::trunk_marker`, `WorktreeMarker::glyph`, `WorktreeMarker::tone`, `WorktreeCi::glyph`, `WorktreeCi::tone`).
+The sidebar reads glyphs through `Theme::glyph(GlyphRole)`. CLI renderers call `theme_glyphs(&ThemeConfig)`, which resolves the set once and returns a lookup closure. `crates/rimz/src/theme/glyphs.rs` holds the shared status-head glyph and color defaults (`agent_status_head`, `agent_phase_head`, `status_head_glyph`, `status_head_color`), `crates/rimz/src/store/snapshot/row.rs::SidebarRow::status_head` maps agent and process rows onto those heads (applying compacting, delegating, thinking, and foreign-user process precedence), and `crates/rimz/src/store/snapshot/view/model.rs` holds the worktree and CI marker rules (`SidebarWorktreeGroup::pr_marker`, `SidebarWorktreeGroup::trunk_marker`, `WorktreeMarker::glyph`, `WorktreeMarker::tone`, `WorktreeCi::glyph`, `WorktreeCi::tone`).
 
 Sidebar render code writes no shipped glyph by hand, with two exceptions. The spinner frame sequences live in `render/animation.rs`. The Nerd Font elapsed clock draws eighths from its own `NERD_AGE_SLICES` table in `sidebar_pane/render/labels/glyphs.rs` (`elapsed_glyph`), so `[theme.glyphs.nerd_font.clock]` quarter-face overrides do not reach those slices. The `over` override (`GlyphRole::ClockOver`) supplies the ring on the cache-expired line and on a child's quiet clock past the stall window. Card and wait age faces never ring: they use the hour scale (`hour_age_glyph`) and stay full past it.
 
 Four roles carry rules of their own, in three entries:
 
-- `meter.compaction_wall` (`┤`) is the auto-compaction end-stop (provider-native or RimZ-enforced) in both sets, with no Nerd Font icon. Pixel meters draw the same end-stop in the `CompactionPoint` tone and include its presence and color in `MeterRaster`'s content key.
-- `card.unloaded` resolves to `❄︎` (U+2744 plus U+FE0E so terminals keep text presentation), or Nerd Font U+F2DC. The card measures the resolved glyph's width, user overrides included, before admitting the badge after the handle.
-- `card.message_queued` and `card.typing` resolve to `↧` and `✎`, or Nerd Font v3 U+F10DA and U+F03EB. The card measures each resolved glyph's width, user overrides included, before it admits the message cluster.
+- `meter.compaction_wall` keeps no Nerd Font icon in `GLYPH_CATALOG` so the auto-compaction end-stop (provider-native or RimZ-enforced) stays a terminal box-drawing character in both sets. Pixel meters draw the same end-stop in the `CompactionPoint` tone and include its presence and color in `MeterRaster`'s content key.
+- `card.unloaded` keeps U+FE0E text presentation on its Unicode snowflake in `GLYPH_CATALOG` so terminals do not render emoji width. The card measures the resolved glyph's width, user overrides included, before admitting the badge after the handle.
+- `card.message_queued` and `card.typing` carry both Unicode and Nerd Font icons in `GLYPH_CATALOG`. The card measures each resolved glyph's width, user overrides included, before it admits the message cluster.
 
 Tab and window names are the exception to configured glyphs. `crates/rimz/src/sidebar/produce/tab_status.rs::TabStatus::glyph` appends a fixed status suffix (`!`, `?`, `⏸`, `⢿`, `✓`) to a Zellij tab or tmux window name, whatever the glyph set. `strip_status_glyph_suffix` removes a waiting, attention, paused, working, or done glyph from any built-in or configured set off the end of a name, so the mux backends can match a room tab by its base name.
 
-`nerd_font_probe_glyphs` (eight catalog icons) and `nerd_font_probe_gradient` (a color sweep) back the color and icons questions of `rimz setup` in `cli/first_run.rs` (`Questions::ask_color`, `Questions::ask_icons`); a first plain `rimz` asks neither. Each asks whether the terminal renders its probe, and the review writes `theme.mode` or `theme.glyphs.set` only when the answer differs from the effective default, so the color and glyph halves of `modern` degrade independently. The probe checks only Nerd Font icons. The Unicode set relies on stock fallback fonts instead, and the `glyphs/tests.rs` test `unicode_glyphs_stay_in_fallback_covered_blocks` confines its codepoints to the Unicode blocks those fonts carry, plus a short list of justified exceptions.
+`nerd_font_probe_glyphs` (eight catalog icons) and `nerd_font_probe_gradient` (a color sweep) back the color and icons questions of `rimz setup` in `cli/first_run.rs` (`Questions::ask_color`, `Questions::ask_icons`); a first plain `rimz` asks neither. Each asks whether the terminal renders its probe, and the review writes `theme.mode` or `theme.glyphs.set` only when the answer differs from the effective default, so the color and glyph halves of `modern` degrade independently. The probe checks only Nerd Font icons. The Unicode set relies on stock fallback fonts instead; because CI carries no fonts, `crates/rimz/src/theme/glyphs/tests.rs::unicode_glyphs_stay_in_fallback_covered_blocks` pins its codepoints to the Unicode blocks those fonts carry plus a short list of justified exceptions. When adding a row to `crates/rimz/src/theme/glyphs.rs::GLYPH_CATALOG`, verify a new Nerd Font codepoint against the font's cmap with fontTools and a new Unicode-set codepoint against stock fallback fonts with `fc-list ':charset=<hex>'`.
 
 ## Provider identity
 
@@ -185,21 +184,15 @@ Tab and window names are the exception to configured glyphs. `crates/rimz/src/si
 
 The pixel logo is resolved beside it, by `resolve_provider_logos(kind, styles)` in [`theme/provider.rs`](../../crates/rimz/src/theme/provider.rs): the sources to try in order, a non-empty `logo` file first, then the shipped SVG (`agents::shipped_logo`) unless a non-empty `ascii_art` is set. The renderer draws the first whose image is ready and falls back to the text emblem when none is, so an `ascii_art` override keeps the text emblem on the pixel path. `currentColor` in either SVG takes the resolved brand as a truecolor value, and the file's other colors are drawn as written ([pixel logos](./sidebar/pets.md#provider-logos)).
 
-An unregistered kind gets a title-cased name (`provider_title_case`) and `BrandColor::Indexed(244)`, a neutral grey. `resolve_provider_brand` returns the brand alone, without allocating the name or cloning emblem lines. Name, tab, and other color-only paths use it, and full dashboard panels use the whole identity.
+An unregistered kind gets a title-cased name (`provider_title_case`) and a neutral grey indexed fallback. `resolve_provider_brand` returns the brand alone, without allocating the name or cloning emblem lines. Name, tab, and other color-only paths use it, and full dashboard panels use the whole identity.
 
 `BrandColor::tone(&Palette)` converts a brand to a `Tone`. A registered definition's `BrandColor::Brand` carries both a truecolor RGB and a hand-picked xterm index. At indexed depth it emits the authored index instead of quantizing the RGB, because the nearest cube cell to a brand color is often not the one a person would pick. A configured `color` resolves like a slot override: a role through the palette, RGB quantized by depth, a raw index unchanged.
 
-`crates/rimz/src/theme/palette.rs::Palette::model_tones` colors the models of the held `rimz stats` dashboard. It takes one resolved brand per model, in rank order, and a co-visibility predicate over model indices. It builds a candidate pool in two tiers, then assigns:
+`crates/rimz/src/theme/palette.rs::Palette::model_tones` colors the models of the held `rimz stats` dashboard from one resolved brand per model (in rank order) and a co-visibility predicate. It builds a two-tier pool of readable candidates (each clearing `MIN_READABLE_CONTRAST` via `readable_rgb` and avoiding `muted`, which stays reserved for the Other row): tier one holds each distinct brand's tone (owned by that brand) plus the scheme's six normal hues (unowned), and tier two adds one distinct foreground blend per tier-one candidate under the same owner. Each model in rank order takes the nearest eligible unused candidate to its brand by `oklab::chromatic_distance` (tier one before tier two), never taking a candidate owned by another brand or matching another brand's authored color so contrast adjustment cannot steal a sibling brand's first tone. Once both tiers are exhausted, it reuses a candidate held by no co-visible model before falling back to the nearest tier-one candidate.
 
-1. The first tier holds each distinct brand's tone, reserved for that brand's models, and then the scheme's six normal hues, owned by no brand. Every candidate first passes the readability walk that fast mode uses: a tone under 3:1 WCAG contrast against the scheme background, measured at the emitted depth, steps away from the background until it clears.
-2. A brand or hue whose emitted color equals `muted`'s, and a hue whose emitted color is already in the pool, searches readable blends toward the scheme foreground: 50% through 100% in one-percent steps, then 49% down to 0%. It takes the first emitted color that is new to the pool and is not `muted`'s, and drops out only when no amount gives one. `muted` stays reserved for the Other row.
-3. The second tier holds one such blend per first-tier candidate, searched against both tiers, with the same owner.
-4. Each model in rank order takes the nearest unused candidate by OKLab a-b-plane distance (`oklab::chromatic_distance`) from its brand, trying the first tier before the second. A candidate owned by another brand is never eligible. A candidate whose emitted color equals another brand's authored color is eligible only to that brand's own models, so a contrast-adjusted candidate cannot take another brand's unchanged first tone.
-5. Once both tiers are used up, a model takes the nearest candidate that no co-visible model already holds, in the same tier order. Only when none remains does the nearest first-tier candidate repeat.
+The held dashboard passes a ranked model union through `crates/rimz/src/cli/render/palette.rs::model_styles` and marks two models co-visible when one tab's full Models fold names both ([stats.md](./stats.md#held-dashboard-rows)). `model_styles` also pairs each model tone with `Palette::forecast_tone`, which blends a tone toward the scheme background until the emitted color differs from the original with strictly lower lightness contrast (falling back to the background when no blend separates).
 
-The held dashboard passes a ranked model union through `crates/rimz/src/cli/render/palette.rs::model_styles` and marks two models co-visible when one tab's full Models fold names both ([stats.md](./stats.md#held-dashboard-rows)). `model_styles` also pairs each model tone with `Palette::forecast_tone`, the faded tone for projected spend. It blends the tone toward the scheme background from 50% upward in one-percent steps, and takes the first blend whose emitted tone differs from the original and has less lightness contrast with the background. With none, it returns the background itself.
-
-Readability cannot assume the scheme hues or brand colors are safe: 205 of 533 bundled schemes have a normal hue under 3:1 against their background, and Claude's and Codex's brands miss that floor on 79 and 110 schemes. Rules promising readable or distinct colors are tested over `config::scheme_swatches()` at both depths. `crates/rimz/src/theme/palette.rs::emitted_rgb` reads ANSI indices 0 to 15 as their xterm default RGB, so a terminal's custom ANSI palette can change their actual contrast or separation.
+Readability cannot assume scheme hues or provider brand colors clear `MIN_READABLE_CONTRAST` against a scheme's background, because many bundled schemes and brands miss that floor. Rules promising readable or distinct colors are tested over `config::scheme_swatches()` at both depths. `crates/rimz/src/theme/palette.rs::emitted_rgb` reads ANSI indices 0 to 15 as their xterm default RGB, so a terminal's custom ANSI palette can change their actual contrast or separation.
 
 Identity depends only on the provider kind and the theme config, never on whether the dashboard shows that provider's panel. Human-facing provider names, agent handles, tabs, emblems, and the logo's brand color all resolve through it, and JSON fields keep the definition's own values. One field breaks that rule: `rimz accounts --json` serializes `product_name` from the resolved identity, so it carries a `[theme.providers.<kind>] product_name` override (`crates/rimz/src/cli/accounts/report.rs::ProviderReport`).
 
@@ -214,7 +207,7 @@ Four meanings cover every human-facing use of color, and a new surface picks fro
 | Hierarchy | `body` for primary content, `muted` for labels and metadata, `faint` for separators and placeholders, bold for emphasis. Headings are muted bold except the held stats dashboard's body-bold section titles. `accent` marks categories and RimZ wordmarks. | every renderer |
 | Quantity | dollar green (`Identity::Money`) for currency, the token-category tones, and the heat ramp plus shape-readable bars for percentages and budgets | `theme/identity.rs`, `theme/palette.rs` |
 
-In the CLI, `cli/render/status.rs` is the CLI State home, separate from the shared status-head tones in `theme/glyphs.rs`, and holds the whole CLI state mapping. `StateRole` names eight roles, and `role` maps each to a palette accessor:
+In the CLI, `cli/render/status.rs` is the CLI State home, separate from the shared status-head colors in `theme/glyphs.rs`, and holds the whole CLI state mapping. `StateRole` names eight roles, and `role` maps each to a palette accessor:
 
 | role | tone |
 | --- | --- |
@@ -234,28 +227,17 @@ Card marks have their own component tokens: `CardUnloaded` maps the unloaded-hib
 
 ## Shared value formats
 
-[`fmt.rs`](../../crates/rimz/src/theme/fmt.rs) holds shared value formats, including budget-window labels and the quantities used by `rimz stats` and sidebar cards:
+[`crates/rimz/src/theme/fmt.rs`](../../crates/rimz/src/theme/fmt.rs) and its inline unit tests own the shared renderer-independent value formats (clocks, ages, durations, counts, bytes, command previews, paths, and currency). The cross-module rules and non-obvious policies live below:
 
-| function | output |
+| helper | rule |
 | --- | --- |
-| `local_clock` | day-qualified local clock shared by workflow instants and capacity waits |
-| `held_start` | `held <age>[, gives up <clock>]`, using `age_label` and `local_clock` |
-| `age_label` | an age in its largest whole unit: `42s`, `5m`, `3h`, `2d` |
-| `rel_age` | `age_label` plus ` ago`, or `now` for a future stamp |
-| `reset_countdown` | two-unit reset countdown: `5h00m`, `1d01h` |
-| `window_label`, `window_duration_label` | budget-window labels: `window_label` uses a scope label, delegates known durations, or returns `usage`, and `window_duration_label` uses `mo` for 28 to 31 days and exact duration units otherwise |
-| `duration_label` | exact duration units for non-window uses: `5h`, `30d`, `730h`, `90m` |
-| `active_duration` | agent-time for attribution and stats: `45s`, `41m`, `6h12m`, `1d03h` |
-| `run_duration` | a run or stage duration: one unit below an hour, `reset_countdown`'s two units above |
-| `expiry_label` | a reset-credit expiry floored to one unit: `3d`, `5h`, `40m` |
-| `dollars2` | thousands-grouped dollars with cents: `$1,250.25` |
-| `dollars_cap` | `dollars2` without `.00` on whole amounts: `$50` |
-| `dollars_left` | dollars left, floored to fit a budget row: cents below $10, whole dollars below $100,000, then `k` and `M` |
-| `dollars_estimate` | approximate cache-rebuild dollars to two significant figures (`~$1.40`, `~$12`), omitted below $0.005 |
-| `group_thousands` | `12,345` |
-| `compact_count` | whole-unit counts: `999`, `12k`, `3M`, `2B` |
-| `fmt_bytes` | 1024-based sizes: `512 B`, `1.5 MB` |
-| `command_preview` | a command over 120 characters cut to its first 60 and last 59 around `…` |
+| `local_clock` | day-qualified local clock shared by workflow instants and capacity waits (paired with `age_short` in `held_start`) |
+| `window_label`, `window_duration_label`, `duration_label` | `window_label` prefers a window's scope label, delegates known durations to `window_duration_label` (which collapses month-length spans to `mo` and otherwise delegates to `duration_label`), or falls back to `usage`; `duration_label` keeps exact units for non-window callers |
+| `run_duration`, `active_duration`, `reset_countdown` | `run_duration` (which uses `crates/rimz/src/utils/time.rs::format_duration_coarse` below an hour) and `active_duration` share `reset_countdown`'s two-unit format (`reset_secs`) at an hour and above |
+| `dollars_cap` | drops `.00` on whole amounts while `crates/rimz/src/agents/state.rs::BudgetPark::label` uses `BudgetWindow::fmt_spend` instead to keep two decimals beside spend |
+| `currency2`, `currency_left`, `dollars_left` | truncate magnitudes toward zero so positive spendable credit is never overstated, except that `currency2` and `currency_left` show a nonzero negative amount under one cent as `-¥0.01` |
+
+`crates/rimz/src/theme/fmt.rs::one_line` collapses non-empty lines with `; ` and passes control characters through unchanged, so pack- or repository-supplied text must go through `crates/rimz/src/packs/mod.rs::one_line` instead.
 
 Fixed-width sidebar labels keep their own clipping and rounding in `sidebar_pane/render/fmt.rs`, where the column budget decides, and plan labels stay with the agent definition that owns the plan vocabulary.
 
@@ -281,7 +263,7 @@ Four checks in [`xtask/src/invariants.rs`](../../xtask/src/invariants.rs) guard 
 | color a new CLI state | the typed mapping in `cli/render/status.rs` |
 | add a configurable glyph | add the role in the `glyph_roles!` table in `config/glyphs.rs`, then its row at the same position in `GLYPH_CATALOG`, then a commented row per set in `config/templates/theme.template.toml` (template tests walk `GlyphRole::ALL` and `AnimationRole::ALL`, so drift fails the build). A new literal also goes into the `ensure_no_hardcoded_glyphs` list, which nothing keeps in step with the catalog |
 | retire a glyph or animation role | For a glyph, remove its row in the `glyph_roles!` table in `config/glyphs.rs` and its `GLYPH_CATALOG` row in `theme/glyphs.rs`. For an animation, remove its `AnimationRole` variant, its `ThemeAnimationsConfig` field, its `status_head_glyph` and `status_head_color` arms in `theme/glyphs.rs`, and its `builtin` arm in `sidebar_pane/render/animation.rs` (a field left behind still reads the old `[theme.animations.<role>]` table, so that table never warns). In both cases remove its template rows. An old override then loads as an unknown-key warning while other settings apply, so removal needs no compatibility code |
-| change how a ramp sweeps | the stop arrays in `Palette::resolve_with_raw` (`ramp_tone` needs no edit) |
+| change how a ramp sweeps | the stop arrays in `Palette::resolve_with_raw` (sampled by `Palette::heat_tone`, `warm_heat_tone`, and `calm_tone`) |
 | brand a new provider | the agent definition's brand fields (`[theme.providers.<kind>]` stays the user's override) |
 | refresh the bundled schemes | `cargo xtask theme-refresh`, which re-imports the upstream Alacritty catalog |
 | add a shared human format | `theme/fmt.rs` |
