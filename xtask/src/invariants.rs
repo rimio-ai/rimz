@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 mod comments;
+mod trust;
 
 use crate::source_files::tracked_text_files;
 
@@ -90,6 +91,7 @@ pub(crate) fn invariants(root: &Path) -> Result<()> {
     ensure_stable_release_dispatches_docs(root)?;
     ensure_inline_tests_stay_small(&files)?;
     ensure_deep_journeys_name_their_backend(root)?;
+    trust::ensure_trust_covers_repo_inputs(root, &files)?;
     comments::ensure_no_disallowed_comments(root, &files)?;
     Ok(())
 }

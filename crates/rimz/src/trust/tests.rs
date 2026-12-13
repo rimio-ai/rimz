@@ -1646,6 +1646,226 @@ fn workflow_only_project_leaves_env_logins_and_effective_tables_unblocked() {
 }
 
 #[test]
+fn every_item_kind_enters_hash_drifts_on_edit_and_isolates_siblings() {
+    let home = tempdir().expect("home");
+    let config_body = |task_arg: &str, lsp_cmd: &str, env_val: &str, account_val: &str| {
+        format!(
+            "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['{task_arg}']\n\
+             [tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'beta']\n\
+             [lsp.servers.alpha]\ncommand = ['{lsp_cmd}']\n\
+             [lsp.servers.beta]\ncommand = ['rust-analyzer']\n\
+             [[agents]]\nname = 'claude'\nenv = {{ FOO = '{env_val}' }}\n\
+             [[agents]]\nname = 'codex'\nenv = {{ BAR = 'stay' }}\n\
+             [accounts]\nclaude = '{account_val}'\ncodex = 'personal'\n"
+        )
+    };
+    let mut task_arg = "echo-v1";
+    let mut lsp_cmd = "lsp-v1";
+    let mut env_val = "env-v1";
+    let mut account_val = "work-v1";
+
+    let project = project_with(&config_body(task_arg, lsp_cmd, env_val, account_val));
+    write_definition_file(
+        project.path(),
+        "agents/alpha.md",
+        "---\ndescription: Alpha v1\nharness: claude\n---\nPrompt v1.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "agents/beta.md",
+        "---\ndescription: Beta\nharness: claude\n---\nStay.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "subagents/alpha.md",
+        "---\ndescription: Sub alpha v1\nharness: claude\n---\nSub v1.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "subagents/beta.md",
+        "---\ndescription: Sub beta\nharness: claude\n---\nStay.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "teams/alpha.md",
+        "---\ndescription: Team alpha v1\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: claude\n    owns: [Build]\n---\nTeam v1.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "teams/beta.md",
+        "---\ndescription: Team beta\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: claude\n    owns: [Build]\n---\nStay.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "traits/alpha.md",
+        "---\ndescription: Trait alpha v1\n---\nTrait v1.\n",
+    );
+    write_definition_file(
+        project.path(),
+        "traits/beta.md",
+        "---\ndescription: Trait beta\n---\nStay.\n",
+    );
+    write_workflow_file(
+        project.path(),
+        "alpha",
+        "workflow.js",
+        "export default 1;\n",
+    );
+    write_workflow_file(project.path(), "beta", "workflow.js", "export default 2;\n");
+
+    let initial = status_with_roots(project.path(), home.path()).expect("initial status");
+    assert_eq!(initial.items.len(), ItemKind::ALL.len() * 2);
+    for item in &initial.items {
+        assert_eq!(
+            item.state,
+            ItemState::New,
+            "item {} should start new",
+            item.id
+        );
+        assert!(
+            item.current_digest
+                .as_deref()
+                .is_some_and(|digest| digest.starts_with("sha256:")),
+            "item {} missing sha256 digest",
+            item.id
+        );
+    }
+
+    grant_with_roots(project.path(), home.path()).expect("grant all");
+
+    let mut covered_kinds = std::collections::BTreeSet::new();
+    for kind in ItemKind::ALL {
+        covered_kinds.insert(kind);
+        let (target_name, sibling_name) = match kind {
+            ItemKind::Env | ItemKind::Account => ("claude", "codex"),
+            _ => ("alpha", "beta"),
+        };
+        let target_id = ItemId::new(kind, target_name);
+        let sibling_id = ItemId::new(kind, sibling_name);
+
+        let before = status_with_roots(project.path(), home.path()).expect("before edit");
+        let before_digest = find_item(&before, &target_id)
+            .current_digest
+            .clone()
+            .expect("before digest");
+        assert_eq!(find_item(&before, &target_id).state, ItemState::Granted);
+
+        match kind {
+            ItemKind::Agent => {
+                write_definition_file(
+                    project.path(),
+                    "agents/alpha.md",
+                    "---\ndescription: Alpha v2\nharness: claude\n---\nPrompt v2.\n",
+                );
+            }
+            ItemKind::Subagent => {
+                write_definition_file(
+                    project.path(),
+                    "subagents/alpha.md",
+                    "---\ndescription: Sub alpha v2\nharness: claude\n---\nSub v2.\n",
+                );
+            }
+            ItemKind::Team => {
+                write_definition_file(
+                    project.path(),
+                    "teams/alpha.md",
+                    "---\ndescription: Team alpha v2\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: claude\n    owns: [Build]\n---\nTeam v2.\n",
+                );
+            }
+            ItemKind::Trait => {
+                write_definition_file(
+                    project.path(),
+                    "traits/alpha.md",
+                    "---\ndescription: Trait alpha v2\n---\nTrait v2.\n",
+                );
+            }
+            ItemKind::Workflow => {
+                write_workflow_file(
+                    project.path(),
+                    "alpha",
+                    "helper.js",
+                    "export const added = true;\n",
+                );
+            }
+            ItemKind::Task => {
+                task_arg = "echo-v2";
+                std::fs::write(
+                    project.path().join(".rimz/config.toml"),
+                    config_body(task_arg, lsp_cmd, env_val, account_val),
+                )
+                .expect("rewrite config");
+            }
+            ItemKind::Lsp => {
+                lsp_cmd = "lsp-v2";
+                std::fs::write(
+                    project.path().join(".rimz/config.toml"),
+                    config_body(task_arg, lsp_cmd, env_val, account_val),
+                )
+                .expect("rewrite config");
+            }
+            ItemKind::Env => {
+                env_val = "env-v2";
+                std::fs::write(
+                    project.path().join(".rimz/config.toml"),
+                    config_body(task_arg, lsp_cmd, env_val, account_val),
+                )
+                .expect("rewrite config");
+            }
+            ItemKind::Account => {
+                account_val = "work-v2";
+                std::fs::write(
+                    project.path().join(".rimz/config.toml"),
+                    config_body(task_arg, lsp_cmd, env_val, account_val),
+                )
+                .expect("rewrite config");
+            }
+        }
+
+        let after = status_with_roots(project.path(), home.path()).expect("after edit");
+        let mutated = find_item(&after, &target_id);
+        assert_eq!(
+            mutated.state,
+            ItemState::Changed,
+            "editing {target_id} must mark it changed"
+        );
+        assert_ne!(
+            mutated.current_digest.as_deref(),
+            Some(before_digest.as_str()),
+            "editing {target_id} must change its digest"
+        );
+        assert_eq!(
+            find_item(&after, &sibling_id).state,
+            ItemState::Granted,
+            "editing {target_id} must leave sibling {sibling_id} granted"
+        );
+        for other in &after.items {
+            if other.id != target_id {
+                assert_eq!(
+                    other.state,
+                    ItemState::Granted,
+                    "editing {target_id} must not drift unrelated item {}",
+                    other.id
+                );
+            }
+        }
+
+        grant_items_with_roots(
+            project.path(),
+            home.path(),
+            std::slice::from_ref(&target_id),
+        )
+        .expect("re-grant mutated item");
+    }
+
+    assert_eq!(
+        covered_kinds,
+        ItemKind::ALL
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+    );
+}
+
+#[test]
 fn every_item_kind_and_field_variation_produces_distinct_digests() {
     let home = tempdir().expect("home");
     let config_cases = [

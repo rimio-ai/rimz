@@ -2771,3 +2771,342 @@ fn comment_check_area_directory_skips_covered_files_and_validates_entries() {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn seed_trust_coverage_repo(root: &Path) -> Vec<PathBuf> {
+    let files: &[(&str, &str)] = &[
+        (
+            "crates/rimz/src/config/project_file.rs",
+            r#"
+#[derive(Default, Deserialize)]
+pub(super) struct ProjectFile {
+    agents: ProjectAgents,
+    profiles: Option<toml::Value>,
+    subagents: Option<ProjectSubagents>,
+    pub(super) lsp: Option<ProjectLsp>,
+    tasks: Option<toml::Value>,
+    accounts: Option<ProjectAccounts>,
+    packs: Option<ProjectPacks>,
+}
+#[derive(Default, Deserialize)]
+struct ProjectAgentEntry {
+    name: String,
+    env: BTreeMap<String, String>,
+}
+#[derive(Default)]
+struct ProjectAccounts;
+impl<'de> Deserialize<'de> for ProjectAccounts {
+    fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> { Ok(Self) }
+}
+struct AccountValue;
+impl<'de> Deserialize<'de> for AccountValue {
+    fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> { Ok(Self) }
+}
+#[derive(Default)]
+struct ProjectAgents;
+impl<'de> Deserialize<'de> for ProjectAgents {
+    fn deserialize<D: Deserializer<'de>>(_: D) -> Result<Self, D::Error> { Ok(Self) }
+}
+#[derive(Default, Deserialize)]
+struct ProjectAgentsTable {
+    teams: Option<toml::Value>,
+}
+#[derive(Default, Deserialize)]
+struct ProjectSubagents {
+    profiles: Option<toml::Value>,
+}
+#[derive(Default, Deserialize)]
+pub(super) struct ProjectLsp {
+    pub(super) servers: BTreeMap<String, LspServerConfig>,
+}
+#[derive(Default, Deserialize)]
+struct ProjectPacks {
+    expect: Option<toml::Value>,
+}
+"#,
+        ),
+        (
+            "crates/rimz/src/packs/mod.rs",
+            "pub enum ItemType { Agents, Subagents, Teams, Traits, Skills, Workflows }\n",
+        ),
+        (
+            "crates/rimz/src/trust/item.rs",
+            r#"
+pub enum ItemKind { Agent, Subagent, Team, Trait, Workflow, Task, Lsp, Env, Account }
+impl ItemKind {
+    pub const ALL: [Self; 9] = [Self::Agent, Self::Subagent, Self::Team, Self::Trait, Self::Workflow, Self::Task, Self::Lsp, Self::Env, Self::Account];
+    pub const CONFIG_KINDS: [Self; 4] = [Self::Task, Self::Lsp, Self::Env, Self::Account];
+    pub const DEFINITION_KINDS: [Self; 4] = [Self::Agent, Self::Subagent, Self::Team, Self::Trait];
+    pub(super) const fn from_definition_item_type(item_type: crate::packs::ItemType) -> Option<Self> {
+        match item_type {
+            crate::packs::ItemType::Agents => Some(Self::Agent),
+            crate::packs::ItemType::Subagents => Some(Self::Subagent),
+            crate::packs::ItemType::Teams => Some(Self::Team),
+            crate::packs::ItemType::Traits => Some(Self::Trait),
+            crate::packs::ItemType::Skills | crate::packs::ItemType::Workflows => None,
+        }
+    }
+}
+"#,
+        ),
+        (
+            "crates/rimz/src/config/definitions/mod.rs",
+            r#"
+pub(crate) fn repo_definition_files() {
+    let _ = [
+        crate::packs::ItemType::Agents,
+        crate::packs::ItemType::Subagents,
+        crate::packs::ItemType::Teams,
+        crate::packs::ItemType::Traits,
+    ];
+}
+"#,
+        ),
+        (
+            "crates/rimz/src/trust.rs",
+            "pub(super) const WORKFLOW_SCRIPT: &str = \"workflow.js\";\n",
+        ),
+        (
+            "crates/rimz/src/packs/workflows.rs",
+            r#"
+const SCRIPT: &str = "workflow.js";
+impl InstalledWorkflows {
+    pub(crate) fn from_packs() {
+        let _ = (workflow_spec_file(&path), path.join(SCRIPT));
+    }
+}
+"#,
+        ),
+        (
+            "crates/rimz/src/trust/scan.rs",
+            r#"
+pub(super) fn extract_config_kind(doc: &toml::Value, kind: ItemKind) {
+    match kind {
+        ItemKind::Task => { let _ = doc.get("tasks"); }
+        ItemKind::Lsp => { let _ = (doc.get("lsp"), doc.get("servers")); }
+        ItemKind::Env => { let _ = doc.get("agents"); }
+        ItemKind::Account => { let _ = doc.get("accounts"); }
+        _ => {}
+    }
+}
+fn merge_agent_env_tables(table: &toml::Value) {
+    let _ = (table.get("name"), table.get("env"));
+}
+fn probe_workflow_claim(dir: &Path) {
+    let _ = (workflow_spec_file(dir), dir.join(WORKFLOW_SCRIPT));
+}
+"#,
+        ),
+        (
+            "crates/rimz/src/trust/tests.rs",
+            r#"
+#[test]
+fn every_item_kind_enters_hash_drifts_on_edit_and_isolates_siblings() {
+    for _ in ItemKind::ALL {}
+}
+#[test]
+fn every_item_kind_and_field_variation_produces_distinct_digests() {}
+"#,
+        ),
+        ("crates/rimz/src/config/effective.rs", ""),
+        ("crates/rimz/src/config/trust_review.rs", ""),
+        ("crates/rimz/src/config/definitions/project.rs", ""),
+        ("crates/rimz/src/harness/schedule/config_edit.rs", ""),
+        ("crates/rimz/src/launcher/lsp_admission.rs", ""),
+        ("crates/rimz/src/cli/setup.rs", ""),
+    ];
+    let mut tracked = Vec::new();
+    for (rel, body) in files {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+        tracked.push(path);
+    }
+    tracked
+}
+
+#[test]
+fn trust_coverage_gate_enforces_schema_namespaces_readers_and_tests() {
+    let root = temp_repo_root("trust-coverage-gate");
+    let mut files = seed_trust_coverage_repo(&root);
+    trust::ensure_trust_covers_repo_inputs(&root, &files).unwrap();
+
+    let project_file = root.join("crates/rimz/src/config/project_file.rs");
+    let orig_project_file = std::fs::read_to_string(&project_file).unwrap();
+    std::fs::write(
+        &project_file,
+        orig_project_file.replace(
+            "packs: Option<ProjectPacks>,",
+            "packs: Option<ProjectPacks>,\n    hooks: Option<toml::Value>,",
+        ),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("unmapped ProjectFile field must fail")
+        .to_string();
+    assert!(err.contains("ProjectFile::hooks"), "{err}");
+    std::fs::write(&project_file, &orig_project_file).unwrap();
+
+    let packs_mod = root.join("crates/rimz/src/packs/mod.rs");
+    let orig_packs = std::fs::read_to_string(&packs_mod).unwrap();
+    std::fs::write(
+        &packs_mod,
+        "pub enum ItemType { Agents, Subagents, Teams, Traits, Skills, Workflows, Hooks }\n",
+    )
+    .unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("unmapped ItemType variant must fail")
+        .to_string();
+    assert!(err.contains("ItemType") && err.contains("Hooks"), "{err}");
+    std::fs::write(&packs_mod, &orig_packs).unwrap();
+
+    let scan = root.join("crates/rimz/src/trust/scan.rs");
+    let orig_scan = std::fs::read_to_string(&scan).unwrap();
+    std::fs::write(&scan, orig_scan.replace("doc.get(\"accounts\")", "()")).unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("missing config extraction key must fail")
+        .to_string();
+    assert!(
+        err.contains("ItemKind::Account") && err.contains("accounts"),
+        "{err}"
+    );
+    std::fs::write(&scan, &orig_scan).unwrap();
+
+    let workflows = root.join("crates/rimz/src/packs/workflows.rs");
+    let orig_workflows = std::fs::read_to_string(&workflows).unwrap();
+    std::fs::write(
+        &workflows,
+        orig_workflows.replace("\"workflow.js\"", "\"workflow.ts\""),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("drifted workflow script constant must fail")
+        .to_string();
+    assert!(err.contains("WORKFLOW_SCRIPT"), "{err}");
+    std::fs::write(&workflows, &orig_workflows).unwrap();
+
+    let rogue = root.join("crates/rimz/src/cli/rogue.rs");
+    std::fs::create_dir_all(rogue.parent().unwrap()).unwrap();
+    std::fs::write(
+        &rogue,
+        format!(
+            "fn bypass(p: &Path) {{ let _ = p.{}; }}\n",
+            concat!("join(\".rimz/", "config.toml\")")
+        ),
+    )
+    .unwrap();
+    files.push(rogue.clone());
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("unallowlisted raw repo reader must fail")
+        .to_string();
+    assert!(err.contains("rogue.rs:1"), "{err}");
+    std::fs::write(
+        &rogue,
+        format!(
+            "fn ok() {{}}\nmod tests {{\n    fn f(p: &Path) {{ let _ = p.{}; }}\n}}\n",
+            concat!("join(\".rimz/", "config.toml\")")
+        ),
+    )
+    .unwrap();
+    trust::ensure_trust_covers_repo_inputs(&root, &files).unwrap();
+
+    let trust_tests = root.join("crates/rimz/src/trust/tests.rs");
+    let orig_tests = std::fs::read_to_string(&trust_tests).unwrap();
+    std::fs::write(
+        &trust_tests,
+        orig_tests.replace("for _ in ItemKind::ALL {}", ""),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("coverage test without ItemKind::ALL must fail")
+        .to_string();
+    assert!(err.contains("ItemKind::ALL"), "{err}");
+    std::fs::write(&trust_tests, &orig_tests).unwrap();
+
+    trust::ensure_trust_covers_repo_inputs(&root, &files).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn trust_coverage_gate_enforces_exact_definition_and_config_kind_sets() {
+    let root = temp_repo_root("trust-coverage-gate-exact-sets");
+    let files = seed_trust_coverage_repo(&root);
+    trust::ensure_trust_covers_repo_inputs(&root, &files).unwrap();
+
+    let defs_mod = root.join("crates/rimz/src/config/definitions/mod.rs");
+    let orig_defs = std::fs::read_to_string(&defs_mod).unwrap();
+    std::fs::write(
+        &defs_mod,
+        orig_defs.replace(
+            "crate::packs::ItemType::Traits,",
+            "crate::packs::ItemType::Traits,\n        crate::packs::ItemType::Skills,",
+        ),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("extra ItemType in repo_definition_files must fail")
+        .to_string();
+    assert!(
+        err.contains("repo_definition_files") && err.contains("Skills"),
+        "{err}"
+    );
+    std::fs::write(&defs_mod, &orig_defs).unwrap();
+
+    let item_rs = root.join("crates/rimz/src/trust/item.rs");
+    let orig_item = std::fs::read_to_string(&item_rs).unwrap();
+    std::fs::write(
+        &item_rs,
+        orig_item.replace(
+            "crate::packs::ItemType::Skills | crate::packs::ItemType::Workflows => None,",
+            "crate::packs::ItemType::Skills => None,\n            crate::packs::ItemType::Workflows => Some(Self::Workflow),",
+        ),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("non-definition ItemType mapped to Some must fail")
+        .to_string();
+    assert!(
+        err.contains("from_definition_item_type") && err.contains("Workflows"),
+        "{err}"
+    );
+    std::fs::write(&item_rs, &orig_item).unwrap();
+
+    std::fs::write(
+        &item_rs,
+        orig_item
+            .replace("Env, Account }", "Env, Account, Hook }")
+            .replace(
+                "pub const ALL: [Self; 9] = [Self::Agent, Self::Subagent, Self::Team, Self::Trait, Self::Workflow, Self::Task, Self::Lsp, Self::Env, Self::Account];",
+                "pub const ALL: [Self; 10] = [Self::Agent, Self::Subagent, Self::Team, Self::Trait, Self::Workflow, Self::Task, Self::Lsp, Self::Env, Self::Account, Self::Hook];",
+            )
+            .replace(
+                "pub const CONFIG_KINDS: [Self; 4] = [Self::Task, Self::Lsp, Self::Env, Self::Account];",
+                "pub const CONFIG_KINDS: [Self; 5] = [Self::Task, Self::Lsp, Self::Env, Self::Account, Self::Hook];",
+            ),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("unextracted ItemKind in CONFIG_KINDS must fail")
+        .to_string();
+    assert!(err.contains("Hook"), "{err}");
+    std::fs::write(&item_rs, &orig_item).unwrap();
+
+    let scan_rs = root.join("crates/rimz/src/trust/scan.rs");
+    let orig_scan = std::fs::read_to_string(&scan_rs).unwrap();
+    std::fs::write(
+        &scan_rs,
+        orig_scan.replace("_ => {}", "ItemKind::Agent => {}\n        _ => {}"),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+        .expect_err("non-config ItemKind arm in extract_config_kind must fail")
+        .to_string();
+    assert!(
+        err.contains("extract_config_kind") && err.contains("Agent"),
+        "{err}"
+    );
+    std::fs::write(&scan_rs, &orig_scan).unwrap();
+
+    trust::ensure_trust_covers_repo_inputs(&root, &files).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
