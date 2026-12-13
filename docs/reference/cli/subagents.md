@@ -25,7 +25,7 @@ rimz subagents launch reviewer --prompt-file /tmp/review-brief.md
 rimz subagents codex "find the smallest safe fix" --wait
 ```
 
-The bare form and `launch` are the same command. `PROFILE` is a `subagents/<name>.md` profile (from home, an installed pack, or a trusted repository's `.rimz/subagents/<name>.md`) or a harness (`claude`, `codex`, ...). The launch prints the child's petname on stdout and returns at once, with a receipt on stderr that names the coming fleet report, its response file, and the `wait` command that checks on it, so a parent can start several children in a row and keep working. The [fleet report](#the-fleet-report) delivers the result, and `rimz subagents wait <petname>` says where the child stands.
+The bare form and `launch` are the same command. `PROFILE` is a `subagents/<name>.md` profile (from home, an installed pack, or a repository's `.rimz/subagents/<name>.md` once its `subagent:<name>` trust item is granted) or a harness (`claude`, `codex`, ...). The launch prints the child's petname on stdout and returns at once, with a receipt on stderr that names the coming fleet report, its response file, and the `wait` command that checks on it, so a parent can start several children in a row and keep working. The [fleet report](#the-fleet-report) delivers the result, and `rimz subagents wait <petname>` says where the child stands.
 
 If tier routing moves the child, one stderr warning names its profile, tier, chosen model and every passed entry with its reason, including full build errors. Inspect the recorded tier and passes with [`rimz agents show`](./agents.md#show--inspect). A follow-up that resumes the child prints no new routing warning.
 
@@ -346,7 +346,7 @@ rimz subagents profiles --path
 rimz subagents profiles --json --path
 ```
 
-`profiles` lists what a child can launch from as compact cards: child definitions with their harness, model, effort, and description. Each first line ends with the [origin label](../definitions.md#validation-and-failures) in brackets, including `[project]` for a trusted project's profile and `[mine → crew]` for a home definition inheriting from pack `crew`. It works from any shell. `--path` adds each entry's defining file.
+`profiles` lists what a child can launch from as compact cards: child definitions with their harness, model, effort, and description. Each first line ends with the [origin label](../definitions.md#validation-and-failures) in brackets, including `[project]` for a granted repository subagent profile and `[mine → crew]` for a home definition inheriting from pack `crew`. It works from any shell. `--path` adds each entry's defining file.
 
 A [harness base](../definitions.md#harness-bases) (`agents/<kind>.md`) is listed under its kind's name, since a child can launch from it. A harness with no home or pack harness base is launchable directly but is not listed. Direct profiles belong to `rimz agents` and are not listed either, and neither are teams, because a launch creates one agent.
 
