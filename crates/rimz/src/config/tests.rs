@@ -186,10 +186,6 @@ mod pack_failures {
         healthy(&launch(&dir));
     }
 
-    /// A home team whose own check fails (a cell that resolves nowhere, a role placed twice, a
-    /// cell on a failed definition or on a seat of a team that fails here) fails on its name and
-    /// seats at its file, while a team whose layout names a later team's seat, and every profile,
-    /// still load.
     #[test]
     fn home_team_failing_its_own_check_fails_on_its_name_only() {
         let dir = fixture();
@@ -216,7 +212,6 @@ mod pack_failures {
             )
             .unwrap();
         }
-        // A team that failed as it loaded stands in for no cell, named like a cell word or not.
         for name in ["lost", "term"] {
             std::fs::write(
                 teams.join(format!("{name}.md")),
@@ -269,17 +264,22 @@ mod pack_failures {
             assert!(!launch.teams.0.contains_key(team), "{team}");
             assert!(!launch.profiles.0.contains_key(&seat), "{seat}");
             for name in [team, seat.as_str()] {
-                assert_eq!(launch.definition_failure_for(name), Some(detail.clone()));
+                assert_eq!(
+                    launch.definition_failure_for(name),
+                    Some(detail.clone()),
+                    "failed team `{name}` must report its own failure without standing in for another cell"
+                );
             }
         }
         for team in ["alpha", "tidy", "zed"] {
-            assert!(launch.teams.0.contains_key(team), "{team}");
+            assert!(
+                launch.teams.0.contains_key(team),
+                "healthy team `{team}` must still load beside failed teams"
+            );
             assert_eq!(launch.definition_failure_for(team), None);
         }
     }
 
-    /// A home team named like a home subagent is the set-wide reserved-name failure, whatever its
-    /// own check says.
     #[test]
     fn home_team_named_like_a_subagent_still_refuses_the_launch_set() {
         let dir = fixture();
@@ -622,8 +622,6 @@ fn broken_machine_files_reports_switched_on_notifications_even_with_broken_theme
         assert_eq!(errors.len(), if broken_theme { 2 } else { 1 });
     }
 
-    // A table the user switched off is inert, so it is not a precondition and
-    // must not reach the start gate; the broken theme written above still does.
     std::fs::write(
         &path,
         "[notifications]\nenabled = false\n\n[[notifications.handler]]\nname = \"bad\"\ncommand = \"\"\n",
@@ -636,7 +634,11 @@ fn broken_machine_files_reports_switched_on_notifications_even_with_broken_theme
             .any(|error| matches!(error, ConfigErr::Notifications { .. })),
         "a disabled table must not be reported: {errors:?}"
     );
-    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors.len(),
+        1,
+        "broken theme must still reach the start gate when notifications are disabled: {errors:?}"
+    );
 }
 
 #[test]
@@ -861,7 +863,6 @@ fn strict_load_ignores_unknown_keys_and_records_their_source_files() {
     );
     write_named(&dir, THEME_FILE, "[theme.glyphs]\nfuture = true\n");
     let theme_path = dir.path().join(THEME_FILE);
-    // A loop row is strict: an unknown key refuses that row, so it is no unknown-key notice.
     write_named(
         &dir,
         LOOP_FILE,
@@ -881,7 +882,8 @@ fn strict_load_ignores_unknown_keys_and_records_their_source_files() {
                 path: theme_path,
                 key: "theme.glyphs.future".to_owned(),
             },
-        ]
+        ],
+        "loop rows are strict and refuse unknown keys instead of emitting unknown-key notices"
     );
 }
 
@@ -1127,7 +1129,6 @@ fn narrow_file_memo_keeps_last_quiet_value_during_rewrite() {
 
     std::fs::write(&path, "[sidebar]\nfocus_key = 'Alt+yy'\n").unwrap();
     set_modified_time(&path, SystemTime::now() + Duration::from_secs(1));
-    // An unquiet read without a prior cache entry must not replace the other path's value.
     let other = dir.path().join("other.toml");
     std::fs::write(&other, "[sidebar]\nfocus_key = 'Alt+z'\n").unwrap();
     set_modified_time(&other, SystemTime::now() + Duration::from_secs(1));
@@ -1138,7 +1139,11 @@ fn narrow_file_memo_keeps_last_quiet_value_during_rewrite() {
         "Alt+z"
     );
     expire();
-    assert_eq!(read().sidebar.focus_key, "Alt+x");
+    assert_eq!(
+        read().sidebar.focus_key,
+        "Alt+x",
+        "an unquiet read of another path without a prior cache entry must not replace this path's cached value"
+    );
 
     set_modified_time(&path, SystemTime::now() - Duration::from_secs(1));
     expire();
@@ -2921,8 +2926,6 @@ fn web_auth_users_round_trip() {
     assert_eq!(round_tripped.auth_users, ["alice", "bob"]);
 }
 
-/// Also seeds `agents/<kind>.md` under `root` when `harness` is a kind and that file is absent.
-/// In a home, that base overrides a pack's base for the kind.
 fn write_definition(root: &Path, path: &str, fields: &str, body: &str) -> PathBuf {
     let frontmatter: serde_json::Value = serde_saphyr::from_str(fields).unwrap();
     if let Some(kind) = frontmatter["harness"]
@@ -3045,7 +3048,6 @@ fn definition_failures_keep_good_siblings_and_match_doctor_and_launch_preconditi
     assert_eq!(broken[0].to_string(), detail);
 }
 
-/// The launch refusals in `home` with skills checked, read by name.
 fn definition_failures(home: &Path) -> impl Fn(&str) -> String {
     let path = home.join("config.toml");
     std::fs::write(&path, "[agents]\nisolation = 'scoped'\n").unwrap();
@@ -3225,8 +3227,8 @@ fn a_kind_base_refused_for_its_subagent_keeps_that_subagents_own_error() {
             std::fs::write(root.join("rimz-packs.toml"), manifest).unwrap();
             crate::packs::install(home, root).unwrap();
             owner = crate::packs::resolve(home).packs[0].root.clone();
-            // The helper above seeded it, and it would override the pack's.
-            std::fs::remove_file(home.join("agents/codex.md")).unwrap();
+            std::fs::remove_file(home.join("agents/codex.md"))
+                .expect("remove seeded home codex base so pack base is not overridden");
         }
         let missing = definition_failures(home)("worker");
         let lines: Vec<_> = missing.lines().collect();
@@ -3280,7 +3282,6 @@ fn a_tiered_definition_failure_names_the_root_that_blocks_its_first_model() {
     let worker = write("agents/worker.md", "harness: codex\ntier: senior", "");
     let broken = write("subagents/broken.md", "extends: none", "");
     let base = write("agents/codex.md", "subagents: [broken]", "Base.");
-    // A claude base that fails leaves the senior tier no family to fall back to.
     write("agents/claude.md", "tier: senior", "Base.");
     let roots = |failure: String| {
         let (first, causes) = failure.split_once('\n').expect(&failure);
@@ -3297,7 +3298,8 @@ fn a_tiered_definition_failure_names_the_root_that_blocks_its_first_model() {
         format!(
             "caused by: {}: allows subagent 'broken', which failed to load\n{broken_line}",
             base.display()
-        )
+        ),
+        "failing claude base leaves senior tier with no fallback family"
     );
 
     write("agents/codex.md", "", "Base.");
@@ -3514,7 +3516,6 @@ fn scoped_config_enables_definition_skill_library_checks() {
         "description: Worker\nharness: codex\ntools: [Skill]\nskills: [missing]",
         "",
     );
-    // A provider-root entry without its SKILL.md is broken; discovery skips a broken link there.
     std::fs::create_dir_all(dir.path().join(".agents/skills/missing")).unwrap();
     let path = write(&dir, "[agents]\nisolation = 'host'\n");
     MachineConfig::load_from(&path, dir.path()).unwrap();
@@ -3526,7 +3527,8 @@ fn scoped_config_enables_definition_skill_library_checks() {
         config
             .definition_failure_for("worker")
             .unwrap()
-            .contains("missing")
+            .contains("missing"),
+        "provider-root skill directory without SKILL.md must fail skill check"
     );
     assert!(!config.agents.profiles.0.contains_key("worker"));
 
@@ -3595,7 +3597,6 @@ fn only_a_mount_view_skips_definition_skill_library_checks() {
     std::os::unix::fs::symlink("gone", dir.path().join("skills/missing")).unwrap();
     let path = write(&dir, "[agents]\nisolation = 'scoped'\n");
 
-    // `RIMZ_ISOLATION=scoped` alone on the host is not a mount view, so skill checks still run.
     let mut env = BTreeMap::from([
         ("HOME".to_owned(), dir.path().display().to_string()),
         (Isolation::ENV.to_owned(), "scoped".to_owned()),
@@ -3606,24 +3607,28 @@ fn only_a_mount_view_skips_definition_skill_library_checks() {
         config
             .definition_failure_for("worker")
             .unwrap()
-            .contains("missing")
+            .contains("missing"),
+        "RIMZ_ISOLATION=scoped alone on the host is not a mount view, so skill checks still run"
     );
     assert!(!config.agents.profiles.0.contains_key("worker"));
 
-    // Inside a mount view (`RIMZ_SANDBOX_HOST_PATHS` with a differing or absent
-    // `RIMZ_HOST_MNT_NS`), definition skill-library checks are skipped on Linux.
     env.insert(Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned());
     env.insert(Isolation::HOST_MNT_NS_ENV.to_owned(), "0:0".to_owned());
     let (config, _) =
         MachineConfig::load_from_with_agent_spec_sources(&path, dir.path(), &env).unwrap();
     if cfg!(target_os = "linux") {
-        assert!(config.notices.definition_errors.is_empty());
+        assert!(
+            config.notices.definition_errors.is_empty(),
+            "inside a mount view on Linux, definition skill-library checks are skipped"
+        );
         assert!(config.agents.profiles.0.contains_key("worker"));
     } else {
-        assert!(config.definition_failure_for("worker").is_some());
+        assert!(
+            config.definition_failure_for("worker").is_some(),
+            "outside Linux, mount-view env does not skip definition skill-library checks"
+        );
     }
 
-    // With a matching `RIMZ_HOST_MNT_NS` (a host hook-apply helper's env), skill checks run.
     if let Some(current_ns) = Isolation::current_mount_namespace() {
         env.insert(Isolation::HOST_MNT_NS_ENV.to_owned(), current_ns);
         let (config, _) =
@@ -3632,7 +3637,8 @@ fn only_a_mount_view_skips_definition_skill_library_checks() {
             config
                 .definition_failure_for("worker")
                 .unwrap()
-                .contains("missing")
+                .contains("missing"),
+            "with a matching RIMZ_HOST_MNT_NS on the host, skill checks still run"
         );
         assert!(!config.agents.profiles.0.contains_key("worker"));
     }
@@ -4280,7 +4286,6 @@ fn hibernate_unload_after_defaults_and_validates_range_and_off() {
         assert!(config.swap_schedule().is_ok(), "{raw}");
     }
 
-    // No ordering rule between unload_after and after/deep_after.
     let shorter = HibernateConfig {
         after: "30m".into(),
         deep_after: "120m".into(),
@@ -4289,7 +4294,8 @@ fn hibernate_unload_after_defaults_and_validates_range_and_off() {
     };
     assert_eq!(
         shorter.unload_after().unwrap(),
-        Some(std::time::Duration::from_secs(300))
+        Some(std::time::Duration::from_secs(300)),
+        "unload_after has no ordering rule against after/deep_after"
     );
     assert!(shorter.swap_schedule().is_ok());
 
