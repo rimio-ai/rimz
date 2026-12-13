@@ -67,7 +67,7 @@ rimz config set harness.budget 50/day              # this project's whole fleet
 rimz config set accounts.budget.claude 100/day     # claude's shared accounts together, every room on them
 ```
 
-Both keys live in your per-machine `config.toml`, run no command, and stay outside the project trust hash. The room cap requires `/day` and counts every agent under the project root, worktrees included. An account cap accepts `/day` or `/month` and follows the provider's history: `default` and every shared [account](./accounts.md) of that provider spend against one cap and park together, and each standalone account has a cap of its own. Either way the spend is summed across every room running on those accounts, while each room parks only the panes it owns.
+Both keys live in your per-machine `config.toml`, run no command, and stay outside project trust. The room cap requires `/day` and counts every agent under the project root, worktrees included. An account cap accepts `/day` or `/month` and follows the provider's history: `default` and every shared [account](./accounts.md) of that provider spend against one cap and park together, and each standalone account has a cap of its own. Either way the spend is summed across every room running on those accounts, while each room parks only the panes it owns.
 
 For a monthly API-key budget, give the account standalone history and its own cap, which wins over the provider default:
 

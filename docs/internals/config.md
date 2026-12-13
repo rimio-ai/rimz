@@ -1,12 +1,12 @@
 # Configuration
 
-> How RimZ splits per-machine and repository configuration, which loader each caller uses, how unknown and removed keys behave, how lenient loads are memoized, which fields defer validation to use, and how profile tables record failures and built-in bases. The root lives in `crates/rimz/src/config.rs` and its submodules under `crates/rimz/src/config/`. For users, [configuration.md](../guide/configuration.md) owns file locations, layer precedence, and recovery; [trust.md](./harness/trust.md) owns the project trust hash.
+> How RimZ splits per-machine and repository configuration, which loader each caller uses, how unknown and removed keys behave, how lenient loads are memoized, which fields defer validation to use, and how profile tables record failures and built-in bases. The root lives in `crates/rimz/src/config.rs` and its submodules under `crates/rimz/src/config/`. For users, [configuration.md](../guide/configuration.md) owns file locations, layer precedence, and recovery; [trust.md](./harness/trust.md) owns per-item project trust.
 
 ## Tiers
 
-Machine configuration comes from `$RIMZ_HOME` and `<agents_home>` (`crates/rimz/src/config.rs::MachineConfigFiles::machine`) and repository configuration from `<project_root>/.rimz/` ([configuration.md § Where your configuration lives](../guide/configuration.md#where-your-configuration-lives)); [trust.md](./harness/trust.md) owns which repository settings stay inert until trusted and why machine policy stays outside the hash.
+Machine configuration comes from `$RIMZ_HOME` and `<agents_home>` (`crates/rimz/src/config.rs::MachineConfigFiles::machine`) and repository configuration from `<project_root>/.rimz/` ([configuration.md § Where your configuration lives](../guide/configuration.md#where-your-configuration-lives)); [trust.md](./harness/trust.md) owns which repository items stay held until granted and why machine policy stays outside project trust.
 
-Effective launch configuration in `crates/rimz/src/config/effective.rs::load_with_roots` overlays trusted repository definitions onto machine definitions without mutating the machine tier.
+Effective launch configuration in `crates/rimz/src/config/effective.rs::load_with_roots` overlays granted repository definitions onto machine definitions without mutating the machine tier.
 
 ## Loaders and health checks
 

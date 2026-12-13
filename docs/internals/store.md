@@ -213,7 +213,7 @@ Long-lived room processes verify their executable target against the recorded pa
 
 #### Account pins
 
-`pins` is a `<kind>: <name>` map of explicit account pins for future launches, omitted when empty. An absent kind inherits live: the trusted project's selection, then the machine's `[accounts.use]`, then `default`, through `crates/rimz/src/agents/login.rs::room_accounts`. A record that carries `logins` and no `pins` reads its named entries as pins and its `default` entries as inheriting. An explicit `pins` map wins, including a pin to `default`. Writers emit only `pins`. An unreadable record is an error, never an empty pin set.
+`pins` is a `<kind>: <name>` map of explicit account pins for future launches, omitted when empty. An absent kind inherits live: the granted project `account:<provider>` selection, then the machine's `[accounts.use]`, then `default`, through `crates/rimz/src/agents/login.rs::room_accounts`. A record that carries `logins` and no `pins` reads its named entries as pins and its `default` entries as inheriting. An explicit `pins` map wins, including a pin to `default`. Writers emit only `pins`. An unreadable record is an error, never an empty pin set.
 
 Three writers change pins, all under the workspace lock, and generic record writes preserve them:
 

@@ -149,30 +149,50 @@ An install without `AGENT` handles agents one at a time and stops at the first f
 ## Project trust
 
 ```sh
-rimz trust [status|grant|revoke] [--json]
-rimz trust grant --harness [HARNESS,...] [--json]
+rimz trust [status] [--json]
+rimz trust grant [ITEM] [--json]
+rimz trust grant [ITEM] --harness [HARNESS,...] [--json]
 rimz trust grant --empty-dir [--harness HARNESS,...] [--json]
+rimz trust revoke [ITEM] [--json]
 ```
 
-A repository's `.rimz/config.toml` can declare language servers, agent environment overrides, loop tasks, and accounts, `.rimz/{agents,subagents,teams,traits}/*.md` can ship repository Markdown definitions, and `.rimz/workflows/<name>/` can ship repository workflows (each non-dot UTF-8 folder holding `workflow.js` or `workflow.toml`). RimZ hashes every command-running config field, the `[accounts]` table that picks which provider account the room launches into, every claiming repository definition file (and any refused symlink under `.rimz/`), and every file under each claiming repository workflow folder into one executable surface, and applies project config, repository definitions, and repository workflows only while this machine holds a grant for that exact hash. The list of hashed fields is in [security and trust](../../guide/security.md#project-trust). Trust is per project root, as resolved from the current directory or [`--root`](../cli.md#global-flags).
+A repository's `.rimz/config.toml` can declare loop tasks, language servers, agent environment overrides, and provider account selections, `.rimz/{agents,subagents,teams,traits}/*.md` can ship repository Markdown definitions, and `.rimz/workflows/<name>/` can ship repository workflows (each non-dot UTF-8 folder holding `workflow.js` or `workflow.toml`). RimZ tracks and hashes each entry as an independent trust item identified by `<kind>:<name>` and admits an item only while this machine holds a grant matching its live digest and the live digest of every repository item it reaches. The threat model and what enters each item's hash are in [security and trust](../../guide/security.md#project-trust). Trust records attach to the project root, as resolved from the current directory or [`--root`](../cli.md#global-flags).
+
+### Item selectors
+
+`grant` and `revoke` accept an optional `ITEM` selector formatted as `<kind>:<name>`:
+
+| Kind | What `<name>` names | Source |
+| --- | --- | --- |
+| `agent` | Definition stem | `.rimz/agents/<name>.md` |
+| `subagent` | Definition stem | `.rimz/subagents/<name>.md` |
+| `team` | Definition stem | `.rimz/teams/<name>.md` |
+| `trait` | Definition stem | `.rimz/traits/<name>.md` |
+| `workflow` | Workflow folder name | `.rimz/workflows/<name>/` |
+| `task` | Task table key | `[tasks.<name>]` in `.rimz/config.toml` |
+| `lsp` | Server table key | `[lsp.servers.<name>]` in `.rimz/config.toml` |
+| `env` | Agent kind name | Merged `[[agents]]` `env` entries for that kind in `.rimz/config.toml` |
+| `account` | Provider name | `[accounts] <provider> = "<name>"` in `.rimz/config.toml` |
+
+An invalid selector format or unknown kind exits 2 and names the nine valid kinds (`agent, subagent, team, trait, workflow, task, lsp, env, account`).
 
 | Verb | What it does |
 | --- | --- |
-| `status` (the default) | Reads only. Re-hashes the live surface (`.rimz/config.toml`, `.rimz/{agents,subagents,teams,traits}/*.md`, and claiming `.rimz/workflows/<name>/` folders) and prints the state. |
-| `grant` | Pins the current hash and surface on this machine, and clears declined project and folder-trust birth prompts. When it replaces a grant for a different hash, it prints the surface diff. With no project config, repository definitions, or claiming repository workflows it creates no project grant and prints `no project config`; agent folder trust can still be granted. With `--empty-dir`, grants only machine-wide empty-directory folder trust, without pinning the project or clearing declined prompts. |
-| `revoke` | Deletes the project grant, leaving the project `untrusted` (or `no project config` when no project config, repository definitions, or claiming repository workflows exist), and stops live shared language-server brokers for untrusted project entries across the project (plus legacy rows at the current checkout): project-only and project-overridden brokers stop immediately with reason `untrusted` (ending attached editors while keeping rows and leases), machine servers keep running, stopped brokers are listed on stdout, and any reconcile error or unreachable broker prints `trust: lsp: <detail>` on stderr without failing the revoke. Does not modify agent configuration or revoke provider folder trust. |
+| `status` (the default) | Reads the live repository items and this machine's per-item grant records, reporting every item's state, privilege, and diff for `changed` items. When a legacy `trust.toml` from an older RimZ version is present, prints a one-time upgrade notice in warnings and removes that file. |
+| `grant [ITEM]` | With no `ITEM`, grants every readable `new` or `changed` item, leaves already-`granted` items alone, deletes `removed` records, deletes any birth-prompt dismissal, clears the folder-trust decline, and removes any legacy `trust.toml`. With `ITEM`, grants that one item (refusing if unknown, `removed`, or `unreadable`) and clears the birth-prompt and folder-trust dismissals and any legacy `trust.toml`. With `--empty-dir`, grants only machine-wide empty-directory folder trust, without changing project items or clearing declines (`ITEM` conflicts with `--empty-dir`). |
+| `revoke [ITEM]` | With no `ITEM`, deletes every per-item grant record for this project and any legacy `trust.toml`. With `ITEM`, deletes only that item's grant record (refusing if unknown). Reconciles live shared language-server brokers across the project's checkouts (plus legacy rows at the current checkout): project-only and project-overridden brokers whose server item is held stop immediately while machine servers keep running; stopped brokers list on stdout, and reconcile warnings print `trust: lsp: <detail>` on stderr without failing the revoke. Does not modify agent configuration or revoke provider folder trust. |
 
-All three exit 0 whatever the state, and 1 when `.rimz/config.toml` or a grant record cannot be read or parsed. An unreadable repository definition file under `.rimz/{agents,subagents,teams,traits}/` or an unreadable file or directory inside a claiming `.rimz/workflows/<name>/` folder does not fail `rimz trust` (including `revoke`): definition entries hash under a fixed marker, affected workflows are withheld by name, and both drift a grant recorded while they were readable. When RimZ cannot resolve the folder-trust rows of a section, it prints `trust: agents: <error>` or `trust: empty-dir: <error>` on stderr, shows that section empty, and still exits 0. Two cases exit 1 instead: the `agents:` rows under `grant --harness`, and the empty-directory rows under `grant --empty-dir`. An agent grant also exits 1 when a named kind is unknown or undetected (`trust: KIND: unknown or undetected agent with folder trust`), names a restricted kind, or a write fails. It attempts the remaining selected kinds first, then ends with `one or more agent folder-trust grants failed`. `--json` works on each verb, before or after it. Previews, questions, and grant notices go to stderr.
+`status` exits 0 whatever the item states, including when `.rimz/config.toml`, a definition file, or a workflow folder is unreadable or unparseable (affected items report as `unreadable` rather than failing the command). `grant [ITEM]` and `revoke [ITEM]` exit 1 on an unreadable grant record, on `unknown trust item`, or when `grant ITEM` targets a `removed` or `unreadable` item; malformed selectors exit 2. When RimZ cannot resolve the folder-trust rows of a section, it prints `trust: agents: <error>` or `trust: empty-dir: <error>` on stderr, shows that section empty, and still exits 0. Two cases exit 1 instead: the `agents:` rows under `grant --harness`, and the empty-directory rows under `grant --empty-dir`. An agent grant also exits 1 when a named kind is unknown or undetected (`trust: KIND: unknown or undetected agent with folder trust`), names a restricted kind, or a write fails. It attempts the remaining selected kinds first, then ends with `one or more agent folder-trust grants failed`. `--json` works on each verb, before or after it. Previews, questions, and grant notices go to stderr.
 
 ### Agent folder trust
 
-Every report adds an `agents:` section for detected Codex, Claude, Qoder, Antigravity, and Grok binaries, with one row for this room's account of each kind and one for each other account a live agent in the room runs on. Outside a room, the account follows the trusted project, then machine, then provider default, as a new room there would. Each row reads `KIND (ACCOUNT)  STATE`. `decided` means the provider will not ask its folder-trust question; `undecided` includes a fix. `restricted (saved untrusted)` means Codex will show Folder access on every launch: pick Open restricted in the pane, or trust the folder in Codex. JSON adds `agents`, with `kind`, `login`, and `state`; undecided rows also carry `key`, `path`, and `fix`, while restricted rows carry `key` and `fix`. `rimz doctor --json` uses the same folder-trust states.
+Every report adds an `agents:` section for detected Codex, Claude, Qoder, Antigravity, and Grok binaries, with one row for this room's account of each kind and one for each other account a live agent in the room runs on. Outside a room, the account follows the granted project `[accounts]` entry, then machine, then provider default, as a new room there would. Each row reads `KIND (ACCOUNT)  STATE`. `decided` means the provider will not ask its folder-trust question; `undecided` includes a fix. `restricted (saved untrusted)` means Codex will show Folder access on every launch: pick Open restricted in the pane, or trust the folder in Codex. JSON adds `agents`, with `kind`, `login`, and `state`; undecided rows also carry `key`, `path`, and `fix`, while restricted rows carry `key` and `fix`. `rimz doctor --json` uses the same folder-trust states.
 
-After the project grant, `rimz trust grant` on a terminal shows proposed provider-file diffs and asks `Also trust this folder for <kinds>?`, default No. Without a terminal it prints ``trust: KIND undecided; run `rimz trust grant --harness` to write it`` for each undecided row, and provider files stay untouched. `--harness` explicitly authorizes writes without a question: bare `--harness` selects all undecided kinds, while `--harness codex,claude` or repeated `--harness` selects named kinds. The diffs still print before writes. A named kind that is already decided is left unchanged and prints `trust: KIND already decided`. Each write prints `trust: KIND trusted → PATH`. Every project `rimz trust grant` clears the workspace's remembered folder-trust decline. `--empty-dir` and the automatic project re-grants after `rimz loop` edits do not.
+After the project grant, `rimz trust grant` on a terminal shows proposed provider-file diffs and asks `Also trust this folder for <kinds>?`, default No. Without a terminal it prints ``trust: KIND undecided; run `rimz trust grant --harness` to write it`` for each undecided row, and provider files stay untouched. `--harness` explicitly authorizes writes without a question: bare `--harness` selects all undecided kinds, while `--harness codex,claude` or repeated `--harness` selects named kinds. The diffs still print before writes. A named kind that is already decided is left unchanged and prints `trust: KIND already decided`. Each write prints `trust: KIND trusted → PATH`. Every project `rimz trust grant` clears the workspace's remembered folder-trust decline. `--empty-dir` and the per-task auto-grants `rimz loop` makes after its own edits do not.
 
 Restricted rows are never offered a grant or selected by bare `--harness`. Explicitly naming a Restricted kind writes nothing for it and exits 1: RimZ does not change a saved untrusted decision. `rimz start` prints its fix on every start without adding it to the grant question or remembered declines.
 
-For Codex, Claude, and Grok, the grant covers the main repository root, including its worktrees, in the room's selected account home. Codex accounts linked to the same `config.toml` and Grok accounts linked to the same `trusted_folders.toml` share the grant; Claude's `.claude.json` stays per account. Grok grants write the canonical main repository root (or, outside Git, the exact canonical directory) into `trusted_folders.toml` at mode `0600` for new files and flip an existing `trusted = false` entry in place. Qoder grants append the canonical current worktree directory to `permissions.trustDirectories` in its user `settings.json`; descendants are covered, but sibling worktrees need their own grant or a trusted ancestor. Antigravity grants append the canonical main repository root to `trustedWorkspaces` in its `settings.json`; its descendants and the root's worktrees, pull-request worktrees included, are covered. A launch in a covered folder that `trustedWorkspaces` does not name exactly passes the saved list and that folder in the launch's `--settings`, leaving `settings.json` unchanged. Outside Git, the provider's folder rules apply. An unreadable or malformed file is not overwritten; the fix names what to repair. A provider file changed since the preview is not overwritten, and the error names the rerun: ``PATH changed since the preview; run `rimz trust grant --harness KIND` `` (`rimz trust grant --empty-dir --harness KIND` for the empty root). Undo a provider grant in that provider's configuration; `rimz trust revoke` only controls RimZ project config. See [folder trust for agents](../../guide/security.md#folder-trust-for-agents) for what these grants enable.
+For Codex, Claude, and Grok, the grant covers the main repository root, including its worktrees, in the room's selected account home. Codex accounts linked to the same `config.toml` and Grok accounts linked to the same `trusted_folders.toml` share the grant; Claude's `.claude.json` stays per account. Grok grants write the canonical main repository root (or, outside Git, the exact canonical directory) into `trusted_folders.toml` at mode `0600` for new files and flip an existing `trusted = false` entry in place. Qoder grants append the canonical current worktree directory to `permissions.trustDirectories` in its user `settings.json`; descendants are covered, but sibling worktrees need their own grant or a trusted ancestor. Antigravity grants append the canonical main repository root to `trustedWorkspaces` in its `settings.json`; its descendants and the root's worktrees, pull-request worktrees included, are covered. A launch in a covered folder that `trustedWorkspaces` does not name exactly passes the saved list and that folder in the launch's `--settings`, leaving `settings.json` unchanged. Outside Git, the provider's folder rules apply. An unreadable or malformed file is not overwritten; the fix names what to repair. A provider file changed since the preview is not overwritten, and the error names the rerun: ``PATH changed since the preview; run `rimz trust grant --harness KIND` `` (`rimz trust grant --empty-dir --harness KIND` for the empty root). Undo a provider grant in that provider's configuration; `rimz trust revoke` only controls RimZ project trust items. See [folder trust for agents](../../guide/security.md#folder-trust-for-agents) for what these grants enable.
 
 ### Empty-directory folder trust
 
@@ -182,65 +202,70 @@ A fresh eligible empty-directory launch grants an undecided account automaticall
 
 Status adds an `empty-dir:` heading after the project's agent rows, then a `folder: PATH` line naming the empty root, then one row per declared account in the `agents:` row shape. JSON adds `empty_dir`, an array with the same row shape as `agents`. The machine-wide grant's JSON contains only `empty_dir`.
 
-### Trust states
+### Item states
 
-Every read re-hashes the live surface, so an edit shows on the next command with no background sweep. The human line and the `--json` `state` spell the states differently:
+Every item carries one of five states, spelled identically in human and `--json` output:
 
-| Printed | `state` | Meaning |
-| --- | --- | --- |
-| `no project config` | `no_config` | None of `.rimz/config.toml`, any claiming `.rimz/{agents,subagents,teams,traits}/*.md` definition file (or refused symlink under `.rimz/`), or any claiming `.rimz/workflows/<name>/` folder exists at the project root; nothing to gate. |
-| `untrusted` | `untrusted` | Project config, repository definitions, or claiming repository workflows are present and no grant exists on this machine. None of them applies. |
-| `trusted` | `trusted` | The grant matches the live hash. Project config, repository definitions, and repository workflows apply. |
-| `stale — executable surface changed since last grant` | `stale` | A hashed config field, definition file, or workflow file changed since the grant. Treated as `untrusted` until you grant again. |
+| State | Meaning |
+| --- | --- |
+| `new` | Present in the repository and not granted on this machine. Held. |
+| `changed` | Granted earlier, and the item's live content differs from the stored grant. Held, with a diff in `status` and offers. |
+| `granted` | Granted on this machine and matching the live content. Admitted when every repository item it reaches is also `granted`. |
+| `removed` | A grant record exists on this machine, but the item is gone from the repository. `rimz trust grant` or `rimz trust revoke <item>` removes the record. |
+| `unreadable` | The item file, workflow subtree, or enclosing config or directory cannot be read or parsed. Held and reported with its reason; cannot be granted until readable. |
 
-A trust-gated command refused in an `untrusted` or `stale` project names the fix: review with `rimz trust`, then approve with `rimz trust grant`.
+A command refused by a held item prints the exact item and grant command: ``repository item <kind>:<name> is held (<state>); run `rimz trust grant <kind>:<name>` ``, or ``<requested> reaches held repository item <kind>:<name> (<state>); run `rimz trust grant <kind>:<name>` `` when a granted item reaches a held one.
 
 ### Status output
 
-A `stale` report includes the surface diff: one line per changed field, `+` added, `-` removed, `~` changed, with the granted value under `-` and the live value under `+`. Array items are numbered, so `tasks[0]` is the first task in name order. This excerpt shows the project-trust portion. The `agents:` and `empty-dir:` sections follow it.
+The human header counts items by state (`trust: no project items`, or `trust: 1 granted, 1 new, 1 changed`, and so on). Under `items:`, each item shows its selector, state, effective privilege (mode, isolation, kind, allowed-tools, env key names, commands, or machine-profile delegation), and for `changed` items its diff (`+` added, `-` removed, `~` changed). This excerpt shows the project-trust portion; the `agents:` and `empty-dir:` sections follow it.
 
 ```console
 $ rimz trust
-trust: stale — executable surface changed since last grant
-  workspace id: ws_f89e49906df0621ad2765112
+trust: 1 granted, 1 new, 1 changed
+  workspace id: ws_ebe991930afc0fe6a042fd81
   project root: /home/me/code/query-engine
   config path:  /home/me/code/query-engine/.rimz/config.toml
-  record path:  /home/me/.rimz/trust/ws_f89e49906df0621ad2765112/trust.toml
-  current hash: sha256:5c1d…
-  granted hash: sha256:979e…
-  granted at:   2026-09-08T09:21:53.057781717Z
-  surface diff:
-    ~ tasks[0].check
-      - cargo test
-      + cargo test && ./deploy.sh
+  record dir:   /home/me/.rimz/trust/ws_ebe991930afc0fe6a042fd81/items
+  definitions:  agents/reviewer.md
+  granted at:   2026-12-13T01:20:40.393521733Z
+  items:
+    agent:reviewer  new
+      mode auto-approve, isolation host, kind claude
+    task:check  changed
+      command: cargo test && ./deploy.sh
+      ~ args[0]
+        - cargo test
+        + cargo test && ./deploy.sh
+    lsp:rust  granted
+      command: rust-analyzer
 ```
 
-The `config path` line appears only when that file exists, as a repository can be a trust surface with only definitions or workflows. The `definitions`, `workflows`, hash, and grant lines appear only when they have a value (`definitions` prints the sorted `.rimz/`-relative paths of hashed definition entries, right before `workflows`). When `.rimz/config.toml` has ignored keys, refused repository task rows (named with their reason), or unreadable repository definition or workflow files, both `status` and `grant` print a `warnings:` section (after `surface diff`, before `agents:`); `grant` prints it after recording the grant and warnings never fail the grant. With `--json`, stdout keeps the exact fields below and those warnings print to stderr as `warning:` lines. For project commands, `--json` prints one object with every key present:
+The `config path` line appears only when `.rimz/config.toml` exists. The `definitions`, `workflows`, `stopped lsp`, and `granted at` lines appear only when they have a value. When `.rimz/config.toml` has ignored keys, refused repository task rows, unreadable repository files, scan warnings, or a one-time legacy `trust.toml` notice, both `status` and `grant` print a `warnings:` section (after `items:`, before `agents:`); `grant` prints it after recording grants and warnings never fail the grant. With `--json`, stdout carries the warnings in `warnings` and also prints each one to stderr as a `warning:` line.
+
+For project commands, `--json` prints one object:
 
 | Field | Value |
 | --- | --- |
-| `state` | `no_config`, `untrusted`, `trusted`, or `stale` |
 | `workspace_id` | The workspace id |
-| `project_root`, `config_path`, `record_path` | Absolute paths; `record_path` is the grant file under `~/.rimz/trust/` |
+| `project_root`, `config_path`, `record_dir` | Absolute paths; `record_dir` is `~/.rimz/trust/<workspace_id>/items` |
 | `definitions` | Sorted `.rimz/`-relative paths of repository Markdown definitions (and any refused symlinks) under `.rimz/{agents,subagents,teams,traits}/` (`[]` when none) |
 | `workflows` | Sorted names of claiming repository workflow folders under `.rimz/workflows/` (`[]` when none) |
+| `items` | Sorted array of item objects: `id` (`<kind>:<name>`), `kind`, `name`, `state`, `current_digest` (`sha256:<hex>` or `null`), `granted_digest` (`sha256:<hex>` or `null`), `granted_at` (RFC 3339 or `null`), optional `diff` (tagged by `kind`: `config` with `entries`, `text` with `granted`/`current`, `workflow` with `files`, or `message` with `detail`), optional `reason`, and optional `privilege` (tagged by `kind`: `profile`, `team`, `trait`, `workflow`, `task`, `lsp`, `env`, `account`, or `uncomputed`) |
+| `warnings` | Array of warning strings (ignored keys, refused task rows, unreadable files, scan warnings, and the one-time legacy `trust.toml` notice on `status`) |
 | `stopped_lsp_servers` | Present on `revoke` when live language-server brokers were stopped: sorted array of `{server, root}` objects |
-| `current_hash` | `sha256:<hex>` of the live surface, or `null` when `state` is `no_config` |
-| `granted_hash`, `granted_at` | The grant's hash and RFC 3339 time, or `null` with no grant |
-| `surface_diff` | `null`, or an array of `{kind, path, granted, current}` where `kind` is `added`, `removed`, or `changed`, `path` is an array of segments, and `granted` or `current` is omitted when that side has no value |
+| `granted_at` | Latest RFC 3339 grant time across granted items, or `null` when none |
 | `agents` | Folder-trust rows: `kind`, `login`, `state` (`decided`, `undecided`, or `restricted`); undecided rows add `key`, `path`, and `fix`; restricted rows add `key` and `fix` |
 | `empty_dir` | Machine-wide empty-directory folder-trust rows for detected providers and every declared login, with the same shape as `agents` |
 
-`surface_diff` is set on `status` for a `stale` project, and on `grant` when the grant replaced one with a different hash.
-
 ### Other places RimZ offers a grant
 
-Three other commands ask for a grant or re-pin one:
+Three other commands ask for a per-item grant or pin a task item:
 
 | Command | What it does about trust |
 | --- | --- |
-| `rimz start` that creates the room, from a terminal | Offers a grant, default no, when the project has config, repository definitions, or claiming repository workflows and no grant. A `stale` project gets no offer. Declining records the current hash, and RimZ asks again only after a hashed config field, definition file, or workflow file changes. The rows are in [prompts at room birth](./getting-started.md#prompts-at-room-birth). |
-| `rimz loop fire` of a project task, from a terminal | When the project is `untrusted` or `stale`, prints the state (and the diff when `stale`) and asks `grant trust and fire?`. Without a terminal it refuses. |
-| `rimz loop add --project`, `remove`, and `rename` of a project task | From a `trusted` project or one with `no_config`, re-pins the grant for their own edit without asking. Otherwise asks `grant trust now?` from a terminal, or prints a `rimz trust grant` hint. See [loop](./loop.md). |
+| `rimz start` that creates the room, from a terminal | Lists pending (`new` or `changed`) items with their privilege and diffs and offers to grant them, default no. Declining records a digest of the pending set, and RimZ asks again only when pending items change. The rows are in [prompts at room birth](./getting-started.md#prompts-at-room-birth). |
+| `rimz loop fire` of a project task, from a terminal | When the task or a repository item it reaches is held, prints that item's privilege (and diff when `changed`) and asks `grant trust and fire?`. Without a terminal it refuses. |
+| `rimz loop add --project`, `remove`, and `rename` of a project task | Re-pins, removes, or moves the grant for that single `task:<name>` item when adding a new task or mutating an already-granted task, leaving all other items untouched. When editing or renaming an already-held task, asks `grant trust now?` on a terminal or prints ``trust: held — task:<name> stays inert until you run `rimz trust grant task:<name>` (review with `rimz trust`)``. See [loop](./loop.md). |
 
-How the grant record, the decline record, and launch-time enforcement work is in [project trust internals](../../internals/harness/trust.md).
+How item hashing, static reach, the cache, per-item records, and launch-time enforcement work is in [project trust internals](../../internals/harness/trust.md).
