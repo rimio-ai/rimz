@@ -1155,3 +1155,182 @@ fn diff_does_not_report_copy_only_overrides_as_inheriting() {
         );
     }
 }
+
+#[test]
+fn diff_and_identical_reset_track_empty_dirs_and_entry_kinds() {
+    let env = Env::new();
+    installed(&env);
+    env.rimz()
+        .args([
+            "packs",
+            "customize",
+            "crew:coder",
+            "--type",
+            "skills",
+            "--copy",
+        ])
+        .assert()
+        .success();
+    let added_dir = env.agents_home().join("skills/coder/empty_dir");
+    fs::create_dir(&added_dir).unwrap();
+    env.rimz()
+        .args(["packs", "diff", "crew:coder", "--type", "skills"])
+        .assert()
+        .success()
+        .stdout(contains(format!(
+            "Empty directory added: {}",
+            added_dir.display()
+        )));
+    env.rimz()
+        .args(["packs", "reset", "crew", "--identical"])
+        .assert()
+        .success()
+        .stdout(contains("Kept crew:coder (skills)"));
+    assert!(added_dir.is_dir());
+
+    let env = Env::new();
+    let source = installed(&env);
+    fs::create_dir(source.join("crew/skills/coder/shipped_empty")).unwrap();
+    env.rimz()
+        .args([
+            "packs",
+            "customize",
+            "crew:coder",
+            "--type",
+            "skills",
+            "--copy",
+        ])
+        .assert()
+        .success();
+    let removed_dir = env.agents_home().join("skills/coder/shipped_empty");
+    assert!(removed_dir.is_dir());
+    env.rimz()
+        .args(["packs", "diff", "crew:coder", "--type", "skills"])
+        .assert()
+        .success()
+        .stdout(contains("matches the shipped item."));
+    fs::remove_dir(&removed_dir).unwrap();
+    env.rimz()
+        .args(["packs", "diff", "crew:coder", "--type", "skills"])
+        .assert()
+        .success()
+        .stdout(contains(format!(
+            "Empty directory removed: {}",
+            removed_dir.display()
+        )));
+    env.rimz()
+        .args(["packs", "reset", "crew", "--identical"])
+        .assert()
+        .success()
+        .stdout(contains("Kept crew:coder (skills)"));
+    assert!(env.agents_home().join("skills/coder/SKILL.md").exists());
+
+    let env = Env::new();
+    let source = installed(&env);
+    write(source.join("crew/skills/coder/note"), "symlink to foo\n");
+    env.rimz()
+        .args([
+            "packs",
+            "customize",
+            "crew:coder",
+            "--type",
+            "skills",
+            "--copy",
+        ])
+        .assert()
+        .success();
+    let home_note = env.agents_home().join("skills/coder/note");
+    fs::remove_file(&home_note).unwrap();
+    symlink("foo", &home_note).unwrap();
+    env.rimz()
+        .args(["packs", "diff", "crew:coder", "--type", "skills"])
+        .assert()
+        .success()
+        .stdout(contains(format!(
+            "Entry kind differs: {} (shipped file, override symlink)",
+            home_note.display()
+        )));
+
+    let env = Env::new();
+    let source = installed(&env);
+    let home_skill = env.agents_home().join("skills/coder");
+    write(
+        home_skill.join("SKILL.md"),
+        &fs::read_to_string(source.join("crew/skills/coder/SKILL.md")).unwrap(),
+    );
+    symlink("foo", source.join("crew/skills/coder/note")).unwrap();
+    write(home_skill.join("note"), "symlink to foo\n");
+    symlink("old-target", source.join("crew/skills/coder/link")).unwrap();
+    symlink("new-target", home_skill.join("link")).unwrap();
+    fs::create_dir(source.join("crew/skills/coder/slot")).unwrap();
+    write(home_skill.join("slot"), "data\n");
+    write(source.join("crew/skills/coder/other"), "data\n");
+    fs::create_dir(home_skill.join("other")).unwrap();
+    env.rimz()
+        .args(["packs", "diff", "crew:coder", "--type", "skills"])
+        .assert()
+        .success()
+        .stdout(contains(format!(
+            "Entry kind differs: {} (shipped symlink, override file)",
+            home_skill.join("note").display()
+        )))
+        .stdout(contains(format!(
+            "Entry kind differs: {} (shipped empty directory, override file)",
+            home_skill.join("slot").display()
+        )))
+        .stdout(contains(format!(
+            "Entry kind differs: {} (shipped file, override empty directory)",
+            home_skill.join("other").display()
+        )))
+        .stdout(contains("-symlink to old-target"))
+        .stdout(contains("+symlink to new-target"));
+
+    let env = Env::new();
+    let source = installed(&env);
+    fs::create_dir(source.join("crew/skills/coder/assets")).unwrap();
+    env.rimz()
+        .args([
+            "packs",
+            "customize",
+            "crew:coder",
+            "--type",
+            "skills",
+            "--copy",
+        ])
+        .assert()
+        .success();
+    let logo = env.agents_home().join("skills/coder/assets/logo.txt");
+    write(&logo, "logo\n");
+    let assert = env
+        .rimz()
+        .args(["packs", "diff", "crew:coder", "--type", "skills"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(stdout.contains("+logo"), "{stdout}");
+    assert!(!stdout.contains("Empty directory removed"), "{stdout}");
+
+    let env = Env::new();
+    let source = installed(&env);
+    write(source.join("crew/skills/coder/assets/logo.txt"), "logo\n");
+    env.rimz()
+        .args([
+            "packs",
+            "customize",
+            "crew:coder",
+            "--type",
+            "skills",
+            "--copy",
+        ])
+        .assert()
+        .success();
+    fs::remove_file(env.agents_home().join("skills/coder/assets/logo.txt")).unwrap();
+    let assert = env
+        .rimz()
+        .args(["packs", "diff", "crew:coder", "--type", "skills"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    assert!(stdout.contains("-logo"), "{stdout}");
+    assert!(!stdout.contains("Empty directory added"), "{stdout}");
+}

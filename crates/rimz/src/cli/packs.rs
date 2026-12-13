@@ -9,7 +9,7 @@ use rimz::agents::skills::SkillChain;
 use rimz::config::Isolation;
 use rimz::config::definitions::SkillCheck;
 use rimz::config::definitions::customization::{
-    self, OverrideDiff, OverrideErr, PackOverride, ResetOutcome,
+    self, FileDiff, OverrideDiff, OverrideErr, PackOverride, ResetOutcome,
 };
 use rimz::config::definitions::inventory::{ItemMatchErr, PackInventory, PackView};
 use rimz::config::definitions::review::{self, PackPreview};
@@ -901,15 +901,39 @@ fn diff(home: &Path, selection: ItemSelection) -> Result<()> {
         )?,
         OverrideDiff::Files { changed, .. } => {
             for file in changed {
-                let original = file.shipped.as_deref().map(std::str::from_utf8).transpose();
-                let candidate = file.custom.as_deref().map(std::str::from_utf8).transpose();
-                match (original, candidate) {
-                    (Ok(original), Ok(candidate)) => render::diff::preview_diff(
+                match file {
+                    FileDiff::Text {
+                        shipped_path,
+                        path,
+                        shipped,
+                        custom,
+                    } => render::diff::preview_diff(
                         &mut out,
-                        original.map(|text| (file.shipped_path.as_path(), text)),
-                        candidate.map(|text| (file.path.as_path(), text)),
+                        shipped
+                            .as_deref()
+                            .map(|text| (shipped_path.as_path(), text)),
+                        custom.as_deref().map(|text| (path.as_path(), text)),
                     )?,
-                    _ => writeln!(out, "Binary files differ: {}", shown(&file.path))?,
+                    FileDiff::Binary { path } => {
+                        writeln!(out, "Binary files differ: {}", shown(&path))?;
+                    }
+                    FileDiff::EmptyDirAdded { path } => {
+                        writeln!(out, "Empty directory added: {}", shown(&path))?;
+                    }
+                    FileDiff::EmptyDirRemoved { path } => {
+                        writeln!(out, "Empty directory removed: {}", shown(&path))?;
+                    }
+                    FileDiff::KindDiffers {
+                        path,
+                        shipped,
+                        custom,
+                    } => {
+                        writeln!(
+                            out,
+                            "Entry kind differs: {} (shipped {shipped}, override {custom})",
+                            shown(&path)
+                        )?;
+                    }
                 }
             }
         }
