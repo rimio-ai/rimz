@@ -1,5 +1,6 @@
 //! Window aggregation, scoped tallies, and cross-file deduplication for spending walks.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,39 @@ use super::{
     ScopedSpending, SpendingFile, SpendingWalkResult,
 };
 use crate::ids::LoginKey;
+
+pub(super) fn with_borrowed_entry<K, Q, V>(
+    map: &mut BTreeMap<K, V>,
+    key: &Q,
+    own: impl FnOnce(&Q) -> K,
+    update: impl FnOnce(&mut V),
+) where
+    K: Borrow<Q> + Ord,
+    Q: Ord + ?Sized,
+    V: Default,
+{
+    if let Some(value) = map.get_mut(key) {
+        update(value);
+        return;
+    }
+    let mut value = V::default();
+    update(&mut value);
+    map.insert(own(key), value);
+}
+
+fn add_chart_cost(
+    buckets: &mut BTreeMap<i64, BTreeMap<String, f64>>,
+    bucket: i64,
+    model: &str,
+    cost_usd: f64,
+) {
+    with_borrowed_entry(
+        buckets.entry(bucket).or_default(),
+        model,
+        str::to_owned,
+        |total| *total += cost_usd,
+    );
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpendWindow {
@@ -81,8 +115,9 @@ impl SpendWindow {
         for (name, count) in entry.tool_calls.iter() {
             let count = u64::from(count);
             self.tool_calls = self.tool_calls.saturating_add(count);
-            let total = self.tools.entry(name.to_owned()).or_default();
-            *total = total.saturating_add(count);
+            with_borrowed_entry(&mut self.tools, name, str::to_owned, |total| {
+                *total = total.saturating_add(count);
+            });
         }
     }
 
@@ -97,8 +132,9 @@ impl SpendWindow {
         self.timed_output += other.timed_output;
         self.tool_calls = self.tool_calls.saturating_add(other.tool_calls);
         for (name, count) in &other.tools {
-            let total = self.tools.entry(name.clone()).or_default();
-            *total = total.saturating_add(*count);
+            with_borrowed_entry(&mut self.tools, name.as_str(), str::to_owned, |total| {
+                *total = total.saturating_add(*count);
+            });
         }
         self.sessions += other.sessions;
     }
@@ -276,12 +312,12 @@ impl<'a, K: Ord> KeyedWindows<'a, K> {
         sessions.insert(session);
     }
 
-    fn finish(self) -> BTreeMap<K, SpendWindow> {
+    fn finish<O: Ord>(self, mut own: impl FnMut(K) -> O) -> BTreeMap<O, SpendWindow> {
         self.0
             .into_iter()
             .map(|(key, (mut window, sessions))| {
                 window.sessions = sessions.len().try_into().unwrap_or(u32::MAX);
-                (key, window)
+                (own(key), window)
             })
             .collect()
     }
@@ -315,10 +351,10 @@ pub(crate) fn aggregate_counted_rollups(
     let mut spending = Spending::default();
     let day_cutoff_secs = local_day_start_secs(now_secs, spec.timezone.as_deref())
         .unwrap_or_else(|| trailing_window_cutoff(now_secs, 86_400));
-    let mut provider_day = KeyedWindows::<String>(BTreeMap::new());
-    let mut login_day = KeyedWindows::<LoginKey>(BTreeMap::new());
+    let mut provider_day = KeyedWindows::<&'static str>(BTreeMap::new());
+    let mut login_day = KeyedWindows::<&LoginKey>(BTreeMap::new());
     let month_cutoff_secs = utc_month_start_secs(now_secs).unwrap_or_default();
-    let mut login_month = KeyedWindows::<LoginKey>(BTreeMap::new());
+    let mut login_month = KeyedWindows::<&LoginKey>(BTreeMap::new());
     let mut days = BTreeMap::<i64, DaySpend>::new();
     let mut chart = ChartSpend::default();
     let mut models = BTreeMap::<&str, (SpendTally, BTreeMap<&str, SpendWindow>)>::new();
@@ -354,10 +390,15 @@ pub(crate) fn aggregate_counted_rollups(
                 .map(borrowed_counted),
         );
     let day_boundaries = if history_roles.is_some() {
-        let first = fleet_rows.clone().map(|row| row.entry.ts_secs).min();
-        let last = fleet_rows.clone().map(|row| row.entry.ts_secs).max();
-        first
-            .zip(last)
+        fleet_rows
+            .clone()
+            .map(|row| row.entry.ts_secs)
+            .fold(None, |bounds: Option<(u64, u64)>, ts| {
+                Some(match bounds {
+                    Some((first, last)) => (first.min(ts), last.max(ts)),
+                    None => (ts, ts),
+                })
+            })
             .map(|(first, last)| local_day_boundaries(first, last, zone.clone()))
             .unwrap_or_default()
     } else {
@@ -374,29 +415,24 @@ pub(crate) fn aggregate_counted_rollups(
             cutoffs.total,
             window_starts,
         );
-        accum(
-            spending
-                .by_login
-                .entry(counted.login().clone())
-                .or_default(),
-            entry,
-            now_secs,
-            cutoffs.total,
-            window_starts,
+        with_borrowed_entry(
+            &mut spending.by_login,
+            counted.login,
+            LoginKey::clone,
+            |tally| accum(tally, entry, now_secs, cutoffs.total, window_starts),
         );
-        accum(
-            spending.by_provider.entry(provider.to_owned()).or_default(),
-            entry,
-            now_secs,
-            cutoffs.total,
-            window_starts,
+        with_borrowed_entry(
+            &mut spending.by_provider,
+            provider,
+            str::to_owned,
+            |tally| accum(tally, entry, now_secs, cutoffs.total, window_starts),
         );
         if entry.ts_secs >= day_cutoff_secs && within_widest_window(entry.ts_secs, now_secs) {
-            login_day.add(counted.login().clone(), entry, counted.session_key);
-            provider_day.add(provider.to_owned(), entry, counted.session_key);
+            login_day.add(counted.login, entry, counted.session_key);
+            provider_day.add(provider, entry, counted.session_key);
         }
         if entry.ts_secs >= month_cutoff_secs && within_widest_window(entry.ts_secs, now_secs) {
-            login_month.add(counted.login().clone(), entry, counted.session_key);
+            login_month.add(counted.login, entry, counted.session_key);
         }
         if history_roles.is_some() {
             let index =
@@ -418,29 +454,14 @@ pub(crate) fn aggregate_counted_rollups(
                     && let Ok(timestamp) = Timestamp::from_second(second)
                 {
                     let hour = day * 24 + i64::from(zone.to_datetime(timestamp).hour());
-                    *chart
-                        .hours
-                        .entry(hour)
-                        .or_default()
-                        .entry(model.to_owned())
-                        .or_default() += entry.cost_usd;
+                    add_chart_cost(&mut chart.hours, hour, model, entry.cost_usd);
                 }
                 if (0..30).contains(&age) {
-                    *chart
-                        .days
-                        .entry(day)
-                        .or_default()
-                        .entry(model.to_owned())
-                        .or_default() += entry.cost_usd;
+                    add_chart_cost(&mut chart.days, day, model, entry.cost_usd);
                 }
                 if (0..364).contains(&age) {
                     let end = today - (age / 7) * 7;
-                    *chart
-                        .weeks
-                        .entry(end)
-                        .or_default()
-                        .entry(model.to_owned())
-                        .or_default() += entry.cost_usd;
+                    add_chart_cost(&mut chart.weeks, end, model, entry.cost_usd);
                 }
             }
             let (tally, producers) = models.entry(model).or_default();
@@ -465,26 +486,39 @@ pub(crate) fn aggregate_counted_rollups(
                     .entry((placement, session))
                     .and_modify(|youngest: &mut u64| *youngest = (*youngest).max(entry.ts_secs))
                     .or_insert(entry.ts_secs);
-                accum(
-                    &mut roles.entry(placement).tally,
-                    entry,
-                    now_secs,
-                    cutoffs.total,
-                    window_starts,
-                );
-                let owner_tally = match role.owner_placement() {
-                    Some(owner) => Some(&mut roles.entry(owner).tally),
+                roles.with_entry(placement, |role_tally| {
+                    accum(
+                        &mut role_tally.tally,
+                        entry,
+                        now_secs,
+                        cutoffs.total,
+                        window_starts,
+                    );
+                });
+                match role.owner_placement() {
+                    Some(owner) => roles.with_entry(owner, |owner_tally| {
+                        accum(
+                            &mut owner_tally.tally,
+                            entry,
+                            now_secs,
+                            cutoffs.total,
+                            window_starts,
+                        );
+                    }),
                     None if matches!(
                         placement,
                         super::session_roles::Placement::Subagent { .. }
                     ) =>
                     {
-                        Some(&mut roles.ownerless_subagents)
+                        accum(
+                            &mut roles.ownerless_subagents,
+                            entry,
+                            now_secs,
+                            cutoffs.total,
+                            window_starts,
+                        );
                     }
-                    None => None,
-                };
-                if let Some(tally) = owner_tally {
-                    accum(tally, entry, now_secs, cutoffs.total, window_starts);
+                    None => {}
                 }
             }
         }
@@ -500,13 +534,15 @@ pub(crate) fn aggregate_counted_rollups(
         recorded,
     );
     for ((placement, _), youngest) in role_sessions {
-        bump_sessions(
-            &mut roles.entry(placement).tally,
-            youngest,
-            now_secs,
-            cutoffs.total,
-            window_starts,
-        );
+        roles.with_entry(placement, |role_tally| {
+            bump_sessions(
+                &mut role_tally.tally,
+                youngest,
+                now_secs,
+                cutoffs.total,
+                window_starts,
+            );
+        });
     }
     if let Some(index) = history_roles {
         super::session_effort::fold(index, &mut roles, now_secs, window_starts);
@@ -548,10 +584,10 @@ pub(crate) fn aggregate_counted_rollups(
         session_start_secs: cutoffs.session_start_secs,
         spending,
         workspace,
-        provider_day: provider_day.finish(),
-        login_day: login_day.finish(),
+        provider_day: provider_day.finish(str::to_owned),
+        login_day: login_day.finish(LoginKey::clone),
         day_cutoff_secs,
-        login_month: login_month.finish(),
+        login_month: login_month.finish(LoginKey::clone),
         month_cutoff_secs,
         days,
         chart,
@@ -610,18 +646,18 @@ fn aggregate_scoped_rollups<'a, P: CountedPayload + 'a>(
         };
     }
     let cutoff = uniform_headline_cutoff(spec, now_secs).unwrap_or_else(|| {
-        let activity: Vec<_> = counted.clone().map(|row| row.entry().ts_secs).collect();
-        let prompts: Vec<_> = user_inputs
-            .iter()
-            .filter_map(|record| {
-                record
-                    .origin
-                    .as_deref()
-                    .filter(|origin| scope.contains(origin))?;
-                u64::try_from(record.at.as_second()).ok()
-            })
-            .collect();
-        burst_cutoff(&prompts, &activity, now_secs)
+        let prompts = user_inputs.iter().filter_map(|record| {
+            record
+                .origin
+                .as_deref()
+                .filter(|origin| scope.contains(origin))?;
+            u64::try_from(record.at.as_second()).ok()
+        });
+        burst_cutoff(
+            prompts,
+            counted.clone().map(|row| row.entry().ts_secs),
+            now_secs,
+        )
     });
     let (_, timezone) = history_zone(crate::config::resolve_time_zone(spec.timezone.as_deref()));
     let window_starts = WindowStarts::new(now_secs, &timezone);
@@ -697,13 +733,15 @@ impl CountedCutoffs {
         now_secs: u64,
         spec: &HeadlineSpec,
     ) -> Self {
-        let total_activity: Vec<_> = counted.iter().map(|row| row.entry().ts_secs).collect();
-        let total_prompts: Vec<_> = user_inputs
+        let prompts = user_inputs
             .iter()
-            .filter_map(|record| u64::try_from(record.at.as_second()).ok())
-            .collect();
+            .filter_map(|record| u64::try_from(record.at.as_second()).ok());
 
-        let session_start = burst_cutoff(&total_prompts, &total_activity, now_secs);
+        let session_start = burst_cutoff(
+            prompts,
+            counted.iter().map(|row| row.entry().ts_secs),
+            now_secs,
+        );
         let uniform = uniform_headline_cutoff(spec, now_secs);
         Self {
             total: uniform.unwrap_or(session_start),
@@ -719,20 +757,24 @@ impl CountedCutoffs {
 /// window that youngest reading still falls within. Counted from the raw
 /// cached entries (not the deduped set) since a thread that ran is a thread,
 /// regardless of which file a duplicated turn was kept in.
-fn add_spending_sessions(
+fn add_spending_sessions<'a>(
     spending: &mut Spending,
-    files: &[SpendingFile],
-    cache: &SpendingDiskCache,
+    files: &'a [SpendingFile],
+    cache: &'a SpendingDiskCache,
     now_secs: u64,
     headline_cutoff: u64,
     window_starts: WindowStarts,
-    recorded: Option<&super::closed_days::SpendIndex>,
+    recorded: Option<&'a super::closed_days::SpendIndex>,
 ) {
-    let mut threads = FastHashMap::<SessionKey<'_>, (&'static str, u64)>::with_capacity_and_hasher(
+    let mut threads = FastHashMap::<SessionKey<'a>, (&'static str, u64)>::with_capacity_and_hasher(
         files.len(),
         foldhash::fast::RandomState::default(),
     );
-    let mut login_threads = FastHashMap::<(LoginKey, SessionKey<'_>), u64>::default();
+    let mut login_threads =
+        FastHashMap::<(&'a LoginKey, SessionKey<'a>), u64>::with_capacity_and_hasher(
+            files.len(),
+            foldhash::fast::RandomState::default(),
+        );
     for SpendingFile {
         adapter,
         login,
@@ -740,8 +782,7 @@ fn add_spending_sessions(
         ..
     } in files
     {
-        let cache_key = file.to_string_lossy().into_owned();
-        let Some(cached_file) = cache.files.get(&cache_key) else {
+        let Some(cached_file) = cache.files.get(file.to_string_lossy().as_ref()) else {
             continue;
         };
         let file_key = file_session_key(adapter, file);
@@ -751,7 +792,7 @@ fn add_spending_sessions(
             }
             let session = session_key(adapter.spec().kind, file_key, entry);
             login_threads
-                .entry((login.clone(), session))
+                .entry((login, session))
                 .and_modify(|ts| *ts = (*ts).max(entry.ts_secs))
                 .or_insert(entry.ts_secs);
             threads
@@ -770,7 +811,7 @@ fn add_spending_sessions(
         }
         let session = row.session_key();
         login_threads
-            .entry((row.login().clone(), session))
+            .entry((row.login(), session))
             .and_modify(|youngest| *youngest = (*youngest).max(ts))
             .or_insert(ts);
         threads
@@ -786,25 +827,17 @@ fn add_spending_sessions(
             headline_cutoff,
             window_starts,
         );
-        bump_sessions(
-            spending
-                .by_provider
-                .entry((*provider).to_owned())
-                .or_default(),
-            *youngest,
-            now_secs,
-            headline_cutoff,
-            window_starts,
+        with_borrowed_entry(
+            &mut spending.by_provider,
+            *provider,
+            str::to_owned,
+            |tally| bump_sessions(tally, *youngest, now_secs, headline_cutoff, window_starts),
         );
     }
     for ((login, _), youngest) in login_threads {
-        bump_sessions(
-            spending.by_login.entry(login).or_default(),
-            youngest,
-            now_secs,
-            headline_cutoff,
-            window_starts,
-        );
+        with_borrowed_entry(&mut spending.by_login, login, LoginKey::clone, |tally| {
+            bump_sessions(tally, youngest, now_secs, headline_cutoff, window_starts);
+        });
     }
 }
 
@@ -1268,8 +1301,7 @@ pub(crate) fn dedup_cached_entries<'a>(
     } in files
     {
         let kind = adapter.spec().kind;
-        let key = file.to_string_lossy().into_owned();
-        let Some(cached_file) = cache.files.get(&key) else {
+        let Some(cached_file) = cache.files.get(file.to_string_lossy().as_ref()) else {
             continue;
         };
         let file_key = file_session_key(adapter, file);
@@ -1292,8 +1324,7 @@ pub(crate) fn dedup_cached_entry_locations(
 ) -> Vec<CountedLocation> {
     let mut deduped = SidechainDedup::default();
     for (file_index, SpendingFile { path: file, .. }) in files.iter().enumerate() {
-        let key = file.to_string_lossy().into_owned();
-        let Some(cached_file) = cache.files.get(&key) else {
+        let Some(cached_file) = cache.files.get(file.to_string_lossy().as_ref()) else {
             continue;
         };
         for (entry_index, entry) in cached_file.entries.iter().enumerate() {
@@ -1502,13 +1533,16 @@ fn local_day_boundaries(first: u64, last: u64, zone: jiff::tz::TimeZone) -> Vec<
     boundaries
 }
 
-fn burst_cutoff(prompts: &[u64], activity: &[u64], now_secs: u64) -> u64 {
-    let mut events = prompts
-        .iter()
-        .copied()
-        .map(|ts| (ts, true))
-        .chain(activity.iter().copied().map(|ts| (ts, false)))
-        .collect::<Vec<_>>();
+fn burst_cutoff(
+    prompts: impl Iterator<Item = u64>,
+    activity: impl Iterator<Item = u64>,
+    now_secs: u64,
+) -> u64 {
+    let mut events = prompts.map(|ts| (ts, true)).collect::<Vec<_>>();
+    if events.is_empty() {
+        return NO_BURST_CUTOFF;
+    }
+    events.extend(activity.map(|ts| (ts, false)));
     events.sort_unstable();
 
     let mut newer = now_secs;

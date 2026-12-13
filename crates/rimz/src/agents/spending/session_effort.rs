@@ -237,17 +237,19 @@ pub(super) fn fold(
             for (placement, credit) in
                 std::iter::once((role.placement(kind.as_str()), credit)).chain(owner)
             {
-                let effort = &mut tallies.entry(placement).effort;
-                for (start, window) in [
-                    (window_starts.year, &mut effort.year),
-                    (window_starts.month, &mut effort.month),
-                    (window_starts.week, &mut effort.week),
-                    (window_starts.day, &mut effort.day),
-                ] {
-                    if second >= start {
-                        window.merge(credit);
+                tallies.with_entry(placement, |role_tally| {
+                    let effort = &mut role_tally.effort;
+                    for (start, window) in [
+                        (window_starts.year, &mut effort.year),
+                        (window_starts.month, &mut effort.month),
+                        (window_starts.week, &mut effort.week),
+                        (window_starts.day, &mut effort.day),
+                    ] {
+                        if second >= start {
+                            window.merge(credit);
+                        }
                     }
-                }
+                });
             }
         }
     }
