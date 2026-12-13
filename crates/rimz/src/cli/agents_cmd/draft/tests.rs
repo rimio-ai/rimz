@@ -2739,6 +2739,58 @@ mod slots_and_edit {
         }
     }
 
+    #[test]
+    fn launch_flag_value_mode_matches_launch_grammar() {
+        for flag in [
+            "--model",
+            "--tier",
+            "--harness",
+            "--effort",
+            "--name",
+            "-n",
+            "--worktree",
+            "-w",
+            "--channel",
+            "--cwd",
+            "--resume",
+            "--append-system-prompt-file",
+        ] {
+            assert_eq!(
+                launch_flag_value_mode(flag),
+                LaunchFlagValue::Separate,
+                "{flag} should take a separate non-flag value"
+            );
+        }
+        assert_eq!(
+            launch_flag_value_mode("--prompt"),
+            LaunchFlagValue::SeparateAllowHyphen,
+            "--prompt should take a separate value allowing leading hyphens"
+        );
+        for flag in [
+            "--report",
+            "--bg",
+            "--yolo",
+            "--fast",
+            "--no-fast",
+            "-p",
+            "--print",
+            "--help",
+            "-h",
+            "--mux",
+            "--root",
+            "--color",
+            "--model=opus",
+            "--unknown",
+            "model",
+        ] {
+            assert_eq!(
+                launch_flag_value_mode(flag),
+                LaunchFlagValue::None,
+                "{flag} should not take a separate value"
+            );
+        }
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     enum OwnedPlace {
         Worktree { name: String, from_trunk: bool },
