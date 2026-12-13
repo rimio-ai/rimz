@@ -22,7 +22,7 @@ impl FromStr for SkillName {
     type Err = SkillListErr;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        if value.starts_with('+') {
+        if value.trim_start().starts_with('+') {
             return Err(SkillListErr::PlusEntry(value.to_owned()));
         }
         if value.is_empty()
@@ -322,6 +322,22 @@ mod tests {
             toml::from_str("agent = 'claude'\nskills = []").unwrap();
         assert_eq!(omitted.skills, None);
         assert_eq!(empty.skills, Some(Vec::new()));
+    }
+
+    #[test]
+    fn skill_name_with_leading_whitespace_before_plus_returns_plus_entry() {
+        assert_eq!(
+            " +commit".parse::<SkillName>(),
+            Err(SkillListErr::PlusEntry(" +commit".to_owned()))
+        );
+        assert_eq!(
+            "\t+commit".parse::<SkillName>(),
+            Err(SkillListErr::PlusEntry("\t+commit".to_owned()))
+        );
+        assert_eq!(
+            " commit".parse::<SkillName>(),
+            Err(SkillListErr::InvalidName(" commit".to_owned()))
+        );
     }
 
     #[test]
