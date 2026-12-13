@@ -1127,6 +1127,37 @@ fn surface_diff_noops_on_equal_values() {
 }
 
 #[test]
+fn surface_diff_for_record_reparses_rich_task_values() {
+    let rich = |flt: &str| {
+        let config: ProjectConfig = toml::from_str(&format!(
+            "[tasks.rich]\nkind = \"shell\"\nargs = {{ pos = 7, neg = -3, flt = {flt}, nan = nan, inf = inf, ok = true, when = 2026-01-01T00:00:00Z, list = [\"x\", {{ nested = 4 }}] }}\n"
+        ))
+        .expect("parse rich config");
+        surface_snapshot(&config, &BTreeMap::new(), &BTreeMap::new())
+    };
+    let granted = rich("1.5");
+    let record = TrustRecord {
+        project_root: PathBuf::from("/project"),
+        surface_hash: granted.hash.clone(),
+        surface_json: granted.json.clone(),
+        granted_at: Timestamp::now(),
+    };
+    let record_path = Path::new("/home/trust.toml");
+
+    let unchanged = surface_diff_for_record(record_path, &record, &granted.json)
+        .expect("rich granted surface reparses");
+    assert!(unchanged.is_empty(), "{unchanged:?}");
+
+    let changed = surface_diff_for_record(record_path, &record, &rich("2.5").json)
+        .expect("rich current surface reparses");
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert_eq!(changed[0].kind, SurfaceDiffKind::Changed);
+    assert_eq!(changed[0].path.last().map(String::as_str), Some("flt"));
+    assert_eq!(changed[0].granted, Some(Value::from(1.5)));
+    assert_eq!(changed[0].current, Some(Value::from(2.5)));
+}
+
+#[test]
 fn unconverted_profiles_and_profileless_configs_keep_pinned_hashes() {
     let unconverted_toml = "[profiles.planner]\nagent = \"claude\"\nargs = \"--safe\"\n\n\
          [subagents.profiles.reviewer]\nagent = \"codex\"\n\n\
