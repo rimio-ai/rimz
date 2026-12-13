@@ -69,6 +69,16 @@ pub use hidden_views::testkit::{HiddenViewSweep, start_hidden_view_sweep};
 #[cfg(feature = "testkit")]
 pub use play::{PlayError, PlayOptions, play};
 
+#[cfg(feature = "testkit")]
+pub fn fire_timers(
+    runtime: &crate::RuntimePaths,
+    mux: MuxName,
+    now: &jiff::ZonedDateTime,
+    last_message_sweep: &mut Option<(jiff::Timestamp, jiff::Timestamp)>,
+) {
+    cache_refresh::fire_timers(runtime, mux, now, last_message_sweep);
+}
+
 /// Send a pane-addressed left-button press through the host's room socket.
 #[cfg(feature = "testkit")]
 pub fn send_click(

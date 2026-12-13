@@ -838,3 +838,581 @@ mod hibernate_producer {
             });
     }
 }
+
+mod refresh_tick {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use rimz::agents::account::{
+        AccountUsageKey, AccountsCache, ProviderRecord, RateLimitCacheEntry, RateLimitsCache,
+        RecordedLogin, read_rate_limits_cache,
+    };
+    use rimz::agents::context::{ProviderAccountScope, WindowSource};
+    use rimz::agents::spending::{
+        ChartSpend, ProviderSpendingCache, SpendScope, Spending, WorkspaceSpendingCache,
+        local_day_index, local_day_start_secs, read_provider_spending_cache,
+        read_workspace_spending_cache, utc_month_start_secs, write_provider_spending_cache,
+        write_workspace_spending_cache,
+    };
+    use rimz::agents::{AgentAccount, AgentRateLimits, RateLimitWindow};
+    use rimz::config::MachineConfig;
+    use rimz::harness::cache_keepalive::SeatPolicy;
+    use rimz::ids::{AgentKind, LoginKey, MuxName};
+    use rimz::sidebar::enrich::{FoldOpts, WorkspaceSnapshot, enrich_workspace, project_local};
+    use rimz::sidebar::produce::refresh_producer_caches;
+    use rimz::sidebar::refresh::ProducerRefreshState;
+    use rimz::testkit::fleet::{ScaleRoom, seed_scale_room};
+    use rimz::testkit::host_pass::{Counter, thread_counters};
+
+    const AGENTS: usize = 163;
+    const PANES: usize = 80;
+
+    fn in_offline_pinned_env<T>(root: &std::path::Path, run: impl FnOnce() -> T) -> T {
+        let mut env: BTreeMap<String, String> = [
+            ("HOME", "home"),
+            ("RIMZ_HOME", "rimz"),
+            ("TMPDIR", "tmp"),
+            ("XDG_CONFIG_HOME", "xdg/config"),
+            ("XDG_STATE_HOME", "xdg/state"),
+            ("XDG_DATA_HOME", "xdg/data"),
+            ("XDG_CACHE_HOME", "xdg/cache"),
+            ("RIMZ_TEST_PRESSURE_ROOT", "pressure"),
+        ]
+        .into_iter()
+        .map(|(key, dir)| {
+            (
+                key.to_owned(),
+                root.join(dir).to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+        env.insert("RIMZ_OAUTH_USAGE_OFFLINE".to_owned(), "1".to_owned());
+        rimz::utils::env::with_frame(env, root.to_path_buf(), run)
+    }
+
+    struct WarmPassFixture {
+        tempdir: TempDir,
+        paths: rimz::StatePaths,
+        runtime: rimz::RuntimePaths,
+        frame: rimz::sidebar::frame::PaneFrame,
+        workspace: WorkspaceSnapshot,
+        project_root: Option<PathBuf>,
+        worktree_roots: Vec<PathBuf>,
+        worktree_home: Option<PathBuf>,
+        refresh_state: ProducerRefreshState,
+        last_message_sweep: Option<(jiff::Timestamp, jiff::Timestamp)>,
+    }
+
+    impl WarmPassFixture {
+        fn new() -> Self {
+            let (tempdir, paths, runtime) = workspace();
+            let (
+                frame,
+                workspace,
+                project_root,
+                worktree_roots,
+                worktree_home,
+                refresh_state,
+                last_message_sweep,
+            ) = in_offline_pinned_env(tempdir.path(), || {
+                let frame = seed_scale_room(
+                    &paths,
+                    &runtime,
+                    ScaleRoom {
+                        agents: AGENTS,
+                        panes: PANES,
+                        ended_sessions: 0,
+                        orphan_contexts: 0,
+                    },
+                )
+                .expect("scale room");
+                let now = jiff::Timestamp::now();
+                let now_ms = rimz::utils::time::unix_now_ms();
+                seed_logged_in_accounts(&runtime, now_ms);
+                seed_rate_limits(&runtime, now, now_ms);
+                seed_pr_state(&runtime, &frame, now_ms);
+                seed_spending(&runtime, None, &[], None, now_ms);
+                let store = rimz::Store::open(paths.clone(), runtime.clone()).expect("store");
+                let base = store.snapshot().expect("snapshot");
+                let workspace = enrich_workspace(
+                    base,
+                    Some(&frame),
+                    &paths,
+                    &runtime,
+                    Some(&store),
+                    FoldOpts {
+                        producing: false,
+                        fresh_roots: None,
+                        config: None,
+                        lanes: None,
+                        agent_projection: Default::default(),
+                    },
+                    &rimz::diag::DiagSink::disabled(),
+                );
+                let projected = project_local(workspace.clone(), Some(&frame), None);
+                let project_root = projected.project_root.clone();
+                let worktree_roots = projected.worktree_roots.clone();
+                let worktree_home = projected.worktree_home.clone();
+                seed_spending(
+                    &runtime,
+                    project_root.as_deref(),
+                    &worktree_roots,
+                    worktree_home.as_deref(),
+                    rimz::utils::time::unix_now_ms(),
+                );
+                let mut refresh_state = ProducerRefreshState::default();
+                let mut last_message_sweep = None;
+                refresh_producer_caches(
+                    workspace.clone(),
+                    Some(&frame),
+                    &paths,
+                    &runtime,
+                    &rimz::diag::DiagSink::disabled(),
+                    &mut refresh_state,
+                )
+                .expect("warm-up refresh");
+                refresh_state.wait_for_pr_refresh();
+                let pr_state_bytes = std::fs::read(runtime.lane_path("pr-state.json"))
+                    .expect("read post-warm pr-state.json");
+                let pr_state: serde_json::Value =
+                    serde_json::from_slice(&pr_state_bytes).expect("parse post-warm pr-state.json");
+                assert_eq!(
+                    pr_state["states"].as_object().map(serde_json::Map::len),
+                    Some(PANES),
+                    "warm-up must keep seeded PR states"
+                );
+                assert_eq!(
+                    pr_state["branch_ci"].as_object().map(serde_json::Map::len),
+                    Some(PANES),
+                    "warm-up must keep seeded branch CI"
+                );
+                assert_eq!(
+                    pr_state["path_repos"].as_object().map(serde_json::Map::len),
+                    Some(PANES),
+                    "warm-up must keep seeded path repos"
+                );
+                let zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+                rimz::sidebar_pane::app::fire_timers(
+                    &runtime,
+                    MuxName::Zellij,
+                    &zoned,
+                    &mut last_message_sweep,
+                );
+                (
+                    frame,
+                    workspace,
+                    project_root,
+                    worktree_roots,
+                    worktree_home,
+                    refresh_state,
+                    last_message_sweep,
+                )
+            });
+            Self {
+                tempdir,
+                paths,
+                runtime,
+                frame,
+                workspace,
+                project_root,
+                worktree_roots,
+                worktree_home,
+                refresh_state,
+                last_message_sweep,
+            }
+        }
+    }
+
+    fn seed_logged_in_accounts(runtime: &rimz::RuntimePaths, now_ms: u64) {
+        let mut logins = BTreeMap::new();
+        for kind in rimz::agents::known_kinds() {
+            let login_key = LoginKey::default_for(AgentKind::new_unchecked(kind));
+            let record = if kind == "claude" {
+                ProviderRecord {
+                    probed_at_ms: now_ms,
+                    ok: true,
+                    account: Some(AgentAccount {
+                        plan: Some("max_5x".to_owned()),
+                        account_id: Some("acct-bench".to_owned()),
+                        metered: Some(true),
+                        version: Some("2.0.0".to_owned()),
+                        ..Default::default()
+                    }),
+                    login: Some(RecordedLogin::LoggedIn),
+                    login_at_ms: Some(now_ms),
+                    ..Default::default()
+                }
+            } else {
+                ProviderRecord {
+                    probed_at_ms: now_ms,
+                    ok: true,
+                    account: Some(AgentAccount {
+                        version: Some("2.0.0".to_owned()),
+                        ..Default::default()
+                    }),
+                    login: Some(RecordedLogin::LoggedOut),
+                    login_at_ms: Some(now_ms),
+                    ..Default::default()
+                }
+            };
+            logins.insert(login_key, record);
+        }
+        let cache = AccountsCache { logins };
+        std::fs::write(
+            runtime.shared_accounts_path(),
+            serde_json::to_vec(&cache).expect("accounts json"),
+        )
+        .expect("write accounts cache");
+    }
+
+    fn seed_rate_limits(runtime: &rimz::RuntimePaths, now: jiff::Timestamp, now_ms: u64) {
+        let resets_at = now
+            .checked_add(jiff::SignedDuration::from_secs(2 * 3600))
+            .expect("future reset");
+        let login = LoginKey::default_for(AgentKind::new_unchecked("claude"));
+        let key = AccountUsageKey::new(login, ProviderAccountScope::KindWide);
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            key,
+            RateLimitCacheEntry {
+                scope: ProviderAccountScope::KindWide,
+                account_key: Some("acct-bench".to_owned()),
+                limits: AgentRateLimits {
+                    windows: vec![RateLimitWindow {
+                        used_percentage: Some(42),
+                        resets_at: Some(resets_at),
+                        duration_mins: Some(300),
+                        observed_at: Some(now),
+                        source: WindowSource::Authoritative,
+                        ..Default::default()
+                    }],
+                },
+                ..Default::default()
+            },
+        );
+        let cache = RateLimitsCache {
+            version: RateLimitsCache::default().version,
+            refreshed_at_ms: now_ms,
+            entries,
+        };
+        let path = RateLimitsCache::shared_path(runtime);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("rate limits parent");
+        }
+        std::fs::write(&path, serde_json::to_vec(&cache).expect("rate limits json"))
+            .expect("write rate limits");
+        assert_eq!(read_rate_limits_cache(&path).entries.len(), 1);
+    }
+
+    fn seed_pr_state(
+        runtime: &rimz::RuntimePaths,
+        frame: &rimz::sidebar::frame::PaneFrame,
+        now_ms: u64,
+    ) {
+        let mut path_repos = serde_json::Map::new();
+        let mut branch_ci = serde_json::Map::new();
+        let mut states = serde_json::Map::new();
+        for (index, pane) in frame.to_pane_refs().into_iter().enumerate() {
+            let cwd = pane.cwd.unwrap_or_else(|| format!("/tmp/bench-wt-{index}"));
+            path_repos.insert(cwd.clone(), serde_json::json!("org/repo"));
+            branch_ci.insert(cwd.clone(), serde_json::json!("passing"));
+            let pr = serde_json::json!({
+                "number": 1000 + index,
+                "url": format!("https://example.test/org/repo/pull/{}", 1000 + index),
+                "state": "open",
+                "ci": "passing",
+                "ci_sha": format!("{index:040x}"),
+                "open": {
+                    "head": format!("{index:040x}"),
+                    "mergeability": {
+                        "state": "mergeable",
+                        "head": format!("{index:040x}")
+                    }
+                }
+            });
+            states.insert(cwd, pr);
+        }
+        let payload = serde_json::json!({
+            "states": states,
+            "branch_ci": branch_ci,
+            "branches": {},
+            "repos": { "org/repo": { "ok": true, "refreshed_at_ms": now_ms } },
+            "path_repos": path_repos,
+        });
+        let path = runtime.lane_path("pr-state.json");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("pr state parent");
+        }
+        std::fs::write(&path, serde_json::to_vec(&payload).expect("pr state json"))
+            .expect("write pr state");
+    }
+
+    fn seed_spending(
+        runtime: &rimz::RuntimePaths,
+        project_root: Option<&std::path::Path>,
+        worktree_roots: &[PathBuf],
+        worktree_home: Option<&std::path::Path>,
+        now_ms: u64,
+    ) {
+        let now_secs = now_ms / 1000;
+        let day_cutoff_secs = local_day_start_secs(now_secs, None).expect("local day start");
+        let month_cutoff_secs = utc_month_start_secs(now_secs).expect("utc month start");
+        let today = local_day_index(now_secs, Some("UTC")).expect("utc day index");
+        let provider_path = runtime.shared_provider_spending_path();
+        assert!(
+            write_provider_spending_cache(
+                &provider_path,
+                &ProviderSpendingCache {
+                    refreshed_at_ms: now_ms,
+                    day_cutoff_secs,
+                    month_cutoff_secs,
+                    timezone: "UTC".into(),
+                    chart: ChartSpend {
+                        today,
+                        ..Default::default()
+                    },
+                    spending: Spending::default(),
+                    ..Default::default()
+                },
+            ),
+            "write provider spending cache"
+        );
+        assert!(
+            read_provider_spending_cache(&provider_path).is_fresh(now_ms),
+            "seeded provider spending cache must be fresh"
+        );
+        let scope = SpendScope::for_workspace(project_root, worktree_roots, worktree_home);
+        if !scope.is_empty() {
+            let scope_hash = scope.hash();
+            let ws_path = runtime.workspace_spending_path(&scope_hash);
+            write_workspace_spending_cache(
+                &ws_path,
+                &WorkspaceSpendingCache {
+                    refreshed_at_ms: now_ms,
+                    scope_hash: scope_hash.clone(),
+                    day_cutoff_secs,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                read_workspace_spending_cache(&ws_path).is_fresh(now_ms, &scope_hash),
+                "seeded workspace spending cache must be fresh"
+            );
+        }
+    }
+
+    #[divan::bench(sample_count = 10, sample_size = 1, skip_ext_time)]
+    fn warm_pass(bencher: Bencher) {
+        let mut allocs = (0usize, 0usize);
+        let mut rate_limit_publishes = 0u64;
+        let mut ci_source_decodes = 0u64;
+        let mut seat_policy_loads = 0u64;
+        let mut apply_machine_config = 0u64;
+        bencher
+            .with_inputs(WarmPassFixture::new)
+            .bench_local_refs(|fixture| {
+                let now_ms = rimz::utils::time::unix_now_ms();
+                if !read_provider_spending_cache(&fixture.runtime.shared_provider_spending_path())
+                    .is_fresh(now_ms)
+                {
+                    seed_spending(
+                        &fixture.runtime,
+                        fixture.project_root.as_deref(),
+                        &fixture.worktree_roots,
+                        fixture.worktree_home.as_deref(),
+                        now_ms,
+                    );
+                }
+                let counters = thread_counters();
+                let workspace = fixture.workspace.clone();
+                let zoned = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC);
+                let before_rl = counters.get(Counter::RateLimitPublish);
+                let before_sp = counters.get(Counter::SeatPolicyLoad);
+                let before_amc = counters.get(Counter::ApplyMachineConfig);
+                let mut before_ci = 0usize;
+                let mut after_ci = 0usize;
+                allocs = in_offline_pinned_env(fixture.tempdir.path(), || {
+                    counted(|| {
+                        refresh_producer_caches(
+                            workspace,
+                            Some(&fixture.frame),
+                            &fixture.paths,
+                            &fixture.runtime,
+                            &rimz::diag::DiagSink::disabled(),
+                            &mut fixture.refresh_state,
+                        )
+                        .expect("warm refresh");
+                        before_ci = rimz::testkit::lane_cache_read_counts().1;
+                        rimz::sidebar_pane::app::fire_timers(
+                            &fixture.runtime,
+                            MuxName::Zellij,
+                            &zoned,
+                            &mut fixture.last_message_sweep,
+                        );
+                        after_ci = rimz::testkit::lane_cache_read_counts().1;
+                    })
+                });
+                rate_limit_publishes = counters.get(Counter::RateLimitPublish) - before_rl;
+                ci_source_decodes = (after_ci - before_ci) as u64;
+                seat_policy_loads = counters.get(Counter::SeatPolicyLoad) - before_sp;
+                apply_machine_config = counters.get(Counter::ApplyMachineConfig) - before_amc;
+            });
+        writeln!(
+            std::io::stderr(),
+            "refresh_tick warm_pass: agents={AGENTS} panes={PANES} allocations={} bytes={} rate_limit_publishes={rate_limit_publishes} ci_source_decodes={ci_source_decodes} seat_policy_loads={seat_policy_loads} apply_machine_config={apply_machine_config}",
+            allocs.0,
+            allocs.1
+        )
+        .expect("refresh_tick figures");
+    }
+
+    struct SeatPolicyFixture {
+        tempdir: TempDir,
+        config: std::sync::Arc<MachineConfig>,
+        project_root: Option<PathBuf>,
+        profiles: usize,
+        subagents: usize,
+        teams: usize,
+    }
+
+    impl SeatPolicyFixture {
+        fn new(kind: &str) -> Self {
+            let tempdir = TempDir::new().expect("tempdir");
+            let rimz_home = tempdir.path().join("rimz");
+            let project_root = tempdir.path().join("project");
+            std::fs::create_dir_all(&rimz_home).expect("rimz home");
+            std::fs::create_dir_all(&project_root).expect("project root");
+            if kind != "bench_default" {
+                seed_real_shaped_definitions(&rimz_home);
+            }
+            if kind == "real_shaped_trusted_repo" {
+                let repo_rimz = project_root.join(".rimz");
+                std::fs::create_dir_all(&repo_rimz).expect("repo rimz");
+                std::fs::write(
+                    repo_rimz.join("config.toml"),
+                    "[tasks.check]\nkind = \"shell\"\nargs = [\"true\"]\ntimeout = \"5m\"\ncron = \"0 * * * *\"\n",
+                )
+                .expect("write repo config");
+            }
+            let config = in_offline_pinned_env(tempdir.path(), || {
+                if kind == "real_shaped_trusted_repo" {
+                    rimz::trust::grant(&project_root).expect("grant trust");
+                }
+                MachineConfig::load_lenient()
+            });
+            assert!(
+                config.notices.definition_errors.is_empty(),
+                "fixture definition errors: {:?}",
+                config.notices.definition_errors
+            );
+            assert!(
+                config.notices.failed_definitions.is_empty(),
+                "fixture failed definitions: {:?}",
+                config.notices.failed_definitions
+            );
+            let profiles = config.agents.profiles.0.len();
+            let subagents = config.subagents.profiles.0.len();
+            let teams = config.agents.teams.0.len();
+            Self {
+                tempdir,
+                config,
+                project_root: Some(project_root),
+                profiles,
+                subagents,
+                teams,
+            }
+        }
+    }
+
+    fn seed_real_shaped_definitions(rimz_home: &std::path::Path) {
+        let traits_dir = rimz_home.join("traits");
+        let agents_dir = rimz_home.join("agents");
+        let subagents_dir = rimz_home.join("subagents");
+        let teams_dir = rimz_home.join("teams");
+        for dir in [&traits_dir, &agents_dir, &subagents_dir, &teams_dir] {
+            std::fs::create_dir_all(dir).expect("definition dir");
+        }
+        let trait_body = "T".repeat(1_800);
+        for index in 0..16 {
+            std::fs::write(
+                traits_dir.join(format!("trait-{index}.md")),
+                format!("Trait {index}.\n\n{trait_body}\n"),
+            )
+            .expect("write trait");
+        }
+        std::fs::write(
+            agents_dir.join("claude.md"),
+            "---\ndescription: Foundation.\n---\nBase.\n",
+        )
+        .expect("write claude foundation");
+        let agent_body = "A".repeat(4_800);
+        for index in 0..47 {
+            let trait_name = format!("trait-{}", index % 16);
+            std::fs::write(
+                agents_dir.join(format!("agent-{index}.md")),
+                format!(
+                    "---\ndescription: Bench agent {index}.\nharness: claude\ntools: [Bash]\ntraits: [{trait_name}]\n---\nAgent {index} ${{traits}}\n\n{agent_body}\n"
+                ),
+            )
+            .expect("write agent");
+        }
+        let subagent_body = "S".repeat(3_600);
+        for index in 0..19 {
+            std::fs::write(
+                subagents_dir.join(format!("subagent-{index}.md")),
+                format!(
+                    "---\ndescription: Bench subagent {index}.\nharness: claude\ntools: [Bash]\n---\nSubagent {index}.\n\n{subagent_body}\n"
+                ),
+            )
+            .expect("write subagent");
+        }
+        let team_body = "M".repeat(6_000);
+        for index in 0..10 {
+            let base = (index * 4) % 47;
+            let content = format!(
+                "---\ndescription: Bench team {index}.\nleader: lead\nstages: [Plan, Implement, Review, Verify]\nroles:\n  - profile: agent-{}\n    role: lead\n    owns: [Plan]\n  - profile: agent-{}\n    role: worker\n    owns: [Implement]\n  - profile: agent-{}\n    role: reviewer\n    owns: [Review]\n  - profile: agent-{}\n    role: verifier\n    owns: [Verify]\n---\nTeam {index}.\n\n{team_body}\n",
+                base,
+                (base + 1) % 47,
+                (base + 2) % 47,
+                (base + 3) % 47,
+            );
+            std::fs::write(teams_dir.join(format!("team-{index}.md")), content)
+                .expect("write team");
+        }
+    }
+
+    #[divan::bench(
+        args = ["bench_default", "real_shaped_no_repo", "real_shaped_trusted_repo"],
+        sample_count = 10,
+        sample_size = 1,
+        skip_ext_time
+    )]
+    fn seat_policy_load(bencher: Bencher, kind: &str) {
+        let mut allocs = (0usize, 0usize);
+        let mut shape = (0usize, 0usize, 0usize);
+        bencher
+            .with_inputs(|| SeatPolicyFixture::new(kind))
+            .bench_local_refs(|fixture| {
+                shape = (fixture.profiles, fixture.subagents, fixture.teams);
+                allocs = in_offline_pinned_env(fixture.tempdir.path(), || {
+                    counted(|| {
+                        divan::black_box(SeatPolicy::load(
+                            &fixture.config,
+                            fixture.project_root.as_deref(),
+                        ));
+                    })
+                });
+            });
+        writeln!(
+            std::io::stderr(),
+            "seat_policy_load fixture={kind}: profiles={} subagents={} teams={} allocations={} bytes={}",
+            shape.0,
+            shape.1,
+            shape.2,
+            allocs.0,
+            allocs.1
+        )
+        .expect("seat_policy_load figures");
+    }
+}
