@@ -15,29 +15,183 @@ fn cache_compaction_releases_spare_capacity() {
         cached_file(&file, entries),
         cached_file(Path::new("/x/absent.jsonl"), absent_entries),
     ]);
+    let absent_cap_before = cache.files["/x/absent.jsonl"].entries.capacity();
+    let map_cap_before = cache.files.capacity();
     assert!(compact_spending_cache(
         &mut cache,
         &[spending_file(claude_adapter(), file)],
         NOW_SECS,
     ));
-    assert!(cache.files["/x/compacted.jsonl"].entries.len() < 10);
-    let actual = (
-        cache
-            .files
-            .values()
-            .map(|file| file.entries.capacity())
-            .sum::<usize>(),
+    let compacted = &cache.files["/x/compacted.jsonl"].entries;
+    assert!(compacted.len() < 10);
+    assert_eq!(compacted.capacity(), compacted.len());
+    assert_eq!(
+        cache.files["/x/absent.jsonl"].entries.capacity(),
+        absent_cap_before
+    );
+    assert_eq!(cache.files.capacity(), map_cap_before);
+}
+
+#[test]
+fn cache_compaction_noop_leaves_capacities_unchanged() {
+    let file = PathBuf::from("/x/active.jsonl");
+    let mut entries = Vec::with_capacity(128);
+    entries.push(cached_entry(NOW_SECS - 60, 1.0, "recent-a"));
+    entries.push(cached_entry(NOW_SECS, 2.0, "recent-b"));
+    let mut cache = SpendingDiskCache {
+        files: HashMap::with_capacity(128),
+        ..Default::default()
+    };
+    cache.files.extend([cached_file(&file, entries)]);
+    let entries_cap_before = cache.files["/x/active.jsonl"].entries.capacity();
+    let map_cap_before = cache.files.capacity();
+
+    assert!(!compact_spending_cache(
+        &mut cache,
+        &[spending_file(claude_adapter(), file)],
+        NOW_SECS,
+    ));
+    assert_eq!(
+        cache.files["/x/active.jsonl"].entries.capacity(),
+        entries_cap_before
+    );
+    assert_eq!(cache.files.capacity(), map_cap_before);
+}
+
+#[test]
+fn cache_eviction_shrinks_file_map_without_shrinking_surviving_entries() {
+    let old_mtime = NOW_SECS - WIDEST_SPEND_WINDOW_SECS - SKIP_PARSE_MARGIN_SECS - 10;
+    let mut surviving_entries = Vec::with_capacity(128);
+    surviving_entries.push(cached_entry(NOW_SECS - 60, 1.0, "surviving"));
+    let mut cache = SpendingDiskCache {
+        files: HashMap::with_capacity(1000),
+        ..Default::default()
+    };
+    cache.files.extend([
+        cached_file(Path::new("/x/surviving.jsonl"), surviving_entries),
+        (
+            "/x/expired.jsonl".to_owned(),
+            FileCacheEntry {
+                stat: crate::agents::TranscriptStat {
+                    mtime_secs: i64::try_from(old_mtime).unwrap(),
+                    ..crate::agents::TranscriptStat::default()
+                },
+                cursor: SpendCursor::default(),
+                origin_path: None,
+                entries: vec![cached_entry(old_mtime, 1.0, "expired")],
+                unknown_models: BTreeMap::new(),
+            },
+        ),
+    ]);
+    let surviving_cap_before = cache.files["/x/surviving.jsonl"].entries.capacity();
+    let map_cap_before = cache.files.capacity();
+
+    assert!(compact_spending_cache(&mut cache, &[], NOW_SECS));
+    assert!(!cache.files.contains_key("/x/expired.jsonl"));
+    assert!(cache.files.contains_key("/x/surviving.jsonl"));
+    assert!(cache.files.capacity() < map_cap_before);
+    assert_eq!(
         cache.files.capacity(),
+        HashMap::<String, FileCacheEntry>::with_capacity(cache.files.len()).capacity()
     );
-    let expected = (
-        cache
-            .files
-            .values()
-            .map(|file| file.entries.len())
-            .sum::<usize>(),
-        HashMap::<String, FileCacheEntry>::with_capacity(cache.files.len()).capacity(),
+    assert_eq!(
+        cache.files["/x/surviving.jsonl"].entries.capacity(),
+        surviving_cap_before
     );
-    assert_eq!(actual, expected);
+}
+
+#[test]
+fn read_spending_cache_lands_exact_entry_vectors() {
+    let dir = TempDir::new().unwrap();
+    let cache_path = dir.path().join("spending.json");
+    let entries = (0..5)
+        .map(|i| cached_entry(NOW_SECS - 60 - i, 1.0, &format!("s-{i}")))
+        .collect();
+    let cache = SpendingDiskCache {
+        version: SPENDING_CACHE_VERSION,
+        files: HashMap::from([cached_file(Path::new("/x/decoded.jsonl"), entries)]),
+        ..Default::default()
+    };
+    assert!(write_spending_cache(&cache_path, &cache));
+
+    let decoded = read_spending_cache(&cache_path);
+    let decoded_entries = &decoded.files["/x/decoded.jsonl"].entries;
+    assert_eq!(decoded_entries.len(), 5);
+    assert_eq!(decoded_entries.capacity(), 5);
+}
+
+#[test]
+fn cold_parse_insert_lands_exact_entry_vector() {
+    let dir = TempDir::new().unwrap();
+    let lines = [
+        claude_line_ago(300, 1.0, "msg-0", "req-0"),
+        claude_line_ago(300, 1.0, "msg-0", "req-0"),
+        claude_line_ago(300, 1.0, "msg-0", "req-0"),
+        claude_line_ago(300, 1.0, "msg-0", "req-0"),
+        claude_line_ago(240, 1.0, "msg-1", "req-1"),
+        claude_line_ago(180, 1.0, "msg-2", "req-2"),
+        claude_line_ago(120, 1.0, "msg-3", "req-3"),
+        claude_line_ago(60, 1.0, "msg-4", "req-4"),
+    ];
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let path = write_jsonl(dir.path(), "cold.jsonl", &refs);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW_SECS - 30))
+        .unwrap();
+    let key = path.to_string_lossy().into_owned();
+    let files = [spending_file(claude_adapter(), path.clone())];
+    let mut cache = SpendingDiskCache::default();
+    let mut before_compact_dims = None;
+    let mut tick = |_: &SpendingDiskCache, _: SpendProgress| {};
+    let mut on_jobs_scheduled = |_: &WalkStats| {};
+    let mut stats = WalkStats::default();
+    refresh_spending_cache(
+        &files,
+        &mut cache,
+        &PriceBook::default(),
+        NOW_SECS,
+        &HashMap::new(),
+        &mut stats,
+        &mut RefreshCallbacks {
+            on_jobs_scheduled: &mut on_jobs_scheduled,
+            tick: &mut tick,
+            before_compact: &mut |cache, _, _, _| {
+                before_compact_dims = cache
+                    .files
+                    .get(&key)
+                    .map(|entry| (entry.entries.capacity(), entry.entries.len()));
+            },
+        },
+    );
+    assert_eq!(before_compact_dims, Some((5, 5)));
+    assert_eq!(cache.files[&key].entries.len(), 5);
+    assert_eq!(cache.files[&key].entries.capacity(), 5);
+
+    append_line(&path, &claude_line_ago(10, 1.0, "msg-5", "req-5"));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW_SECS - 5))
+        .unwrap();
+    refresh_spending_cache(
+        &files,
+        &mut cache,
+        &PriceBook::default(),
+        NOW_SECS,
+        &HashMap::new(),
+        &mut stats,
+        &mut RefreshCallbacks {
+            on_jobs_scheduled: &mut on_jobs_scheduled,
+            tick: &mut tick,
+            before_compact: &mut |_, _, _, _| {},
+        },
+    );
+    assert_eq!(cache.files[&key].entries.len(), 6);
+    assert!(cache.files[&key].entries.capacity() > 6);
 }
 
 #[test]
