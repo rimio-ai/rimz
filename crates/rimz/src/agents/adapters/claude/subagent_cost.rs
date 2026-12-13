@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
+use jiff::Timestamp;
+
 use crate::agents::AgentUsageSummary;
+use crate::agents::context::reading::{CallSplit, ContextReading};
 use crate::agents::context::{PricedRequest, SubagentUsageCursor};
 use crate::agents::pricing::{PriceBook, TokenSplit};
 use crate::agents::spending::{SplitPrice, lookup_split_price, should_replace_usage_duplicate};
@@ -86,13 +89,20 @@ fn fold_entry(cursor: &mut SubagentUsageCursor, entry: &ClaudeEntry, prices: &Pr
     if main.is_empty() {
         return;
     }
-    cursor.last_call = Some(AgentUsageSummary {
-        fresh_input_tokens: Some(main.input),
-        cache_read_input_tokens: Some(main.cache_read),
-        cache_write_input_tokens: Some(main.cache_write.saturating_add(main.cache_write_1h)),
-        output_tokens: Some(main.output),
-        ..Default::default()
-    });
+    cursor.last_call = main
+        .cache_write
+        .checked_add(main.cache_write_1h)
+        .and_then(|cache_write| {
+            CallSplit::new(
+                Some(main.input),
+                Some(cache_write),
+                Some(main.cache_read),
+                Some(main.output),
+            )
+        })
+        .map(|call| {
+            AgentUsageSummary::from_reading(ContextReading::from_call(call, Timestamp::UNIX_EPOCH))
+        });
     let Some(mut request) = price_usage(
         &entry.message.usage,
         entry.message.model.as_deref(),

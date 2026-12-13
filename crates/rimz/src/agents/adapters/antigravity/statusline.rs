@@ -3,9 +3,9 @@
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
+use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
 use crate::agents::context::{
-    AgentAccount, AgentContext, AgentCurrentUsage, AgentTokenUsage, TurnSettle, TurnSettleOutcome,
-    clamp_pct,
+    AgentAccount, AgentContext, AgentTokenUsage, TurnSettle, TurnSettleOutcome,
 };
 use crate::agents::hook_types::ProviderRest;
 use crate::agents::payload::non_empty_trimmed;
@@ -170,31 +170,43 @@ impl<'a> StatuslinePayload<'a> {
         let cu = cw
             .and_then(|c| c.get("current_usage"))
             .and_then(Value::as_object);
-        let usage = AgentCurrentUsage {
-            input_tokens: cu.and_then(|u| u64_field(u, "input_tokens")),
-            output_tokens: cu.and_then(|u| u64_field(u, "output_tokens")),
-            cache_creation_input_tokens: cu
-                .and_then(|u| u64_field(u, "cache_creation_input_tokens")),
-            cache_read_input_tokens: cu.and_then(|u| u64_field(u, "cache_read_input_tokens")),
-        };
-        let current_usage = (usage.input_tokens.is_some()
-            || usage.output_tokens.is_some()
-            || usage.cache_creation_input_tokens.is_some()
-            || usage.cache_read_input_tokens.is_some())
-        .then_some(usage);
+        let call = cu.and_then(|u| {
+            CallSplit::new(
+                u64_field(u, "input_tokens"),
+                u64_field(u, "cache_creation_input_tokens"),
+                u64_field(u, "cache_read_input_tokens"),
+                u64_field(u, "output_tokens"),
+            )
+        });
         let window_size = cw.and_then(|c| u64_field(c, "context_window_size"));
-        let used_pct = cw.and_then(|c| f64_field(c, "used_percentage"));
-        let tokens =
-            (window_size.is_some() || used_pct.is_some() || current_usage.is_some()).then(|| {
-                AgentTokenUsage {
-                    context_window_size: window_size,
-                    used_percentage: clamp_pct(used_pct),
-                    current_context_tokens: reported_context_tokens(used_pct, window_size),
-                    current_usage,
-                    session_usage: None,
-                    ..AgentTokenUsage::default()
-                }
-            });
+        let used_pct = cw
+            .and_then(|c| f64_field(c, "used_percentage"))
+            .filter(|pct| pct.is_finite())
+            .map(|pct| pct.clamp(0.0, 100.0));
+        let occupancy = reported_context_tokens(used_pct, window_size)
+            .map(Occupancy::tokens)
+            .or_else(|| used_pct.and_then(Occupancy::percent));
+        let reading = match (occupancy, call) {
+            (Some(occ), Some(call)) => {
+                Some(ContextReading::provider_and_call(occ, call, observed_at))
+            }
+            (Some(occ), None) => Some(ContextReading::occupancy_only(
+                occ,
+                OccupancyMeasure::ProviderFigure,
+                observed_at,
+            )),
+            (None, Some(call)) => Some(ContextReading::from_call(call, observed_at)),
+            (None, None) => None,
+        };
+        let tokens = match reading {
+            Some(reading) => {
+                Some(AgentTokenUsage::from_reading(reading).with_context_window(window_size))
+            }
+            None if window_size.is_some() => {
+                Some(AgentTokenUsage::default().with_context_window(window_size))
+            }
+            None => None,
+        };
         let plan = str_field(self.0, "plan_tier").and_then(non_empty_trimmed);
         let account_id = str_field(self.0, "email").and_then(non_empty_trimmed);
         let account = (plan.is_some() || account_id.is_some()).then(|| AgentAccount {

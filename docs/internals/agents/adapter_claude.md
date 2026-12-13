@@ -259,9 +259,9 @@ The `usage` fields become the session's own readings, which `crates/rimz/src/sto
 
 | `usage` field | Internal |
 | --- | --- |
-| `context.tokens` | context tokens, the gauge numerator |
+| `context.tokens` | `Occupancy::tokens` (`current_context_tokens`), the gauge numerator |
 | `context.window` | `context_window_size` |
-| `context.percent` | `used_percentage` |
+| `context.percent` | companion percentage when `context.window` is absent, or percent-only `Occupancy` when `context.tokens` is absent |
 | `rateLimits[]`: `kind`, `percentUsed`, `resetsAt` | the five-hour, weekly and spend windows the statusline's `rate_limits` give; `resetsAt` is ISO text, the same instant as the statusline's epoch seconds |
 | `cost.usd` | `total_cost_usd`, which only rises |
 
@@ -270,10 +270,9 @@ The envelope's `claude_version` becomes `agent_version`, on every report. A `tur
 | `step` field | Internal |
 | --- | --- |
 | `model` | `model_id`, the id the API reports |
-| `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` | the `current_usage` split |
-| `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` | context tokens, in place of `context.tokens` |
+| `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` | the `CallSplit` paired with `usage.context.tokens` as `ProviderAndCall` (or standalone `Call` when `usage.context.tokens` is absent) |
 
-The split needs all four counts and one above zero; otherwise it drops, and the count comes from `usage` as on any report. An empty model drops alone. Taking the count from the split produces a paired `Call` reading for that response ([model.md](./model.md#context-readings-and-fill)). Any other report takes its model, when it carries none, from the newest request in the transcript tail the scan reads, and takes that request's split only when its input side equals the report's own count; a `turn.step` report never reads either from the tail.
+The split needs all four counts, one above zero, and a non-overflowing checked input sum; otherwise it drops, and the reading stays whatever `usage` supplied. An empty model drops alone. Pairing `usage.context.tokens` with the step's `CallSplit` keeps the provider occupancy intact alongside the step split ([model.md](./model.md#context-readings-and-fill)). Any other report takes its model, when it carries none, from the newest request in the transcript tail the scan reads, and takes that request's split only when its input side equals the report's own count; a `turn.step` report never reads either from the tail.
 
 The figures are the engine's own, the ones the statusline shows (Claude Code 2.1.327), except `context.percent`, which is a share of `context.window` where the statusline's `used_percentage` measures the auto-compact window (Claude Code 2.1.345, [rich context](#rich-context)). The first windows a session reports take the owner-start floor of the feed's parent process when its `comm` matches `claude`; a versioned child's bare-version `comm` skips that floor ([Process identity](#process-identity)). A field of another shape drops alone, and a report without `usage` still checks in. A report that names a transcript also runs the [turn-death](#turn-death-marker), [denial](#turn-ending-denial-marker) and [interruption](#turn-interruption-marker) scans over its root tail, and reads fast mode from it. When the report is a main-loop `turn.complete` with `reason: "aborted"` and the tail holds no interruption, the feed reads it again, at most five more times 100 ms apart, and stops at the first marker. A marker lands only when its transcript stamp is newer than the stored marker of its kind, so a stale tail never moves one backwards. A transcript the feed cannot read keeps the readings.
 
@@ -297,19 +296,18 @@ The markers come from `crates/rimz/src/agents/adapters/claude/local_context.rs::
 
 ## Context and transcript
 
-Claude names the session log in every hook payload's `transcript_path`. For the hook-time usage read, `decode_hook` takes the newest assistant `message.usage` in the bounded tail, summing token totals with saturating arithmetic; root usage scans skip records with `isSidechain: true` or a non-empty `agentId` before checking both `compact_boundary` and `message.usage`:
+Claude names the session log in every hook payload's `transcript_path`. For the hook-time usage read, `decode_hook` takes the newest assistant `message.usage` in the bounded tail and builds a `Call` reading through checked input arithmetic (`CallSplit::new`); root usage scans skip records with `isSidechain: true` or a non-empty `agentId` before checking both `compact_boundary` and `message.usage`:
 
 | Transcript field | Internal |
 | --- | --- |
-| `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` | context tokens, the gauge numerator |
-| context tokens + `output_tokens` | `total_tokens`, root sessions only |
+| `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` | `Call` input occupancy, the gauge numerator |
 | `input_tokens` | `fresh_input_tokens` |
 | `cache_read_input_tokens` | `cache_read_input_tokens` |
 | `cache_creation_input_tokens` | `cache_write_input_tokens` |
 | `output_tokens` | `output_tokens` |
 | `message.model` | `model`, the bare id |
 
-The four components travel with their total so the card can show where the window went. A warm session is mostly cache reads, and 250k tokens of cache reuse reads very differently from 250k of fresh input. When the whole file was read and holds no assistant usage or compaction boundary, the adapter reports `total_tokens = 0` and leaves the split `None`. A bounded tail without either supplies no reading, which preserves the prior total under the shared [reading rules](./adapter.md#reading-rules).
+The four components travel as one `Call` reading so the card derives occupancy from the input side without adding output tokens while showing where the window went. A warm session is mostly cache reads, and 250k tokens of cache reuse reads very differently from 250k of fresh input. When the whole file was read and holds no assistant usage or compaction boundary, the adapter reports an explicit zero `OccupancyOnly` reading (`total_tokens = 0`) and leaves the split `None`. A bounded tail without either supplies no reading, which preserves the prior reading under the shared [reading rules](./adapter.md#reading-rules).
 
 A finished compaction writes a `{"type":"system","subtype":"compact_boundary","compactMetadata":{…}}` record, and no usage-bearing record follows it until the next API call. This shape is observed in transcripts on disk, not documented upstream. Every usage record older than the boundary was measured before the compaction, so a boundary met first in the newest-first walk ends it. The reading is then `total_tokens = compactMetadata.postTokens` with no split, or no reading at all when `postTokens` is absent. A usage record newer than the boundary wins. When the 64 KiB tail holds neither record and did not reach byte zero, Claude retries once with a 1 MiB budget. The compaction hooks (`PreCompact`, `SessionStart:compact`, and `PostCompact`) all fire before the boundary is written, so their reads can still return the old record, which the rollup [withholds by value](./model.md#the-compaction-bracket). After the boundary lands, the stat-gated local refresh (on hooks or heavy-lane ticks) publishes its size as `post_compaction_tokens` in the sidecar until a usage record follows it, filling the gap before the next prompt without counting the estimate as measured tokens.
 
@@ -333,7 +331,7 @@ The same typed spend pass and byte cursor capture the newest main-chain cache wr
 
 Claude runs its configured `statusLine` command on every render and pipes it a JSON blob ([schema](../../externals/agent-adapter/claude-reference.md#statusline-json)). Install points `statusLine` at `rimz statusline feed --source claude`, and [`observe_context`](../../../crates/rimz/src/agents/adapters/claude/mod.rs) parses the blob field by field through `statusline::parse_context` (so one mistyped scalar or section drops only its own datum) into `AgentContext` and runs `statusline::detect_resting_turn` once over the transcript tail for turn death and turn interruption. `fast_mode` supplies the live `AgentContext.fast` reading, including explicit off. A payload that omits it leaves the badge on its launch fallback. Between pushes, the newest main-loop request's `usage.speed` in the transcript sets the same reading (`fast` is on, any other speed off) at each hook-time local refresh and each mod report. The tests in `statusline/tests.rs` pin the field shapes.
 
-The stored `used_percentage` is a share of `context_window_size`. Claude Code 2.1.336 and later report it against the auto-compact window ([field reference](../../externals/agent-adapter/claude-reference.md#field-reference)), so for a frame whose `version` parses to 2.1.336 or later `crates/rimz/src/agents/adapters/claude/statusline.rs::context_from_fields` takes only its presence from the payload and stores the rounded share that the input side of `current_usage` takes of `context_window_size`. A frame from an older build, or one whose `version` is absent or does not parse, stores the figure as reported.
+`crates/rimz/src/agents/adapters/claude/statusline.rs::context_from_fields` builds a `Call` reading from any nonzero `current_usage` split so `ContextFill` always computes fill as the input sum over `context_window_size`. Claude Code 2.1.336 and later report `used_percentage` against the auto-compact window ([field reference](../../externals/agent-adapter/claude-reference.md#field-reference)), so for a frame whose `version` parses to 2.1.336 or later `used_percentage` is ignored unless it reports an explicit `0%` alongside zeroed `current_usage` and a positive `context_window_size`. A frame from an older build, or one whose `version` is absent or does not parse, keeps `used_percentage` as percent-only occupancy when `current_usage` is absent, or as a companion percentage alongside a `Call` reading when `context_window_size` is absent.
 
 Two sources write the root session's sidecar. A statusline push is a whole-record write: it sets every field its payload carries and clears what it omits. A [mod report](#rimz-mod-reports) is a sparse merge: it sets what it carries and keeps what it does not (effort above all), with cost only rising. Fast mode and the markers come from the report's transcript scan, and a marker lands only when it is newer than the stored one of its kind.
 

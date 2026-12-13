@@ -6,8 +6,11 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::payloads::normalized_generated_output;
+use crate::agents::context::reading::{
+    ContextReading, Occupancy, OccupancyMeasure, positive_window,
+};
 use crate::agents::context::{
-    AgentContext, AgentCost, AgentSessionUsage, AgentTokenUsage, CostCoverage, clamp_pct,
+    AgentContext, AgentCost, AgentSessionUsage, AgentTokenUsage, CostCoverage,
 };
 use crate::agents::pricing::PriceBook;
 use crate::agents::transcript_fs::deserialize_optional_u64_lossy;
@@ -173,17 +176,33 @@ impl StatuslinePayload {
     }
 
     pub(super) fn into_context(self, source: &str, observed_at: Timestamp) -> AgentContext {
-        let tokens = (self.context_window.context_window_size.is_some()
-            || self.context_window.used_percentage.is_some()
-            || self.context_window.current_usage.is_some())
-        .then(|| AgentTokenUsage {
-            context_window_size: self.context_window.context_window_size,
-            used_percentage: clamp_pct(self.context_window.used_percentage),
-            current_context_tokens: self.context_window.current_usage,
-            current_usage: None,
-            session_usage: None,
-            ..AgentTokenUsage::default()
+        let window = self.context_window.context_window_size;
+        let raw_pct = self
+            .context_window
+            .used_percentage
+            .filter(|pct| pct.is_finite())
+            .map(|pct| pct.clamp(0.0, 100.0));
+        let occupancy = self
+            .context_window
+            .current_usage
+            .map(Occupancy::tokens)
+            .or_else(|| raw_pct.and_then(Occupancy::percent));
+        let companion = raw_pct.filter(|_| {
+            positive_window(window).is_none() && self.context_window.current_usage.is_some()
         });
+        let reading = occupancy.map(|occ| {
+            ContextReading::occupancy_only(occ, OccupancyMeasure::CallInput, observed_at)
+                .with_optional_companion_percent(companion)
+        });
+        let tokens = match reading {
+            Some(reading) => {
+                Some(AgentTokenUsage::from_reading(reading).with_context_window(window))
+            }
+            None if window.is_some() => {
+                Some(AgentTokenUsage::default().with_context_window(window))
+            }
+            None => None,
+        };
         let cost = (self.metrics.files.total_lines_added.is_some()
             || self.metrics.files.total_lines_removed.is_some())
         .then(|| AgentCost {

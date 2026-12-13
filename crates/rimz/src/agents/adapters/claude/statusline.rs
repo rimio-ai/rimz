@@ -12,10 +12,13 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::agents::context::reading::{
+    CallSplit, ContextReading, Occupancy, OccupancyMeasure, positive_window,
+};
 use crate::agents::context::{
     AgentContext, AgentCost, AgentCurrentUsage, AgentPullRequest, AgentRateLimits, AgentTokenUsage,
     AgentTurnError, RateLimitWindow, RateLimitWindowScope, TurnErrorClass, WindowSource,
-    cap_turn_error_label, clamp_pct,
+    cap_turn_error_label,
 };
 use crate::agents::{
     sanitize_user_prompt,
@@ -507,24 +510,55 @@ fn context_from_fields(
         .and_then(|version| version.parse::<CliVersion>().ok())
         .is_some_and(|version| version >= PERCENTAGES_MEASURE_AUTO_COMPACT_WINDOW_SINCE);
     let tokens = map_obj(fields, "context_window").and_then(|cw| {
-        let mut tokens = AgentTokenUsage {
-            context_window_size: map_u64(cw, "context_window_size"),
-            used_percentage: clamp_pct(map_f64(cw, "used_percentage")),
-            current_context_tokens: None,
-            current_usage: map_obj(cw, "current_usage").map(|usage| AgentCurrentUsage {
-                input_tokens: map_u64(usage, "input_tokens"),
-                output_tokens: map_u64(usage, "output_tokens"),
-                cache_creation_input_tokens: map_u64(usage, "cache_creation_input_tokens"),
-                cache_read_input_tokens: map_u64(usage, "cache_read_input_tokens"),
-            }),
-            session_usage: None,
-            ..AgentTokenUsage::default()
+        let window = map_u64(cw, "context_window_size");
+        let raw_usage = map_obj(cw, "current_usage").map(|usage| AgentCurrentUsage {
+            input_tokens: map_u64(usage, "input_tokens"),
+            output_tokens: map_u64(usage, "output_tokens"),
+            cache_creation_input_tokens: map_u64(usage, "cache_creation_input_tokens"),
+            cache_read_input_tokens: map_u64(usage, "cache_read_input_tokens"),
+        });
+        let raw_pct = map_f64(cw, "used_percentage")
+            .filter(|pct| pct.is_finite())
+            .map(|pct| pct.clamp(0.0, 100.0));
+        let nonzero_call = raw_usage
+            .as_ref()
+            .filter(|usage| !usage.is_zero())
+            .and_then(CallSplit::from_current_usage);
+        let reading = if let Some(call) = nonzero_call {
+            let companion = raw_pct.filter(|_| {
+                positive_window(window).is_none() && !percentages_measure_auto_compact_window
+            });
+            Some(
+                ContextReading::from_call(call, observed_at)
+                    .with_optional_companion_percent(companion),
+            )
+        } else if let Some(pct) = raw_pct {
+            let allow_pct = !percentages_measure_auto_compact_window
+                || (pct == 0.0
+                    && raw_usage.as_ref().is_some_and(AgentCurrentUsage::is_zero)
+                    && positive_window(window).is_some());
+            allow_pct
+                .then(|| Occupancy::percent(pct))
+                .flatten()
+                .map(|occ| {
+                    ContextReading::occupancy_only(
+                        occ,
+                        OccupancyMeasure::ProviderFigure,
+                        observed_at,
+                    )
+                })
+        } else {
+            None
         };
-        if percentages_measure_auto_compact_window {
-            rescale_percentages_to_full_window(&mut tokens);
+        match reading {
+            Some(reading) => {
+                Some(AgentTokenUsage::from_reading(reading).with_context_window(window))
+            }
+            None if window.is_some() => {
+                Some(AgentTokenUsage::default().with_context_window(window))
+            }
+            None => None,
         }
-        tokens.current_usage = tokens.current_usage.filter(|usage| !usage.is_zero());
-        non_empty(tokens)
     });
     let windows: Vec<RateLimitWindow> = map_obj(fields, "rate_limits")
         .into_iter()
@@ -560,17 +594,6 @@ fn context_from_fields(
         pr,
         ..AgentContext::new(source, observed_at)
     }
-}
-
-fn rescale_percentages_to_full_window(tokens: &mut AgentTokenUsage) {
-    let used = tokens
-        .current_usage
-        .as_ref()
-        .and_then(crate::agents::context::reading::CallSplit::from_current_usage)
-        .map(crate::agents::context::reading::CallSplit::input_tokens)
-        .zip(tokens.context_window_size.filter(|window| *window > 0))
-        .and_then(|(used, window)| clamp_pct(Some(used as f64 * 100.0 / window as f64)));
-    tokens.used_percentage = tokens.used_percentage.and(used);
 }
 
 #[cfg(test)]

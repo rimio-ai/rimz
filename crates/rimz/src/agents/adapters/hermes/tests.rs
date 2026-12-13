@@ -387,3 +387,77 @@ fn config_home_is_explicit_xdg_independent_and_named_accounts_are_refused() {
         Err(crate::agents::login::LoginErr::Unsupported { .. })
     ));
 }
+
+#[test]
+fn post_api_request_projects_call_split_keeping_model_through_sidecar_ingress() {
+    let t1 = jiff::Timestamp::from_second(1_780_000_000).unwrap();
+    let split = decode(
+        "post_api_request",
+        json!({
+            "model": "anthropic/claude-sonnet-4-6",
+            "context_length": 200_000,
+            "usage": {
+                "input_tokens": 1_200,
+                "cache_write_tokens": 300,
+                "cache_read_tokens": 500,
+                "output_tokens": 80,
+                "prompt_tokens": 2_000,
+                "total_tokens": 2_080
+            }
+        }),
+    );
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "hermes",
+        "parent",
+        crate::agents::context::AgentContext::new("hermes", t1),
+    );
+    assert!(record.merge_observed(
+        "hermes",
+        split.observed_context().unwrap().context.clone(),
+        t1
+    ));
+    assert_eq!(
+        record.context.model_id.as_deref(),
+        Some("anthropic/claude-sonnet-4-6")
+    );
+    let tokens = record.context.tokens.as_ref().expect("hermes tokens");
+    assert_eq!(tokens.context_window_size, Some(200_000));
+    let reading = tokens.reading().expect("hermes call reading");
+    assert_eq!(reading.occupancy_tokens(), Some(2_000));
+    let call = reading.call().expect("hermes 4-bucket split");
+    assert_eq!(
+        (
+            call.fresh_input(),
+            call.cache_write(),
+            call.cache_read(),
+            call.output(),
+        ),
+        (1_200, 300, 500, 80)
+    );
+
+    let t2 = jiff::Timestamp::from_second(1_780_000_010).unwrap();
+    let prompt_only = decode(
+        "post_api_request",
+        json!({
+            "model": "openai/gpt-5",
+            "usage": {
+                "prompt_tokens": 1_500,
+                "total_tokens": 1_580
+            }
+        }),
+    );
+    assert!(record.merge_observed(
+        "hermes",
+        prompt_only.observed_context().unwrap().context.clone(),
+        t2
+    ));
+    assert_eq!(record.context.model_id.as_deref(), Some("openai/gpt-5"));
+    let fallback = record
+        .context
+        .tokens
+        .as_ref()
+        .and_then(|tokens| tokens.reading())
+        .expect("prompt_tokens fallback reading");
+    assert_eq!(fallback.occupancy_tokens(), Some(1_500));
+    assert_eq!(fallback.call(), None);
+}

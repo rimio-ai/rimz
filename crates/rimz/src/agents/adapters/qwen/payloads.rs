@@ -174,13 +174,6 @@ impl TranscriptUsage {
         )
         .unwrap_or(0)
     }
-
-    pub(super) fn live_total(&self) -> Option<u64> {
-        self.total_token_count.or_else(|| {
-            self.prompt_token_count
-                .map(|prompt| prompt.saturating_add(self.output()))
-        })
-    }
 }
 
 /// Normalize Qwen's overlapping completion/thought counters into one generated
@@ -208,6 +201,12 @@ pub(super) fn normalized_generated_output(
     })
 }
 
+pub(super) enum LatestActiveUsage<'a> {
+    Assistant(&'a TranscriptRecord),
+    Compressed,
+    None,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct FoldedTranscript {
     pub(super) physical: Vec<TranscriptRecord>,
@@ -219,13 +218,29 @@ impl FoldedTranscript {
         self.active_root.iter().map(|index| &self.physical[*index])
     }
 
+    pub(super) fn latest_active_usage(&self) -> LatestActiveUsage<'_> {
+        for record in self.active_root().rev() {
+            if record.agent_id.is_some() || record.is_sidechain == Some(true) {
+                continue;
+            }
+            if record.r#type.as_deref() == Some("system")
+                && record.subtype.as_deref() == Some("chat_compression")
+            {
+                return LatestActiveUsage::Compressed;
+            }
+            if record.r#type.as_deref() == Some("assistant") && record.usage_metadata.is_some() {
+                return LatestActiveUsage::Assistant(record);
+            }
+        }
+        LatestActiveUsage::None
+    }
+
+    #[cfg(test)]
     pub(super) fn latest_active_assistant_with_usage(&self) -> Option<&TranscriptRecord> {
-        self.active_root().rev().find(|record| {
-            record.r#type.as_deref() == Some("assistant")
-                && record.agent_id.is_none()
-                && record.is_sidechain != Some(true)
-                && record.usage_metadata.is_some()
-        })
+        match self.latest_active_usage() {
+            LatestActiveUsage::Assistant(record) => Some(record),
+            LatestActiveUsage::Compressed | LatestActiveUsage::None => None,
+        }
     }
 
     pub(super) fn latest_active_custom_title(&self) -> Option<&str> {
@@ -429,7 +444,7 @@ mod tests {
             folded
                 .latest_active_assistant_with_usage()
                 .and_then(|record| record.usage_metadata.as_ref())
-                .and_then(TranscriptUsage::live_total),
+                .and_then(|usage| usage.total_token_count),
             Some(42)
         );
     }
@@ -530,7 +545,7 @@ mod tests {
         assert_eq!(usage.uncached_prompt(), 75);
         assert_eq!(usage.cache_read(), 25);
         assert_eq!(usage.output(), 10);
-        assert_eq!(usage.live_total(), Some(110));
+        assert_eq!(usage.total_token_count, None);
     }
 
     #[test]
@@ -549,30 +564,5 @@ mod tests {
         assert_eq!(usage(Some(100), Some(77), Some(77), None).output(), 154);
         assert_eq!(usage(Some(100), Some(10), Some(5), Some(90)).output(), 0);
         assert_eq!(usage(None, Some(85), Some(77), Some(162)).output(), 0);
-    }
-
-    #[test]
-    fn usage_total_requires_prompt_fallback_and_ignores_tool_prompt() {
-        let usage = TranscriptUsage {
-            prompt_token_count: Some(100),
-            candidates_token_count: Some(50),
-            thoughts_token_count: Some(77),
-            ..TranscriptUsage::default()
-        };
-        assert_eq!(usage.live_total(), Some(227));
-
-        let no_prompt = TranscriptUsage {
-            candidates_token_count: Some(50),
-            thoughts_token_count: Some(77),
-            ..TranscriptUsage::default()
-        };
-        assert_eq!(no_prompt.live_total(), None);
-
-        let explicit = TranscriptUsage {
-            prompt_token_count: Some(100),
-            total_token_count: Some(90),
-            ..TranscriptUsage::default()
-        };
-        assert_eq!(explicit.live_total(), Some(90));
     }
 }

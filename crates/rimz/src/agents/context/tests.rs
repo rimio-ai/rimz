@@ -2308,6 +2308,7 @@ fn provider_and_call_drops_all_zero_call_beside_positive_occupancy_for_antigravi
             .observe_context("antigravity", sample.statusline_at(prior_offset).unwrap())
             .unwrap();
         prior_obs.context.observed_at = t(10);
+        prior_obs.context.set_reading_observed_at(t(10));
         let mut record = record::AgentContextRecord::new(
             "antigravity",
             prior_obs.agent_id.as_str(),
@@ -2335,6 +2336,7 @@ fn provider_and_call_drops_all_zero_call_beside_positive_occupancy_for_antigravi
                 .observe_context("antigravity", sample.statusline_at(offset).unwrap())
                 .unwrap();
             err_obs.context.observed_at = t(step_idx);
+            err_obs.context.set_reading_observed_at(t(step_idx));
             assert!(record.apply_observation(true, "antigravity", &err_obs, None, |_| true));
             let tokens = record.context.tokens.as_ref().unwrap();
             assert_eq!(tokens.current_usage, None, "{rel_path}@{offset}");

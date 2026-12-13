@@ -627,7 +627,7 @@ fn maps_lifecycle_context_background_and_subagents() {
 fn transcript_tail_and_statusline_supply_context() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s1.jsonl");
-    fs::write(&path, "{\"uuid\":\"a1\",\"type\":\"assistant\",\"model\":\"qwen3\",\"contextWindowSize\":131072,\"usageMetadata\":{\"totalTokenCount\":420}}\n{\"uuid\":\"title-1\",\"parentUuid\":\"a1\",\"type\":\"system\",\"subtype\":\"custom_title\",\"systemPayload\":{\"customTitle\":\"Stable Qwen title\"}}\n").unwrap();
+    fs::write(&path, "{\"uuid\":\"a1\",\"type\":\"assistant\",\"model\":\"qwen3\",\"contextWindowSize\":131072,\"usageMetadata\":{\"promptTokenCount\":420,\"totalTokenCount\":450}}\n{\"uuid\":\"title-1\",\"parentUuid\":\"a1\",\"type\":\"system\",\"subtype\":\"custom_title\",\"systemPayload\":{\"customTitle\":\"Stable Qwen title\"}}\n").unwrap();
     let adapter = QwenAdapter;
     let observation = hook_lifecycle(
         &adapter,
@@ -664,14 +664,12 @@ fn transcript_tail_and_statusline_supply_context() {
         malformed_context.model_display_name.as_deref(),
         Some("[DeepSeek]")
     );
-    assert_eq!(
-        context
-            .tokens
-            .as_ref()
-            .and_then(|tokens| tokens.used_percentage),
-        Some(4)
-    );
     let tokens = context.tokens.as_ref().unwrap();
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        tokens.reading().unwrap(),
+        tokens.context_window_size,
+    );
+    assert_eq!(fill.display_percent(), Some(3));
     assert_eq!(tokens.context_window_size, Some(1_000_000));
     assert_eq!(tokens.current_context_tokens, Some(38_727));
     assert_eq!(tokens.current_usage, None);
@@ -805,8 +803,12 @@ fn statusline_uses_numeric_string_context_occupancy_without_session_categories()
         .unwrap()
         .context;
     let tokens = context.tokens.unwrap();
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        tokens.reading().unwrap(),
+        tokens.context_window_size,
+    );
     assert_eq!(tokens.context_window_size, Some(1_000_000));
-    assert_eq!(tokens.used_percentage, Some(7));
+    assert_eq!(fill.display_percent(), Some(7));
     assert_eq!(tokens.current_context_tokens, Some(72_000));
     assert_eq!(tokens.current_usage, None);
     assert_eq!(tokens.session_usage, None);
@@ -948,7 +950,13 @@ fn rewound_transcript_supplies_active_hook_boundary_usage() {
             observation.launch.model.as_deref(),
             Some("qwen-active-final")
         );
-        assert_eq!(observation.usage.total_tokens, Some(555));
+        assert_eq!(
+            observation
+                .usage
+                .reading()
+                .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+            Some(450)
+        );
         assert_eq!(observation.usage.context_window, Some(333_333));
         assert_eq!(observation.usage.cache_read_input_tokens, Some(50));
         assert_eq!(observation.usage.fresh_input_tokens, Some(400));
@@ -1047,7 +1055,13 @@ fn successive_stops_publish_correlated_small_call_splits() {
         "Stop",
         &json!({"session_id":"s1","transcript_path":path,"input_tokens":38727}),
     );
-    assert_eq!(first.usage.total_tokens, Some(38_812));
+    assert_eq!(
+        first
+            .usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        Some(38_727)
+    );
     assert_eq!(first.usage.cache_read_input_tokens, Some(38_656));
     assert_eq!(first.usage.fresh_input_tokens, Some(71));
     assert_eq!(first.usage.output_tokens, Some(85));
@@ -1060,7 +1074,13 @@ fn successive_stops_publish_correlated_small_call_splits() {
         "Stop",
         &json!({"session_id":"s1","transcript_path":path,"input_tokens":38735}),
     );
-    assert_eq!(second.usage.total_tokens, Some(38_827));
+    assert_eq!(
+        second
+            .usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        Some(38_735)
+    );
     assert_eq!(second.usage.cache_read_input_tokens, Some(38_656));
     assert_eq!(second.usage.fresh_input_tokens, Some(79));
     assert_eq!(second.usage.output_tokens, Some(92));
@@ -1327,4 +1347,224 @@ fn stop_failure_maps_retryable_classes() {
         .label,
         Some(format!("{}b", "a".repeat(199)))
     );
+}
+
+#[test]
+fn chat_compression_fences_active_usage_without_truncating_history_or_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("compressed.jsonl");
+    let before = concat!(
+        r#"{"uuid":"u1","type":"user","timestamp":"2026-06-02T10:00:00Z","message":{"role":"user","parts":[{"text":"before"}]}}"#,
+        "\n",
+        r#"{"uuid":"a1","parentUuid":"u1","type":"assistant","timestamp":"2026-06-02T10:00:01Z","model":"qwen-3","contextWindowSize":200000,"message":{"role":"model","parts":[{"text":"old reply"}]},"usageMetadata":{"promptTokenCount":5000,"cachedContentTokenCount":1000,"candidatesTokenCount":100,"totalTokenCount":5100}}"#,
+        "\n",
+        r#"{"uuid":"t1","parentUuid":"a1","type":"system","subtype":"custom_title","systemPayload":{"customTitle":"Compressed Session"}}"#,
+        "\n",
+        r#"{"uuid":"c1","parentUuid":"t1","type":"system","subtype":"chat_compression","timestamp":"2026-06-02T10:00:02Z"}"#,
+        "\n"
+    );
+    fs::write(&path, before).unwrap();
+    let adapter = QwenAdapter;
+    let stop_after_compress = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({"session_id":"s-comp","transcript_path":path}),
+    );
+    assert!(stop_after_compress.usage.is_reading_cleared());
+    assert_eq!(stop_after_compress.usage.reading(), None);
+    let start_after_compress = hook_lifecycle(
+        &adapter,
+        "SessionStart",
+        &json!({"session_id":"s-comp","source":"resume","transcript_path":path}),
+    );
+    assert!(start_after_compress.usage.is_reading_cleared());
+    assert_eq!(
+        adapter
+            .parse_transcript_messages(before)
+            .into_iter()
+            .map(|message| message.text)
+            .collect::<Vec<_>>(),
+        vec!["before", "old reply"]
+    );
+    assert_eq!(
+        payloads::fold_transcript(before).latest_active_custom_title(),
+        Some("Compressed Session")
+    );
+
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(
+        file,
+        r#"{{"uuid":"u2","parentUuid":"c1","type":"user","timestamp":"2026-06-02T10:00:03Z","message":{{"role":"user","parts":[{{"text":"after"}}]}}}}"#
+    )
+    .unwrap();
+    writeln!(
+        file,
+        r#"{{"uuid":"a2","parentUuid":"u2","type":"assistant","timestamp":"2026-06-02T10:00:04Z","model":"qwen-3","contextWindowSize":200000,"message":{{"role":"model","parts":[{{"text":"new reply"}}]}},"usageMetadata":{{"promptTokenCount":800,"cachedContentTokenCount":200,"candidatesTokenCount":50,"totalTokenCount":850}}}}"#
+    )
+    .unwrap();
+    let post = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({"session_id":"s-comp","transcript_path":path,"input_tokens":800}),
+    );
+    assert!(!post.usage.is_reading_cleared());
+    let reading = post.usage.reading().expect("post-compression call reading");
+    assert_eq!(reading.occupancy_tokens(), Some(800));
+    assert_eq!(
+        reading
+            .call()
+            .map(|call| (call.input_tokens(), call.output())),
+        Some((800, 50))
+    );
+}
+
+#[test]
+fn rejected_stop_clears_prior_call_and_blocks_equal_sum_statusline_join_through_ingress() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("session.jsonl");
+    fs::write(
+        &transcript,
+        concat!(
+            r#"{"uuid":"u1","type":"user","promptId":"p1"}"#,
+            "\n",
+            r#"{"uuid":"a1","parentUuid":"u1","type":"assistant","model":"qwen-3","contextWindowSize":1000000,"usageMetadata":{"promptTokenCount":38727,"cachedContentTokenCount":38656,"candidatesTokenCount":85,"totalTokenCount":38812}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let adapter = QwenAdapter;
+    let run_scenario = |session_id: &str, rejected_payload: Value| {
+        let store_dir = tempfile::tempdir().unwrap();
+        let workspace_id = crate::ids::WorkspaceId::from_project_root(store_dir.path());
+        let paths =
+            crate::disk::paths::StatePaths::under(workspace_id.clone(), store_dir.path()).unwrap();
+        let runtime =
+            crate::disk::paths::RuntimePaths::under(workspace_id, store_dir.path()).unwrap();
+        let store = crate::store::Store::open(paths, runtime).unwrap();
+        let append = |obs: &crate::agents::AgentLifecycleObservation| {
+            store
+                .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                    session_name: "room",
+                    agent_kind: crate::ids::AgentKind::new_unchecked("qwen"),
+                    event_name: "Stop",
+                    observation: obs,
+                    spawned_subagents: &[],
+                })
+                .unwrap();
+        };
+
+        let first = hook_lifecycle(
+            &adapter,
+            "Stop",
+            &json!({
+                "session_id": session_id,
+                "transcript_path": transcript,
+                "prompt_id": "p1",
+                "input_tokens": 38_727
+            }),
+        );
+        append(&first);
+        let rejected = hook_lifecycle(&adapter, "Stop", &rejected_payload);
+        append(&rejected);
+
+        let snap = store.snapshot_cached().unwrap();
+        let mut agent = snap
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == session_id)
+            .expect("qwen agent")
+            .clone();
+        assert_eq!(
+            agent.usage.reading().and_then(|reading| reading.call()),
+            None
+        );
+
+        let statusline = adapter
+            .observe_context(
+                "qwen",
+                &json!({
+                    "session_id": session_id,
+                    "context_window": {
+                        "context_window_size": 1_000_000,
+                        "current_usage": 38_727
+                    }
+                }),
+            )
+            .unwrap();
+        let mut record = crate::agents::context::record::AgentContextRecord::new(
+            "qwen",
+            session_id,
+            crate::agents::context::AgentContext::new("qwen", jiff::Timestamp::now()),
+        );
+        record.apply_observation(false, "qwen", &statusline, None, &mut |_| true);
+        agent.attach_context(Some(record.context));
+        let fill = agent.context_fill().expect("statusline fill");
+        assert_eq!(fill.tokens(), Some(38_727));
+        assert_eq!(fill.call(), None);
+        assert_eq!(agent.usage.reading().and_then(|r| r.call()), None);
+    };
+
+    run_scenario(
+        "sess-no-scalar",
+        json!({
+            "session_id": "sess-no-scalar",
+            "transcript_path": transcript,
+            "prompt_id": "p2"
+        }),
+    );
+    run_scenario(
+        "sess-equal-sum",
+        json!({
+            "session_id": "sess-equal-sum",
+            "transcript_path": transcript,
+            "prompt_id": "p2",
+            "input_tokens": 38_727
+        }),
+    );
+}
+
+#[test]
+fn stop_occupancy_never_uses_output_inclusive_total_token_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("total-only.jsonl");
+    fs::write(
+        &transcript,
+        concat!(
+            r#"{"uuid":"u1","type":"user","promptId":"p1"}"#,
+            "\n",
+            r#"{"uuid":"a1","parentUuid":"u1","type":"assistant","model":"qwen-3","contextWindowSize":1000000,"usageMetadata":{"candidatesTokenCount":20,"totalTokenCount":420}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let with_input = hook_lifecycle(
+        &QwenAdapter,
+        "Stop",
+        &json!({
+            "session_id": "s-b6-input",
+            "transcript_path": transcript,
+            "prompt_id": "p1",
+            "input_tokens": 400
+        }),
+    );
+    assert_eq!(
+        with_input
+            .usage
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(400)
+    );
+
+    let without_input = hook_lifecycle(
+        &QwenAdapter,
+        "Stop",
+        &json!({
+            "session_id": "s-b6-no-input",
+            "transcript_path": transcript,
+            "prompt_id": "p1"
+        }),
+    );
+    assert_eq!(without_input.usage.reading(), None);
 }

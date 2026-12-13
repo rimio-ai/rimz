@@ -1401,9 +1401,6 @@ fn context_reading_declaration_pins_every_builtin_and_plugins() {
     let occ_provider = ContextReadingShape::Uniform(ChannelReadingShape::OccupancyOnly(
         OccupancyMeasure::ProviderFigure,
     ));
-    let occ_call_input = ContextReadingShape::Uniform(ChannelReadingShape::OccupancyOnly(
-        OccupancyMeasure::CallInput,
-    ));
     assert_eq!(
         actual,
         [
@@ -1439,7 +1436,7 @@ fn context_reading_declaration_pins_every_builtin_and_plugins() {
             ("deepseek", call),
             ("droid", call),
             ("grok", occ_provider),
-            ("hermes", occ_call_input),
+            ("hermes", call),
             ("kimi", call),
             ("kiro", occ_provider),
             ("minimax", ContextReadingShape::None),

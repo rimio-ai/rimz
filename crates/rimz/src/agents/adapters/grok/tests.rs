@@ -1975,9 +1975,13 @@ fn statusline_parses_full_2_0_6_capture_gauge_and_skips_session_usage() {
     assert_eq!(ctx.effort, None);
     assert_eq!(ctx.cost, None);
     let tokens = ctx.tokens.expect("tokens");
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        tokens.reading().unwrap(),
+        tokens.context_window_size,
+    );
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.current_context_tokens, Some(20_345));
-    assert_eq!(tokens.used_percentage, Some(8));
+    assert_eq!(fill.display_percent(), Some(7));
     assert_eq!(tokens.current_usage, None);
     assert_eq!(
         tokens.session_usage, None,
@@ -2025,7 +2029,26 @@ fn statusline_parses_grok_4_7_shape_effort_and_clamped_percentages() {
     assert_eq!(obs.context.effort, None);
     assert_eq!(obs.context.cost, None);
     let tokens = obs.context.tokens.expect("tokens");
-    assert_eq!(tokens.used_percentage, Some(100));
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        tokens.reading().unwrap(),
+        tokens.context_window_size,
+    );
+    assert_eq!(fill.display_percent(), Some(100));
+
+    let clamped_pct_only = GrokAdapter
+        .observe_context(
+            "grok",
+            &json!({
+                "session_id": "sess-4-7-pct",
+                "context_window": { "used_percentage": 101.6 },
+                "trigger": "state"
+            }),
+        )
+        .expect("clamped pct payload")
+        .context
+        .tokens
+        .expect("tokens");
+    assert_eq!(clamped_pct_only.used_percentage, Some(100));
 
     let with_effort = json!({
         "session_id": "sess-4-6",
@@ -2280,9 +2303,13 @@ fn statusline_live_gauge_and_metadata_survive_changed_stat_local_refresh() {
     // Live gauge, provider-reported window, display name, version, cost, and merged
     // session totals all hold.
     let tokens = record.context.tokens.as_ref().expect("tokens");
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        tokens.reading().unwrap(),
+        tokens.context_window_size,
+    );
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.current_context_tokens, Some(20_345));
-    assert_eq!(tokens.used_percentage, Some(8));
+    assert_eq!(fill.display_percent(), Some(7));
     assert_eq!(
         record.context.model_display_name.as_deref(),
         Some("Grok 4.7")
@@ -2431,9 +2458,13 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
     );
     assert_eq!(record.context.effort.as_deref(), Some("high"));
     let tokens = record.context.tokens.as_ref().expect("tokens");
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        tokens.reading().unwrap(),
+        tokens.context_window_size,
+    );
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.current_context_tokens, Some(18_000));
-    assert_eq!(tokens.used_percentage, Some(7));
+    assert_eq!(fill.display_percent(), Some(7));
     assert_eq!(
         record.context.cost.as_ref().and_then(|c| c.total_cost_usd),
         Some(0.15)

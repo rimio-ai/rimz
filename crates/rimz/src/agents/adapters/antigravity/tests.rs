@@ -2687,11 +2687,16 @@ fn statusline_projects_model_account_and_context_usage() {
         (Some("ultra"), Some("user@example.com"), Some(true))
     );
     let tokens = context.tokens.unwrap();
+    let reading = tokens.reading().unwrap();
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        reading,
+        tokens.context_window_size,
+    );
     assert_eq!(
         (
             tokens.context_window_size,
-            tokens.used_percentage,
-            tokens.current_usage.unwrap().cache_read_input_tokens
+            fill.display_percent(),
+            reading.call().and_then(|c| c.raw_cache_read()),
         ),
         (Some(1_048_576), Some(8), Some(20_857))
     );
@@ -2748,7 +2753,17 @@ fn statusline_projects_model_account_and_context_usage() {
             tokens.current_usage.as_ref().and_then(|u| u.input_tokens),
             tokens.current_usage.as_ref().and_then(|u| u.output_tokens),
         ),
-        (None, Some(25), None, Some(40))
+        (None, Some(25), None, None)
+    );
+    assert_eq!(
+        tokens.reading(),
+        Some(
+            crate::agents::context::reading::ContextReading::occupancy_only(
+                crate::agents::context::reading::Occupancy::percent(25.0).unwrap(),
+                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                partial.context.observed_at,
+            )
+        )
     );
     let null_nested = AntigravityAdapter
         .observe_context(
