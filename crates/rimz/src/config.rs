@@ -1017,6 +1017,17 @@ impl MachineConfig {
         }
     }
 
+    fn is_known_document_key(path: &Path, doc_key: &[String]) -> bool {
+        if doc_key.is_empty() {
+            return true;
+        }
+        match path.file_name().and_then(|name| name.to_str()) {
+            Some(THEME_FILE) => probe_known_key::<ThemeFile>(doc_key),
+            Some(LOOP_FILE) => probe_known_key::<LoopConfig>(doc_key),
+            _ => probe_known_key::<CoreConfig>(doc_key),
+        }
+    }
+
     fn assemble(core: CoreConfig, theme: ThemeConfig, loop_: LoopConfig) -> Self {
         Self {
             throttle: core.throttle,
@@ -1753,6 +1764,178 @@ where
     T: Deserialize<'de>,
 {
     parse_toml_collecting::<T>(path, text).map(|parsed| parsed.unknown_keys)
+}
+
+fn ignored_path_matches(ignored: &[String], document_key: &str) -> bool {
+    ignored
+        .iter()
+        .any(|ignored| document_key == ignored || document_key.starts_with(&format!("{ignored}.")))
+}
+
+fn probe_known_key<T>(doc_key: &[String]) -> bool
+where
+    T: serde::de::DeserializeOwned,
+{
+    let reached_leaf = std::cell::Cell::new(false);
+    let mut ignored = Vec::new();
+    let _ = serde_ignored::deserialize::<_, _, T>(
+        KeyProbeDeserializer {
+            path: doc_key,
+            reached_leaf: &reached_leaf,
+        },
+        |path| ignored.push(path.to_string()),
+    );
+    reached_leaf.get() && !ignored_path_matches(&ignored, &doc_key.join("."))
+}
+
+#[derive(Debug)]
+struct ProbeStop;
+
+impl std::fmt::Display for ProbeStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("probe stop")
+    }
+}
+
+impl std::error::Error for ProbeStop {}
+
+impl serde::de::Error for ProbeStop {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        Self
+    }
+}
+
+struct KeyProbeDeserializer<'a> {
+    path: &'a [String],
+    reached_leaf: &'a std::cell::Cell<bool>,
+}
+
+impl<'de> serde::Deserializer<'de> for KeyProbeDeserializer<'_> {
+    type Error = ProbeStop;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        let Some((head, rest)) = self.path.split_first() else {
+            self.reached_leaf.set(true);
+            return Err(ProbeStop);
+        };
+        visitor.visit_map(KeyProbeMapAccess {
+            key: Some(head.as_str()),
+            rest,
+            reached_leaf: self.reached_leaf,
+        })
+    }
+
+    fn deserialize_option<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_map<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        self.deserialize_any(visitor)
+    }
+
+    fn deserialize_struct<V: serde::de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _fields: &'static [&'static str],
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        self.deserialize_any(visitor)
+    }
+
+    fn deserialize_ignored_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        visitor.visit_unit()
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string
+        bytes byte_buf unit unit_struct seq tuple tuple_struct enum identifier
+    }
+}
+
+struct KeyProbeMapAccess<'a> {
+    key: Option<&'a str>,
+    rest: &'a [String],
+    reached_leaf: &'a std::cell::Cell<bool>,
+}
+
+impl<'de> serde::de::MapAccess<'de> for KeyProbeMapAccess<'_> {
+    type Error = ProbeStop;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> std::result::Result<Option<K::Value>, Self::Error> {
+        self.key
+            .take()
+            .map(|key| seed.deserialize(KeyStrDeserializer(key)))
+            .transpose()
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        seed.deserialize(KeyProbeDeserializer {
+            path: self.rest,
+            reached_leaf: self.reached_leaf,
+        })
+    }
+}
+
+struct KeyStrDeserializer<'a>(&'a str);
+
+impl<'de> serde::Deserializer<'de> for KeyStrDeserializer<'_> {
+    type Error = ProbeStop;
+
+    fn deserialize_any<V: serde::de::Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        visitor.visit_str(self.0)
+    }
+
+    fn deserialize_newtype_struct<V: serde::de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_enum<V: serde::de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> std::result::Result<V::Value, Self::Error> {
+        visitor.visit_enum(serde::de::value::StrDeserializer::<ProbeStop>::new(self.0))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string
+        bytes byte_buf option unit unit_struct seq tuple tuple_struct map struct
+        identifier ignored_any
+    }
 }
 
 fn parse_toml_collecting<'de, T>(path: &Path, text: &'de str) -> Result<Parsed<T>>
