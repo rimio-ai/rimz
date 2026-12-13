@@ -108,7 +108,7 @@ fn deserialize_team_notes_retention<'de, D: serde::Deserializer<'de>>(
 }
 
 impl GcConfig {
-    pub fn tmp_floor_bytes(&self, total: u64) -> Result<u64, String> {
+    pub(crate) fn tmp_floor_bytes(&self, total: u64) -> Result<u64, String> {
         let minimum = crate::utils::size::parse_byte_size(&self.tmp_floor_min)?;
         Ok(
             ((u128::from(total) * u128::from(self.tmp_floor_percent) / 100)
