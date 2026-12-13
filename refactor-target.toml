@@ -541,13 +541,13 @@ surface-budget = 20
 
 [[module]]
 path = "crates/rimz/src/config/resume.rs"
-allowed-dependencies = ["utils::time"]
-surface-budget = 5
+allowed-dependencies = []
+surface-budget = 2
 
 [[module]]
 path = "crates/rimz/src/config/sidebar.rs"
 allowed-dependencies = ["agents::spending"]
-surface-budget = 4
+surface-budget = 3
 
 [[module]]
 path = "crates/rimz/src/config/worktree.rs"
@@ -1425,12 +1425,12 @@ reason = "Pass 12: TurnCap forbids /day while DayCap requires it, with distinct 
 [[verdict]]
 kind = "item"
 key = "config::harness::HarnessConfig"
-reason = "Pass 12: idle compaction, task timeout and auto_redeem.min_gain share utils::time::parse_duration_units but keep units and storage explicit at each boundary (ffc1f2340)."
+reason = "Idle compaction is a token floor (4e15ba25d8); harness durations parse through utils::time::parse_compact_duration (0cb20efc4f), while storage stays explicit per field and throttle keeps its own unit set (reopened from pass 12 ffc1f23400 in pass r1-011)."
 
 [[verdict]]
 kind = "item"
-key = "config::loop_::TaskEntry"
-reason = "Pass 12: timeout uses the shared duration parser with its own accepted units and storage; unifying it with idle compaction or redemption hides boundary policy (ffc1f2340)."
+key = "config::loop_::LoopConfig"
+reason = "Loop default-timeout parses through utils::time::parse_compact_duration (0cb20efc4f), while storage and the non-zero check (359889baf3) stay at the boundary (reopened from pass 12 ffc1f23400 in pass r1-011)."
 
 [[verdict]]
 kind = "item"
@@ -2361,3 +2361,38 @@ reason = "The Frontmatter::finish post-parse hook stays because raw-YAML env spa
 kind = "item"
 key = "config::definitions::frontmatter::token_count"
 reason = "Stays separate from the shared off_or_count reader (f7aec1404e): it has no YAML boolean arm and must surface serde's default deserialization error rather than a custom compaction error (pass r1-009)."
+
+[[verdict]]
+kind = "item"
+key = "config::harness::deserialize_checked"
+reason = "Named only inside serde deserialize_with attribute strings on MachineConfig::harness and CoreConfig::harness (d3a4d4cb6e), which SCIP cannot trace so inspect flags it vestigial; live and validates prompt_cache_margin at decode (pass r1-011)."
+
+[[verdict]]
+kind = "item"
+key = "config::mcps::deserialize_optional_mcp_list"
+reason = "Named only inside a serde deserialize_with attribute string on config::agents::Profile::mcps (f6a28ccd81), which SCIP cannot trace so inspect flags it vestigial; live for sibling config::agents (parent reach suffices) (pass r1-011)."
+
+[[verdict]]
+kind = "item"
+key = "config::throttle::ThrottleConfig::is_empty"
+reason = "Named only inside a serde skip_serializing_if attribute string on MachineConfig::throttle (70eee4a379), which SCIP cannot trace so inspect flags it vestigial; live and needs parent reach (pass r1-011)."
+
+[[verdict]]
+kind = "item"
+key = "config::palette::CombinationKey::for_profile"
+reason = "Test-only convenience constructor (108c6f65da) read from tests in both the library and binary crates; cfg-gating adds lines and a binary test crate requires pub visibility (pass r1-011)."
+
+[[verdict]]
+kind = "item"
+key = "config::keys::KeyActionName"
+reason = "Display for KeyActionName (147c2a1dd0) keeps its exhaustive match beside TYPED_ACTIONS by design so adding a variant fails to compile instead of trading compile-time checking for a runtime expect (pass r1-011)."
+
+[[verdict]]
+kind = "item"
+key = "config::palette::RawCombinationKey"
+reason = "Private serde helper struct (108c6f65da) kept beside CombinationFields because its name is part of frozen serde wrong-type error wording (expected struct RawCombinationKey) (pass r1-011)."
+
+[[verdict]]
+kind = "item"
+key = "config::remote_control::RemoteControlConfig::deserialize"
+reason = "Local serde Wire helper struct inside RemoteControlConfig::deserialize (0022abeca3) is kept rather than deserializing a bare BTreeMap because its name is part of frozen serde wrong-type error wording (expected struct Wire) (pass r1-011)."
