@@ -208,6 +208,11 @@ fn invalid_entries_warn_with_dotted_paths_and_keep_the_rest() {
 }
 
 #[test]
+fn empty_sequence_lookup_is_unbound() {
+    assert_eq!(SidebarKeymap::default().lookup(&[]), SequenceMatch::Unbound);
+}
+
+#[test]
 fn in_pane_notices_show_under_native_and_rimz_styles() {
     for style in ["native", "rimz"] {
         let machine = config(&format!(
