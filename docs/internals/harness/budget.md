@@ -29,7 +29,7 @@ Enforcement treats the scopes independently: the first cap crossed parks the age
 
 The enrich-only `BudgetPark.reset_window` identifies a later binding window when it differs from the displayed park. It is not serialized: producer projection rebuilds it before auto-continue chooses the day or month reset reason.
 
-Caps take finite, non-negative dollar amounts with an optional `$` prefix. A leading `+` is rejected, because a raise is a CLI verb and not a value. [`BudgetSpec`](../../../crates/rimz/src/harness/budget.rs) keeps the agent grammar. Machine config parses through it into types in `config/harness.rs` and `config/accounts.rs` that store the amount as whole cents, rounded, so config values compare exactly:
+Caps take finite, non-negative dollar amounts with an optional `$` prefix. A leading `+` is rejected, because a raise is a CLI verb and not a value. [`BudgetSpec`](../../../crates/rimz/src/harness/budget.rs) keeps the agent grammar. Machine config parses through it into types in `config/harness.rs` and `config/accounts.rs` that store the amount as whole cents, rounded, so config values compare exactly; those whole-cent types reject positive amounts that round down to zero cents as well as amounts whose cent count does not fit in `u64`:
 
 | Type | Accepts | Used by |
 | --- | --- | --- |

@@ -68,6 +68,23 @@ pub enum CompactSeat {
     Team,
 }
 
+pub(super) enum CentsError {
+    TooLarge,
+    TooSmall,
+}
+
+pub(super) fn usd_to_cents(cap_usd: f64) -> Result<u64, CentsError> {
+    let cents = (cap_usd * 100.0).round();
+    if !cents.is_finite() || cents >= u64::MAX as f64 {
+        return Err(CentsError::TooLarge);
+    }
+    let cents = cents as u64;
+    if cap_usd > 0.0 && cents == 0 {
+        return Err(CentsError::TooSmall);
+    }
+    Ok(cents)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DayCap {
     cents: u64,
@@ -96,13 +113,11 @@ impl FromStr for DayCap {
         if spec.window != BudgetWindow::Day {
             return Err(DayCapParseError::DayRequired(raw.trim().to_owned()));
         }
-        let cents = (spec.cap_usd * 100.0).round();
-        if cents > u64::MAX as f64 {
-            return Err(DayCapParseError::TooLarge(raw.trim().to_owned()));
-        }
-        Ok(Self {
-            cents: cents as u64,
-        })
+        let cents = usd_to_cents(spec.cap_usd).map_err(|err| match err {
+            CentsError::TooLarge => DayCapParseError::TooLarge(raw.trim().to_owned()),
+            CentsError::TooSmall => DayCapParseError::TooSmall(raw.trim().to_owned()),
+        })?;
+        Ok(Self { cents })
     }
 }
 
@@ -146,6 +161,8 @@ pub enum DayCapParseError {
     DayRequired(String),
     #[error("daily budget `{0}` is too large")]
     TooLarge(String),
+    #[error("daily budget `{0}` rounds to $0.00; use `0/day` or at least `$0.01/day`")]
+    TooSmall(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -171,13 +188,11 @@ impl FromStr for TurnCap {
                 raw.trim().to_owned(),
             ));
         }
-        let cents = (spec.cap_usd * 100.0).round();
-        if cents > u64::MAX as f64 {
-            return Err(TurnCapParseError::TooLarge(raw.trim().to_owned()));
-        }
-        Ok(Self {
-            cents: cents as u64,
-        })
+        let cents = usd_to_cents(spec.cap_usd).map_err(|err| match err {
+            CentsError::TooLarge => TurnCapParseError::TooLarge(raw.trim().to_owned()),
+            CentsError::TooSmall => TurnCapParseError::TooSmall(raw.trim().to_owned()),
+        })?;
+        Ok(Self { cents })
     }
 }
 
@@ -223,6 +238,8 @@ pub enum TurnCapParseError {
     PlainAmountRequired(String),
     #[error("turn budget `{0}` is too large")]
     TooLarge(String),
+    #[error("turn budget `{0}` rounds to $0.00; use `0` or at least `$0.01`")]
+    TooSmall(String),
 }
 
 use super::FlipCompact;
