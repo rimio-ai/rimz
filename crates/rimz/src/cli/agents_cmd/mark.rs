@@ -52,10 +52,17 @@ impl Mark {
     }
 }
 
-fn mark_candidates() -> Vec<clap_complete::CompletionCandidate> {
+pub(in crate::cli) fn mark_values() -> Vec<&'static str> {
     Mark::value_variants()
         .iter()
-        .map(|mark| clap_complete::CompletionCandidate::new(mark.as_str()))
+        .map(|mark| mark.as_str())
+        .collect()
+}
+
+fn mark_candidates() -> Vec<clap_complete::CompletionCandidate> {
+    mark_values()
+        .into_iter()
+        .map(clap_complete::CompletionCandidate::new)
         .collect()
 }
 
