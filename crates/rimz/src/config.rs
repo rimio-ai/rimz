@@ -309,7 +309,7 @@ const STABLE_READ_QUIET: Duration = Duration::from_millis(50);
 
 type FileMemoCache<K, T> = Mutex<HashMap<K, FileMemo<T>>>;
 
-static LOAD_MEMO: LazyLock<Mutex<HashMap<LoadMemoKey, LoadMemo>>> =
+static LOAD_MEMO: LazyLock<Mutex<HashMap<LoadMemoKey, MemoEntry<ConfigStamp, MachineConfig>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static CORE_MEMO: LazyLock<FileMemoCache<(PathBuf, PathBuf), CoreConfig>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -405,17 +405,13 @@ impl LoadMemoKey {
 }
 
 #[derive(Debug)]
-struct LoadMemo {
-    stamp: ConfigStamp,
-    config: Arc<MachineConfig>,
-    last_verified: Instant,
-}
-
-struct FileMemo<T> {
-    stamp: StampedPath,
+struct MemoEntry<S, T> {
+    stamp: S,
     value: Arc<T>,
     last_verified: Instant,
 }
+
+type FileMemo<T> = MemoEntry<StampedPath, T>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigErr {
@@ -1361,64 +1357,22 @@ impl MachineConfig {
         agents_home: &Path,
         in_mount_view: bool,
     ) -> Arc<Self> {
-        let key = LoadMemoKey::current(config_path, agents_home, in_mount_view);
-        let now = Instant::now();
-        if let Ok(memo) = LOAD_MEMO.lock()
-            && let Some(cached) = memo.get(&key)
-            && now.duration_since(cached.last_verified) <= CONFIG_STAMP_TTL
-        {
-            return cached.config.clone();
-        }
-
-        let stamp = ConfigStamp::from_inputs(config_path, agents_home);
-
-        if let Ok(mut memo) = LOAD_MEMO.lock()
-            && let Some(cached) = memo.get_mut(&key)
-            && cached.stamp == stamp
-        {
-            cached.last_verified = now;
-            return cached.config.clone();
-        }
-
-        let env = crate::agents::ambient_env();
-        let read = || {
-            Arc::new(Self::load_lenient_from_in_view(
-                config_path,
-                agents_home,
-                &env,
-                in_mount_view,
-            ))
-        };
-        // A hand-edited theme.toml can be rewritten in place. A read that races
-        // the editor may parse a valid prefix whose missing fields serde fills
-        // with built-ins, e.g. `[theme.pets] enabled = true` without `pet`
-        // becomes "rocky". Cache only after the input stamp is quiet and
-        // unchanged across the read.
-        if let Some((stamp, config)) = read_stable(
-            stamp,
+        let mut env = None;
+        read_memoized(
+            &LOAD_MEMO,
+            LoadMemoKey::current(config_path, agents_home, in_mount_view),
             || ConfigStamp::from_inputs(config_path, agents_home),
             ConfigStamp::modified_within,
-            read,
-        ) {
-            if let Ok(mut memo) = LOAD_MEMO.lock() {
-                memo.insert(
-                    key,
-                    LoadMemo {
-                        stamp,
-                        config: config.clone(),
-                        last_verified: now,
-                    },
-                );
-            }
-            return config;
-        }
-
-        if let Ok(memo) = LOAD_MEMO.lock()
-            && let Some(cached) = memo.get(&key)
-        {
-            return cached.config.clone();
-        }
-        read()
+            || {
+                let env = env.get_or_insert_with(crate::agents::ambient_env);
+                Arc::new(Self::load_lenient_from_in_view(
+                    config_path,
+                    agents_home,
+                    env,
+                    in_mount_view,
+                ))
+            },
+        )
     }
 
     pub(crate) fn load_stamp_generation() -> u64 {
@@ -1797,22 +1751,26 @@ fn recover_parsed<T: Default>(
     recover(load_optional(path, parse), notices).unwrap_or_default()
 }
 
-fn read_file_lenient<K: Eq + Hash, T: Default>(
+fn read_memoized<K, S, T>(
+    memo: &Mutex<HashMap<K, MemoEntry<S, T>>>,
     key: K,
-    path: &Path,
-    memo: &Mutex<HashMap<K, FileMemo<T>>>,
-    parse: fn(&Path, &str) -> Result<Parsed<T>>,
-) -> Arc<T> {
+    mut restamp: impl FnMut() -> S,
+    modified_within: impl Fn(&S, Duration) -> bool,
+    mut read: impl FnMut() -> Arc<T>,
+) -> Arc<T>
+where
+    K: Eq + Hash,
+    S: PartialEq,
+{
     let now = Instant::now();
     if let Ok(memo) = memo.lock()
         && let Some(cached) = memo.get(&key)
-        && cached.stamp.path == path
         && now.duration_since(cached.last_verified) <= CONFIG_STAMP_TTL
     {
         return cached.value.clone();
     }
 
-    let stamp = StampedPath::of(path);
+    let stamp = restamp();
     if let Ok(mut memo) = memo.lock()
         && let Some(cached) = memo.get_mut(&key)
         && cached.stamp == stamp
@@ -1821,22 +1779,11 @@ fn read_file_lenient<K: Eq + Hash, T: Default>(
         return cached.value.clone();
     }
 
-    let read = || Arc::new(recover_parsed(path, parse, &mut ConfigNotices::default()).value);
-    if let Some((stamp, value)) = read_stable(
-        stamp,
-        || StampedPath::of(path),
-        |stamp, quiet| {
-            let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
-                return true;
-            };
-            stamped_path_modified_within(stamp, now, quiet)
-        },
-        read,
-    ) {
+    if let Some((stamp, value)) = read_stable(stamp, restamp, modified_within, &mut read) {
         if let Ok(mut memo) = memo.lock() {
             memo.insert(
                 key,
-                FileMemo {
+                MemoEntry {
                     stamp,
                     value: value.clone(),
                     last_verified: now,
@@ -1848,11 +1795,30 @@ fn read_file_lenient<K: Eq + Hash, T: Default>(
 
     if let Ok(memo) = memo.lock()
         && let Some(cached) = memo.get(&key)
-        && cached.stamp.path == path
     {
         return cached.value.clone();
     }
     read()
+}
+
+fn read_file_lenient<K: Eq + Hash, T: Default>(
+    key: K,
+    path: &Path,
+    memo: &Mutex<HashMap<K, FileMemo<T>>>,
+    parse: fn(&Path, &str) -> Result<Parsed<T>>,
+) -> Arc<T> {
+    read_memoized(
+        memo,
+        key,
+        || StampedPath::of(path),
+        |stamp, quiet| {
+            let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+                return true;
+            };
+            stamped_path_modified_within(stamp, now, quiet)
+        },
+        || Arc::new(recover_parsed(path, parse, &mut ConfigNotices::default()).value),
+    )
 }
 
 /// The core file alone, shared under the full lenient load's TTL and quiet-stamp guard.
