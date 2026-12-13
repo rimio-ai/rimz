@@ -13079,3 +13079,23 @@ fn customize_set_keeps_trailing_zero_text_on_every_agent_string_and_list_field()
     }
     drop(pack);
 }
+
+#[test]
+fn smart_compact_frontmatter_trims_case_insensitive_off() {
+    for raw in ["\" off \"", "\" OFF \""] {
+        let root = fixture();
+        definition(
+            root.path(),
+            "agents/worker.md",
+            &format!("harness: pi\nsmart-compact: {raw}"),
+            "Craft.",
+        );
+        let loaded = load_checked(root.path());
+        assert!(loaded.errors.is_empty(), "{raw}: {:?}", loaded.errors);
+        assert_eq!(
+            loaded.agent_profiles.0["worker"].smart_compact,
+            Some(crate::config::FlipCompact::Off),
+            "{raw}"
+        );
+    }
+}

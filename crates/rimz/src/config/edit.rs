@@ -2459,7 +2459,8 @@ fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
         }
         ["harness", key @ ("smart_compact" | "flip_compact")] => {
             if !value.as_str().is_some_and(|raw| {
-                raw == "off" || crate::store::message::AutoCompact::parse(raw).is_ok()
+                raw.trim().eq_ignore_ascii_case("off")
+                    || crate::store::message::AutoCompact::parse(raw).is_ok()
             }) {
                 invalid_value!(
                     "harness.{key} must be off, a token count such as 180k, or a percentage such as 70%"

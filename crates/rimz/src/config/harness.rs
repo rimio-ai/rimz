@@ -879,7 +879,7 @@ mod smart_compact_serde {
         D: Deserializer<'de>,
     {
         let raw = String::deserialize(deserializer)?;
-        if raw == "off" {
+        if raw.trim().eq_ignore_ascii_case("off") {
             return Ok(None);
         }
         AutoCompact::parse(&raw)

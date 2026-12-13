@@ -1152,7 +1152,7 @@ pub enum FlipCompact {
 impl<'de> Deserialize<'de> for FlipCompact {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
-        if raw == "off" {
+        if raw.trim().eq_ignore_ascii_case("off") {
             return Ok(Self::Off);
         }
         AutoCompact::parse(&raw)

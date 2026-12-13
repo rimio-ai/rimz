@@ -679,6 +679,9 @@ fn smart_compact_round_trips() {
 fn flip_compact_round_trips() {
     for (raw, expected) in [
         ("off", FlipCompact::Off),
+        (" off ", FlipCompact::Off),
+        ("OFF", FlipCompact::Off),
+        (" OFF ", FlipCompact::Off),
         ("180k", FlipCompact::Threshold(AutoCompact::Tokens(180_000))),
         ("70%", FlipCompact::Threshold(AutoCompact::Percent(70))),
     ] {
@@ -688,7 +691,11 @@ fn flip_compact_round_trips() {
         let encoded = toml::to_string(&config).unwrap();
         assert_eq!(toml::from_str::<HarnessConfig>(&encoded).unwrap(), config);
     }
-    assert!(toml::from_str::<HarnessConfig>("flip_compact = \"OFF\"").is_err());
+    for raw in ["off", " off ", "OFF", " OFF "] {
+        let config: HarnessConfig = toml::from_str(&format!("smart_compact = {raw:?}"))
+            .expect("valid smart compaction policy");
+        assert_eq!(config.smart_compact, None);
+    }
 }
 
 #[test]
