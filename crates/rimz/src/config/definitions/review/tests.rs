@@ -364,6 +364,57 @@ fn a_new_kind_base_is_reported_once_for_both_launch_surfaces() {
 }
 
 #[test]
+fn updating_only_subagent_timeout_on_a_kind_base_reports_the_change() {
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let staged = tempfile::tempdir().unwrap();
+    for root in [source.path(), staged.path()] {
+        write(
+            root,
+            "rimz-packs.toml",
+            "[[pack]]\nname = 'crew'\ndescription = 'Crew'\npath = '.'\n",
+        );
+    }
+    definition(source.path(), "claude", "timeout: 5m");
+    definition(staged.path(), "claude", "timeout: 15m");
+    crate::packs::install(home.path(), source.path()).unwrap();
+    let before = crate::packs::resolve(home.path());
+    let mut after = before.clone();
+    after.packs[0].root = staged.path().to_owned();
+    let machine = super::super::super::MachineConfig::default();
+
+    let unchanged = compare(
+        home.path(),
+        super::super::SkillCheck::Skip,
+        &machine,
+        &before,
+        &before,
+    );
+    assert!(unchanged.profiles.is_empty(), "{:?}", unchanged.profiles);
+
+    let review = compare(
+        home.path(),
+        super::super::SkillCheck::Skip,
+        &machine,
+        &before,
+        &after,
+    );
+    let claude = review
+        .profiles
+        .iter()
+        .find(|profile| profile.name == "claude")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected claude kind base in pack review, got {:?}",
+                review.profiles
+            )
+        });
+    assert_eq!(claude.namespace, "agents/subagents");
+    assert_eq!(claude.grants.kind.as_str(), "claude");
+    assert!(claude.widened.is_empty(), "{claude:?}");
+}
+
+#[test]
 fn a_capabilities_word_gained_widens_tools_and_a_rimz_capability_gained_does_not() {
     let read = ["Read", "Grep", "Glob", "LS", "Skill"];
     let lowered = |tools: &[&str], grant: &[&str]| {
