@@ -832,6 +832,15 @@ pub(crate) struct RunListing {
     pub(crate) generation: u64,
 }
 
+impl Default for RunListing {
+    fn default() -> Self {
+        Self {
+            records: Arc::from([]),
+            generation: 0,
+        }
+    }
+}
+
 impl std::ops::Deref for RunListing {
     type Target = [RunRecord];
 
@@ -1097,7 +1106,7 @@ impl OpenRunsCache {
     }
 }
 
-fn read_stamped(path: &Path) -> io::Result<(FileStamp, Vec<u8>)> {
+pub(super) fn read_stamped(path: &Path) -> io::Result<(FileStamp, Vec<u8>)> {
     use std::io::Read as _;
 
     let mut file = fs::File::open(path)?;
@@ -1120,7 +1129,7 @@ fn directory_stamp(runs_dir: &Path) -> Result<Option<FileStamp>> {
 
 /// Whether the directory still has the stamp of a scan that started at least
 /// two seconds after its mtime, so no same-tick rename can hide behind it.
-fn directory_unchanged(
+pub(super) fn directory_unchanged(
     previous: Option<(FileStamp, SystemTime)>,
     directory: Option<FileStamp>,
 ) -> bool {
