@@ -28,7 +28,7 @@ const HEAT_RAMP_STOPS: usize = 4;
 /// map their amount into `[HEAT_RAMP_WARM_START, 1.0]` via
 /// [`Theme::warm_heat_tone`], reproducing the legacy warn → caution → alarm
 /// sweep.
-pub(crate) const HEAT_RAMP_WARM_START: f32 = 1.0 / (HEAT_RAMP_STOPS as f32 - 1.0);
+const HEAT_RAMP_WARM_START: f32 = 1.0 / (HEAT_RAMP_STOPS as f32 - 1.0);
 
 /// The fresh-input "expense" tone is the reddest marker in the sidebar: it sits
 /// past the ramp's `alarm` stop, so the input read always reads redder than the
@@ -63,8 +63,8 @@ const MIN_READABLE_CONTRAST: f32 = 3.0;
 pub struct Palette {
     pub(crate) depth: ColorDepth,
     raw: RawPalette,
-    pub(crate) heat_ramp: [(u8, u8, u8); HEAT_RAMP_STOPS],
-    pub(crate) calm_ramp: [(u8, u8, u8); 2],
+    heat_ramp: [(u8, u8, u8); HEAT_RAMP_STOPS],
+    calm_ramp: [(u8, u8, u8); 2],
     pub(crate) good: Tone,
     pub(crate) warn: Tone,
     pub(crate) caution: Tone,
@@ -109,18 +109,14 @@ impl Palette {
             u64::from(pace.amber),
             u64::from(pace.red),
         )
-        .map(|amount| {
-            let mapped =
-                HEAT_RAMP_WARM_START + amount.clamp(0.0, 1.0) * (1.0 - HEAT_RAMP_WARM_START);
-            rgb_color(ramp_tone(&self.heat_ramp, mapped), self.depth)
-        })
+        .map(|amount| self.warm_heat_tone(amount))
         .or_else(|| {
             (reading.elapsed_share >= COOL_PACE_MIN_ELAPSED)
                 .then(|| {
                     cool_band_amount(pace_pct, u64::from(pace.green), u64::from(pace.deep_green))
                 })
                 .flatten()
-                .map(|amount| rgb_color(ramp_tone(&self.calm_ramp, amount), self.depth))
+                .map(|amount| self.calm_tone(amount))
         })
     }
 
@@ -251,7 +247,20 @@ impl Palette {
         } else {
             interpolate_heat(remaining, yellow, 100, 1.0 / 3.0, 0.0)
         };
-        rgb_color(ramp_tone(&self.heat_ramp, amount), self.depth)
+        self.heat_tone(amount)
+    }
+
+    pub(crate) fn heat_tone(&self, amount: f32) -> Tone {
+        self.rgb_tone(ramp_tone(&self.heat_ramp, amount))
+    }
+
+    pub(crate) fn warm_heat_tone(&self, amount: f32) -> Tone {
+        let mapped = HEAT_RAMP_WARM_START + amount.clamp(0.0, 1.0) * (1.0 - HEAT_RAMP_WARM_START);
+        self.heat_tone(mapped)
+    }
+
+    pub(crate) fn calm_tone(&self, amount: f32) -> Tone {
+        self.rgb_tone(ramp_tone(&self.calm_ramp, amount))
     }
 
     pub fn rgb_tone(&self, rgb: (u8, u8, u8)) -> Tone {
@@ -591,7 +600,7 @@ pub(crate) fn interpolate_heat(value: u64, start: u64, end: u64, low: f32, high:
 /// across the `N - 1` segments, blending within the active one. Endpoints clamp,
 /// so `0.0` is the first stop and `1.0` the last. One blend regardless of stop
 /// count — the ramp can grow or shrink without touching the math.
-pub(crate) fn ramp_tone(ramp: &[(u8, u8, u8)], amount: f32) -> (u8, u8, u8) {
+pub(super) fn ramp_tone(ramp: &[(u8, u8, u8)], amount: f32) -> (u8, u8, u8) {
     match ramp {
         [] => (0, 0, 0),
         [only] => *only,

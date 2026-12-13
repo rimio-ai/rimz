@@ -20,8 +20,8 @@ use crate::config::{
 };
 pub(crate) use crate::theme::Palette;
 use crate::theme::{
-    GlyphSet, GlyphSetKind, HEAT_RAMP_WARM_START, Identity, Tone, oklab, ramp_tone,
-    resolve_provider_brand, resolve_provider_identity,
+    GlyphSet, GlyphSetKind, Identity, Tone, oklab, resolve_provider_brand,
+    resolve_provider_identity,
 };
 use ratatui::style::{Color, Modifier, Style};
 
@@ -432,7 +432,7 @@ impl Theme {
     /// healthy green and `1.0` reads alarm red, with even perceptual steps
     /// between. Drives the context meter's health tone and severity glyph.
     pub(super) fn heat_tone(&self, amount: f32) -> Color {
-        rgb_color(ramp_tone(&self.palette.heat_ramp, amount), self.depth)
+        tone_color(self.palette.heat_tone(amount))
     }
 
     /// The tone of a budget with `remaining_pct` left under `zones`
@@ -449,20 +449,15 @@ impl Theme {
         self.palette.pace_tone(reading, pace).map(tone_color)
     }
 
-    /// The warm tail of the ramp (`warn` → `caution` → `alarm`) for `amount` ∈
-    /// `[0, 1]`. Age and attention readers start warm — an idle agent is stale,
-    /// not healthy — so they map into `[HEAT_RAMP_WARM_START, 1.0]` instead of
-    /// the full green→red sweep the context meter owns.
     pub(super) fn warm_heat_tone(&self, amount: f32) -> Color {
-        let mapped = HEAT_RAMP_WARM_START + amount.clamp(0.0, 1.0) * (1.0 - HEAT_RAMP_WARM_START);
-        self.heat_tone(mapped)
+        tone_color(self.palette.warm_heat_tone(amount))
     }
 
     /// The cool tail for `amount` ∈ `[0, 1]`: resting soft at `0.0` through
     /// to full `good` green at `1.0`, the under-pace mirror of
     /// [`warm_heat_tone`](Self::warm_heat_tone).
     pub(super) fn calm_tone(&self, amount: f32) -> Color {
-        rgb_color(ramp_tone(&self.palette.calm_ramp, amount), self.depth)
+        tone_color(self.palette.calm_tone(amount))
     }
 
     /// Money tone: the fixed dollar green emitted like any identity tone —
