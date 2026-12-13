@@ -1867,12 +1867,12 @@ fn validate_set_key(files: &MachineConfigFiles, path: &[String]) -> Result<()> {
     reject_reserved_set_key(path, files.core_path())?;
     let file = file_for_key(files, path);
     let doc_key = document_key_for_set(path);
-    let mut doc = file
-        .template()
-        .parse::<DocumentMut>()
-        .map_err(|source| ConfigEditErr::TemplateParse { source })?;
-    set_document_value(&mut doc, &doc_key, Value::from("__rimz_probe__"))?;
-    reject_if_ignored(file.path(), path, &doc_key, &doc)
+    if !MachineConfig::is_known_document_key(file.path(), &doc_key) {
+        return Err(ConfigEditErr::UnknownKey {
+            key: path.join("."),
+        });
+    }
+    Ok(())
 }
 
 fn built_in_default(key: &str) -> Result<Option<toml::Value>> {
@@ -2013,10 +2013,17 @@ fn reject_if_ignored(
 ) -> Result<()> {
     let ignored = match MachineConfig::parse_text_unknown_keys(path, &doc.to_string()) {
         Ok(ignored) => ignored,
-        Err(_) => return Ok(()),
+        Err(_) => {
+            if !MachineConfig::is_known_document_key(path, doc_key) {
+                return Err(ConfigEditErr::UnknownKey {
+                    key: logical.join("."),
+                });
+            }
+            return Ok(());
+        }
     };
     let document_key = doc_key.join(".");
-    if ignored_path_matches(&ignored, &document_key) {
+    if super::ignored_path_matches(&ignored, &document_key) {
         return Err(ConfigEditErr::UnknownKey {
             key: logical.join("."),
         });
@@ -2031,20 +2038,7 @@ fn is_known_get_key(files: &MachineConfigFiles, path: &[String]) -> Result<bool>
     }
     let file = file_for_key(files, path);
     let doc_key = document_key_for_set(path);
-    if doc_key.is_empty() {
-        return Ok(true);
-    }
-    let mut doc = file
-        .template()
-        .parse::<DocumentMut>()
-        .map_err(|source| ConfigEditErr::TemplateParse { source })?;
-    set_document_value(&mut doc, &doc_key, Value::from("__rimz_probe__"))?;
-    let ignored = match MachineConfig::parse_text_unknown_keys(file.path(), &doc.to_string()) {
-        Ok(ignored) => ignored,
-        Err(_) => return Ok(true),
-    };
-    let document_key = doc_key.join(".");
-    Ok(!ignored_path_matches(&ignored, &document_key))
+    Ok(MachineConfig::is_known_document_key(file.path(), &doc_key))
 }
 
 fn clear_account_use(
@@ -2083,8 +2077,25 @@ fn is_unknown_remote_control_path(path: &[&str]) -> bool {
     )
 }
 
+fn is_unknown_buffered_path(path: &[&str]) -> bool {
+    match path {
+        ["keys", "keymap" | "prefix", _, ..]
+        | ["harness", "prompt_cache_ttl", "fallback", _, ..]
+        | ["harness", "prompt_cache_ttl", _, _, _, ..] => true,
+        ["tiers", key, rest @ ..] => {
+            !(matches!(*key, "routing" | "display")
+                || key.parse::<super::tiers::ModelTier>().is_ok())
+                || (*key != "display" && !rest.is_empty())
+        }
+        _ => false,
+    }
+}
+
 fn is_unknown_get_shape(path: &[&str]) -> bool {
-    if is_unknown_middleware_path(path) || is_unknown_remote_control_path(path) {
+    if is_unknown_middleware_path(path)
+        || is_unknown_remote_control_path(path)
+        || is_unknown_buffered_path(path)
+    {
         return true;
     }
     match path {
@@ -2125,12 +2136,6 @@ fn is_unknown_get_shape(path: &[&str]) -> bool {
     }
 }
 
-fn ignored_path_matches(ignored: &[String], document_key: &str) -> bool {
-    ignored
-        .iter()
-        .any(|ignored| document_key == ignored || document_key.starts_with(&format!("{ignored}.")))
-}
-
 fn is_context_meter_subfield(path: &[&str]) -> bool {
     matches!(
         path,
@@ -2145,7 +2150,10 @@ fn is_named_account_kind(segment: &str) -> bool {
 }
 
 fn is_disallowed_set_container(path: &[&str]) -> bool {
-    if is_unknown_middleware_path(path) || is_unknown_remote_control_path(path) {
+    if is_unknown_middleware_path(path)
+        || is_unknown_remote_control_path(path)
+        || is_unknown_buffered_path(path)
+    {
         return true;
     }
     match path {

@@ -5563,25 +5563,25 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "accounts.codex.work.bogus",
-            set_key_err: None,
+            set_key_err: Some(true),
             known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
             key: "accounts.codex.work.label.extra",
-            set_key_err: None,
+            set_key_err: Some(true),
             known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
             key: "accounts.codex.work.label.extra.more",
-            set_key_err: None,
+            set_key_err: Some(true),
             known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
             key: "accounts.codex.work.budget.extra",
-            set_key_err: None,
+            set_key_err: Some(true),
             known_get: Some(false),
             string_set: false,
         },
@@ -5653,8 +5653,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "theme.scheme.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -5899,8 +5899,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "theme.glyphs.set.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -5971,8 +5971,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "models.codex.sol.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -5989,8 +5989,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.smart_compact.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6001,8 +6001,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.auto_compact.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6013,8 +6013,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.flip_compact.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6025,8 +6025,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.compact_instruction.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6037,8 +6037,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.idle_compact.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6049,8 +6049,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.keep_warm.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6061,8 +6061,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.keep_warm_min_ttl.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6073,8 +6073,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.cache_keepalive_max.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6085,8 +6085,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.budget.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6097,8 +6097,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.turn_budget.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6121,8 +6121,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.prompt_cache_ttl.claude.subscription.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6139,8 +6139,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.auto_redeem.min_gain.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6157,8 +6157,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "harness.auto_redeem.codex.min_gain.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6175,8 +6175,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "gc.older_than.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6187,8 +6187,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "gc.tmp_grace.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6199,8 +6199,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "gc.transcript_retention.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6211,8 +6211,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "gc.team_notes_retention.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6223,8 +6223,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "gc.tmp_floor_min.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6247,8 +6247,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "remote.paste_max.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6265,8 +6265,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "agents.subagents.timeout.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6277,8 +6277,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "agents.subagents.grace.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6289,8 +6289,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "agents.subagents.linger.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
         ShapeRow {
@@ -6307,8 +6307,8 @@ fn key_shape_matrix_pins_set_get_and_string_parse_rules() {
         },
         ShapeRow {
             key: "agents.hibernate.unload_after.extra",
-            set_key_err: None,
-            known_get: None,
+            set_key_err: Some(true),
+            known_get: Some(false),
             string_set: false,
         },
     ];
@@ -7495,5 +7495,78 @@ fn commented_default_line_ignores_lines_inside_multiline_strings() {
         after_single
             .contains("compact_instruction = \"single line \\\"\\\"\\\"\"\nkeep_warm = \"1h\"\n"),
         "escaped triple quotes in a single-line string must not enter multiline mode: {after_single}"
+    );
+}
+
+#[test]
+fn nested_paths_under_leaf_and_unknown_struct_fields_are_unknown_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("agents-home"),
+    );
+    let editor = ConfigEditor::new(files);
+
+    for key in [
+        "notifications.debounce_ms.foo",
+        "notifications.triggers.foo",
+        "tmux.history_limit.foo",
+        "tmux.pane_border_lines.foo",
+        "tiers.intern.foo",
+        "tiers.routing.foo",
+        "tiers.bogus",
+        "lsp.servers.rust.bogus",
+        "keys.keymap.extra",
+        "keys.prefix.extra",
+        "remote_control.claude.foo",
+        "harness.prompt_cache_ttl.fallback.extra",
+        "harness.prompt_cache_ttl.claude.subscription.extra",
+        "harness.keep_warm.extra",
+        "harness.keep_warm.max",
+        "accounts.codex.work.bogus",
+        "accounts.codex.work.label.extra",
+        "agents.hibernate.unload_after.extra",
+    ] {
+        assert!(
+            matches!(
+                editor.get(Some(key)),
+                Err(ConfigEditErr::UnknownKey { key: ref actual }) if actual == key
+            ),
+            "get({key}) must return UnknownKey, got {:?}",
+            editor.get(Some(key))
+        );
+        assert!(
+            matches!(
+                editor.set(key, "1"),
+                Err(ConfigEditErr::UnknownKey { key: ref actual }) if actual == key
+            ),
+            "set({key}) must return UnknownKey, got {:?}",
+            editor.set(key, "1")
+        );
+        assert!(
+            matches!(
+                editor.unset(key),
+                Err(ConfigEditErr::UnknownKey { key: ref actual }) if actual == key
+            ),
+            "unset({key}) must return UnknownKey, got {:?}",
+            editor.unset(key)
+        );
+    }
+
+    assert!(
+        matches!(
+            editor.set("harness.prompt_cache_ttl.amp.weekly", "10m"),
+            Err(ConfigEditErr::Validate { ref message, .. })
+                if message.contains("unknown sign-in")
+        ),
+        "harness.prompt_cache_ttl.amp.weekly must still report sign-in validation"
+    );
+    editor.set("harness.keep_warm", "2h").unwrap();
+    assert!(
+        matches!(
+            editor.get(Some("lsp.servers.rust.init-options.foo.bar")),
+            Err(ConfigEditErr::UnsetKey { .. })
+        ),
+        "free-form lsp.servers.<name>.init-options.* must remain a known key"
     );
 }
