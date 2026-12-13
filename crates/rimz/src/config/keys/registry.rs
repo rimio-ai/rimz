@@ -333,7 +333,12 @@ const SIDEBAR_ACTIONS: &[SidebarActionMeta] = &[
         None,
         Some(KeyPaletteMode::NewAgent),
     ),
-    sidebar_meta("palette.new_agent_worktree", 62, None, None),
+    sidebar_meta(
+        "palette.new_agent_worktree",
+        62,
+        None,
+        Some(KeyPaletteMode::NewAgent),
+    ),
     sidebar_meta("palette.repeat", 63, None, None),
     sidebar_meta("pane.return", 70, None, None),
     sidebar_meta("search.start", 80, None, None),
@@ -506,9 +511,11 @@ pub fn bindings_for_argv(keymap: &RoomKeymap, argv: &[&str]) -> Vec<KeyBinding> 
         let Some(bindings) = keymap.modes.get(&mode) else {
             continue;
         };
-        let entry = mode_entry_path(keymap, mode);
+        let Some(entry) = mode_entry_path(keymap, mode) else {
+            continue;
+        };
         for (&chord, action) in bindings {
-            let binding = resolved_binding(keymap, mode, entry.as_deref(), chord, action);
+            let binding = resolved_binding(keymap, mode, Some(entry.as_slice()), chord, action);
             let matched = match &binding.runs {
                 ActionRuns::Rimz(cmd) => strip_room_flags(cmd.iter().copied()) == target,
                 ActionRuns::Custom(args) => {
@@ -525,7 +532,6 @@ pub fn bindings_for_argv(keymap: &RoomKeymap, argv: &[&str]) -> Vec<KeyBinding> 
 }
 
 pub fn sidebar_bindings(keymap: &SidebarKeymap) -> Vec<SidebarEntry> {
-    let defaults = SidebarKeymap::default();
     let table = sidebar::action_table();
     let mut entries = Vec::new();
     for (sequence, action) in keymap.bindings() {
@@ -535,12 +541,6 @@ pub fn sidebar_bindings(keymap: &SidebarKeymap) -> Vec<SidebarEntry> {
         let Some(meta) = SIDEBAR_ACTIONS.iter().find(|entry| entry.id == id) else {
             continue;
         };
-        let is_default = defaults
-            .bindings()
-            .iter()
-            .any(|(default_seq, default_action)| {
-                default_seq == sequence && default_action == action
-            });
         entries.push(SidebarEntry {
             id,
             label: SidebarAction::label(*action),
@@ -548,10 +548,10 @@ pub fn sidebar_bindings(keymap: &SidebarKeymap) -> Vec<SidebarEntry> {
             family: meta.family,
             palette: meta.palette,
             sequence: sequence.clone(),
-            origin: if is_default {
-                BindingOrigin::SidebarDefault
-            } else {
+            origin: if keymap.is_user_binding(sequence) {
                 BindingOrigin::UserSidebar
+            } else {
+                BindingOrigin::SidebarDefault
             },
         });
     }

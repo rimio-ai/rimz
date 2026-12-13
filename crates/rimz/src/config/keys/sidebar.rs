@@ -346,6 +346,8 @@ pub enum SequenceMatch {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SidebarKeymap {
     bindings: Vec<(Vec<SidebarChord>, SidebarAction)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    user_bindings: Vec<Vec<SidebarChord>>,
 }
 
 impl Default for SidebarKeymap {
@@ -360,6 +362,7 @@ impl Default for SidebarKeymap {
                     )
                 })
                 .collect(),
+            user_bindings: Vec::new(),
         }
     }
 }
@@ -432,7 +435,10 @@ impl SidebarKeymap {
                 continue;
             }
             map.bindings.retain(|(bound, _)| *bound != sequence);
-            map.bindings.push((sequence, action));
+            map.bindings.push((sequence.clone(), action));
+            if !map.user_bindings.contains(&sequence) {
+                map.user_bindings.push(sequence);
+            }
         }
         map
     }
@@ -451,6 +457,10 @@ impl SidebarKeymap {
 
     pub(super) fn bindings(&self) -> &[(Vec<SidebarChord>, SidebarAction)] {
         &self.bindings
+    }
+
+    pub(super) fn is_user_binding(&self, sequence: &[SidebarChord]) -> bool {
+        self.user_bindings.iter().any(|bound| bound == sequence)
     }
 
     pub fn lookup(&self, sequence: &[SidebarChord]) -> SequenceMatch {
