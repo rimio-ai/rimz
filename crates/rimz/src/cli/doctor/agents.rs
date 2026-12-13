@@ -1218,8 +1218,8 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
             {
                 let machine = rimz::config::MachineConfig::load_lenient();
                 match rimz::config::effective::load(&machine, &ws.project_root) {
-                    Ok(effective) => (
-                        effective
+                    Ok(effective) => {
+                        let mut errors: Vec<_> = effective
                             .project_definition_errors()
                             .iter()
                             .map(|error| {
@@ -1235,24 +1235,44 @@ pub(super) fn collect_trust(ws: &rimz::ResolvedWorkspace) -> Probe<Trust> {
                                     detail: rimz::packs::one_line(&error.to_string()),
                                 }
                             })
-                            .collect(),
-                        effective
-                            .repo_workflow_definition_errors()
-                            .iter()
-                            .map(|error| {
-                                let display = error
-                                    .path
-                                    .strip_prefix(&ws.project_root)
-                                    .unwrap_or(&error.path)
-                                    .display()
-                                    .to_string();
-                                super::model::WorkflowDefinitionError {
-                                    path: rimz::packs::one_line(&display),
-                                    message: rimz::packs::one_line(&error.message),
-                                }
-                            })
-                            .collect(),
-                    ),
+                            .collect();
+                        for refusal in effective.held_lsp_servers.values() {
+                            if refusal.state() == trust::ItemState::Unreadable
+                                && report.items.iter().any(|item| {
+                                    item.id == *refusal.held()
+                                        && item.state == trust::ItemState::Granted
+                                })
+                            {
+                                let detail = refusal
+                                    .reason()
+                                    .map(rimz::packs::one_line)
+                                    .unwrap_or_else(|| rimz::packs::one_line(&refusal.to_string()));
+                                errors.push(super::model::ProjectDefinitionError {
+                                    path: None,
+                                    detail,
+                                });
+                            }
+                        }
+                        (
+                            errors,
+                            effective
+                                .repo_workflow_definition_errors()
+                                .iter()
+                                .map(|error| {
+                                    let display = error
+                                        .path
+                                        .strip_prefix(&ws.project_root)
+                                        .unwrap_or(&error.path)
+                                        .display()
+                                        .to_string();
+                                    super::model::WorkflowDefinitionError {
+                                        path: rimz::packs::one_line(&display),
+                                        message: rimz::packs::one_line(&error.message),
+                                    }
+                                })
+                                .collect(),
+                        )
+                    }
                     Err(error) => (
                         vec![super::model::ProjectDefinitionError {
                             path: None,

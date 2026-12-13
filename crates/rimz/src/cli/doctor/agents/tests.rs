@@ -769,11 +769,42 @@ fn collect_trust_surfaces_project_effective_load_error() {
         panic!("expected Ready trust probe");
     };
     assert!(
-        trust
-            .definition_errors
-            .iter()
-            .any(|err| err.detail.contains("TOML error")),
+        trust.definition_errors.iter().any(|err| {
+            err.path.is_none()
+                && err.detail.contains("lsp.servers.rust")
+                && err.detail.contains("expected a sequence")
+        }),
         "trusted project load error must surface in doctor trust definition_errors: {:?}",
+        trust.definition_errors
+    );
+}
+
+#[test]
+fn collect_trust_keeps_ungranted_malformed_lsp_row_out_of_definition_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".rimz/agents")).unwrap();
+    std::fs::write(
+        dir.path().join(".rimz/agents/good.md"),
+        "---\ndescription: Good\nharness: claude\n---\nBody.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".rimz/config.toml"),
+        "[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\nextensions = 123\n",
+    )
+    .unwrap();
+    rimz::trust::grant_item(
+        dir.path(),
+        &rimz::trust::ItemId::new(rimz::trust::ItemKind::Agent, "good"),
+    )
+    .unwrap();
+    let ws = rimz::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let Probe::Ready(trust) = collect_trust(&ws) else {
+        panic!("expected Ready trust probe");
+    };
+    assert!(
+        trust.definition_errors.is_empty(),
+        "ungranted malformed LSP row must stay inert in doctor trust: {:?}",
         trust.definition_errors
     );
 }
