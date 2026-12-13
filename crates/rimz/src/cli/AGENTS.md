@@ -9,7 +9,7 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 
 ## Stores
 
-- Commands that do not create a store open it through `open_existing_store` (directly or through `Ctx`) and refuse when no room exists; only identity-only and read-only maintenance commands may run without one ([The workspace store](../../../../docs/internals/store.md#the-workspace-store)).
+- Commands that do not create a store open it through `open_existing_store` (or `Ctx`) and refuse when no room exists; only identity-only and read-only maintenance commands may run without one ([The workspace store](../../../../docs/internals/store.md#the-workspace-store)).
 - **Invariant.** Only room-choosing commands create stores: `start`, `attach`, `reset`, and `workspace migrate`; the sessions picker and `web` reuse room preparation, and library birth, rebirth, and the launcher's supervised preparation (including a spawning `loop fire`) and checkout creation own their creation. `cargo xtask invariants` (`ensure_room_creators`) rejects a creating store open in any file outside its closed creator list; extending that list is a deliberate decision.
 
 ## Command boundaries
@@ -22,5 +22,5 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 Read the linked doc before:
 
 - Writing to stdout or stderr, using color, or rendering agent prose: [Stdout and tracing](../../../../docs/contributing/rust-conventions.md#stdout-and-tracing).
-- Changing clap commands, flags, parser shapes, top-level help, or a command that starts refusing or prompting, or moving a refusal to another stage: [CLI shape](../../../../docs/contributing/rust-conventions.md#cli-shape) and [Snapshot tests](../../../../docs/contributing/rust-conventions.md#snapshot-tests).
-- Changing human rendering, a history or record listing, or `agents`/`teams`/`subagents` lists, verbs, exit codes, or nouns: [cli-scenes.md](../../../../docs/contributing/cli-scenes.md).
+- Changing clap definitions, help, prompts, or refusals: [CLI shape](../../../../docs/contributing/rust-conventions.md#cli-shape) and [Snapshot tests](../../../../docs/contributing/rust-conventions.md#snapshot-tests).
+- Changing human rendering, a history or record listing, or `agents`, `teams`, or `subagents` commands: [cli-scenes.md](../../../../docs/contributing/cli-scenes.md).
