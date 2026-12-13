@@ -22,9 +22,14 @@ pub(super) fn install_answer_channel() {
     *slot = channel;
 }
 
-pub(super) enum LaunchInteraction {
+enum LaunchInteractionInner {
     Terminal(CliInteraction),
     Channel(launcher::answer_channel::ChannelInteraction<CliInteraction>),
+}
+
+pub(super) struct LaunchInteraction {
+    inner: LaunchInteractionInner,
+    receipt_sent: bool,
 }
 
 impl LaunchInteraction {
@@ -33,17 +38,20 @@ impl LaunchInteraction {
             Ok(mut guard) => guard.take(),
             Err(poisoned) => poisoned.into_inner().take(),
         };
-        match channel {
-            Some(channel) => Self::Channel(launcher::answer_channel::ChannelInteraction::new(
-                channel,
-                CliInteraction,
-            )),
-            None => Self::Terminal(CliInteraction),
+        let inner = match channel {
+            Some(channel) => LaunchInteractionInner::Channel(
+                launcher::answer_channel::ChannelInteraction::new(channel, CliInteraction),
+            ),
+            None => LaunchInteractionInner::Terminal(CliInteraction),
+        };
+        Self {
+            inner,
+            receipt_sent: false,
         }
     }
 
     pub(super) fn send_refusal_if_any(&mut self, error: &anyhow::Error) {
-        let Self::Channel(channel) = self else {
+        let LaunchInteractionInner::Channel(channel) = &mut self.inner else {
             return;
         };
         let Some(refusal) = error.downcast_ref::<launcher::EntryRefusal>() else {
@@ -53,28 +61,72 @@ impl LaunchInteraction {
             .channel_mut()
             .send_refusal(&launcher::answer_channel::LaunchRefusal::from(refusal));
     }
+
+    pub(super) fn send_receipt(&mut self, receipt: &launcher::answer_channel::LaunchReceipt) {
+        self.receipt_sent = true;
+        let LaunchInteractionInner::Channel(channel) = &mut self.inner else {
+            return;
+        };
+        let _ = channel.channel_mut().send_receipt(receipt);
+    }
+
+    pub(super) fn receipt_sent(&self) -> bool {
+        self.receipt_sent
+    }
+}
+
+fn resume_channel_receipt(
+    plan: &rimz::harness::plan::CohortResumePlan,
+    identities: &[AgentLaunchIdentity],
+) -> launcher::answer_channel::LaunchReceipt {
+    let has_fresh = plan
+        .seeds
+        .iter()
+        .any(|seed| matches!(seed, rimz::harness::plan::CohortSeed::Fresh));
+    if has_fresh {
+        let agent_id = (identities.len() == 1).then(|| identities[0].agent_id.as_str().to_owned());
+        launcher::answer_channel::LaunchReceipt::StartedFresh { agent_id }
+    } else {
+        let agent_id = match plan.seeds.as_slice() {
+            [rimz::harness::plan::CohortSeed::Resume(agent)] => {
+                Some(agent.agent_id.as_str().to_owned())
+            }
+            _ => None,
+        };
+        launcher::answer_channel::LaunchReceipt::Resumed { agent_id }
+    }
 }
 
 impl Interaction for LaunchInteraction {
     fn cross_repo(&mut self, workspace: &rimz::ResolvedWorkspace) -> Result<bool> {
-        match self {
-            Self::Terminal(inner) => inner.cross_repo(workspace),
-            Self::Channel(inner) => inner.cross_repo(workspace),
+        match &mut self.inner {
+            LaunchInteractionInner::Terminal(inner) => inner.cross_repo(workspace),
+            LaunchInteractionInner::Channel(inner) => inner.cross_repo(workspace),
         }
     }
 
     fn unmanaged_checkout(&mut self, name: &str, cwd: &Path) -> Result<bool> {
-        match self {
-            Self::Terminal(inner) => inner.unmanaged_checkout(name, cwd),
-            Self::Channel(inner) => inner.unmanaged_checkout(name, cwd),
+        match &mut self.inner {
+            LaunchInteractionInner::Terminal(inner) => inner.unmanaged_checkout(name, cwd),
+            LaunchInteractionInner::Channel(inner) => inner.unmanaged_checkout(name, cwd),
         }
     }
 
     fn notice(&mut self, notice: Notice<'_>) -> Result<()> {
-        match self {
-            Self::Terminal(inner) => inner.notice(notice),
-            Self::Channel(inner) => inner.notice(notice),
+        let receipt = match &notice {
+            Notice::ResumeReceipt {
+                plan, identities, ..
+            } => Some(resume_channel_receipt(plan, identities)),
+            _ => None,
+        };
+        match &mut self.inner {
+            LaunchInteractionInner::Terminal(inner) => inner.notice(notice)?,
+            LaunchInteractionInner::Channel(inner) => inner.notice(notice)?,
         }
+        if let Some(receipt) = receipt {
+            self.send_receipt(&receipt);
+        }
+        Ok(())
     }
 }
 
@@ -83,6 +135,14 @@ pub(super) fn declined_exit_error() -> anyhow::Error {
         code: i32::from(launcher::LaunchOutcome::DECLINED_EXIT_CODE),
         message: "launch declined".to_owned(),
     })
+}
+
+pub(super) fn budget_exceeded_exit_error(reason: String) -> anyhow::Error {
+    super::ExitCodeError {
+        code: rimz::store::run::RunStatus::BudgetExceeded.exit_code(),
+        message: reason,
+    }
+    .into()
 }
 
 impl Interaction for CliInteraction {
@@ -572,21 +632,6 @@ pub(super) fn account_receipt_suffix(account: Option<&rimz::ids::LoginName>) -> 
     account.map_or_else(String::new, |account| format!("; on account `{account}`"))
 }
 
-const STARTED_FRESH_RECEIPT_PREFIX: &str = "started fresh ";
-
-pub(super) fn resume_receipt_started_fresh(stdout: &str) -> bool {
-    stdout
-        .lines()
-        .any(|line| line.starts_with(STARTED_FRESH_RECEIPT_PREFIX))
-}
-
-pub(super) fn fresh_receipt_already_running(stdout: &str, stderr: &str) -> bool {
-    stdout.trim().is_empty()
-        && stderr
-            .lines()
-            .any(rimz::launcher::is_already_running_notice)
-}
-
 fn report_cohort_resume(
     w: &mut impl Write,
     plan: &rimz::harness::plan::CohortResumePlan,
@@ -608,7 +653,7 @@ fn report_cohort_resume(
             }
             rimz::harness::plan::CohortSeed::Fresh => {
                 let label = fresh.next().map_or("agent", String::as_str);
-                writeln!(w, "{STARTED_FRESH_RECEIPT_PREFIX}{label}{suffix}")?;
+                writeln!(w, "started fresh {label}{suffix}")?;
             }
         }
     }

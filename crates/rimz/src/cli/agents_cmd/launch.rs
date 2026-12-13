@@ -1,7 +1,9 @@
 //! CLI boundary for layout launches.
 
 use super::*;
-use crate::cli::launch_interaction::{LaunchInteraction, LayoutReceipt, declined_exit_error};
+use crate::cli::launch_interaction::{
+    LaunchInteraction, LayoutReceipt, budget_exceeded_exit_error, declined_exit_error,
+};
 use crate::cli::{machine_config, render};
 
 pub(super) fn validate_resume_inputs(args: &AgentLaunchArgs) -> Result<()> {
@@ -104,14 +106,35 @@ pub(super) fn launch_layout(
     let mut interaction = LaunchInteraction::take();
     let outcome = rimz::launcher::launch_layout(&room, layout, allow_in_place, &mut interaction)
         .inspect_err(|err| interaction.send_refusal_if_any(err))?;
+    finish_layout_outcome(outcome, &room.store, &mut interaction)
+}
+
+fn finish_layout_outcome(
+    outcome: rimz::launcher::LaunchOutcome,
+    store: &rimz::Store,
+    interaction: &mut LaunchInteraction,
+) -> Result<()> {
     match outcome {
         rimz::launcher::LaunchOutcome::Opened(launched) => {
-            launched.write_receipt(&mut render::out(), &room.store)?;
+            launched.write_receipt(&mut render::out(), store)?;
             launched.write_report_without_recipient(&mut render::err())?;
+            let agent_id = (launched.identities.len() == 1)
+                .then(|| launched.identities[0].agent_id.as_str().to_owned());
+            interaction.send_receipt(
+                &rimz::launcher::answer_channel::LaunchReceipt::StartedFresh { agent_id },
+            );
         }
         rimz::launcher::LaunchOutcome::Declined => return Err(declined_exit_error()),
-        rimz::launcher::LaunchOutcome::Existing { .. }
-        | rimz::launcher::LaunchOutcome::BudgetExceeded { .. } => {}
+        rimz::launcher::LaunchOutcome::Existing { .. } => {
+            if !interaction.receipt_sent() {
+                interaction.send_receipt(
+                    &rimz::launcher::answer_channel::LaunchReceipt::AlreadyLive { agent_id: None },
+                );
+            }
+        }
+        rimz::launcher::LaunchOutcome::BudgetExceeded { reason } => {
+            return Err(budget_exceeded_exit_error(reason));
+        }
     }
     Ok(())
 }
@@ -436,5 +459,48 @@ mod tests {
             picker_layout.ask,
             LayoutAsk::Picker { ref spec, .. } if spec.as_deref() == Some("claude")
         ));
+    }
+
+    #[test]
+    fn finish_layout_outcome_reports_budget_exceeded_with_exit_code_125_and_no_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace_id = rimz::ids::WorkspaceId::from_project_root(tmp.path());
+        let state = rimz::StatePaths::under(workspace_id, &tmp.path().join("state")).unwrap();
+        let runtime = rimz::RuntimePaths::for_state(&state).unwrap();
+        let store = rimz::Store::open(state, runtime).unwrap();
+        let mut interaction = LaunchInteraction::take();
+        let reason =
+            "fleet budget exhausted ($12.34/$10.00/day); use `rimz budget` to raise or clear it"
+                .to_owned();
+
+        let err = finish_layout_outcome(
+            rimz::launcher::LaunchOutcome::BudgetExceeded {
+                reason: reason.clone(),
+            },
+            &store,
+            &mut interaction,
+        )
+        .expect_err("BudgetExceeded must return an error instead of exiting 0");
+
+        assert!(
+            !interaction.receipt_sent(),
+            "BudgetExceeded must not emit a launch receipt"
+        );
+        let mapped = crate::cli::render::launch_suggestions::agents_error(
+            super::super::in_flag_terms(err, "--timeout"),
+            false,
+        );
+        let exit_err = mapped
+            .downcast_ref::<crate::cli::ExitCodeError>()
+            .expect("BudgetExceeded must carry ExitCodeError");
+        assert_eq!(
+            exit_err.code,
+            rimz::store::run::RunStatus::BudgetExceeded.exit_code()
+        );
+        assert_eq!(exit_err.message, reason);
+        assert!(
+            mapped.downcast_ref::<render::AlreadyReported>().is_none(),
+            "BudgetExceeded error must remain reportable to stderr"
+        );
     }
 }

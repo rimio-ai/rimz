@@ -13,7 +13,8 @@ use rimz::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
 use rimz::launcher::LaunchOutcome;
 use rimz::launcher::UnattendedRefusal;
 use rimz::launcher::answer_channel::{
-    AnswerHost, ChildMessage, LAUNCH_ANSWERS_ENV, LaunchAsk, LaunchRefusal, RecvStatus,
+    AnswerHost, ChildMessage, LAUNCH_ANSWERS_ENV, LaunchAsk, LaunchReceipt, LaunchRefusal,
+    RecvStatus,
 };
 use rimz::store::event::EventEnvelope;
 
@@ -287,11 +288,26 @@ fn answer_channel_unmanaged_checkout_end_to_end_as_palette_spawns() {
     let status = wait_child_exit(&mut child, Duration::from_secs(10));
     let stderr = read_stderr(&mut stderr_file);
     assert!(status.success(), "{stderr}");
+    let receipt = wait_host_recv(&mut host, Duration::from_secs(5));
+    let agent_id = match receipt {
+        RecvStatus::Message(ChildMessage::Receipt(LaunchReceipt::StartedFresh {
+            agent_id: Some(agent_id),
+        })) => agent_id,
+        other => panic!("expected StartedFresh launch receipt, got {other:?}; stderr:\n{stderr}"),
+    };
     assert_eq!(
         wait_host_recv(&mut host, Duration::from_secs(5)),
         RecvStatus::Closed
     );
-    assert!(!env.store().snapshot_cached().unwrap().agents.is_empty());
+    let snapshot = env.store().snapshot_cached().unwrap();
+    assert!(
+        snapshot
+            .agents
+            .iter()
+            .any(|agent| agent.agent_id.as_str() == agent_id),
+        "receipt agent_id {agent_id:?} missing from snapshot agents: {:?}",
+        snapshot.agents
+    );
     assert_unmanaged_untouched(&worktree);
 }
 
@@ -699,6 +715,22 @@ fn adopted_fd_is_cloexec_before_child_spawns_subprocesses() {
 
     let raw_pid = std::fs::read_to_string(&pid_file).expect("grandchild pid written");
     let pid: i32 = raw_pid.trim().parse().expect("numeric grandchild pid");
+    let receipt = wait_host_recv(&mut host, Duration::from_secs(2));
+    let agent_id = match receipt {
+        RecvStatus::Message(ChildMessage::Receipt(LaunchReceipt::StartedFresh {
+            agent_id: Some(agent_id),
+        })) => agent_id,
+        other => panic!("expected StartedFresh launch receipt, got {other:?}; stderr:\n{stderr}"),
+    };
+    let snapshot = env.store().snapshot_cached().unwrap();
+    assert!(
+        snapshot
+            .agents
+            .iter()
+            .any(|agent| agent.agent_id.as_str() == agent_id),
+        "receipt agent_id {agent_id:?} missing from snapshot agents: {:?}",
+        snapshot.agents
+    );
     assert!(
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok(),
         "grandchild must still be alive when checking CLOEXEC"
