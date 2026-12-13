@@ -23,9 +23,7 @@ use serde::Serialize;
 
 use crate::agents::capabilities::SESSION_STEP_REFUSED;
 use crate::agents::lifecycle::TerminalDisposition;
-use crate::agents::{
-    AgentDefinition, AgentLifecycleObservation, LifecycleSignal, PermissionMode, TurnPhase,
-};
+use crate::agents::{AgentDefinition, AgentLifecycleObservation, LifecycleSignal, TurnPhase};
 use crate::agents::{AgentState, AgentStatus};
 use crate::diag::DiagSink;
 use crate::diag::record::{DiagEvent, StrandDropReason, StrandOwnerLiveness, StrandVerdictOutcome};
@@ -184,7 +182,7 @@ pub const VERIFY_MAX_ATTEMPTS_DEFAULT: u32 = 3;
 /// Command-neutral input for one supervised turn.
 #[derive(Clone, Debug)]
 pub struct SupervisedRunRequest {
-    pub spec: String,
+    pub seat: crate::harness::seat::SeatRequest,
     pub prompt: String,
     pub description: Option<String>,
     pub worktree: Option<String>,
@@ -208,21 +206,8 @@ pub struct SupervisedRunRequest {
     pub subagent_profile: bool,
     pub force_new_tab: bool,
     pub agent_shell_persistence: crate::harness::launch::AgentShellPersistence,
-    pub permission_mode: Option<PermissionMode>,
-    /// The launch's `--isolation` override; a subagent without one inherits
-    /// its parent's.
-    pub isolation: Option<crate::config::Isolation>,
-    pub harness: Option<crate::agents::Runtime>,
-    pub tier: Option<crate::config::tiers::ModelTier>,
-    pub model: Option<String>,
     pub system_prompt_file: Option<PathBuf>,
     pub append_system_prompt_files: Vec<PathBuf>,
-    pub effort: Option<String>,
-    /// `--fast` / `--no-fast`; `None` keeps the profile's value.
-    pub fast: Option<bool>,
-    pub budget: Option<crate::harness::budget::BudgetSpec>,
-    pub max_turns: Option<u32>,
-    pub timeout: Option<std::time::Duration>,
     /// `None` takes `[agents.subagents] warn` on a subagent launch; an empty list disables
     /// warnings.
     pub warn: Option<Vec<std::time::Duration>>,
@@ -249,9 +234,6 @@ pub struct SupervisedRunRequest {
     /// Managed-account state: pending inputs, unsupported selection, unresolved
     /// exact selection, or one proven binding.
     pub managed_launch: crate::agents::ManagedLaunchState,
-    /// The account the launch runs under; a subagent on the room default
-    /// inherits its same-kind parent's.
-    pub login: crate::store::writer::LaunchLogin,
     /// What an `agent` call asks of the launch beyond opening it.
     pub call: Option<crate::harness::call::CallSpec>,
     /// Run a team seat alone, outside any team run, as `rimz agents <team.role> --stay false`
@@ -267,13 +249,12 @@ impl SupervisedRunRequest {
     }
 
     pub fn new(
-        spec: String,
+        seat: crate::harness::seat::SeatRequest,
         prompt: String,
-        permission_mode: Option<PermissionMode>,
         managed_launch: crate::agents::ManagedLaunchState,
     ) -> Self {
         Self {
-            spec,
+            seat,
             prompt,
             description: None,
             worktree: None,
@@ -290,18 +271,8 @@ impl SupervisedRunRequest {
             subagent_profile: false,
             force_new_tab: false,
             agent_shell_persistence: crate::harness::launch::AgentShellPersistence::Room,
-            permission_mode,
-            isolation: None,
-            harness: None,
-            tier: None,
-            model: None,
             system_prompt_file: None,
             append_system_prompt_files: Vec::new(),
-            effort: None,
-            fast: None,
-            budget: None,
-            max_turns: None,
-            timeout: None,
             warn: None,
             grace: None,
             keep: false,
@@ -318,7 +289,6 @@ impl SupervisedRunRequest {
             reminder_section: None,
             passthrough: Vec::new(),
             managed_launch,
-            login: crate::store::writer::LaunchLogin::RoomDefault,
             call: None,
             team_seat_alone: false,
         }
@@ -326,16 +296,15 @@ impl SupervisedRunRequest {
 
     /// A subagent launch: a background child of its caller that cleans up after itself and
     /// reports to it, with every other field as `new` leaves it.
-    pub fn subagent(spec: String, prompt: String) -> Self {
+    pub fn subagent(seat: crate::harness::seat::SeatRequest, prompt: String) -> Self {
         Self {
             background: true,
             self_cleanup_on_completion: true,
             subagent: true,
             report_to: ReportTo::Launcher,
             ..Self::new(
-                spec,
+                seat,
                 prompt,
-                None,
                 crate::agents::ManagedLaunchState::PendingResolution,
             )
         }

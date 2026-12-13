@@ -6,6 +6,7 @@ use super::notices::{CollectedNotices, with_warnings};
 use super::room::Room;
 use super::start::{Start, TaskKind};
 use crate::harness::run::SupervisedRunRequest;
+use crate::harness::seat::{SeatChoices, SeatRequest};
 use crate::launcher::context::resolve_caller;
 use crate::launcher::{BackgroundLaunchOutcome, RunCompletion, SupervisedContext};
 use crate::mcp::catalog::SubagentArgs;
@@ -31,22 +32,7 @@ pub(super) fn launch(tools: &Tools, args: &SubagentArgs) -> Result<Answer, Failu
         )
         .with_hint("serve this tool to an agent RimZ launched in this room"));
     }
-    let harness = crate::agents::resolve_optional_harness(args.harness.as_deref())
-        .map_err(|err| Failure::new(err.to_string()))?;
-    let mut request = SupervisedRunRequest::subagent(args.profile.clone(), args.prompt.clone());
-    request.cwd = cwd;
-    request.description.clone_from(&args.description);
-    request.harness = harness;
-    request.model.clone_from(&args.model);
-    request.effort.clone_from(&args.effort);
-    request.timeout = args
-        .timeout
-        .as_deref()
-        .map(|raw| {
-            crate::utils::time::parse_compact_duration(raw)
-                .map_err(|err| Failure::new(format!("invalid timeout `{raw}`: {err}")))
-        })
-        .transpose()?;
+    let request = build_request(args, cwd)?;
     let context = SupervisedContext {
         root: Some(room.workspace.project_root.clone()),
         worktree_existing_command: None,
@@ -73,4 +59,74 @@ pub(super) fn launch(tools: &Tools, args: &SubagentArgs) -> Result<Answer, Failu
         Err(err) => Failure::from(err),
     };
     Err(with_warnings(failure, warnings))
+}
+
+fn build_request(
+    args: &SubagentArgs,
+    cwd: Option<std::path::PathBuf>,
+) -> Result<SupervisedRunRequest, Failure> {
+    let harness = crate::agents::resolve_optional_harness(args.harness.as_deref())
+        .map_err(|err| Failure::new(err.to_string()))?;
+    let timeout = args
+        .timeout
+        .as_deref()
+        .map(|raw| {
+            crate::utils::time::parse_compact_duration(raw)
+                .map_err(|err| Failure::new(format!("invalid timeout `{raw}`: {err}")))
+        })
+        .transpose()?;
+    let seat = SeatRequest::from_choices(SeatChoices {
+        profile: Some(args.profile.clone()),
+        harness,
+        model: args.model.clone(),
+        effort: args.effort.clone(),
+        timeout,
+        ..Default::default()
+    })
+    .map_err(|err| Failure::from(anyhow::Error::from(err)))?;
+    let mut request = SupervisedRunRequest::subagent(seat, args.prompt.clone());
+    request.cwd = cwd;
+    request.description.clone_from(&args.description);
+    Ok(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_subagent_builds_seat_request_and_refuses_tier_in_model() {
+        let make = |harness: Option<&str>, model: Option<&str>| SubagentArgs {
+            profile: "scout".to_owned(),
+            prompt: "check".to_owned(),
+            description: Some("audit".to_owned()),
+            cwd: None,
+            timeout: Some("10m".to_owned()),
+            harness: harness.map(str::to_owned),
+            model: model.map(str::to_owned),
+            effort: Some(" low ".to_owned()),
+        };
+        let request = build_request(&make(Some("claude"), Some(" sonnet ")), None).unwrap();
+        assert_eq!(
+            request.seat,
+            SeatRequest {
+                profile: Some("scout".to_owned()),
+                harness: Some(crate::agents::resolve_harness("claude").unwrap()),
+                model: Some("sonnet".to_owned()),
+                effort: Some("low".to_owned()),
+                timeout: Some(std::time::Duration::from_secs(10 * 60)),
+                ..Default::default()
+            }
+        );
+
+        let tier_err = build_request(&make(Some("claude"), Some("senior")), None).unwrap_err();
+        assert!(
+            tier_err.error.contains("use `--tier senior`"),
+            "{}",
+            tier_err.error
+        );
+
+        let droid_err = build_request(&make(Some("droid"), Some("senior")), None).unwrap_err();
+        assert!(droid_err.error.contains("droid"), "{}", droid_err.error);
+    }
 }

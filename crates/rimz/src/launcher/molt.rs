@@ -19,7 +19,7 @@ use crate::store::idle_stop::{self, IdleStopRequest};
 use crate::store::writer::{AgentLaunchRequest, AgentLaunchScope};
 use crate::{ResolvedWorkspace, RuntimeScope, Store};
 
-use super::{LaunchOverrides, agent_pane, resolve, swap, trust};
+use super::{agent_pane, resolve, swap, trust};
 
 /// Why a molt did not bind a replacement.
 #[derive(Debug, thiserror::Error)]
@@ -86,8 +86,8 @@ pub struct MoltOverrides {
 impl MoltOverrides {
     fn is_empty(&self) -> bool {
         self.harness.is_none()
-            && crate::harness::plan::normalized_preset_value(self.model.as_deref()).is_none()
-            && crate::harness::plan::normalized_preset_value(self.effort.as_deref()).is_none()
+            && crate::harness::seat::normalized_preset_value(self.model.as_deref()).is_none()
+            && crate::harness::seat::normalized_preset_value(self.effort.as_deref()).is_none()
     }
 }
 
@@ -671,24 +671,16 @@ fn replacement_posture(
             crate::harness::plan::EmbeddedAdmission::Any,
         ),
     };
+    let seat = replacement_seat_request(spec, agent, overrides)?;
+    let inputs = seat.to_seat_inputs();
     let finalized = resolve::resolve_finalized_layout(
         None,
         machine,
         effective,
         scope,
-        Some(&spec),
+        inputs.spec.as_deref(),
         None,
-        &LaunchOverrides {
-            harness: overrides.harness,
-            mode: agent.mode,
-            isolation: agent.isolation,
-            preset: crate::agents::LaunchPreset {
-                model: crate::harness::plan::normalized_preset_value(overrides.model.as_deref()),
-                effort: crate::harness::plan::normalized_preset_value(overrides.effort.as_deref()),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
+        &inputs.overrides,
         None,
         None,
         None,
@@ -720,6 +712,23 @@ fn replacement_posture(
             degraded: None,
         },
     ))
+}
+
+fn replacement_seat_request(
+    spec: String,
+    agent: &AgentState,
+    overrides: &MoltOverrides,
+) -> Result<crate::harness::seat::SeatRequest> {
+    crate::harness::seat::SeatRequest::from_choices(crate::harness::seat::SeatChoices {
+        profile: Some(spec),
+        harness: overrides.harness,
+        model: overrides.model.clone(),
+        effort: overrides.effort.clone(),
+        mode: agent.mode,
+        isolation: agent.isolation,
+        ..Default::default()
+    })
+    .map_err(MoltErr::other)
 }
 
 /// The account a molt launches its replacement under: cross-kind swaps take the

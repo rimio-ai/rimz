@@ -718,14 +718,14 @@ pub(super) fn resolve_recent_efforts(
         if key.harness().is_some() && harness.is_none() {
             continue;
         }
-        let overrides = rimz::launcher::LaunchOverrides {
+        let overrides = rimz::harness::seat::LaunchOverrides {
             tier: key.tier(),
             harness,
             preset: rimz::agents::LaunchPreset {
                 model: key.model().map(str::to_owned),
                 ..rimz::agents::LaunchPreset::default()
             },
-            ..rimz::launcher::LaunchOverrides::default()
+            ..rimz::harness::seat::LaunchOverrides::default()
         };
         if let Ok(finalized) = rimz::launcher::resolve::resolve_finalized_layout(
             None,

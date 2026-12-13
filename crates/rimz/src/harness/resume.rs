@@ -1077,6 +1077,8 @@ pub(super) struct PlannedTeamTab {
     /// Resolved accounts for each [`CohortSeed::Fresh`] seat in cell order, pinned at
     /// materialization.
     pub fresh_logins: Vec<LoginName>,
+    #[cfg(test)]
+    pub fresh_requests: Vec<crate::harness::seat::SeatRequest>,
     pub freshest: Timestamp,
     /// The seed index of the leader that resumes with its held workflow step's run, and that run.
     pub leader_run: Option<(usize, CarriedRun)>,
@@ -2650,7 +2652,7 @@ fn plan_team_restore_tabs(
             cohort
         };
         // Failed stamped renders leave the cohort to flat recovery with its stored providers.
-        let warnings = match restore_routed_cells(
+        let (warnings, _fresh_requests) = match restore_routed_cells_with_requests(
             &mut layout,
             &cohort.seeds,
             profiles,
@@ -2661,10 +2663,13 @@ fn plan_team_restore_tabs(
                 ..Default::default()
             },
         ) {
-            Ok(warnings) => warnings
-                .into_iter()
-                .map(|warning| warning.to_string())
-                .collect(),
+            Ok((warnings, requests)) => (
+                warnings
+                    .into_iter()
+                    .map(|warning| warning.to_string())
+                    .collect(),
+                requests,
+            ),
             Err(reason) => {
                 plan.warnings.push(failure_warning(
                     &team,
@@ -2701,6 +2706,8 @@ fn plan_team_restore_tabs(
             layout,
             cohort,
             fresh_logins: Vec::new(),
+            #[cfg(test)]
+            fresh_requests: _fresh_requests,
             freshest: newest.last_activity,
             leader_run: None,
         });
@@ -3786,6 +3793,36 @@ pub fn with_account_move_hint(err: anyhow::Error, hint: Option<&'static str>) ->
     }
 }
 
+fn refill_seat_request(
+    cell: &crate::harness::spec::AgentCell,
+    overrides: &ResumeOverrides<'_>,
+) -> crate::harness::seat::SeatRequest {
+    let model = crate::harness::seat::normalized_preset_value(overrides.preset.model.as_deref());
+    let effort = crate::harness::seat::normalized_preset_value(overrides.preset.effort.as_deref());
+    crate::harness::seat::SeatRequest {
+        profile: Some(
+            cell.launch
+                .profile
+                .clone()
+                .unwrap_or_else(|| cell.kind.to_string()),
+        ),
+        harness: overrides.selection.harness_flag(),
+        model: overrides
+            .selection
+            .tier_flag()
+            .map(|tier| tier.to_string())
+            .or(model),
+        effort,
+        account: cell.launch.login.clone(),
+        mode: overrides.permission_mode,
+        isolation: cell.launch.isolation,
+        budget: None,
+        timeout: None,
+        max_turns: None,
+        fast: overrides.preset.fast,
+    }
+}
+
 /// Rebuild cohort members before preflight and pane compilation.
 pub fn restore_routed_cells(
     layout: &mut LayoutSpec,
@@ -3794,16 +3831,30 @@ pub fn restore_routed_cells(
     subagent_profiles: Option<&ProfilesConfig>,
     overrides: &ResumeOverrides<'_>,
 ) -> Result<Vec<crate::harness::plan::LaunchFinalizeWarning>, PostureDegrade> {
+    restore_routed_cells_with_requests(layout, seeds, profiles, subagent_profiles, overrides)
+        .map(|(warnings, _)| warnings)
+}
+
+fn restore_routed_cells_with_requests(
+    layout: &mut LayoutSpec,
+    seeds: &[CohortSeed],
+    profiles: &ProfilesConfig,
+    subagent_profiles: Option<&ProfilesConfig>,
+    overrides: &ResumeOverrides<'_>,
+) -> Result<
+    (
+        Vec<crate::harness::plan::LaunchFinalizeWarning>,
+        Vec<crate::harness::seat::SeatRequest>,
+    ),
+    PostureDegrade,
+> {
     let mut warnings = Vec::new();
+    let mut fresh_requests = Vec::new();
     for (cell, seed) in layout.agent_cells_mut().zip(seeds) {
         let (kind, profile) = match seed {
             CohortSeed::Resume(agent) => (agent.kind.clone(), agent.profile.clone()),
             CohortSeed::Fresh => (cell.kind.clone(), cell.launch.profile.clone()),
         };
-        let seat_login = cohort_seat_login(cell, seed);
-        let seat_selection = overrides
-            .selection
-            .for_login(kind.as_str(), seat_login.as_ref());
         let (own_profiles, fallback) = match seed {
             CohortSeed::Resume(agent) => {
                 let scope =
@@ -3833,18 +3884,59 @@ pub fn restore_routed_cells(
                 stamped_tier: None,
             },
         };
-        warnings.extend(restore_resume_cell(
-            cell,
-            request,
-            own_profiles,
-            fallback,
-            overrides,
-            &seat_selection,
-            None,
-            matches!(seed, CohortSeed::Resume(_)),
-        )?);
+        match seed {
+            CohortSeed::Resume(_) => {
+                let seat_login = cohort_seat_login(cell, seed);
+                let seat_selection = overrides
+                    .selection
+                    .for_login(kind.as_str(), seat_login.as_ref());
+                warnings.extend(restore_resume_cell(
+                    cell,
+                    request,
+                    own_profiles,
+                    fallback,
+                    overrides,
+                    &seat_selection,
+                    None,
+                    true,
+                )?);
+            }
+            CohortSeed::Fresh => {
+                let seat_request = refill_seat_request(cell, overrides);
+                let knobs = crate::harness::seat::LaunchKnobs {
+                    auto_compact: overrides.preset.auto_compact.clone(),
+                    system_prompt_file: overrides.preset.system_prompt_file.clone(),
+                    append_system_prompt_files: overrides.preset.append_system_prompt_files.clone(),
+                    passthrough: Vec::new(),
+                };
+                let inputs = seat_request.to_seat_inputs_with_knobs(Some(&knobs));
+                let seat_selection = overrides
+                    .selection
+                    .without_flags()
+                    .tier(inputs.overrides.tier)
+                    .harness(inputs.overrides.harness)
+                    .for_login(kind.as_str(), inputs.overrides.login.as_ref());
+                let seat_overrides = ResumeOverrides {
+                    team: overrides.team,
+                    permission_mode: inputs.overrides.mode,
+                    preset: inputs.overrides.preset,
+                    selection: seat_selection.clone(),
+                };
+                warnings.extend(restore_resume_cell(
+                    cell,
+                    request,
+                    own_profiles,
+                    fallback,
+                    &seat_overrides,
+                    &seat_selection,
+                    None,
+                    false,
+                )?);
+                fresh_requests.push(seat_request);
+            }
+        }
     }
-    Ok(warnings)
+    Ok((warnings, fresh_requests))
 }
 
 #[expect(

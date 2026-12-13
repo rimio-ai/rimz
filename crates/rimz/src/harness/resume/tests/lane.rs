@@ -373,6 +373,13 @@ fn fresh_lane_rebuilds_team_and_skips_flat_roots() {
         panic!("only the team returns");
     };
     assert_eq!(team.cohort.seeds, vec![CohortSeed::Fresh; 2]);
+    assert_eq!(
+        team.fresh_requests,
+        vec![
+            crate::harness::seat::SeatRequest::for_profile("claude-plan"),
+            crate::harness::seat::SeatRequest::for_profile("codex-code"),
+        ]
+    );
     assert!(plan.recovery.resumed_keys().is_empty());
     assert_eq!(plan.skipped().len(), 1);
     assert!(
@@ -2741,4 +2748,99 @@ fn lane_resume_explains_missing_home_team_without_blaming_broken_repo_team() {
         "broken repo team cohort should report repo failure, got: {:?}",
         repo_plan.recovery.warnings
     );
+}
+
+#[test]
+fn continue_refill_builds_seat_request_only_for_fresh_seats_and_resumed_skips_it() {
+    use crate::agents::{LaunchPreset, PermissionMode};
+    use crate::config::{Isolation, Selection};
+    use crate::harness::seat::SeatRequest;
+
+    let profiles = toml::from_str::<ProfilesConfig>(
+        r#"
+        planner = { agent = "claude" }
+        coder = { agent = "claude" }
+        "#,
+    )
+    .unwrap();
+    let mut planner_cell = crate::harness::spec::profile_cell("planner", &profiles).unwrap();
+    planner_cell.launch.login = Some("work".parse().unwrap());
+    planner_cell.launch.isolation = Some(Isolation::Scoped);
+    let mut coder_cell = crate::harness::spec::profile_cell("coder", &profiles).unwrap();
+    coder_cell.launch.login = Some("work".parse().unwrap());
+    coder_cell.launch.isolation = Some(Isolation::Sandbox);
+    let mut layout = LayoutSpec {
+        columns: vec![
+            crate::harness::spec::Column {
+                rows: vec![crate::harness::spec::Cell::Agent(planner_cell)],
+                stacked: false,
+            },
+            crate::harness::spec::Column {
+                rows: vec![crate::harness::spec::Cell::Agent(coder_cell)],
+                stacked: false,
+            },
+        ],
+    };
+
+    let mut resumed_planner = agent("claude", "plan-1", "/repo", 10);
+    resumed_planner.profile = Some("planner".to_owned());
+    let seeds = [
+        CohortSeed::Resume(Box::new(resumed_planner)),
+        CohortSeed::Fresh,
+    ];
+    let claude = crate::agents::resolve_harness("claude").unwrap();
+    let (_, fresh_requests) = restore_routed_cells_with_requests(
+        &mut layout,
+        &seeds,
+        &profiles,
+        None,
+        &ResumeOverrides {
+            team: None,
+            permission_mode: Some(PermissionMode::Yolo),
+            preset: LaunchPreset {
+                effort: Some(" high ".to_owned()),
+                fast: Some(true),
+                ..Default::default()
+            },
+            selection: Selection::default()
+                .harness(Some(claude))
+                .tier(Some(crate::config::tiers::ModelTier::Senior)),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fresh_requests,
+        vec![SeatRequest {
+            profile: Some("coder".to_owned()),
+            harness: Some(claude),
+            model: Some("senior".to_owned()),
+            effort: Some("high".to_owned()),
+            account: Some("work".parse().unwrap()),
+            mode: Some(PermissionMode::Yolo),
+            isolation: Some(Isolation::Sandbox),
+            budget: None,
+            timeout: None,
+            max_turns: None,
+            fast: Some(true),
+        }]
+    );
+
+    let droid_profiles = ProfilesConfig::default();
+    let mut droid_layout = LayoutSpec::single(crate::harness::spec::Cell::agent(
+        AgentKind::new_unchecked("droid"),
+    ));
+    let droid_resumed = agent("droid", "d1", "/repo", 5);
+    let (_, resumed_only_requests) = restore_routed_cells_with_requests(
+        &mut droid_layout,
+        &[CohortSeed::Resume(Box::new(droid_resumed))],
+        &droid_profiles,
+        None,
+        &ResumeOverrides {
+            selection: Selection::default()
+                .harness(Some(crate::agents::resolve_harness("droid").unwrap())),
+            ..Default::default()
+        },
+    )
+    .expect("resumed droid seat skips SeatRequest and check_pin");
+    assert!(resumed_only_requests.is_empty());
 }

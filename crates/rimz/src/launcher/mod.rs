@@ -46,12 +46,14 @@ use crate as rimz_api;
 mod test_backend;
 
 use anyhow::{Context, Result, bail};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::agents::PermissionMode;
 use crate::harness::budget::BudgetSpec;
+use crate::harness::seat::{LaunchKnobs, LaunchOverrides};
 use crate::store::run::ReportTo;
 use crate::store::writer::AgentLaunchIdentity;
 
@@ -81,17 +83,87 @@ pub struct LayoutRequest {
     workflow_base: Option<PathBuf>,
 }
 
+#[derive(Clone, Debug)]
+pub enum LayoutAsk {
+    Fresh {
+        seat: crate::harness::seat::SeatRequest,
+        knobs: LaunchKnobs,
+    },
+    Picker {
+        spec: Option<String>,
+        overrides: LaunchOverrides,
+        max_turns: Option<u32>,
+    },
+    Continue {
+        spec: Option<String>,
+        overrides: LaunchOverrides,
+        max_turns: Option<u32>,
+    },
+}
+
+impl Default for LayoutAsk {
+    fn default() -> Self {
+        Self::Fresh {
+            seat: crate::harness::seat::SeatRequest::default(),
+            knobs: LaunchKnobs::default(),
+        }
+    }
+}
+
+impl LayoutAsk {
+    pub fn fresh(seat: crate::harness::seat::SeatRequest, knobs: LaunchKnobs) -> Self {
+        Self::Fresh { seat, knobs }
+    }
+
+    pub fn spec(&self) -> Option<&str> {
+        match self {
+            Self::Fresh { seat, .. } => seat.profile.as_deref(),
+            Self::Picker { spec, .. } | Self::Continue { spec, .. } => spec.as_deref(),
+        }
+    }
+
+    pub(super) fn set_spec(&mut self, value: String) {
+        match self {
+            Self::Fresh { seat, .. } => seat.profile = Some(value),
+            Self::Picker { spec, .. } | Self::Continue { spec, .. } => *spec = Some(value),
+        }
+    }
+
+    pub(super) fn max_turns(&self) -> Option<u32> {
+        match self {
+            Self::Fresh { seat, .. } => seat.max_turns,
+            Self::Picker { max_turns, .. } | Self::Continue { max_turns, .. } => *max_turns,
+        }
+    }
+
+    pub(super) fn selection(&self) -> Selection {
+        match self {
+            Self::Fresh { .. } => Selection::Fresh,
+            Self::Picker { .. } => Selection::Picker,
+            Self::Continue { .. } => Selection::Cohort,
+        }
+    }
+
+    pub(super) fn resolve_overrides(&self) -> Cow<'_, LaunchOverrides> {
+        match self {
+            Self::Fresh { seat, knobs } => {
+                Cow::Owned(seat.to_seat_inputs_with_knobs(Some(knobs)).overrides)
+            }
+            Self::Picker { overrides, .. } | Self::Continue { overrides, .. } => {
+                Cow::Borrowed(overrides)
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct LayoutLaunch {
-    pub spec: Option<String>,
+    pub ask: LayoutAsk,
     pub prompt: Option<String>,
     pub name: Option<String>,
     pub cwd: Option<PathBuf>,
     pub cohort: CohortRequest,
-    pub selection: Selection,
     pub new_pane: bool,
-    pub overrides: LaunchOverrides,
-    pub max_turns: Option<u32>,
     pub teams_scene: bool,
     /// Explicit `--report` / `report` flag from the caller, kept separate from resolved
     /// `report_to` for relaunch suggestions and shell-launch notes.
@@ -143,19 +215,8 @@ pub struct CohortRequest {
     pub new_tab: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct LaunchOverrides {
-    pub login: Option<crate::ids::LoginName>,
-    pub mode: Option<PermissionMode>,
-    pub tier: Option<crate::config::tiers::ModelTier>,
-    pub harness: Option<crate::agents::Runtime>,
-    pub preset: crate::agents::LaunchPreset,
-    pub isolation: Option<crate::config::Isolation>,
-    pub passthrough: Vec<String>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Selection {
+pub(super) enum Selection {
     #[default]
     Fresh,
     Picker,
@@ -517,7 +578,8 @@ pub fn prepare_layout(
         .leader_run
         .as_ref()
         .and_then(|run| run.loop_task.clone());
-    let explicit_worktree_name = if args.launch.selection == Selection::Cohort {
+    let selection = args.launch.ask.selection();
+    let explicit_worktree_name = if selection == Selection::Cohort {
         None
     } else {
         args.launch
@@ -536,7 +598,7 @@ pub fn prepare_layout(
     let effective = crate::config::effective::load(&machine_config, &workspace.project_root)?;
     // A bare `--resume` opens the provider's picker on the freshly routed layout;
     // `--continue` and an exact id replay recorded posture instead.
-    let fresh_launch = args.launch.selection != Selection::Cohort;
+    let fresh_launch = selection != Selection::Cohort;
     if fresh_launch {
         machine_config.agents.startup_relaunch_wait()?;
     }
@@ -558,19 +620,32 @@ pub fn prepare_layout(
         .as_deref()
         .map(LaneName::dashed)
         .or_else(|| default_lane.clone());
-    let mut snapshot = if args.launch.spec.is_some() && lane.is_some() {
+    let mut snapshot = if args.launch.ask.spec().is_some() && lane.is_some() {
         Some(ctx.store.snapshot_cached()?)
     } else {
         None
     };
-    let matching_overrides = LaunchOverrides {
-        harness: None,
-        tier: None,
-        ..args.launch.overrides.clone()
+    let fresh_inputs = match &args.launch.ask {
+        LayoutAsk::Fresh { seat, knobs } => Some(seat.to_seat_inputs_with_knobs(Some(knobs))),
+        LayoutAsk::Picker { .. } | LayoutAsk::Continue { .. } => None,
     };
-    let picker_overrides = LaunchOverrides {
-        harness: None,
-        ..args.launch.overrides.clone()
+    let resolve_overrides = match &args.launch.ask {
+        LayoutAsk::Continue { overrides, .. } => Cow::Owned(LaunchOverrides {
+            harness: None,
+            tier: None,
+            ..overrides.clone()
+        }),
+        LayoutAsk::Picker { overrides, .. } => Cow::Owned(LaunchOverrides {
+            harness: None,
+            ..overrides.clone()
+        }),
+        LayoutAsk::Fresh { .. } => Cow::Borrowed(
+            &fresh_inputs
+                .as_ref()
+                // Provably impossible: `fresh_inputs` is `Some` for `LayoutAsk::Fresh`.
+                .expect("fresh_inputs set for LayoutAsk::Fresh")
+                .overrides,
+        ),
     };
     let embedded = args.embedded_workflow.as_deref().map_or(
         crate::harness::plan::EmbeddedAdmission::None,
@@ -580,7 +655,7 @@ pub fn prepare_layout(
         crate::harness::plan::check_subagent_profile_spec(
             &effective,
             &machine_config.agents.commands,
-            args.launch.spec.as_deref(),
+            args.launch.ask.spec(),
             embedded,
         )?;
     }
@@ -626,7 +701,7 @@ pub fn prepare_layout(
             .filter(|_| !matches!(args.starter, Starter::Workflow)),
     );
     let mut throttle_turn = None;
-    if args.launch.selection == Selection::Fresh {
+    if selection == Selection::Fresh {
         let start_class = start_gate::classify_start(
             args.starter,
             caller.is_some(),
@@ -698,7 +773,7 @@ pub fn prepare_layout(
                     throttle_turn = Some(turn);
                 }
                 projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
-                if args.launch.spec.is_some() && lane.is_some() {
+                if args.launch.ask.spec().is_some() && lane.is_some() {
                     snapshot = Some(ctx.store.snapshot_cached()?);
                 }
             }
@@ -729,18 +804,14 @@ pub fn prepare_layout(
         &machine_config,
         &effective,
         args.launch.profile_scope(),
-        args.launch.spec.as_deref(),
+        args.launch.ask.spec(),
         args.launch
             .prompt
             .as_deref()
-            .filter(|_| args.launch.selection != Selection::Cohort),
-        match args.launch.selection {
-            Selection::Cohort => &matching_overrides,
-            Selection::Picker => &picker_overrides,
-            Selection::Fresh => &args.launch.overrides,
-        },
+            .filter(|_| selection != Selection::Cohort),
+        &resolve_overrides,
         args.launch.cohort.budget,
-        args.launch.max_turns,
+        args.launch.ask.max_turns(),
         args.launch.qualifying_lane(lane.as_ref()),
         args.launch.name.is_some(),
         Some((store.runtime_paths(), store.paths())),
@@ -755,7 +826,7 @@ pub fn prepare_layout(
             }
         }
     })?;
-    let spec = args.launch.spec.as_deref().unwrap_or_default();
+    let spec = args.launch.ask.spec().unwrap_or_default();
     if args.launch.teams_scene && resolved.team_name.is_none() {
         bail!("unknown team `{spec}`");
     }
@@ -771,9 +842,9 @@ pub fn prepare_layout(
         }
         .into());
     }
-    let raw_spec = args.launch.spec.clone();
+    let raw_spec = args.launch.ask.spec().map(str::to_owned);
     if let Some(spec) = qualified_spec {
-        args.launch.spec = Some(spec);
+        args.launch.ask.set_spec(spec);
     }
     for warning in &warnings {
         print_warning(warning)?;
@@ -783,10 +854,10 @@ pub fn prepare_layout(
         mut layout,
         team_name,
     } = resolved;
-    let pick_session = args.launch.selection == Selection::Picker;
-    if pick_session {
+    let pick_session = selection == Selection::Picker;
+    if let LayoutAsk::Picker { overrides, .. } = &args.launch.ask {
         validate_picker(&layout, team_name.as_deref())?;
-        if let Some(harness) = args.launch.overrides.harness {
+        if let Some(harness) = overrides.harness {
             apply_picker_harness(&mut layout, harness)?;
         }
     }
@@ -798,7 +869,7 @@ pub fn prepare_layout(
     if worktree_launch {
         preflight_workspace.cwd_project_root = Some(workspace.launch_repo_root().to_path_buf());
     }
-    if args.launch.selection != Selection::Cohort
+    if selection != Selection::Cohort
         && let Some(name) = team_name.as_deref()
         && let Some(team) = team
     {
@@ -813,6 +884,7 @@ pub fn prepare_layout(
             explicit_worktree_name.as_deref(),
         )?;
     }
+    let history_overrides = fresh_inputs.as_ref().map(|inputs| &inputs.overrides);
     let history = history::compute_candidate(history::CandidateInputs {
         origin: args.launch.history_origin,
         effective: &effective,
@@ -823,18 +895,18 @@ pub fn prepare_layout(
         teams_scene: args.launch.teams_scene,
         subagent: false,
         subagent_profile: args.launch.subagent_profile,
-        selection: args.launch.selection,
+        selection,
         starter: args.starter,
         ancestry: ancestry.as_ref(),
         automation: automation.as_ref(),
         loop_fire: args.launch.loop_fire.as_ref(),
         loop_task: loop_task.as_deref().or(args.launch.loop_task.as_deref()),
-        typed_model: args.launch.overrides.preset.model.as_deref(),
-        typed_tier: args.launch.overrides.tier,
-        typed_harness: args.launch.overrides.harness,
-        typed_effort: args.launch.overrides.preset.effort.as_deref(),
-        typed_fast: args.launch.overrides.preset.fast,
-        typed_mode: args.launch.overrides.mode,
+        typed_model: history_overrides.and_then(|ov| ov.preset.model.as_deref()),
+        typed_tier: history_overrides.and_then(|ov| ov.tier),
+        typed_harness: history_overrides.and_then(|ov| ov.harness),
+        typed_effort: history_overrides.and_then(|ov| ov.preset.effort.as_deref()),
+        typed_fast: history_overrides.and_then(|ov| ov.preset.fast),
+        typed_mode: history_overrides.and_then(|ov| ov.mode),
     });
     for row in layout
         .columns
@@ -868,7 +940,7 @@ pub fn prepare_layout(
     let mut noticed_hook_trust = HashSet::new();
     let mut preflighted_logins = Vec::new();
     let mut empty_dir = None;
-    if args.launch.selection != Selection::Cohort {
+    if selection != Selection::Cohort {
         crate::harness::lanes::admit_launch_worktree_name(
             workspace,
             &machine_config.agents.worktree,
@@ -888,7 +960,7 @@ pub fn prepare_layout(
         .map(|column| column.rows.len())
         .sum::<usize>()
         == 1;
-    let resume_scope = if args.launch.selection == Selection::Cohort {
+    let resume_scope = if selection == Selection::Cohort {
         let scope = if args.launch.teams_scene
             && let Some(lane) = args
                 .launch
@@ -1052,7 +1124,7 @@ fn resident_leader(
         &effective,
         crate::config::effective::ProfileScope::Agents,
         &request.context.machine.agents.commands,
-        request.launch.spec.as_deref(),
+        request.launch.ask.spec(),
         &crate::config::Selection::new(&request.context.machine.tiers),
         embedded,
     )
@@ -1110,7 +1182,7 @@ fn settle_layout(
         .map(|column| column.rows.len())
         .sum::<usize>()
         == 1;
-    let pick_session = args.launch.selection == Selection::Picker;
+    let pick_session = args.launch.ask.selection() == Selection::Picker;
     if let Some(scope) = resume_scope {
         refuse_call_without_fresh_seat(&args.launch, "the launch resumes its cohort")?;
         launch_resume_layout(
@@ -1296,7 +1368,7 @@ fn settle_layout(
     if check_entry
         && loop_task.is_none()
         && args.launch.loop_fire.is_none()
-        && args.launch.selection == Selection::Fresh
+        && args.launch.ask.selection() == Selection::Fresh
         && let Some(name) = explicit_worktree_name.as_deref()
     {
         worktree_entry::check(
@@ -1304,7 +1376,7 @@ fn settle_layout(
             &machine_config,
             store,
             name,
-            args.launch.spec.as_deref().unwrap_or("<spec>"),
+            args.launch.ask.spec().unwrap_or("<spec>"),
             team_name.as_deref(),
             prompt,
             args.launch.cohort.existing,
@@ -1846,8 +1918,15 @@ fn launch_resume_layout(
             .collect(),
         ResumeScope::Room => projection.agents.clone(),
     };
+    let LayoutAsk::Continue {
+        overrides: launch_overrides,
+        ..
+    } = &args.launch.ask
+    else {
+        bail!("cohort resume requires a continue launch");
+    };
     let cells = cohort_cells(&layout);
-    let spec = args.launch.spec.as_deref().unwrap_or("<spec>");
+    let spec = args.launch.ask.spec().unwrap_or("<spec>");
     let scope_label = match &scope {
         ResumeScope::Worktree(path) => worktree_scope_label(path),
         _ => None,
@@ -1856,7 +1935,7 @@ fn launch_resume_layout(
     let mut plan = crate::harness::resume::plan_cohort_resume(
         &agents,
         &machine_config.accounts,
-        args.launch.overrides.login.as_ref(),
+        launch_overrides.login.as_ref(),
         crate::store::runtime::agent_liveness,
         &cells,
         team_name.as_deref(),
@@ -1915,7 +1994,7 @@ fn launch_resume_layout(
     let selection = crate::config::Selection::new(&machine_config.tiers).availability_by_login(
         move |kind, login, model| availability.unavailable_for(kind, login, model),
     );
-    let mut overrides = resume_overrides(&args.launch.overrides, selection)?;
+    let mut overrides = resume_overrides(launch_overrides, selection)?;
     overrides.team = team;
     for warning in crate::harness::resume::restore_routed_cells(
         &mut layout,
@@ -2027,7 +2106,7 @@ fn launch_resume_layout(
                             None,
                             account,
                             team_name.is_some(),
-                            Some((agent, "resume", args.launch.overrides.login.as_ref())),
+                            Some((agent, "resume", launch_overrides.login.as_ref())),
                         )
                     }
                     crate::harness::plan::CohortSeed::Fresh => {
@@ -2182,7 +2261,7 @@ fn launch_resume_layout(
         lane: &lane,
         identities: launch_batch.identities(),
         leader_index: team.and(crate::harness::spec::prompt_leader(&layout).ok()),
-        account: args.launch.overrides.login.as_ref(),
+        account: launch_overrides.login.as_ref(),
     };
     if let Some(prompt) = args
         .launch
@@ -2234,7 +2313,7 @@ fn launch_resume_layout(
                 )));
             }
             crate::harness::assist_log::record_tier_fallbacks(launch_batch.identities());
-            if args.launch.overrides.tier.is_some() {
+            if launch_overrides.tier.is_some() {
                 for (cell, seed) in layout.agent_cells().zip(&plan.seeds) {
                     let crate::harness::plan::CohortSeed::Resume(agent) = seed else {
                         continue;

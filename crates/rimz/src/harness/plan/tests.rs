@@ -6523,16 +6523,6 @@ fn pane_command_resume_keeps_prior_identity_and_replays_cell_posture() {
 }
 
 #[test]
-fn preset_values_trim_and_drop_blanks() {
-    assert_eq!(
-        normalized_preset_value(Some(" gpt-5 ")),
-        Some("gpt-5".to_owned())
-    );
-    assert_eq!(normalized_preset_value(Some("  ")), None);
-    assert_eq!(normalized_preset_value(None), None);
-}
-
-#[test]
 fn prompt_that_looks_like_spec_reports_the_fan_out_fix() {
     let err = reject_prompt_that_looks_like_spec(
         Some("claude"),
@@ -6551,9 +6541,8 @@ fn prompt_that_looks_like_spec_reports_the_fan_out_fix() {
 
 fn supervised_request(spec: &str, prompt: &str) -> crate::harness::run::SupervisedRunRequest {
     crate::harness::run::SupervisedRunRequest::new(
-        spec.to_owned(),
+        crate::harness::seat::SeatRequest::for_profile(spec),
         prompt.to_owned(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     )
 }
@@ -6669,7 +6658,7 @@ fn subagent_profile_print_plan_resolves_the_subagent_table_as_a_top_level_agent(
     assert!(planned.clamped.is_none());
     assert!(!planned.yolo_sandbox);
 
-    request.spec = "codex".to_owned();
+    request.seat.profile = Some("codex".to_owned());
     let (refused, _) = SupervisedPlan {
         request: &request,
         caller: None,
@@ -6711,11 +6700,11 @@ fn mini_overrides_keep_the_tier_model_and_record_the_runtime() {
     machine.agents.profiles = definitions.agent_profiles;
     let actual = [false, true].map(|tier| {
         let mut request = supervised_request("worker", "Read the brief.");
-        request.harness = Some(crate::agents::resolve_harness("opencode-mini").unwrap());
+        request.seat.harness = Some(crate::agents::resolve_harness("opencode-mini").unwrap());
         if tier {
-            request.tier = Some(crate::config::tiers::ModelTier::Junior);
+            request.seat.model = Some(crate::config::tiers::ModelTier::Junior.to_string());
         } else {
-            request.model = Some("deepseek-v4.1-flash".into());
+            request.seat.model = Some("deepseek-v4.1-flash".into());
         }
         let (launch, _) = SupervisedPlan {
             request: &request,
@@ -6792,7 +6781,7 @@ fn tier_override_changes_the_supervised_launch_runtime_unless_pinned() {
     machine.agents.profiles = definitions.agent_profiles;
     // Without a harness pin, `--tier principal` moves to Claude (`fable`).
     let mut request = supervised_request("worker", "Read the brief.");
-    request.tier = Some(crate::config::tiers::ModelTier::Principal);
+    request.seat.model = Some(crate::config::tiers::ModelTier::Principal.to_string());
     let launch = plan_one(&request, &machine, root.path());
     let cell = planned_cell(&launch);
     assert_eq!(cell.kind.as_str(), "claude");
@@ -6800,7 +6789,7 @@ fn tier_override_changes_the_supervised_launch_runtime_unless_pinned() {
     assert!(cell.args.iter().any(|arg| arg == "--tools"));
 
     // Pinning `--harness codex` refuses `--tier principal` when no principal entry runs on codex.
-    request.harness = Some(crate::agents::resolve_harness("codex").unwrap());
+    request.seat.harness = Some(crate::agents::resolve_harness("codex").unwrap());
     let (refused, _) = SupervisedPlan {
         request: &request,
         caller: None,
@@ -6847,11 +6836,11 @@ fn definition_timeout_survives_harness_tier_and_model_overrides() {
     let overrides: [fn(&mut crate::harness::run::SupervisedRunRequest); 4] = [
         |_| {},
         |request| {
-            request.harness = Some(crate::agents::resolve_harness("claude").unwrap());
-            request.model = Some("sonnet".into());
+            request.seat.harness = Some(crate::agents::resolve_harness("claude").unwrap());
+            request.seat.model = Some("sonnet".into());
         },
-        |request| request.tier = Some(crate::config::tiers::ModelTier::Principal),
-        |request| request.model = Some("sol".into()),
+        |request| request.seat.model = Some(crate::config::tiers::ModelTier::Principal.to_string()),
+        |request| request.seat.model = Some("sol".into()),
     ];
     let timeouts = overrides.map(|apply| {
         let mut request = supervised_request("worker", "Read the brief.");
@@ -6926,17 +6915,13 @@ fn supervised_account_pin_keeps_the_provider_while_unpinned_falls_back() {
     .unwrap();
 
     for loop_task in [None, Some("ping")] {
-        for (login, expected_kind, expected_model) in [
-            (LaunchLogin::RoomDefault, "codex", "sol"),
-            (
-                LaunchLogin::Pinned("rimio".parse().unwrap()),
-                "claude",
-                "sonnet",
-            ),
+        for (account, expected_kind, expected_model) in [
+            (None, "codex", "sol"),
+            (Some("rimio".parse().unwrap()), "claude", "sonnet"),
         ] {
             let mut request = supervised_request("sonnet", "ping");
             request.loop_task = loop_task.map(str::to_owned);
-            request.login = login;
+            request.seat.account = account;
             let launch = plan_supervised_launch(
                 &request,
                 None,
@@ -6955,7 +6940,7 @@ fn supervised_account_pin_keeps_the_provider_while_unpinned_falls_back() {
                 cell.kind.as_str(),
                 expected_kind,
                 "{:?}, loop {loop_task:?}",
-                request.login
+                request.seat.account
             );
             assert_eq!(cell.launch.model.as_deref(), Some(expected_model));
             assert_eq!(
@@ -6965,7 +6950,7 @@ fn supervised_account_pin_keeps_the_provider_while_unpinned_falls_back() {
                     .map(|stamp| (stamp.tier, stamp.model.as_str())),
                 Some((crate::config::tiers::ModelTier::Junior, expected_model)),
                 "{:?}, loop {loop_task:?}",
-                request.login
+                request.seat.account
             );
         }
     }
@@ -6974,8 +6959,8 @@ fn supervised_account_pin_keeps_the_provider_while_unpinned_falls_back() {
 #[test]
 fn supervised_launch_normalizes_model_and_effort_overrides() {
     let mut request = supervised_request("codex", "fix-it");
-    request.model = Some(" gpt-5 ".to_owned());
-    request.effort = Some(" low ".to_owned());
+    request.seat.model = Some(" gpt-5 ".to_owned());
+    request.seat.effort = Some(" low ".to_owned());
     let dir = tempfile::tempdir().expect("temp dir");
     let launch = plan_one(&request, &MachineConfig::default(), dir.path());
     let cell = planned_cell(&launch);
@@ -7305,7 +7290,7 @@ fn supervised_subagent_is_capped_at_its_sandboxed_parent() {
     assert_eq!(planned_cell(&launch).launch.isolation, Some(Sandbox));
 
     let mut explicit = request.clone();
-    explicit.isolation = Some(Host);
+    explicit.seat.isolation = Some(Host);
     let (refused, _) = SupervisedPlan {
         request: &explicit,
         caller: Some(&caller),
@@ -7465,7 +7450,7 @@ fn supervised_permission_cap_maps_modes_by_child_kind() {
         caller.mode = Some(parent);
         let mut request = supervised_request(child_kind, "work");
         request.subagent = true;
-        request.permission_mode = explicit;
+        request.seat.mode = explicit;
         let (planned, _) = SupervisedPlan {
             request: &request,
             caller: Some(&caller),
@@ -7490,7 +7475,7 @@ fn supervised_permission_cap_maps_modes_by_child_kind() {
     caller.mode = Some(Auto);
     let mut request = supervised_request("opencode", "work");
     request.subagent = true;
-    request.permission_mode = Some(Yolo);
+    request.seat.mode = Some(Yolo);
     let (planned, _) = SupervisedPlan {
         request: &request,
         caller: Some(&caller),
@@ -7599,7 +7584,7 @@ fn supervised_yolo_sandbox_note_only_offers_a_possible_host_override() {
     machine.agents.isolation = Scoped;
     let mut request = supervised_request("codex", "work");
     request.subagent = true;
-    request.permission_mode = Some(PermissionMode::Yolo);
+    request.seat.mode = Some(PermissionMode::Yolo);
     let mut caller = crate::agents::AgentState::stub("claude", "parent", AgentStatus::Running);
     caller.mode = Some(PermissionMode::Yolo);
     let cases = [
@@ -7613,7 +7598,7 @@ fn supervised_yolo_sandbox_note_only_offers_a_possible_host_override() {
     let actual: Vec<_> = cases
         .into_iter()
         .map(|(parent_isolation, child_isolation, _)| {
-            request.isolation = child_isolation;
+            request.seat.isolation = child_isolation;
             let (planned, _) = SupervisedPlan {
                 request: &request,
                 caller: Some(&caller),
@@ -7649,7 +7634,7 @@ fn supervised_finalize_refusal_keeps_its_warnings() {
         },
     );
     let mut request = supervised_request("coder", "work");
-    request.max_turns = Some(3);
+    request.seat.max_turns = Some(3);
     let (planned, warnings) = SupervisedPlan {
         request: &request,
         caller: None,
@@ -7791,8 +7776,8 @@ fn harness_pin_and_model_routing_through_supervised_entry() {
     let plan_sub = |spec: &str, harness: Option<&str>, model: Option<&str>| {
         let mut request = supervised_request(spec, "Advise.");
         request.subagent = true;
-        request.harness = harness.map(|n| crate::agents::resolve_harness(n).unwrap());
-        request.model = model.map(str::to_owned);
+        request.seat.harness = harness.map(|n| crate::agents::resolve_harness(n).unwrap());
+        request.seat.model = model.map(str::to_owned);
         SupervisedPlan {
             request: &request,
             caller: None,
@@ -7875,7 +7860,7 @@ fn harness_pin_and_model_routing_through_supervised_entry() {
     // Tiered profile + --harness codex alone refuses; passing --tier senior alongside --harness
     // codex keeps tier, pins codex, and records harness: codex.
     let mut tier_req = supervised_request("tiered_worker", "Work.");
-    tier_req.harness = Some(crate::agents::resolve_harness("codex").unwrap());
+    tier_req.seat.harness = Some(crate::agents::resolve_harness("codex").unwrap());
     let (tier_alone, _) = SupervisedPlan {
         request: &tier_req,
         caller: None,
@@ -7890,7 +7875,7 @@ fn harness_pin_and_model_routing_through_supervised_entry() {
             .to_string()
             .contains("Agent profile `tiered_worker` runs the senior tier")
     );
-    tier_req.tier = Some(crate::config::tiers::ModelTier::Senior);
+    tier_req.seat.model = Some(crate::config::tiers::ModelTier::Senior.to_string());
     let (tiered_codex, _) = SupervisedPlan {
         request: &tier_req,
         caller: None,
@@ -7932,7 +7917,7 @@ fn harness_pin_and_model_routing_through_supervised_entry() {
     machine_no_agy.subagents.profiles = defs_no_agy.subagent_profiles;
     let mut no_agy_req = supervised_request("finder", "Find.");
     no_agy_req.subagent = true;
-    no_agy_req.model = Some("neon".into());
+    no_agy_req.seat.model = Some("neon".into());
     let (no_agy, _) = SupervisedPlan {
         request: &no_agy_req,
         caller: None,
@@ -8108,7 +8093,10 @@ fn model_inherit_supervised_launch_rules() {
         ..crate::agents::AgentContext::new("claude", Timestamp::UNIX_EPOCH)
     }));
     let subagent_req = |spec: &str| {
-        crate::harness::run::SupervisedRunRequest::subagent(spec.to_owned(), "check".to_owned())
+        crate::harness::run::SupervisedRunRequest::subagent(
+            crate::harness::seat::SeatRequest::for_profile(spec),
+            "check".to_owned(),
+        )
     };
     let req = subagent_req("general");
     let planned = run(&req, Some(&claude_parent)).expect("rule 1");
@@ -8192,7 +8180,7 @@ fn model_inherit_supervised_launch_rules() {
         (&pi_parent, "pi"),
     ] {
         let mut req_harness = subagent_req("general");
-        req_harness.harness = Some(crate::agents::resolve_harness(harness).unwrap());
+        req_harness.seat.harness = Some(crate::agents::resolve_harness(harness).unwrap());
         let err_harness = run(&req_harness, Some(parent))
             .expect_err("harness alone on model: inherit must refuse")
             .to_string();
@@ -8203,8 +8191,8 @@ fn model_inherit_supervised_launch_rules() {
     }
 
     let mut req_claude_to_pi = subagent_req("general");
-    req_claude_to_pi.harness = Some(crate::agents::resolve_harness("pi").unwrap());
-    req_claude_to_pi.model = Some("claude-sonnet-4-6".to_owned());
+    req_claude_to_pi.seat.harness = Some(crate::agents::resolve_harness("pi").unwrap());
+    req_claude_to_pi.seat.model = Some("claude-sonnet-4-6".to_owned());
     let planned_claude_to_pi = run(&req_claude_to_pi, Some(&claude_parent))
         .expect("Claude parent + --harness pi --model claude-sonnet-4-6 launches");
     assert_eq!(planned_cell(&planned_claude_to_pi).kind.as_str(), "pi");
@@ -8214,8 +8202,8 @@ fn model_inherit_supervised_launch_rules() {
     );
 
     let mut req_incompat = subagent_req("general");
-    req_incompat.harness = Some(crate::agents::resolve_harness("codex").unwrap());
-    req_incompat.model = Some("claude-opus-4-6".to_owned());
+    req_incompat.seat.harness = Some(crate::agents::resolve_harness("codex").unwrap());
+    req_incompat.seat.model = Some("claude-opus-4-6".to_owned());
     let err_incompat = run(&req_incompat, Some(&pi_parent))
         .expect_err("--harness codex --model claude-opus-4-6 must refuse")
         .to_string();
@@ -8227,7 +8215,7 @@ fn model_inherit_supervised_launch_rules() {
 
     // Rule 5: explicit launch-time model wins over inherit.
     let mut req_override = subagent_req("general");
-    req_override.model = Some("gpt-5.5".to_owned());
+    req_override.seat.model = Some("gpt-5.5".to_owned());
     let planned_override = run(&req_override, Some(&claude_parent)).expect("rule 5");
     assert_eq!(planned_cell(&planned_override).kind.as_str(), "codex");
     assert_eq!(
@@ -8262,7 +8250,7 @@ fn model_inherit_supervised_launch_rules() {
         "{err_top}"
     );
 
-    top_kindless.harness = Some(crate::agents::resolve_harness("claude").unwrap());
+    top_kindless.seat.harness = Some(crate::agents::resolve_harness("claude").unwrap());
     let err_top_harness_alone = run(&top_kindless, None)
         .expect_err("rule 6 kindless with --harness alone refuses")
         .to_string();
@@ -8270,7 +8258,7 @@ fn model_inherit_supervised_launch_rules() {
         err_top_harness_alone.contains("Subagent profile `general` inherits your model"),
         "{err_top_harness_alone}"
     );
-    top_kindless.model = Some("sonnet".to_owned());
+    top_kindless.seat.model = Some("sonnet".to_owned());
     let planned_top_harness =
         run(&top_kindless, None).expect("rule 6 kindless with --harness + --model");
     assert_eq!(planned_cell(&planned_top_harness).kind.as_str(), "claude");
@@ -8298,7 +8286,7 @@ fn model_inherit_supervised_launch_rules() {
 
     // Rule 11: launch-time --model inherit refuses.
     let mut req_flag_inherit = subagent_req("pinned_claude");
-    req_flag_inherit.model = Some("inherit".to_owned());
+    req_flag_inherit.seat.model = Some("inherit".to_owned());
     let err_flag = run(&req_flag_inherit, Some(&claude_parent))
         .expect_err("rule 11 --model inherit refuses")
         .to_string();
@@ -8878,7 +8866,7 @@ fn auto_approve_child_ceiling_enforces_rank_between_auto_and_yolo() {
     auto_parent.mode = Some(Auto);
     let mut explicit_aa = supervised_request("claude", "work");
     explicit_aa.subagent = true;
-    explicit_aa.permission_mode = Some(AutoApprove);
+    explicit_aa.seat.mode = Some(AutoApprove);
     let (planned, _) = SupervisedPlan {
         request: &explicit_aa,
         caller: Some(&auto_parent),
@@ -8941,7 +8929,7 @@ fn auto_approve_child_ceiling_enforces_rank_between_auto_and_yolo() {
 
     let mut explicit_yolo = supervised_request("claude", "work");
     explicit_yolo.subagent = true;
-    explicit_yolo.permission_mode = Some(Yolo);
+    explicit_yolo.seat.mode = Some(Yolo);
     let (planned, _) = SupervisedPlan {
         request: &explicit_yolo,
         caller: Some(&aa_parent),
@@ -9013,7 +9001,7 @@ fn auto_approve_launch_keeps_eligible_kinds_and_warns_ineligible_kinds() {
 
     // Claude stamps AutoApprove, emits no remap warning, uses Auto argv, and is not yolo_sandbox.
     let mut req = supervised_request("claude", "work");
-    req.permission_mode = Some(AutoApprove);
+    req.seat.mode = Some(AutoApprove);
     let (planned, warnings) = SupervisedPlan {
         request: &req,
         caller: None,
@@ -9043,7 +9031,7 @@ fn auto_approve_launch_keeps_eligible_kinds_and_warns_ineligible_kinds() {
     // Antigravity, the other delayed-press kind, stamps AutoApprove with Auto argv and no remap
     // warning.
     let mut req = supervised_request("antigravity", "work");
-    req.permission_mode = Some(AutoApprove);
+    req.seat.mode = Some(AutoApprove);
     let (planned, warnings) = SupervisedPlan {
         request: &req,
         caller: None,
@@ -9078,7 +9066,7 @@ fn auto_approve_launch_keeps_eligible_kinds_and_warns_ineligible_kinds() {
     .into_iter()
     .map(|kind| {
         let mut req = supervised_request(kind, "work");
-        req.permission_mode = Some(AutoApprove);
+        req.seat.mode = Some(AutoApprove);
         let (planned, warnings) = SupervisedPlan {
             request: &req,
             caller: None,
@@ -9121,7 +9109,7 @@ fn auto_approve_launch_keeps_eligible_kinds_and_warns_ineligible_kinds() {
     // Unsupported kinds remap to Auto and emit the manual warning with reason.
     for kind in ["codex", "grok", "droid", "amp", "minimax"] {
         let mut req = supervised_request(kind, "work");
-        req.permission_mode = Some(AutoApprove);
+        req.seat.mode = Some(AutoApprove);
         let (planned, warnings) = SupervisedPlan {
             request: &req,
             caller: None,
@@ -9171,7 +9159,7 @@ fn auto_approve_cross_kind_child_ceiling_and_scoped_yolo_notice() {
         caller.mode = Some(parent_mode);
         let mut req = supervised_request(child_spec, "work");
         req.subagent = true;
-        req.permission_mode = explicit;
+        req.seat.mode = explicit;
         let (planned, warnings) = SupervisedPlan {
             request: &req,
             caller: Some(&caller),

@@ -342,7 +342,7 @@ fn closed_config_mute(
     effective: &rimz::config::effective::LaunchAgents,
     now: Timestamp,
 ) -> Option<ClosedMute> {
-    let overrides = rimz::launcher::LaunchOverrides::default();
+    let overrides = rimz::harness::seat::LaunchOverrides::default();
     let recorded_profile = state_row
         .and_then(|row| row.profile.as_deref())
         .or(agent.profile.as_deref())

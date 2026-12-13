@@ -1,6 +1,7 @@
 use super::*;
 use crate::agents::AgentStatus;
 use crate::harness::run::SupervisedRunRequest;
+use crate::harness::seat::{LaunchKnobs, LaunchOverrides};
 use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::writer::AgentLaunchScope;
 
@@ -954,10 +955,10 @@ fn a_request_account_pin_outranks_a_subagents_parent() {
         resolve::launch_login(&request, Some(&caller), &codex),
         LaunchLogin::Pinned("spare".parse().unwrap())
     );
-    request.login = LaunchLogin::Pinned("work".parse().unwrap());
+    request.seat.account = Some("work".parse().unwrap());
     assert_eq!(
         resolve::launch_login(&request, Some(&caller), &codex),
-        request.login
+        LaunchLogin::Pinned("work".parse().unwrap())
     );
 }
 
@@ -974,15 +975,15 @@ fn supervised_selection_checks_subagent_allowlist() {
     )
     .expect("profiles");
     let mut request = supervised_request("fix-it", true);
-    request.spec = "explorer".to_owned();
-    request.harness = Some(crate::agents::resolve_harness("codex").unwrap());
+    request.seat.profile = Some("explorer".to_owned());
+    request.seat.harness = Some(crate::agents::resolve_harness("codex").unwrap());
 
     let empty = crate::config::ProfilesConfig::default();
     resolve::check_supervised_subagent_allowed(&request, Some(&caller), &profiles, &empty)
         .expect("allowed subagent with unlisted --harness");
 
-    request.spec = "codex".to_owned();
-    request.harness = Some(crate::agents::resolve_harness("claude").unwrap());
+    request.seat.profile = Some("codex".to_owned());
+    request.seat.harness = Some(crate::agents::resolve_harness("claude").unwrap());
     let error =
         resolve::check_supervised_subagent_allowed(&request, Some(&caller), &profiles, &empty)
             .expect_err("unlisted subagent");
@@ -1088,7 +1089,7 @@ fn agent_cell(kind: &str) -> crate::harness::spec::AgentCell {
 
 fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
     SupervisedRunRequest {
-        spec: "codex".to_owned(),
+        seat: crate::harness::seat::SeatRequest::for_profile("codex"),
         call: None,
         team_seat_alone: false,
         prompt: prompt.to_owned(),
@@ -1107,18 +1108,8 @@ fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
         subagent_profile: false,
         force_new_tab: false,
         agent_shell_persistence: crate::harness::launch::AgentShellPersistence::Room,
-        permission_mode: None,
-        isolation: None,
-        harness: None,
-        tier: None,
-        model: None,
         system_prompt_file: None,
         append_system_prompt_files: Vec::new(),
-        effort: None,
-        fast: None,
-        budget: None,
-        max_turns: None,
-        timeout: None,
         warn: None,
         grace: None,
         keep: false,
@@ -1135,7 +1126,6 @@ fn supervised_request(prompt: &str, subagent: bool) -> SupervisedRunRequest {
         reminder_section: None,
         passthrough: Vec::new(),
         managed_launch: crate::agents::ManagedLaunchState::PendingResolution,
-        login: crate::store::writer::LaunchLogin::RoomDefault,
     }
 }
 
@@ -1416,7 +1406,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         crate::config::effective::ProfileScope::Agents,
         Some("reviewer"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(codex),
             ..Default::default()
         },
@@ -1446,7 +1436,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         crate::config::effective::ProfileScope::Agents,
         Some("reviewer"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(codex),
             preset: crate::agents::LaunchPreset {
                 model: Some("sol".into()),
@@ -1470,7 +1460,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         crate::config::effective::ProfileScope::Agents,
         Some("reviewer_direct_sol"),
         None,
-        &super::LaunchOverrides::default(),
+        &LaunchOverrides::default(),
         None,
         None,
         None,
@@ -1510,7 +1500,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         crate::config::effective::ProfileScope::Subagents,
         Some("advisor"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(codex),
             preset: crate::agents::LaunchPreset {
                 model: Some("astra".into()),
@@ -1544,7 +1534,7 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         crate::config::effective::ProfileScope::Subagents,
         Some("finder"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             preset: crate::agents::LaunchPreset {
                 model: Some("neon".into()),
                 ..Default::default()
@@ -1664,7 +1654,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         ProfileScope::Agents,
         Some("claude"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(codex),
             tier: Some(crate::config::tiers::ModelTier::Senior),
             ..Default::default()
@@ -1703,7 +1693,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
     for (label, overrides) in [
         (
             "lead --harness codex --tier senior",
-            super::LaunchOverrides {
+            LaunchOverrides {
                 harness: Some(codex),
                 tier: Some(crate::config::tiers::ModelTier::Senior),
                 ..Default::default()
@@ -1711,7 +1701,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         ),
         (
             "lead --harness codex --model astra",
-            super::LaunchOverrides {
+            LaunchOverrides {
                 harness: Some(codex),
                 preset: crate::agents::LaunchPreset {
                     model: Some("astra".into()),
@@ -1757,7 +1747,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         ProfileScope::Agents,
         Some("tl"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(codex),
             preset: crate::agents::LaunchPreset {
                 model: Some("sol".into()),
@@ -1786,7 +1776,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         ProfileScope::Subagents,
         Some("tsub"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(codex),
             preset: crate::agents::LaunchPreset {
                 model: Some("sol".into()),
@@ -1828,7 +1818,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
     for (label, overrides, expected_model, expect_tier) in [
         (
             "claude,lead --harness codex --tier senior",
-            super::LaunchOverrides {
+            LaunchOverrides {
                 harness: Some(codex),
                 tier: Some(crate::config::tiers::ModelTier::Senior),
                 ..Default::default()
@@ -1838,7 +1828,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         ),
         (
             "claude,lead --harness codex --model gpt-6",
-            super::LaunchOverrides {
+            LaunchOverrides {
                 harness: Some(codex),
                 preset: crate::agents::LaunchPreset {
                     model: Some("gpt-6".into()),
@@ -2020,7 +2010,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
             ProfileScope::Agents,
             Some(spec),
             None,
-            &super::LaunchOverrides {
+            &LaunchOverrides {
                 harness: Some(codex),
                 ..Default::default()
             },
@@ -2048,7 +2038,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         ProfileScope::Agents,
         Some("toml_squad_native"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(codex),
             ..Default::default()
         },
@@ -2074,7 +2064,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         ProfileScope::Agents,
         Some("toml_squad_native"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(codex),
             preset: crate::agents::LaunchPreset {
                 model: Some("sol".into()),
@@ -2146,7 +2136,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
             ProfileScope::Agents,
             Some(spec),
             None,
-            &super::LaunchOverrides {
+            &LaunchOverrides {
                 harness: Some(harness),
                 preset: crate::agents::LaunchPreset {
                     model: model_flag.map(str::to_owned),
@@ -2175,14 +2165,14 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         if !matches!(spec, "crew" | "toml_squad") {
             let workspace =
                 crate::workspace::WorkspaceResolver::resolve(repo.path(), None).unwrap();
-            let mut req = crate::harness::run::SupervisedRunRequest::new(
-                spec.to_owned(),
+            let mut seat = crate::harness::seat::SeatRequest::for_profile(spec);
+            seat.harness = Some(harness);
+            seat.model = model_flag.map(str::to_owned);
+            let req = crate::harness::run::SupervisedRunRequest::new(
+                seat,
                 "check".to_owned(),
-                None,
                 crate::agents::ManagedLaunchState::PendingResolution,
             );
-            req.harness = Some(harness);
-            req.model = model_flag.map(str::to_owned);
             let planned = crate::harness::plan::plan_supervised_launch(
                 &req,
                 None,
@@ -2273,7 +2263,7 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         ProfileScope::Agents,
         Some("claude"),
         None,
-        &super::LaunchOverrides {
+        &LaunchOverrides {
             harness: Some(opencode_mini),
             tier: Some(crate::config::tiers::ModelTier::Junior),
             ..Default::default()
@@ -2538,7 +2528,7 @@ fn launch_and_replay_engine_matrix_matches_one_chain_rule() {
             ProfileScope::Agents,
             Some(spec),
             None,
-            &super::LaunchOverrides {
+            &LaunchOverrides {
                 harness,
                 tier,
                 preset: crate::agents::LaunchPreset {
@@ -3009,9 +2999,8 @@ fn lane_bare_role_resolves_against_home_cohort_when_repo_shadows_team() {
         crate::workspace::WorkspaceResolver::resolve_under(project.path(), None, home.path())
             .unwrap();
     let sup_request = crate::harness::run::SupervisedRunRequest::new(
-        "planner".to_owned(),
+        crate::harness::seat::SeatRequest::for_profile("planner"),
         "check home cohort role".to_owned(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     let lane_ctx = super::resolve::lane_team_context(Some(&snapshot), Some(&lane));
@@ -3124,9 +3113,8 @@ fn machine_referrer_prompt_matching_repo_team_does_not_trip_spec_typo_check() {
         crate::workspace::WorkspaceResolver::resolve_under(project.path(), None, home.path())
             .unwrap();
     let sup_request = crate::harness::run::SupervisedRunRequest::new(
-        "claude".to_owned(),
+        crate::harness::seat::SeatRequest::for_profile("claude"),
         "deploy".to_owned(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     for admission in [

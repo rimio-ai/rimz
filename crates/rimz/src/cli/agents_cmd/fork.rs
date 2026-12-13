@@ -87,9 +87,8 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
     let effective = rimz::config::effective::load(&config, &workspace.project_root)?;
     effective.block_set_failure()?;
     let posture = fork_posture(&seed, &effective)?;
-    if args.isolation.is_some() {
-        seed.launch.isolation = args.isolation;
-    }
+    let seat = fork_seat_request(&seed, args.isolation);
+    seed.launch.isolation = seat.isolation;
     let isolation = rimz::config::Isolation::resolve(
         seed.launch.isolation,
         posture.launch.isolation_default,
@@ -259,6 +258,23 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         // that launch), so this callback only prints the receipt.
         || report_fork(&seed, &source_name, &launch.name),
     )
+}
+
+fn fork_seat_request(
+    seed: &ForkSeed,
+    isolation: Option<rimz::config::Isolation>,
+) -> rimz::harness::seat::SeatRequest {
+    rimz::harness::seat::SeatRequest {
+        profile: Some(
+            seed.launch
+                .profile
+                .clone()
+                .unwrap_or_else(|| seed.kind.to_string()),
+        ),
+        account: Some(seed.login.name().clone()),
+        isolation: isolation.or(seed.launch.isolation),
+        ..Default::default()
+    }
 }
 
 /// The fork's tab keeps its short label; the pane identifies the new agent.

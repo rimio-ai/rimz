@@ -30,7 +30,7 @@ pub(super) fn launch_layout(
         caller_repo: false,
     })?;
 
-    let mut launch = args.launch;
+    let launch = args.launch;
     if matches!(launch.resume, Some(Some(_))) {
         let ctx = Ctx::entered(room.workspace.clone(), room.store.clone(), globals.mux);
         if let Some(name) = launch
@@ -100,18 +100,76 @@ pub(super) fn launch_layout(
         )
         .map(|_| ());
     }
+    let layout = build_layout_launch(launch, fire, history_origin)?;
+    let mut interaction = LaunchInteraction::take();
+    let outcome = rimz::launcher::launch_layout(&room, layout, allow_in_place, &mut interaction)
+        .inspect_err(|err| interaction.send_refusal_if_any(err))?;
+    match outcome {
+        rimz::launcher::LaunchOutcome::Opened(launched) => {
+            launched.write_receipt(&mut render::out(), &room.store)?;
+            launched.write_report_without_recipient(&mut render::err())?;
+        }
+        rimz::launcher::LaunchOutcome::Declined => return Err(declined_exit_error()),
+        rimz::launcher::LaunchOutcome::Existing { .. }
+        | rimz::launcher::LaunchOutcome::BudgetExceeded { .. } => {}
+    }
+    Ok(())
+}
+
+fn build_layout_launch(
+    mut launch: AgentLaunchArgs,
+    fire: Option<rimz::harness::loop_task::FireEnv>,
+    history_origin: Option<rimz::launch_history::LaunchOrigin>,
+) -> Result<rimz::launcher::LayoutLaunch> {
     let call = call_options(&launch)?;
-    let selection = if launch.cohort.continue_cohort {
-        rimz::launcher::Selection::Cohort
+    let prompt = launch.take_prompt();
+    let ask = if launch.cohort.continue_cohort {
+        rimz::launcher::LayoutAsk::Continue {
+            spec: launch.spec.take(),
+            overrides: typed_overrides(&launch.overrides)?,
+            max_turns: launch.max_turns,
+        }
     } else if launch.resume.is_some() {
-        rimz::launcher::Selection::Picker
+        rimz::launcher::LayoutAsk::Picker {
+            spec: launch.spec.take(),
+            overrides: typed_overrides(&launch.overrides)?,
+            max_turns: launch.max_turns,
+        }
     } else {
-        rimz::launcher::Selection::Fresh
+        let mode = interactive_permission_mode_from_flags(
+            launch.overrides.ask,
+            launch.overrides.auto_approve,
+            launch.overrides.yolo,
+        )?;
+        let fast = launch.overrides.fast_override();
+        let seat =
+            rimz::harness::seat::SeatRequest::from_choices(rimz::harness::seat::SeatChoices {
+                profile: launch.spec.take(),
+                harness: launch.overrides.harness,
+                model: launch.overrides.model,
+                tier: launch.overrides.tier,
+                effort: launch.overrides.effort,
+                account: launch.overrides.account,
+                mode,
+                isolation: launch.overrides.isolation,
+                budget: None,
+                timeout: None,
+                max_turns: launch.max_turns,
+                fast,
+            })?;
+        rimz::launcher::LayoutAsk::fresh(
+            seat,
+            rimz::harness::seat::LaunchKnobs {
+                auto_compact: None,
+                system_prompt_file: launch.overrides.system_prompt_file,
+                append_system_prompt_files: launch.overrides.append_system_prompt_files,
+                passthrough: launch.overrides.passthrough,
+            },
+        )
     };
-    let overrides = typed_overrides(&launch.overrides)?;
-    let layout = rimz::launcher::LayoutLaunch {
-        spec: launch.spec.take(),
-        prompt: launch.take_prompt(),
+    Ok(rimz::launcher::LayoutLaunch {
+        ask,
+        prompt,
         name: launch.name.take(),
         cwd: launch.cwd.take(),
         cohort: rimz::launcher::CohortRequest {
@@ -124,10 +182,7 @@ pub(super) fn launch_layout(
             bg: launch.cohort.bg,
             new_tab: launch.cohort.new_tab,
         },
-        selection,
         new_pane: launch.new_pane,
-        overrides,
-        max_turns: launch.max_turns,
         teams_scene: launch.teams_scene,
         report: launch.cohort.report,
         report_to: rimz::agents::ReportTo::resolve(launch.cohort.report, fire.is_some(), false),
@@ -147,18 +202,239 @@ pub(super) fn launch_layout(
         }),
         call,
         history_origin,
-    };
-    let mut interaction = LaunchInteraction::take();
-    let outcome = rimz::launcher::launch_layout(&room, layout, allow_in_place, &mut interaction)
-        .inspect_err(|err| interaction.send_refusal_if_any(err))?;
-    match outcome {
-        rimz::launcher::LaunchOutcome::Opened(launched) => {
-            launched.write_receipt(&mut render::out(), &room.store)?;
-            launched.write_report_without_recipient(&mut render::err())?;
-        }
-        rimz::launcher::LaunchOutcome::Declined => return Err(declined_exit_error()),
-        rimz::launcher::LaunchOutcome::Existing { .. }
-        | rimz::launcher::LaunchOutcome::BudgetExceeded { .. } => {}
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use rimz::agents::PermissionMode;
+    use rimz::config::Isolation;
+    use rimz::harness::budget::BudgetSpec;
+    use rimz::harness::seat::{LaunchKnobs, SeatRequest};
+    use rimz::launcher::LayoutAsk;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[derive(Parser)]
+    struct AgentsHarness {
+        #[command(flatten)]
+        args: AgentsArgs,
     }
-    Ok(())
+
+    fn parse_agents(argv: &[&str]) -> AgentsArgs {
+        AgentsHarness::try_parse_from(argv)
+            .expect("parse agents")
+            .args
+    }
+
+    #[test]
+    fn build_layout_launch_builds_fresh_seat_requests_and_skips_continue_and_picker() {
+        let layout_args = parse_agents(&[
+            "rimz",
+            "coder",
+            "ship",
+            "--harness",
+            "claude",
+            "--tier",
+            "senior",
+            "--effort",
+            " high ",
+            "--account",
+            "work",
+            "--yolo",
+            "--isolation",
+            "sandbox",
+            "--fast",
+            "--budget",
+            "5",
+            "--timeout",
+            "10m",
+            "--system-prompt-file",
+            "/tmp/sys.md",
+            "--append-system-prompt-file",
+            "/tmp/app.md",
+            "--",
+            "--extra",
+        ]);
+        let layout = build_layout_launch(layout_args.launch, None, None).unwrap();
+        let LayoutAsk::Fresh { seat, knobs } = layout.ask else {
+            panic!("expected fresh layout ask");
+        };
+        assert_eq!(
+            seat,
+            SeatRequest {
+                profile: Some("coder".to_owned()),
+                harness: Some(rimz::agents::resolve_harness("claude").unwrap()),
+                model: Some("senior".to_owned()),
+                effort: Some("high".to_owned()),
+                account: Some("work".parse().unwrap()),
+                mode: Some(PermissionMode::Yolo),
+                isolation: Some(Isolation::Sandbox),
+                budget: None,
+                timeout: None,
+                max_turns: None,
+                fast: Some(true),
+            }
+        );
+        assert_eq!(
+            knobs,
+            LaunchKnobs {
+                auto_compact: None,
+                system_prompt_file: Some(PathBuf::from("/tmp/sys.md")),
+                append_system_prompt_files: vec![PathBuf::from("/tmp/app.md")],
+                passthrough: vec!["--extra".to_owned()],
+            }
+        );
+        assert_eq!(
+            layout.cohort.budget,
+            Some("5".parse::<BudgetSpec>().unwrap())
+        );
+
+        let tier_in_model = parse_agents(&["rimz", "coder", "--model", "senior"]);
+        let Err(err) = build_layout_launch(tier_in_model.launch, None, None) else {
+            panic!("expected --model senior refusal");
+        };
+        assert!(err.to_string().contains("use `--tier senior`"), "{err}");
+
+        let Err(droid_err) = build_layout_launch(
+            parse_agents(&["rimz", "coder", "--harness", "droid", "--model", "senior"]).launch,
+            None,
+            None,
+        ) else {
+            panic!("expected droid --model refusal");
+        };
+        assert!(
+            matches!(
+                droid_err
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<rimz::harness::seat::SeatRequestError>()),
+                Some(rimz::harness::seat::SeatRequestError::Harness(
+                    rimz::config::HarnessRefusal::NoModelSupport { .. }
+                ))
+            ),
+            "{droid_err:#}"
+        );
+
+        let create = rimz::address::create_mention("@codex", None, None)
+            .unwrap()
+            .unwrap();
+        let create_args = create_launch_args(
+            create,
+            "@codex",
+            None,
+            None,
+            &crate::cli::CurrentChannel::Unscoped,
+            "hello",
+        );
+        let create_layout = build_layout_launch(create_args.launch, None, None).unwrap();
+        let LayoutAsk::Fresh { seat, knobs } = create_layout.ask else {
+            panic!("expected fresh layout ask for message --create");
+        };
+        assert_eq!(seat, SeatRequest::for_profile("codex"));
+        assert_eq!(knobs, LaunchKnobs::default());
+
+        let teams_launch = AgentLaunchArgs {
+            spec: Some("peer".to_owned()),
+            teams_scene: true,
+            cohort: CohortLaunchArgs {
+                worktree: Some("feat".to_owned()),
+                budget: Some("5".parse::<BudgetSpec>().unwrap()),
+                ..Default::default()
+            },
+            overrides: LaunchOverrideArgs {
+                isolation: Some(Isolation::Sandbox),
+                ..Default::default()
+            },
+            timeout: Some(Duration::from_secs(15 * 60)),
+            ..Default::default()
+        }
+        .with_prompt(Some("ship it".to_owned()));
+        let teams_layout = build_layout_launch(teams_launch, None, None).unwrap();
+        let LayoutAsk::Fresh { seat, knobs } = teams_layout.ask else {
+            panic!("expected fresh layout ask for teams launch");
+        };
+        assert_eq!(
+            seat,
+            SeatRequest {
+                profile: Some("peer".to_owned()),
+                isolation: Some(Isolation::Sandbox),
+                ..Default::default()
+            }
+        );
+        assert_eq!(knobs, LaunchKnobs::default());
+        assert_eq!(
+            teams_layout.cohort.budget,
+            Some("5".parse::<BudgetSpec>().unwrap())
+        );
+        assert_eq!(teams_layout.cohort.worktree.as_deref(), Some("feat"));
+        assert_eq!(
+            teams_layout.call.and_then(|call| call.timeout),
+            Some(Duration::from_secs(15 * 60))
+        );
+
+        for (argv, expected) in [
+            (
+                &[
+                    "rimz",
+                    "brainstormer",
+                    "--model",
+                    "neon",
+                    "--effort",
+                    "xhigh",
+                    "-w",
+                    "feature",
+                ][..],
+                SeatRequest {
+                    profile: Some("brainstormer".to_owned()),
+                    model: Some("neon".to_owned()),
+                    effort: Some("xhigh".to_owned()),
+                    ..Default::default()
+                },
+            ),
+            (
+                &["rimz", "brainstormer", "--tier", "junior", "-w", "feature"][..],
+                SeatRequest {
+                    profile: Some("brainstormer".to_owned()),
+                    model: Some("junior".to_owned()),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let layout = build_layout_launch(parse_agents(argv).launch, None, None).unwrap();
+            let LayoutAsk::Fresh { seat, .. } = layout.ask else {
+                panic!("palette argv must build a fresh layout ask");
+            };
+            assert_eq!(seat, expected);
+        }
+
+        for harness in ["droid", "claude"] {
+            let cont_args = parse_agents(&["rimz", harness, "--continue", "--harness", harness]);
+            validate_resume_inputs(&cont_args.launch).expect("continue --harness validates");
+            let cont_layout = build_layout_launch(cont_args.launch, None, None)
+                .expect("continue --harness builds no SeatRequest and skips check_pin");
+            let LayoutAsk::Continue {
+                spec,
+                overrides,
+                max_turns,
+            } = cont_layout.ask
+            else {
+                panic!("expected continue ask for {harness}");
+            };
+            assert_eq!(spec.as_deref(), Some(harness));
+            assert_eq!(
+                overrides.harness.map(rimz::agents::Runtime::name),
+                Some(harness)
+            );
+            assert_eq!(max_turns, None);
+        }
+
+        let picker_args = parse_agents(&["rimz", "claude", "--resume"]);
+        let picker_layout = build_layout_launch(picker_args.launch, None, None).unwrap();
+        assert!(matches!(
+            picker_layout.ask,
+            LayoutAsk::Picker { ref spec, .. } if spec.as_deref() == Some("claude")
+        ));
+    }
 }

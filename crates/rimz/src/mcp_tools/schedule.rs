@@ -26,8 +26,8 @@ use crate::harness::schedule::arm::task_label;
 use crate::harness::schedule::book::{BookErr, BookRequest, BookTarget};
 use crate::harness::schedule::wait::{WindowAccount, at_refusal};
 use crate::harness::schedule::{self, shell_task, timer_units};
+use crate::harness::seat::LaunchOverrides;
 use crate::harness::spec::Cell;
-use crate::launcher::LaunchOverrides;
 use crate::launcher::workflow_start;
 use crate::mcp::catalog::{BookedWorkflow, Booking, ScheduleTarget};
 use crate::mcp::{Answer, Failure};
@@ -375,8 +375,8 @@ fn launch(
             }
             let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())
                 .map_err(|err| Failure::new(err.to_string()))?;
-            let model = crate::harness::plan::normalized_preset_value(agent.model.as_deref());
-            let effort = crate::harness::plan::normalized_preset_value(agent.effort.as_deref());
+            let model = crate::harness::seat::normalized_preset_value(agent.model.as_deref());
+            let effort = crate::harness::seat::normalized_preset_value(agent.effort.as_deref());
             let lane = crate::harness::lanes::directory_channel(root, root);
             let snapshot = lane
                 .as_ref()

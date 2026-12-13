@@ -2,8 +2,7 @@ use super::*;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::agents::AgentState;
-use crate::agents::{LifecycleSignal, ToolEffect};
+use crate::agents::{AgentState, LifecycleSignal, PermissionMode, ToolEffect};
 use crate::ids::{AgentKind, MuxName, WorkspaceId};
 use crate::pane::PaneRef;
 use crate::store::run::CancelReason;

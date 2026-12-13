@@ -110,7 +110,7 @@ impl PresentationWaiter {
     ) -> Result<RunRecord> {
         let timeout = match launch_deadline(&prepared.store, run)? {
             Some(deadline) => Some(time_left(deadline)),
-            None => request.timeout,
+            None => request.seat.timeout,
         };
         let record = if prepared.output_format == OutputFormat::StreamJson {
             let mut stdout = std::io::stdout().lock();
@@ -239,7 +239,7 @@ fn verify_phase(
         }
         let verify_timeout = match deadline {
             Some(deadline) => time_left(deadline),
-            None => request.timeout.unwrap_or(CHECK_DEFAULT_TIMEOUT),
+            None => request.seat.timeout.unwrap_or(CHECK_DEFAULT_TIMEOUT),
         };
         let outcome = match supervised::verify::run_verify(&prepared.cwd, cmd, verify_timeout) {
             Ok(outcome) => outcome,

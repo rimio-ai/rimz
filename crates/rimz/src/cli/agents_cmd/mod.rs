@@ -112,7 +112,7 @@ use fork::{ForkArgs, run_fork};
 use history::history_agent;
 use idle_compact::run_idle_compact;
 use idle_stop::run_idle_stop;
-use launch::*;
+use launch::launch_layout;
 use launch_resolve::*;
 use list::list_agents;
 pub(crate) use list::render_agents_table;
@@ -1435,7 +1435,17 @@ fn dispatch_launch(
         } else {
             "`--stay false`"
         };
-        let (mut request, presentation) = into_supervised_request(args)?;
+        let (mut request, presentation) = match into_supervised_request(args) {
+            Ok(built) => built,
+            Err(err)
+                if err
+                    .downcast_ref::<rimz::harness::seat::SeatRequestError>()
+                    .is_some() =>
+            {
+                exit_print_usage_error(in_flag_terms(err, one_task_flag))
+            }
+            Err(err) => return Err(err),
+        };
         stamp_fire(&mut request, fire);
         return match run_print(request, presentation, history_origin, globals) {
             Ok(Some(exit_code)) => std::process::exit(exit_code),
@@ -1848,13 +1858,32 @@ fn into_supervised_request(
         .launch
         .spec
         .context("supervised run requires an agent spec")?;
+    let fast = args.launch.overrides.fast_override();
+    let seat = rimz::harness::seat::SeatRequest::from_choices(rimz::harness::seat::SeatChoices {
+        profile: Some(spec),
+        harness: args.launch.overrides.harness,
+        model: args.launch.overrides.model,
+        tier: args.launch.overrides.tier,
+        effort: args.launch.overrides.effort,
+        account: args.launch.overrides.account,
+        mode: permission_mode,
+        isolation: args.launch.overrides.isolation,
+        budget: args.launch.cohort.budget,
+        // A subagent's timeout is its run's own clock; any other launch's rides its call.
+        timeout: args
+            .launch
+            .subagent
+            .then_some(args.launch.timeout)
+            .flatten(),
+        max_turns: args.launch.max_turns,
+        fast,
+    })?;
     let mut request = if args.launch.subagent {
-        rimz::harness::run::SupervisedRunRequest::subagent(spec, prompt)
+        rimz::harness::run::SupervisedRunRequest::subagent(seat, prompt)
     } else {
         let mut request = rimz::harness::run::SupervisedRunRequest::new(
-            spec,
+            seat,
             prompt,
-            None,
             rimz::agents::ManagedLaunchState::PendingResolution,
         );
         // A `--stay false` run is the background run that closes once a turn ends with nothing
@@ -1871,7 +1900,6 @@ fn into_supervised_request(
         });
         request
     };
-    request.permission_mode = permission_mode;
     request.description = args.launch.cohort.description;
     request.worktree = args.launch.cohort.worktree;
     request.from_trunk = args.launch.from_trunk;
@@ -1883,21 +1911,8 @@ fn into_supervised_request(
     request.name = args.launch.name;
     request.subagent_profile = args.launch.subagent_profile;
     request.force_new_tab = args.launch.cohort.new_tab;
-    request.harness = args.launch.overrides.harness;
-    request.fast = args.launch.overrides.fast_override();
-    request.login = args.launch.overrides.account.into();
-    request.model = args.launch.overrides.model;
-    request.tier = args.launch.overrides.tier;
-    request.isolation = args.launch.overrides.isolation;
     request.system_prompt_file = system_prompt_file;
     request.append_system_prompt_files = append_system_prompt_files;
-    request.effort = args.launch.overrides.effort;
-    request.budget = args.launch.cohort.budget;
-    request.max_turns = args.launch.max_turns;
-    // A subagent's timeout is its run's own clock; any other launch's rides its call.
-    if args.launch.subagent {
-        request.timeout = args.launch.timeout;
-    }
     request.warn = args.launch.warn;
     request.grace = args.launch.grace;
     request.keep = args.launch.keep;

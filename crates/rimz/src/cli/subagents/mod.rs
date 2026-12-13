@@ -551,7 +551,7 @@ fn preflight_fanout_harnesses_with(
             ))
             .with_context(|| format!("task {}", index + 1));
         }
-        let model = rimz::harness::plan::normalized_preset_value(launch.overrides.model.as_deref());
+        let model = rimz::harness::seat::normalized_preset_value(launch.overrides.model.as_deref());
         let tier = launch.overrides.tier;
         if let Some(effective) = effective {
             let selection = rimz::config::Selection::new(&machine.tiers)

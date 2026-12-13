@@ -320,8 +320,11 @@ fn layout_launch_normalizes_padded_and_blank_model_and_effort() {
         None,
     )
     .unwrap();
-    assert_eq!(padded.overrides.preset.model.as_deref(), Some("opus"));
-    assert_eq!(padded.overrides.preset.effort.as_deref(), Some("high"));
+    let crate::launcher::LayoutAsk::Fresh { seat, .. } = &padded.ask else {
+        panic!("expected fresh ask");
+    };
+    assert_eq!(seat.model.as_deref(), Some("opus"));
+    assert_eq!(seat.effort.as_deref(), Some("high"));
 
     let blank = layout_launch(
         BlockName::Agent,
@@ -335,8 +338,11 @@ fn layout_launch_normalizes_padded_and_blank_model_and_effort() {
         None,
     )
     .unwrap();
-    assert_eq!(blank.overrides.preset.model, None);
-    assert_eq!(blank.overrides.preset.effort, None);
+    let crate::launcher::LayoutAsk::Fresh { seat, .. } = &blank.ask else {
+        panic!("expected fresh ask");
+    };
+    assert_eq!(seat.model, None);
+    assert_eq!(seat.effort, None);
 }
 
 /// A publish records a step's assist only for a call it answered: a step a cancel ended open, or
@@ -534,10 +540,11 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     });
     let land_launch =
         layout_launch(BlockName::Agent, &with_harness, dir.path(), Some("land")).unwrap();
-    assert_eq!(land_launch.spec.as_deref(), Some("triager"));
+    assert_eq!(land_launch.ask.spec(), Some("triager"));
     assert_eq!(
         land_launch
-            .overrides
+            .ask
+            .resolve_overrides()
             .harness
             .map(crate::agents::Runtime::name),
         Some("pi")
@@ -546,7 +553,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         &effective,
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
-        land_launch.spec.as_deref(),
+        land_launch.ask.spec(),
         &crate::config::Selection::new(&machine.tiers),
         crate::harness::plan::EmbeddedAdmission::Workflow("land"),
     )
@@ -565,10 +572,11 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
 
     let child_launch =
         layout_launch(BlockName::Agent, &with_harness, dir.path(), Some("child")).unwrap();
-    assert_eq!(child_launch.spec.as_deref(), Some("triager"));
+    assert_eq!(child_launch.ask.spec(), Some("triager"));
     assert_eq!(
         child_launch
-            .overrides
+            .ask
+            .resolve_overrides()
             .harness
             .map(crate::agents::Runtime::name),
         Some("pi")
@@ -577,7 +585,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         &effective,
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
-        child_launch.spec.as_deref(),
+        child_launch.ask.spec(),
         &crate::config::Selection::new(&machine.tiers),
         crate::harness::plan::EmbeddedAdmission::Workflow("child"),
     )
@@ -643,7 +651,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     assert_eq!(unowned_seats[0].headroom, None);
 
     let unowned_launch = layout_launch(BlockName::Agent, &triager, dir.path(), None).unwrap();
-    assert_eq!(unowned_launch.spec.as_deref(), Some("triager"));
+    assert_eq!(unowned_launch.ask.spec(), Some("triager"));
 
     let team_call = serde_json::json!({ "team": "forge", "prompt": "p", "worktree": "w" });
     for owner in ["land", "child"] {
@@ -660,7 +668,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         assert_eq!(team_seats[0].headroom, None, "{owner}");
         let team_launch =
             layout_launch(BlockName::Team, &team_call, dir.path(), Some(owner)).unwrap();
-        assert_eq!(team_launch.spec.as_deref(), Some("forge"), "{owner}");
+        assert_eq!(team_launch.ask.spec(), Some("forge"), "{owner}");
     }
 
     let broken = serde_json::json!({ "profile": "broken", "prompt": "p" });
@@ -699,12 +707,12 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         );
         let role_launch =
             layout_launch(BlockName::Agent, &with_role, dir.path(), Some("land")).unwrap();
-        assert_eq!(role_launch.spec.as_deref(), Some(raw), "{raw}");
+        assert_eq!(role_launch.ask.spec(), Some(raw), "{raw}");
         let resolved = crate::harness::plan::resolve_launch(
             &effective,
             crate::config::effective::ProfileScope::Agents,
             &machine.agents.commands,
-            role_launch.spec.as_deref(),
+            role_launch.ask.spec(),
             &crate::config::Selection::new(&machine.tiers),
             crate::harness::plan::EmbeddedAdmission::Workflow("land"),
         )
@@ -2290,7 +2298,6 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
         "{incompatible_msg}"
     );
 
-    // `layout_launch` forwards `harness`, `model`, and `effort` into `LaunchOverrides`.
     let launched = layout_launch(
         BlockName::Agent,
         &serde_json::json!({
@@ -2304,12 +2311,60 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
         None,
     )
     .expect("layout_launch accepts model/effort/harness");
+    let crate::launcher::LayoutAsk::Fresh { seat, .. } = &launched.ask else {
+        panic!("expected fresh ask");
+    };
+    assert_eq!(seat.harness.map(crate::agents::Runtime::name), Some("pi"));
+    assert_eq!(seat.model.as_deref(), Some("opus"));
+    assert_eq!(seat.effort.as_deref(), Some("high"));
+
+    let team_launched = layout_launch(
+        BlockName::Team,
+        &serde_json::json!({
+            "team": "forge",
+            "worktree": "feat",
+            "prompt": "ship",
+        }),
+        &project,
+        None,
+    )
+    .expect("layout_launch builds team SeatRequest");
+    let crate::launcher::LayoutAsk::Fresh { seat, .. } = &team_launched.ask else {
+        panic!("expected fresh ask for workflow team");
+    };
     assert_eq!(
-        launched.overrides.harness.map(crate::agents::Runtime::name),
-        Some("pi")
+        *seat,
+        crate::harness::seat::SeatRequest::for_profile("forge")
     );
-    assert_eq!(launched.overrides.preset.model.as_deref(), Some("opus"));
-    assert_eq!(launched.overrides.preset.effort.as_deref(), Some("high"));
+
+    let tier_err = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({
+            "profile": "reviewer",
+            "model": " senior ",
+            "prompt": "check"
+        }),
+        &project,
+        None,
+    )
+    .err()
+    .expect("tier name in workflow model must refuse at request build");
+    assert!(tier_err.contains("use `--tier senior`"), "{tier_err}");
+
+    let droid_err = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({
+            "profile": "reviewer",
+            "harness": "droid",
+            "model": "senior",
+            "prompt": "check"
+        }),
+        &project,
+        None,
+    )
+    .err()
+    .expect("no-model harness with tier name in model must refuse on harness first");
+    assert!(droid_err.contains("droid"), "{droid_err}");
 
     // Retired `agent` field refuses naming `harness` and `model`.
     let retired = layout_launch(
@@ -2451,7 +2506,7 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
         &effective,
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
-        home_req.launch.spec.as_deref(),
+        home_req.launch.ask.spec(),
         &crate::config::Selection::new(&machine.tiers),
         crate::harness::plan::EmbeddedAdmission::Workflow(
             home_req.embedded_workflow.as_deref().unwrap(),
@@ -2487,7 +2542,7 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
         &effective,
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
-        repo_req.launch.spec.as_deref(),
+        repo_req.launch.ask.spec(),
         &crate::config::Selection::new(&machine.tiers),
         crate::harness::plan::EmbeddedAdmission::Workflow(
             repo_req.embedded_workflow.as_deref().unwrap(),

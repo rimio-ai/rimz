@@ -9,13 +9,13 @@ pub(super) fn prepare_run_layout(
     leader: LeaderRun,
     interaction: &mut dyn Interaction,
 ) -> Result<Preparation> {
-    if request.launch.selection != Selection::Fresh {
-        bail!("a run-bearing layout requires a fresh launch");
-    }
+    let seat = match &request.launch.ask {
+        LayoutAsk::Fresh { seat, .. } => seat.clone(),
+        _ => bail!("a run-bearing layout requires a fresh launch"),
+    };
     let mut supervised = SupervisedRunRequest::new(
-        request.launch.spec.clone().unwrap_or_default(),
+        seat,
         request.launch.prompt.clone().unwrap_or_default(),
-        None,
         crate::agents::ManagedLaunchState::PendingResolution,
     );
     supervised.cwd.clone_from(&request.cwd);
@@ -220,11 +220,12 @@ fn prepare(
         checkout::anchor_caller_workspace(workspace, caller.as_ref(), context.root.as_deref())?;
     let caller_lane =
         super::context::caller_lane(&workspace.project_root, caller.as_ref(), harness_owned);
+    let raw_spec = request.seat.to_seat_inputs().spec.unwrap_or_default();
     let subagent_resolved = request
         .subagent
         .then(|| {
             resolve_subagent_request(
-                &request.spec,
+                &raw_spec,
                 caller.as_ref(),
                 &effective,
                 &machine_config.agents.commands,
@@ -233,13 +234,14 @@ fn prepare(
         })
         .transpose()?;
     let qualified_request = subagent_resolved.as_ref().and_then(|resolved| {
-        (resolved.spec.as_ref() != request.spec.as_str()).then(|| {
+        (resolved.spec.as_ref() != raw_spec.as_str()).then(|| {
             let mut next = request.clone();
-            next.spec = resolved.spec.as_ref().to_owned();
+            next.seat.profile = Some(resolved.spec.as_ref().to_owned());
             next
         })
     });
     let request = qualified_request.as_ref().unwrap_or(request);
+    let seat_inputs = request.seat.to_seat_inputs();
     let embedded = subagent_resolved
         .as_ref()
         .map_or(crate::harness::plan::EmbeddedAdmission::None, |resolved| {
@@ -430,16 +432,17 @@ fn prepare(
             crate::harness::plan::EmbeddedAdmission::None,
             crate::harness::plan::EmbeddedAdmission::Workflow,
         );
+        let overrides = args.launch.ask.resolve_overrides();
         let finalized = super::resolve::resolve_finalized_layout(
             snapshot.as_ref(),
             &machine_config,
             &effective,
             crate::config::effective::ProfileScope::Agents,
-            args.launch.spec.as_deref(),
+            args.launch.ask.spec(),
             args.launch.prompt.as_deref(),
-            &args.launch.overrides,
+            overrides.as_ref(),
             args.launch.cohort.budget,
-            args.launch.max_turns,
+            args.launch.ask.max_turns(),
             lane.as_ref(),
             args.launch.name.is_some(),
             Some((store.runtime_paths(), store.paths())),
@@ -539,7 +542,7 @@ fn prepare(
             effective,
             machine_config: &machine_config,
             layout: &layout,
-            raw_spec: Some(request.spec.as_str()),
+            raw_spec: Some(seat_inputs.spec.as_deref().unwrap_or_default()),
             team_name: team_name.as_deref(),
             teams_scene: false,
             subagent: request.subagent,
@@ -554,12 +557,12 @@ fn prepare(
             automation: automation.as_ref(),
             loop_fire: request.loop_fire.as_ref(),
             loop_task: request.loop_task.as_deref(),
-            typed_model: request.model.as_deref(),
-            typed_tier: request.tier,
-            typed_harness: request.harness,
-            typed_effort: request.effort.as_deref(),
-            typed_fast: request.fast,
-            typed_mode: request.permission_mode,
+            typed_model: seat_inputs.overrides.preset.model.as_deref(),
+            typed_tier: seat_inputs.overrides.tier,
+            typed_harness: seat_inputs.overrides.harness,
+            typed_effort: seat_inputs.overrides.preset.effort.as_deref(),
+            typed_fast: seat_inputs.overrides.preset.fast,
+            typed_mode: seat_inputs.overrides.mode,
         })
     });
     for row in layout
@@ -586,7 +589,7 @@ fn prepare(
         (Some(ladder.timeout), ladder.warn, Some(ladder.grace))
     } else {
         (
-            request.timeout,
+            seat_inputs.timeout,
             request.warn.clone().unwrap_or_default(),
             request.grace,
         )
@@ -746,7 +749,7 @@ fn prepare(
             &machine_config,
             &store,
             &name,
-            &request.spec,
+            seat_inputs.spec.as_deref().unwrap_or_default(),
             team_name.as_deref(),
             None,
             request.existing,
@@ -962,18 +965,22 @@ fn prepare(
                 .as_deref()
                 .expect("a fallback requires empty placement"),
         );
-        let fallback_model = request.harness.and_then(|_| {
-            request
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|model| !model.is_empty())
-        });
-        let fallback_tier = request.harness.and(request.tier);
+        let fallback_model = seat_inputs
+            .overrides
+            .harness
+            .and(seat_inputs.overrides.preset.model.as_deref());
+        let fallback_tier = seat_inputs
+            .overrides
+            .harness
+            .and(seat_inputs.overrides.tier);
+        let fallback_spec = seat_inputs.spec.as_deref().unwrap_or_default();
         interaction.notice(Notice::UntrustedCwdFallback {
             provider: adapter.spec().display_name,
-            profile: &request.spec,
-            harness: request.harness.map(crate::agents::Runtime::name),
+            profile: fallback_spec,
+            harness: seat_inputs
+                .overrides
+                .harness
+                .map(crate::agents::Runtime::name),
             model: fallback_model,
             tier: fallback_tier,
             target,
@@ -984,7 +991,7 @@ fn prepare(
             login: login.key(),
             target: target.to_path_buf(),
             cwd: launch.cwd.clone(),
-            profile: Some(request.spec.clone()),
+            profile: Some(fallback_spec.to_owned()),
         });
         for row in layout
             .columns
@@ -1220,7 +1227,7 @@ pub(super) fn resolve_deadline_ladder(
         crate::utils::time::parse_compact_duration(raw)
             .with_context(|| format!("parsing agents.subagents.{key}"))
     };
-    let timeout = match request.timeout.or(definition_timeout) {
+    let timeout = match request.seat.to_seat_inputs().timeout.or(definition_timeout) {
         Some(timeout) => timeout,
         None => parse(&defaults.timeout, "timeout")?,
     };

@@ -812,7 +812,7 @@ fn preview_single_agent(
     let effort_source = cell.tuning.effort.clone().filter(|_| effort.is_some());
     let effort_asked = effort_asked_from_warnings(&finalized.warnings);
     let effort_baseline =
-        if rimz::harness::plan::normalized_preset_value(overrides.effort.as_deref()).is_some() {
+        if rimz::harness::seat::normalized_preset_value(overrides.effort.as_deref()).is_some() {
             let mut baseline_overrides = overrides.clone();
             baseline_overrides.effort = None;
             launch_resolve::resolve_finalized_layout(

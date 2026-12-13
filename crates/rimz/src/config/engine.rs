@@ -879,6 +879,19 @@ fn launch_harness_target<'a>(req: &'a Launch<'a>) -> HarnessTarget<'a> {
     }
 }
 
+pub(crate) fn check_tier_model_conflict(
+    model: Option<&str>,
+    tier: Option<ModelTier>,
+) -> Result<(), String> {
+    if tier.is_some() && model.is_some() {
+        return Err("choose one of --tier and --model".to_owned());
+    }
+    if let Some(tier) = model.and_then(ModelTier::from_model) {
+        return Err(format!("use `--tier {tier}`"));
+    }
+    Ok(())
+}
+
 /// Refuses flags that contradict each other or an explicit harness, including pinning a harness
 /// whose adapter takes no per-launch model.
 pub(crate) fn check_flags(
@@ -889,14 +902,7 @@ pub(crate) fn check_flags(
     if let Some(harness) = harness {
         HarnessRefusal::check_pin(harness)?;
     }
-    if tier.is_some() && model.is_some() {
-        return Err(EngineErr::Conflict(
-            "choose one of --tier and --model".to_owned(),
-        ));
-    }
-    if let Some(tier) = model.and_then(ModelTier::from_model) {
-        return Err(EngineErr::Conflict(format!("use `--tier {tier}`")));
-    }
+    check_tier_model_conflict(model, tier).map_err(EngineErr::Conflict)?;
     if model.is_some_and(super::is_inherit_model) {
         return Err(EngineErr::Conflict(
             "`--model inherit` is not a launch model: `inherit` belongs in a subagent profile's \

@@ -13,12 +13,11 @@ use crate::harness::plan::{
     EmbeddedAdmission, LaunchFinalizeOptions, LaunchFinalizeWarning, PermissionModeChoice,
     ResolvedLaunch,
 };
+use crate::harness::seat::LaunchOverrides;
 use crate::harness::spec::Cell;
 use crate::ids::LaneName;
 use crate::store::snapshot::SidebarSnapshot;
 use anyhow::{Context, Result, bail};
-
-use super::LaunchOverrides;
 
 #[derive(Debug)]
 pub struct FinalizedLaunch {
@@ -532,11 +531,12 @@ pub fn check_supervised_subagent_allowed(
     let Some(caller) = caller else {
         return Ok(());
     };
+    let seat = request.seat.to_seat_inputs();
     crate::harness::subagent_policy::check_allowed(
         caller,
         profiles,
         subagent_profiles,
-        &request.spec,
+        seat.spec.as_deref().unwrap_or_default(),
     )?;
     Ok(())
 }
@@ -548,8 +548,9 @@ pub fn launch_login(
     caller: Option<&crate::agents::AgentState>,
     kind: &AgentKind,
 ) -> LaunchLogin {
-    if request.login != LaunchLogin::RoomDefault {
-        return request.login.clone();
+    let seat = request.seat.to_seat_inputs();
+    if let Some(account) = seat.overrides.login {
+        return LaunchLogin::Pinned(account);
     }
     match caller.filter(|caller| request.subagent && &caller.kind == kind) {
         Some(caller) => LaunchLogin::Pinned(caller.login.clone().unwrap_or_default()),

@@ -109,20 +109,21 @@ pub(super) fn forecast_layout_groups(
         crate::harness::plan::EmbeddedAdmission::None,
         crate::harness::plan::EmbeddedAdmission::Workflow,
     );
+    let overrides = request.launch.ask.resolve_overrides();
     let (forecast, qualified_spec) = super::resolve::forecast_layout(
         snapshot,
         machine,
         effective,
         request.launch.profile_scope(),
-        request.launch.spec.as_deref(),
+        request.launch.ask.spec(),
         request.launch.prompt.as_deref(),
-        &request.launch.overrides,
+        &overrides,
         request.launch.qualifying_lane(lane),
         request.launch.name.is_some(),
         embedded,
         request.launch.teams_scene,
     )?;
-    let spec = request.launch.spec.as_deref().unwrap_or_default();
+    let spec = request.launch.ask.spec().unwrap_or_default();
     if request.launch.one_seat {
         super::require_one_seat(spec, &forecast.layout, forecast.team_name.as_deref())?;
     }
@@ -143,7 +144,7 @@ pub(super) fn forecast_layout_groups(
         state,
         project_root,
         machine,
-        request.launch.overrides.login.as_ref(),
+        overrides.login.as_ref(),
     )?;
     let groups = group_forecast(seats.iter().map(|seat| (&seat.kind, seat.account.as_ref())));
     Ok(LayoutForecast {

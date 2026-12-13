@@ -14,7 +14,7 @@ pub enum ModelTier {
 }
 
 impl ModelTier {
-    pub(super) fn from_model(model: &str) -> Option<Self> {
+    pub(crate) fn from_model(model: &str) -> Option<Self> {
         model.parse().ok()
     }
 }

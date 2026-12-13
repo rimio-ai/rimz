@@ -491,6 +491,27 @@ pub fn run(args: TeamsArgs, globals: &GlobalFlags) -> Result<()> {
     }
 }
 
+fn team_launch_args(
+    name: String,
+    prompt: Option<String>,
+    launch: agents_cmd::CohortLaunchArgs,
+    isolation: Option<rimz::config::Isolation>,
+    timeout: Option<std::time::Duration>,
+) -> agents_cmd::AgentLaunchArgs {
+    agents_cmd::AgentLaunchArgs {
+        spec: Some(name),
+        teams_scene: true,
+        cohort: launch,
+        overrides: agents_cmd::LaunchOverrideArgs {
+            isolation,
+            ..Default::default()
+        },
+        timeout,
+        ..Default::default()
+    }
+    .with_prompt(prompt)
+}
+
 fn launch_team(
     name: String,
     prompt: Option<String>,
@@ -504,20 +525,9 @@ fn launch_team(
     launch.worktree = worktree;
     ensure_launch_defined(&name, globals)?;
     agents_cmd::run(
-        agents_cmd::AgentsArgs::launch_verb(
-            agents_cmd::AgentLaunchArgs {
-                spec: Some(name),
-                teams_scene: true,
-                cohort: launch,
-                overrides: agents_cmd::LaunchOverrideArgs {
-                    isolation,
-                    ..Default::default()
-                },
-                timeout,
-                ..Default::default()
-            }
-            .with_prompt(prompt),
-        ),
+        agents_cmd::AgentsArgs::launch_verb(team_launch_args(
+            name, prompt, launch, isolation, timeout,
+        )),
         globals,
     )
 }

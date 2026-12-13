@@ -155,10 +155,7 @@ fn fresh_launch_account_pins_supervised_runs() {
             args.launch = *launch;
         }
         let (request, _) = into_supervised_request(args).unwrap();
-        assert_eq!(
-            request.login,
-            rimz::store::writer::LaunchLogin::Pinned("rimio".parse().unwrap())
-        );
+        assert_eq!(request.seat.account, Some("rimio".parse().unwrap()));
         assert!(request.loop_task.is_none());
     }
 }
@@ -2109,7 +2106,7 @@ mod parse {
             "3",
         ]);
         let (request, _) = into_supervised_request(args).expect("build the run");
-        assert_eq!(request.max_turns, Some(3));
+        assert_eq!(request.seat.max_turns, Some(3));
 
         for argv in [
             &["rimz", "claude", "--resume", "sess", "--keep"][..],
@@ -2456,7 +2453,7 @@ mod launch_options {
             assert_eq!(request.loop_task.as_deref(), Some("nightly"));
             // Nothing else changes: no scheduled timeout, own tab or cleanup.
             assert_eq!(request.background, background);
-            assert_eq!(request.timeout, plain.timeout);
+            assert_eq!(request.seat.timeout, plain.seat.timeout);
             assert_eq!(request.keep, plain.keep);
             assert_eq!(
                 request.self_cleanup_on_completion,
@@ -2485,11 +2482,11 @@ mod launch_options {
         let (request, _) = into_supervised_request(args).expect("build supervised request");
 
         assert_eq!(
-            request.harness.map(rimz::agents::Runtime::name),
+            request.seat.harness.map(rimz::agents::Runtime::name),
             Some("claude")
         );
-        assert_eq!(request.model.as_deref(), Some(" gpt-5 "));
-        assert_eq!(request.effort.as_deref(), Some(" low "));
+        assert_eq!(request.seat.model.as_deref(), Some("gpt-5"));
+        assert_eq!(request.seat.effort.as_deref(), Some("low"));
     }
 
     #[test]
@@ -2666,7 +2663,7 @@ mod launch_options {
             argv.push("-p");
             let (request, _) =
                 into_supervised_request(parse_agents(&argv)).expect("build supervised request");
-            assert_eq!(request.fast, expected, "{flag:?}");
+            assert_eq!(request.seat.fast, expected, "{flag:?}");
         }
     }
 
@@ -4055,5 +4052,128 @@ fn idle_stop_receipt_names_the_person_and_prints_the_groups_after_the_booking() 
                 .to_owned()
         ),
         "a failed read after the booking keeps the first line and the booking"
+    );
+}
+
+#[test]
+fn supervised_entries_build_seat_requests() {
+    use rimz::agents::PermissionMode;
+    use rimz::config::Isolation;
+    use rimz::harness::budget::BudgetSpec;
+    use rimz::harness::seat::SeatRequest;
+    use std::time::Duration;
+
+    for (flag, extra) in [("-p", &[][..]), ("--stay", &["false"][..])] {
+        let mut argv = vec!["rimz", "coder", "fix it", flag];
+        argv.extend_from_slice(extra);
+        argv.extend([
+            "--harness",
+            "claude",
+            "--tier",
+            "junior",
+            "--effort",
+            " low ",
+            "--account",
+            "work",
+            "--auto-approve",
+            "--isolation",
+            "scoped",
+            "--budget",
+            "5",
+            "--max-turns",
+            "4",
+            "--no-fast",
+            "--timeout",
+            "5m",
+        ]);
+        let (request, _) = into_supervised_request(parse_agents(&argv)).unwrap();
+        assert_eq!(
+            request.seat,
+            SeatRequest {
+                profile: Some("coder".to_owned()),
+                harness: Some(rimz::agents::resolve_harness("claude").unwrap()),
+                model: Some("junior".to_owned()),
+                effort: Some("low".to_owned()),
+                account: Some("work".parse().unwrap()),
+                mode: Some(PermissionMode::AutoApprove),
+                isolation: Some(Isolation::Scoped),
+                budget: Some("5".parse::<BudgetSpec>().unwrap()),
+                timeout: None,
+                max_turns: Some(4),
+                fast: Some(false),
+            },
+            "{flag}"
+        );
+    }
+
+    let subagent_launch = AgentLaunchArgs {
+        spec: Some("scout".to_owned()),
+        print: true,
+        subagent: true,
+        overrides: LaunchOverrideArgs {
+            harness: Some(rimz::agents::resolve_harness("claude").unwrap()),
+            tier: Some(rimz::config::tiers::ModelTier::Junior),
+            effort: Some(" low ".to_owned()),
+            fast: true,
+            isolation: Some(Isolation::Sandbox),
+            auto_approve: true,
+            ..Default::default()
+        },
+        timeout: Some(Duration::from_secs(12 * 60)),
+        max_turns: Some(5),
+        ..Default::default()
+    }
+    .with_prompt(Some("check tests".to_owned()));
+    let (subagent_req, _) =
+        into_supervised_request(AgentsArgs::from_launch(subagent_launch)).unwrap();
+    assert_eq!(
+        subagent_req.seat,
+        SeatRequest {
+            profile: Some("scout".to_owned()),
+            harness: Some(rimz::agents::resolve_harness("claude").unwrap()),
+            model: Some("junior".to_owned()),
+            effort: Some("low".to_owned()),
+            account: None,
+            mode: Some(PermissionMode::AutoApprove),
+            isolation: Some(Isolation::Sandbox),
+            budget: None,
+            timeout: Some(Duration::from_secs(12 * 60)),
+            max_turns: Some(5),
+            fast: Some(true),
+        }
+    );
+
+    let fanout_launch = AgentLaunchArgs {
+        spec: Some("scout".to_owned()),
+        print: true,
+        subagent: true,
+        overrides: LaunchOverrideArgs {
+            harness: Some(rimz::agents::resolve_harness("claude").unwrap()),
+            model: Some(" opus ".to_owned()),
+            effort: Some(" high ".to_owned()),
+            no_fast: true,
+            ..Default::default()
+        },
+        timeout: Some(Duration::from_secs(7 * 60)),
+        max_turns: Some(3),
+        ..Default::default()
+    }
+    .with_prompt(Some("inspect".to_owned()));
+    let (fanout_req, _) = into_supervised_request(AgentsArgs::from_launch(fanout_launch)).unwrap();
+    assert_eq!(
+        fanout_req.seat,
+        SeatRequest {
+            profile: Some("scout".to_owned()),
+            harness: Some(rimz::agents::resolve_harness("claude").unwrap()),
+            model: Some("opus".to_owned()),
+            effort: Some("high".to_owned()),
+            account: None,
+            mode: None,
+            isolation: None,
+            budget: None,
+            timeout: Some(Duration::from_secs(7 * 60)),
+            max_turns: Some(3),
+            fast: Some(false),
+        }
     );
 }

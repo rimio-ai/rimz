@@ -1,7 +1,7 @@
 use super::*;
 use crate::config::{CombinationFields, CombinationKey, MachineConfig, effective::ProfileScope};
 use crate::harness::plan::{EmbeddedAdmission, LaunchFinalizeOptions};
-use crate::launcher::LaunchOverrides;
+use crate::harness::seat::LaunchOverrides;
 
 struct Env {
     _root: tempfile::TempDir,
