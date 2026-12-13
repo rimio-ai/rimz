@@ -27,51 +27,32 @@ impl ConfigFileDiagnosis {
     }
 
     pub(crate) fn spanless(path: &Path, message: impl Into<String>) -> Self {
-        let raw_message = message.into();
-        let problem = first_line(&raw_message);
-        let fix = format!("correct {}, then re-run", path.display());
-        Self {
-            path: path.to_path_buf(),
-            line: None,
-            snippet: None,
-            problem,
-            fix,
-            raw_message,
-        }
+        Self::build(path, "", &message.into(), None)
     }
 
     fn build(path: &Path, text: &str, message: &str, span: Option<Range<usize>>) -> Self {
-        let location = span
+        let source = span
             .as_ref()
             .and_then(|span| source_location(text, span.start));
-        let line = location.as_ref().map(|(line, _)| *line);
-        let snippet = location.and_then(|(_, snippet)| snippet);
+        let line = source.as_ref().map(|(line, _)| *line);
+        let snippet = source.and_then(|(_, snippet)| snippet);
         let duplicate_key = message
             .contains("duplicate key")
             .then(|| span.as_ref().and_then(|span| key_at_span(text, span)))
             .flatten();
+        let location = line.map_or_else(
+            || path.display().to_string(),
+            |line| format!("{}:{line}", path.display()),
+        );
         let (problem, fix) = match duplicate_key {
-            Some(key) => {
-                let problem = format!("`{key}` is defined more than once in the same table");
-                let location = line.map_or_else(
-                    || path.display().to_string(),
-                    |line| format!("{}:{line}", path.display()),
-                );
-                (
-                    problem,
-                    format!("remove the extra `{key}` at {location}, then re-run"),
-                )
-            }
-            None => {
-                let location = line.map_or_else(
-                    || path.display().to_string(),
-                    |line| format!("{}:{line}", path.display()),
-                );
-                (
-                    first_line(message),
-                    format!("correct {location}, then re-run"),
-                )
-            }
+            Some(key) => (
+                format!("`{key}` is defined more than once in the same table"),
+                format!("remove the extra `{key}` at {location}, then re-run"),
+            ),
+            None => (
+                first_line(message),
+                format!("correct {location}, then re-run"),
+            ),
         };
         Self {
             path: path.to_path_buf(),
@@ -101,7 +82,7 @@ impl ConfigFileDiagnosis {
         &self.fix
     }
 
-    pub fn raw_message(&self) -> &str {
+    pub(super) fn raw_message(&self) -> &str {
         &self.raw_message
     }
 
