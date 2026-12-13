@@ -267,10 +267,8 @@ impl ConfigEditor {
                 _ => &doc_key[..doc_key.len() - 1],
             };
             convert_inline_tables(&mut doc, containers)?;
-            if let [root, capacity, kind_name, plan_key, field] = path.as_slice()
-                && root == "accounts"
-                && capacity == "capacity"
-                && field == "units"
+            if let ["accounts", "capacity", kind_name, plan_key, "units"] =
+                path_segments(&path).as_slice()
                 && let Some(entry) = item_at(&doc, &doc_key[..4]).and_then(Item::as_table_like)
             {
                 if entry.len() == 1 && entry.contains_key("units") {
@@ -850,8 +848,8 @@ fn matching_capacity_error<'a>(
     capacity: &'a super::AccountCapacityOverrides,
     logical: &[String],
 ) -> Option<&'a str> {
-    let target = match logical {
-        [root, cap, kind, plan_key, ..] if root == "accounts" && cap == "capacity" => {
+    let target = match path_segments(logical).as_slice() {
+        ["accounts", "capacity", kind, plan_key, ..] => {
             format!("accounts.capacity.{kind}.{plan_key}")
         }
         _ => logical.join("."),
@@ -1102,7 +1100,7 @@ fn collect_whole_entries(
     doc_key: &[String],
     out: &mut Vec<Vec<String>>,
 ) {
-    if is_whole_struct_table(key) {
+    if is_whole_struct_table(&path_segments(key)) {
         out.push(doc_key.to_vec());
         return;
     }
@@ -1230,8 +1228,9 @@ fn walk_table(
         let mut doc_path = doc_prefix.to_vec();
         doc_path.push(key.to_string());
         let logical = to_logical(kind, &doc_path);
+        let segments = path_segments(&logical);
         let empty = item.as_table_like().is_some_and(|table| table.is_empty());
-        if is_whole_struct_table(&logical) || is_empty_named_account(&logical, empty) {
+        if is_whole_struct_table(&segments) || is_empty_named_account(&segments, empty) {
             if let Some(value) = item_to_value(item) {
                 out.push(PendingKey { logical, value });
             }
@@ -1257,8 +1256,9 @@ fn walk_inline_table(
         let mut doc_path = doc_prefix.to_vec();
         doc_path.push(key.to_string());
         let logical = to_logical(kind, &doc_path);
+        let segments = path_segments(&logical);
         let empty = value.as_inline_table().is_some_and(InlineTable::is_empty);
-        if is_whole_struct_table(&logical) || is_empty_named_account(&logical, empty) {
+        if is_whole_struct_table(&segments) || is_empty_named_account(&segments, empty) {
             out.push(PendingKey {
                 logical,
                 value: value.clone(),
@@ -1292,22 +1292,18 @@ fn to_logical(kind: MachineConfigFileKind, doc_path: &[String]) -> Vec<String> {
 
 /// Context-meter bands, LSP servers, and account capacity overrides have
 /// required fields that validate together.
-fn is_whole_struct_table(path: &[String]) -> bool {
-    matches!(
-        path,
-        [root, display, meter, band]
-            if root == "theme"
-                && display == "display"
-                && meter == "context_meter"
-                && CONTEXT_METER_BANDS.contains(&band.as_str())
-    ) || matches!(path, [root, servers, _] if root == "lsp" && servers == "servers")
-        || matches!(path, [root, capacity, _, _] if root == "accounts" && capacity == "capacity")
+fn is_whole_struct_table(path: &[&str]) -> bool {
+    match path {
+        ["theme", "display", "context_meter", band] => CONTEXT_METER_BANDS.contains(band),
+        ["lsp", "servers", _] | ["accounts", "capacity", _, _] => true,
+        _ => false,
+    }
 }
 
 /// An empty `[accounts.<kind>.<name>]` declares the account at its default home, so the table
 /// itself is the setting.
-fn is_empty_named_account(path: &[String], empty: bool) -> bool {
-    empty && matches!(path, [root, kind, _] if root == "accounts" && is_named_account_kind(kind))
+fn is_empty_named_account(path: &[&str], empty: bool) -> bool {
+    empty && matches!(path, ["accounts", kind, _] if is_named_account_kind(kind))
 }
 
 fn item_to_value(item: &Item) -> Option<Value> {
@@ -1844,10 +1840,15 @@ fn file_for_key(files: &MachineConfigFiles, path: &[String]) -> MachineConfigFil
     files.file(file_kind_for_key(path))
 }
 
+fn path_segments(path: &[String]) -> Vec<&str> {
+    path.iter().map(String::as_str).collect()
+}
+
 fn document_key_for_set(path: &[String]) -> Vec<String> {
-    if matches!(path, [root, child, ..] if root == "theme" && child == "colors")
-        || matches!(path, [root, ..] if root == "loop")
-    {
+    if matches!(
+        path_segments(path).as_slice(),
+        ["theme", "colors", ..] | ["loop", ..]
+    ) {
         path[1..].to_vec()
     } else {
         path.to_vec()
@@ -1886,24 +1887,21 @@ fn parse_key(key: &str) -> Result<Vec<String>> {
 /// `crates/rimz/src/config/edit/tests.rs` that names its parent table key for both verbs: a test
 /// of the named key alone passes while the parent path skips the rule.
 fn validate_set_key(files: &MachineConfigFiles, path: &[String]) -> Result<()> {
-    if let [root, table, rest @ ..] = path {
-        let tree = match (root.as_str(), table.as_str()) {
-            ("agents", "profiles") => Some("agents"),
-            ("agents", "teams") => Some("teams"),
-            ("subagents", "profiles") => Some("subagents"),
-            _ => None,
-        };
-        if let Some(tree) = tree {
-            let name = rest.first().map_or("<name>", String::as_str);
-            return Err(ConfigEditErr::InvalidKey(format!(
-                "edit {}",
-                files
-                    .agents_home()
-                    .join(tree)
-                    .join(format!("{name}.md"))
-                    .display()
-            )));
-        }
+    if let Some((tree, name)) = match path_segments(path).as_slice() {
+        ["agents", "profiles", rest @ ..] => Some(("agents", rest.first().copied())),
+        ["agents", "teams", rest @ ..] => Some(("teams", rest.first().copied())),
+        ["subagents", "profiles", rest @ ..] => Some(("subagents", rest.first().copied())),
+        _ => None,
+    } {
+        let name = name.unwrap_or("<name>");
+        return Err(ConfigEditErr::InvalidKey(format!(
+            "edit {}",
+            files
+                .agents_home()
+                .join(tree)
+                .join(format!("{name}.md"))
+                .display()
+        )));
     }
     reject_reserved_set_key(path, files.core_path())?;
     let file = file_for_key(files, path);
@@ -1966,9 +1964,9 @@ fn is_scheme_color_key(key: &str) -> bool {
 }
 
 fn normalize_unset_key(path: Vec<String>) -> Vec<String> {
-    let expanded: &[&str] = match path.as_slice() {
-        [root] if root == "theme" => &["theme", "scheme"],
-        [root, child] if root == "theme" && child == "glyphs" => &["theme", "glyphs", "set"],
+    let expanded: &[&str] = match path_segments(&path).as_slice() {
+        ["theme"] => &["theme", "scheme"],
+        ["theme", "glyphs"] => &["theme", "glyphs", "set"],
         _ => return path,
     };
     expanded.iter().copied().map(str::to_owned).collect()
@@ -1984,12 +1982,11 @@ fn validate_unset_key(files: &MachineConfigFiles, path: &[String]) -> Result<()>
             file.path().display()
         )));
     }
-    if let [root, kind, name @ ..] = path
-        && root == "accounts"
+    if let ["accounts", kind, name @ ..] = path_segments(path).as_slice()
         && name.len() <= 1
         && is_named_account_kind(kind)
     {
-        let name = name.first().map_or("<name>", String::as_str);
+        let name = name.first().copied().unwrap_or("<name>");
         return Err(ConfigEditErr::InvalidKey(format!(
             "`{joined}` declares accounts; run `rimz accounts remove {kind} {name}`"
         )));
@@ -2002,44 +1999,35 @@ fn validate_unset_key(files: &MachineConfigFiles, path: &[String]) -> Result<()>
 
 fn reject_reserved_set_key(path: &[String], core_path: &Path) -> Result<()> {
     let joined = path.join(".");
-    if let [root] = path
-        && let Some(array) = match root.as_str() {
-            "notifications" => Some("handler"),
-            "palette" => Some("pins"),
-            _ => None,
+    let segments = path_segments(path);
+    match segments.as_slice() {
+        [root @ ("notifications" | "palette")] => {
+            let array = if *root == "notifications" {
+                "handler"
+            } else {
+                "pins"
+            };
+            return Err(ConfigEditErr::InvalidKey(format!(
+                "config key `{root}` contains the array of tables `{root}.{array}`; edit {}",
+                core_path.display()
+            )));
         }
-    {
-        return Err(ConfigEditErr::InvalidKey(format!(
-            "config key `{root}` contains the array of tables `{root}.{array}`; edit {}",
-            core_path.display()
-        )));
-    }
-    if matches!(
-        path,
-        [root, child, ..]
-            if (root == "notifications" && child == "handler")
-                || (root == "palette" && child == "pins")
-    ) {
-        return Err(ConfigEditErr::InvalidKey(format!(
-            "config key `{joined}` is an array of tables; edit {}",
-            core_path.display()
-        )));
-    }
-    if let [root, capacity, kind, plan_key, rest @ ..] = path
-        && root == "accounts"
-        && capacity == "capacity"
-    {
-        super::AccountCapacityOverrides::validate_entry_path(kind, plan_key)
-            .map_err(ConfigEditErr::InvalidKey)?;
-        if rest.len() > 1
-            || rest
-                .first()
-                .is_some_and(|field| !matches!(field.as_str(), "units" | "until"))
-        {
-            return Err(ConfigEditErr::UnknownKey { key: joined });
+        ["notifications", "handler", ..] | ["palette", "pins", ..] => {
+            return Err(ConfigEditErr::InvalidKey(format!(
+                "config key `{joined}` is an array of tables; edit {}",
+                core_path.display()
+            )));
         }
+        ["accounts", "capacity", kind, plan_key, rest @ ..] => {
+            super::AccountCapacityOverrides::validate_entry_path(kind, plan_key)
+                .map_err(ConfigEditErr::InvalidKey)?;
+            if !matches!(rest, [] | ["units" | "until"]) {
+                return Err(ConfigEditErr::UnknownKey { key: joined });
+            }
+        }
+        _ => {}
     }
-    if is_context_meter_subfield(path) || is_disallowed_set_container(path) {
+    if is_context_meter_subfield(&segments) || is_disallowed_set_container(&segments) {
         return Err(ConfigEditErr::UnknownKey { key: joined });
     }
     Ok(())
@@ -2065,7 +2053,8 @@ fn reject_if_ignored(
 }
 
 fn is_known_get_key(files: &MachineConfigFiles, path: &[String]) -> Result<bool> {
-    if is_context_meter_subfield(path) || is_unknown_get_shape(path) {
+    let segments = path_segments(path);
+    if is_context_meter_subfield(&segments) || is_unknown_get_shape(&segments) {
         return Ok(false);
     }
     let file = file_for_key(files, path);
@@ -2110,48 +2099,50 @@ fn clear_account_use(
     Ok(removed)
 }
 
-fn is_unknown_middleware_path(path: &[String]) -> bool {
-    matches!(path, [root, field, ..] if root == "middleware" && (field != "launch" || path.len() > 2))
+fn is_unknown_middleware_path(path: &[&str]) -> bool {
+    matches!(path, ["middleware", field, rest @ ..] if *field != "launch" || !rest.is_empty())
 }
 
-fn is_unknown_get_shape(path: &[String]) -> bool {
-    is_unknown_middleware_path(path)
-        || matches!(path, [root, child, _, ..] if root == "palette" && child == "pins")
-        || matches!(path, [root, child, ..] if (root == "agents" && matches!(child.as_str(), "profiles" | "teams")) || (root == "subagents" && child == "profiles"))
-        || matches!(path, [root, child, _, ..] if root == "accounts" && child == "usage_limit_usd" && path.len() > 3)
-        || matches!(path, [root, child, _, ..] if root == "accounts" && child == "budget" && path.len() > 3)
-        || matches!(path, [root, child, _, ..] if root == "accounts" && child == "use" && path.len() > 3)
-        || is_invalid_capacity_get_shape(path)
-        || matches!(path, [root, child, _, field] if root == "accounts" && is_named_account_kind(child) && !matches!(field.as_str(), "home" | "history" | "label" | "budget"))
-        || matches!(path, [root, child, _, _, _, ..] if root == "accounts" && is_named_account_kind(child))
-        || matches!(path, [root, child, _, ..] if root == "agents" && child == "commands" && path.len() > 3)
-        || matches!(path, [root, child, _, ..] if root == "tiers" && child == "display" && path.len() > 3)
-        || matches!(
-            path,
-            [root, child, role]
-                if root == "theme"
-                    && child == "animations"
-                    && !matches!(role.as_str(), "unread" | "redeem_breath")
-                    && !is_animation_role(role)
-        )
-        || matches!(
-            path,
-            [root, child, role, field]
-                if root == "theme"
-                    && child == "animations"
-                    && !(is_animation_role(role)
-                        && ANIMATION_FIELDS.contains(&field.as_str()))
-        )
-        || matches!(path, [root, child, _, _, ..] if root == "theme" && child == "animations" && path.len() > 4)
-        || matches!(
-            path,
-            [root, child, set, namespace, role]
-                if root == "theme"
-                    && child == "glyphs"
-                    && is_named_glyph_set(set)
-                    && GlyphRole::from_namespaced(namespace, role).is_none()
-        )
-        || matches!(path, [root, child, set, _, _, ..] if root == "theme" && child == "glyphs" && is_named_glyph_set(set) && path.len() > 5)
+fn is_unknown_get_shape(path: &[&str]) -> bool {
+    if is_unknown_middleware_path(path) {
+        return true;
+    }
+    match path {
+        ["palette", "pins", _, ..]
+        | ["agents", "profiles" | "teams", ..]
+        | ["subagents", "profiles", ..]
+        | ["accounts", "usage_limit_usd" | "budget" | "use", _, _, ..]
+        | ["agents", "commands", _, _, ..]
+        | ["tiers", "display", _, _, ..]
+        | ["theme", "animations", _, _, _, ..] => true,
+        ["accounts", "capacity", rest @ ..] => match rest {
+            [] => false,
+            [kind] => super::AccountCapacityOverrides::capacities_for_kind(kind).is_err(),
+            [kind, plan_key] => {
+                super::AccountCapacityOverrides::validate_entry_path(kind, plan_key).is_err()
+            }
+            [kind, plan_key, field] => {
+                super::AccountCapacityOverrides::validate_entry_path(kind, plan_key).is_err()
+                    || !matches!(*field, "units" | "until")
+            }
+            _ => true,
+        },
+        ["accounts", kind, _, field] if is_named_account_kind(kind) => {
+            !matches!(*field, "home" | "history" | "label" | "budget")
+        }
+        ["accounts", kind, _, _, _, ..] if is_named_account_kind(kind) => true,
+        ["theme", "animations", role] => {
+            !matches!(*role, "unread" | "redeem_breath") && !is_animation_role(role)
+        }
+        ["theme", "animations", role, field] => {
+            !(is_animation_role(role) && ANIMATION_FIELDS.contains(field))
+        }
+        ["theme", "glyphs", set, namespace, role] if is_named_glyph_set(set) => {
+            GlyphRole::from_namespaced(namespace, role).is_none()
+        }
+        ["theme", "glyphs", set, _, _, _, ..] if is_named_glyph_set(set) => true,
+        _ => false,
+    }
 }
 
 fn ignored_path_matches(ignored: &[String], document_key: &str) -> bool {
@@ -2160,15 +2151,10 @@ fn ignored_path_matches(ignored: &[String], document_key: &str) -> bool {
         .any(|ignored| document_key == ignored || document_key.starts_with(&format!("{ignored}.")))
 }
 
-fn is_context_meter_subfield(path: &[String]) -> bool {
+fn is_context_meter_subfield(path: &[&str]) -> bool {
     matches!(
         path,
-        [root, display, meter, band, ..]
-            if root == "theme"
-                && display == "display"
-                && meter == "context_meter"
-                && CONTEXT_METER_BANDS.contains(&band.as_str())
-                && path.len() > 4
+        ["theme", "display", "context_meter", band, _, ..] if CONTEXT_METER_BANDS.contains(band)
     )
 }
 
@@ -2180,47 +2166,43 @@ fn is_named_account_kind(segment: &str) -> bool {
         .is_some()
 }
 
-fn is_disallowed_set_container(path: &[String]) -> bool {
-    is_unknown_middleware_path(path)
-        || matches!(path, [root] if root == "loop")
-        || matches!(path, [root, child, ..] if root == "keys" && matches!(child.as_str(), "bind" | "sidebar"))
-        || matches!(path, [root, child] if root == "accounts" && child == "usage_limit_usd")
-        || matches!(path, [root, child, _, ..] if root == "accounts" && child == "usage_limit_usd" && path.len() > 3)
-        || matches!(path, [root, child] if root == "accounts" && child == "budget")
-        || matches!(path, [root, child] if root == "accounts" && child == "use")
-        || matches!(path, [root, child, _, ..] if root == "accounts" && child == "use" && path.len() > 3)
-        || matches!(path, [root, child, _, ..] if root == "accounts" && child == "budget" && path.len() > 3)
-        || matches!(path, [root, child] | [root, child, _] if root == "accounts" && child == "capacity")
-        || matches!(path, [root, child] if root == "agents" && child == "commands")
-        || matches!(path, [root, child, _, ..] if root == "agents" && child == "commands" && path.len() > 3)
-        || matches!(path, [root, child] if root == "tiers" && child == "display")
-        || matches!(path, [root, child, _, ..] if root == "tiers" && child == "display" && path.len() > 3)
-        || matches!(path, [root, child] if root == "theme" && matches!(child.as_str(), "display" | "colors" | "providers" | "animations"))
-        || matches!(path, [root, display, child] if root == "theme" && display == "display" && matches!(child.as_str(), "context_meter" | "budget_bar" | "highlight_steps" | "popup"))
-        || matches!(path, [root, display, budget, child] if root == "theme" && display == "display" && budget == "budget_bar" && child == "burn_rate")
-        || matches!(path, [root, child, _] if root == "theme" && matches!(child.as_str(), "colors" | "providers"))
-        || matches!(path, [root, child, role] if root == "theme" && child == "animations" && !matches!(role.as_str(), "unread" | "redeem_breath"))
-        || matches!(
-            path,
-            [root, child, role, field]
-                if root == "theme"
-                    && child == "animations"
-                    && !(is_animation_role(role)
-                        && ANIMATION_FIELDS.contains(&field.as_str()))
-        )
-        || matches!(path, [root, child, _, _, ..] if root == "theme" && child == "animations" && path.len() > 4)
-        || matches!(path, [root, child, set, ..] if root == "theme" && child == "glyphs" && is_named_glyph_set(set) && path.len() < 5)
-        || matches!(
-            path,
-            [root, child, set, namespace, role]
-                if root == "theme"
-                    && child == "glyphs"
-                    && is_named_glyph_set(set)
-                    && GlyphRole::from_namespaced(namespace, role).is_none()
-        )
-        || matches!(path, [root, child, set, _, _, ..] if root == "theme" && child == "glyphs" && is_named_glyph_set(set) && path.len() > 5)
-        || matches!(path, [root, tasks, _] if root == "loop" && tasks == "tasks")
-        || matches!(path, [root, tasks, _, wait] if root == "loop" && tasks == "tasks" && wait == "wait")
+fn is_disallowed_set_container(path: &[&str]) -> bool {
+    if is_unknown_middleware_path(path) {
+        return true;
+    }
+    match path {
+        ["loop"]
+        | ["loop", "tasks", _]
+        | ["loop", "tasks", _, "wait"]
+        | ["keys", "bind" | "sidebar", ..]
+        | ["accounts", "usage_limit_usd" | "budget" | "use"]
+        | ["accounts", "usage_limit_usd" | "budget" | "use", _, _, ..]
+        | ["accounts", "capacity"]
+        | ["accounts", "capacity", _]
+        | ["agents", "commands"]
+        | ["agents", "commands", _, _, ..]
+        | ["tiers", "display"]
+        | ["tiers", "display", _, _, ..]
+        | ["theme", "display" | "colors" | "providers" | "animations"]
+        | [
+            "theme",
+            "display",
+            "context_meter" | "budget_bar" | "highlight_steps" | "popup",
+        ]
+        | ["theme", "display", "budget_bar", "burn_rate"]
+        | ["theme", "colors" | "providers", _]
+        | ["theme", "animations", _, _, _, ..] => true,
+        ["theme", "animations", role] => !matches!(*role, "unread" | "redeem_breath"),
+        ["theme", "animations", role, field] => {
+            !(is_animation_role(role) && ANIMATION_FIELDS.contains(field))
+        }
+        ["theme", "glyphs", set] | ["theme", "glyphs", set, _] => is_named_glyph_set(set),
+        ["theme", "glyphs", set, namespace, role] if is_named_glyph_set(set) => {
+            GlyphRole::from_namespaced(namespace, role).is_none()
+        }
+        ["theme", "glyphs", set, _, _, _, ..] => is_named_glyph_set(set),
+        _ => false,
+    }
 }
 
 fn is_animation_role(role: &str) -> bool {
@@ -2236,37 +2218,56 @@ fn parse_edit_value(raw: &str) -> Value {
         .unwrap_or_else(|_| Value::from(raw.to_owned()))
 }
 
+fn is_string_set_key(path: &[&str]) -> bool {
+    match path {
+        ["accounts", "use" | "budget", _]
+        | ["accounts", "capacity", _, _, "until"]
+        | ["models", _, _]
+        | [
+            "harness",
+            "smart_compact"
+            | "auto_compact"
+            | "flip_compact"
+            | "compact_instruction"
+            | "idle_compact"
+            | "keep_warm"
+            | "keep_warm_min_ttl"
+            | "cache_keepalive_max"
+            | "budget"
+            | "turn_budget",
+        ]
+        | ["harness", "prompt_cache_ttl", _]
+        | ["harness", "prompt_cache_ttl", _, _]
+        | ["harness", "auto_redeem", "min_gain"]
+        | ["harness", "auto_redeem", _, "min_gain"]
+        | [
+            "gc",
+            "older_than"
+            | "tmp_grace"
+            | "transcript_retention"
+            | "team_notes_retention"
+            | "tmp_floor_min",
+        ]
+        | ["remote", "paste_max"]
+        | ["agents", "subagents", "timeout" | "grace" | "linger"]
+        | ["agents", "hibernate", "unload_after"]
+        | ["theme"]
+        | ["theme", "scheme" | "glyphs"]
+        | ["theme", "glyphs", "set"] => true,
+        ["accounts", kind, _, "label" | "budget"] => is_named_account_kind(kind),
+        ["theme", "glyphs", set, namespace, role] => {
+            is_named_glyph_set(set) && GlyphRole::from_namespaced(namespace, role).is_some()
+        }
+        _ => false,
+    }
+}
+
 /// Parse a raw `rimz config set` value. A new config key stored as a string that a user can type
 /// as a bare number (a byte size, a duration, a budget) joins the always-string list here and
 /// gets its own branch in `validate_set_value`, pinned beside the `gc.tmp_floor_min` cases in
 /// `crates/rimz/src/config/edit/tests.rs`; otherwise `rimz config set <key> 1024` is refused.
 fn parse_set_value(path: &[String], raw: &str) -> Value {
-    if matches!(path, [root, child, _] if root == "accounts" && child == "use")
-        || matches!(path, [root, kind, _, field] if root == "accounts" && is_named_account_kind(kind) && field == "label")
-        || matches!(path, [root, capacity, _, _, field] if root == "accounts" && capacity == "capacity" && field == "until")
-        || matches!(path, [root, _, _] if root == "models")
-        || is_harness_smart_compact_edit(path)
-        || is_harness_auto_compact_edit(path)
-        || is_harness_flip_compact_edit(path)
-        || is_harness_compact_instruction_edit(path)
-        || is_harness_idle_compact_edit(path)
-        || is_harness_keep_warm_edit(path)
-        || is_harness_keep_warm_min_ttl_edit(path)
-        || is_harness_prompt_cache_ttl_edit(path)
-        || is_harness_cache_keepalive_max_edit(path)
-        || is_daily_budget_edit(path)
-        || is_account_budget_edit(path)
-        || is_turn_budget_edit(path)
-        || is_auto_redeem_min_gain_edit(path)
-        || is_gc_duration_edit(path)
-        || matches!(path, [root, leaf] if root == "gc" && matches!(leaf.as_str(), "transcript_retention" | "team_notes_retention"))
-        || matches!(path, [root, leaf] if root == "gc" && leaf == "tmp_floor_min")
-        || matches!(path, [root, leaf] if root == "remote" && leaf == "paste_max")
-        || matches!(path, [root, table, leaf] if root == "agents" && table == "subagents" && matches!(leaf.as_str(), "timeout" | "grace" | "linger"))
-        || matches!(path, [root, table, leaf] if root == "agents" && table == "hibernate" && leaf == "unload_after")
-        || is_sidebar_theme_scheme_edit(path)
-        || is_sidebar_glyph_string_edit(path)
-    {
+    if is_string_set_key(&path_segments(path)) {
         return parse_string_edit_value(raw);
     }
     parse_edit_value(raw)
@@ -2280,347 +2281,235 @@ fn parse_string_edit_value(raw: &str) -> Value {
 }
 
 fn validate_set_value(path: &[String], value: &Value) -> Result<()> {
-    if let [root, tasks, _, field, ..] = path
-        && root == "loop"
-        && tasks == "tasks"
-        && let Some(refusal) = super::loop_::removed_task_key(field)
-    {
-        invalid_value!("{}: {refusal}", path.join("."));
-    }
-    if matches!(path, [root, leaf] if root == "keys" && leaf == "keymap")
-        && !value.as_str().is_some_and(super::keys::is_bundled_keymap)
-    {
-        invalid_value!(
-            "keys.keymap must be {}",
-            super::keys::bundled_keymap_names()
-        );
-    }
-    if matches!(path, [root, leaf] if root == "keys" && leaf == "prefix")
-        && value
-            .as_str()
-            .and_then(super::keys::KeyChord::parse_prefix)
-            .is_none()
-    {
-        invalid_value!(
-            "keys.prefix must be a modified chord such as Alt+p, not a terminal key alias"
-        );
-    }
-    if matches!(path, [root, kind, _, field] if root == "accounts" && is_named_account_kind(kind) && field == "label")
-    {
-        let Some(label) = value.as_str() else {
-            invalid_value!("{} must be a string", path.join("."));
-        };
-        if let Err(error) = super::NamedAccount::validate_label(label) {
-            invalid_value!("{} {error}", path.join("."));
+    let segments = path_segments(path);
+    match segments.as_slice() {
+        ["loop", "tasks", _, field, ..] => {
+            if let Some(refusal) = super::loop_::removed_task_key(field) {
+                invalid_value!("{}: {refusal}", path.join("."));
+            }
         }
-    }
-    if matches!(path, [root, leaf] if root == "gc" && matches!(leaf.as_str(), "transcript_retention" | "team_notes_retention"))
-    {
-        super::HistoryRetention::parse(value.as_str().unwrap_or_default(), &path.join("."))
-            .map_err(ConfigEditErr::InvalidValue)?;
-    }
-    if is_auto_redeem_min_gain_edit(path) {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("{} must be a duration string", path.join("."));
-        };
-        if let Err(err) = super::parse_min_gain(raw) {
-            invalid_value!("{} {err}", path.join("."));
+        ["keys", "keymap"] => {
+            if !value.as_str().is_some_and(super::keys::is_bundled_keymap) {
+                invalid_value!(
+                    "keys.keymap must be {}",
+                    super::keys::bundled_keymap_names()
+                );
+            }
         }
-    }
-    if is_gc_duration_edit(path) {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("{} must be a duration string", path.join("."));
-        };
-        if let Err(err) = super::parse_older_than(raw) {
-            invalid_value!("{} {err}; use a duration such as 8h or 3d", path.join("."));
+        ["keys", "prefix"] => {
+            if value
+                .as_str()
+                .and_then(super::keys::KeyChord::parse_prefix)
+                .is_none()
+            {
+                invalid_value!(
+                    "keys.prefix must be a modified chord such as Alt+p, not a terminal key alias"
+                );
+            }
         }
-    }
-    if matches!(path, [root, leaf] if root == "gc" && leaf == "tmp_floor_min") {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("gc.tmp_floor_min must be a byte-size string");
-        };
-        if let Err(err) = crate::utils::size::parse_byte_size(raw) {
-            invalid_value!("gc.tmp_floor_min {err}");
+        ["accounts", kind, _, "label"] if is_named_account_kind(kind) => {
+            let Some(label) = value.as_str() else {
+                invalid_value!("{} must be a string", path.join("."));
+            };
+            if let Err(error) = super::NamedAccount::validate_label(label) {
+                invalid_value!("{} {error}", path.join("."));
+            }
         }
-    }
-    if matches!(path, [root, leaf] if root == "remote" && leaf == "paste_max") {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("remote.paste_max must be a byte-size string");
-        };
-        if let Err(err) = crate::utils::size::parse_byte_size(raw) {
-            invalid_value!("remote.paste_max {err}");
+        ["gc", "transcript_retention" | "team_notes_retention"] => {
+            super::HistoryRetention::parse(value.as_str().unwrap_or_default(), &path.join("."))
+                .map_err(ConfigEditErr::InvalidValue)?;
         }
-    }
-    if matches!(path, [root, table, leaf] if root == "agents" && table == "subagents" && leaf == "linger")
-    {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("agents.subagents.linger must be a duration string");
-        };
-        if let Err(err) = super::SubagentsConfig::parse_linger(raw) {
-            invalid_value!("{err}");
+        ["harness", "auto_redeem", "min_gain"] | ["harness", "auto_redeem", _, "min_gain"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("{} must be a duration string", path.join("."));
+            };
+            if let Err(err) = super::parse_min_gain(raw) {
+                invalid_value!("{} {err}", path.join("."));
+            }
         }
-    }
-    if matches!(path, [root, table, leaf] if root == "agents" && table == "subagents" && matches!(leaf.as_str(), "timeout" | "grace"))
-    {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("{} must be a duration string", path.join("."));
-        };
-        if let Err(err) = crate::utils::time::parse_compact_duration(raw) {
-            invalid_value!("{} {err}; use a duration such as 30m or 5m", path.join("."));
+        ["gc", "older_than" | "tmp_grace"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("{} must be a duration string", path.join("."));
+            };
+            if let Err(err) = super::parse_older_than(raw) {
+                invalid_value!("{} {err}; use a duration such as 8h or 3d", path.join("."));
+            }
         }
-    }
-    if matches!(path, [root, table, leaf] if root == "agents" && table == "hibernate" && leaf == "unload_after")
-    {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("agents.hibernate.unload_after must be \"off\" or a duration string");
-        };
-        if let Err(err) = super::HibernateConfig::parse_unload_after(raw) {
-            invalid_value!("{err}");
+        ["gc", "tmp_floor_min"] | ["remote", "paste_max"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("{} must be a byte-size string", path.join("."));
+            };
+            if let Err(err) = crate::utils::size::parse_byte_size(raw) {
+                invalid_value!("{} {err}", path.join("."));
+            }
         }
-    }
-    if matches!(path, [root, leaf] if root == "gc" && leaf == "tmp_floor_percent")
-        && value
-            .as_integer()
-            .is_none_or(|value| !(0..=100).contains(&value))
-    {
-        invalid_value!("gc.tmp_floor_percent must be 0-100");
-    }
-    if matches!(path, [root, leaf] if root == "agents" && leaf == "max-workflow-depth")
-        && value
-            .as_integer()
-            .is_none_or(|value| !(1..=255).contains(&value))
-    {
-        invalid_value!("agents.max-workflow-depth must be a whole number from 1 to 255");
-    }
-    if is_daily_budget_edit(path) {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("{} must be a string ending in `/day`", path.join("."));
-        };
-        raw.parse::<super::DayCap>()
-            .map_err(|err| ConfigEditErr::InvalidValue(err.to_string()))?;
-    }
-    if is_account_budget_edit(path) {
-        let Some(raw) = value.as_str() else {
-            invalid_value!(
-                "{} must be a string ending in `/day` or `/month`",
-                path.join(".")
-            );
-        };
-        raw.parse::<super::AccountCap>()
-            .map_err(|err| ConfigEditErr::InvalidValue(err.to_string()))?;
-    }
-    if is_turn_budget_edit(path) {
-        let Some(raw) = value.as_str() else {
-            invalid_value!("harness.turn_budget must be a plain dollar amount string");
-        };
-        raw.parse::<super::harness::TurnCap>()
-            .map_err(|err| ConfigEditErr::InvalidValue(err.to_string()))?;
-    }
-    if is_harness_auto_compact_edit(path)
-        && !value.as_str().is_some_and(|raw| {
-            raw == "off" || crate::store::message::AutoCompact::parse_native_window(raw).is_ok()
-        })
-    {
-        invalid_value!(
-            "harness.auto_compact must be off or a token count from 100k through 1M, such as 272k"
-        );
-    }
-    if is_harness_smart_compact_edit(path)
-        && !value.as_str().is_some_and(|raw| {
-            raw == "off" || crate::store::message::AutoCompact::parse(raw).is_ok()
-        })
-    {
-        invalid_value!(
-            "harness.smart_compact must be off, a token count such as 180k, or a percentage such as 70%"
-        );
-    }
-    if is_harness_flip_compact_edit(path)
-        && !value.as_str().is_some_and(|raw| {
-            raw == "off" || crate::store::message::AutoCompact::parse(raw).is_ok()
-        })
-    {
-        invalid_value!(
-            "harness.flip_compact must be off, a token count such as 180k, or a percentage such as 70%"
-        );
-    }
-    if is_harness_compact_instruction_edit(path) && !value.is_str() {
-        invalid_value!("harness.compact_instruction must be a string");
-    }
-    if is_harness_idle_compact_edit(path) {
-        let Some(mode) = value.as_str() else {
-            invalid_value!("harness.idle_compact must be a string");
-        };
-        if mode.parse::<super::IdleCompact>().is_err() {
-            invalid_value!(
-                "harness.idle_compact must be off or a positive token floor in digits or k, such as 100k or 1000k"
-            );
+        ["agents", "subagents", "linger"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("agents.subagents.linger must be a duration string");
+            };
+            if let Err(err) = super::SubagentsConfig::parse_linger(raw) {
+                invalid_value!("{err}");
+            }
         }
-    }
-    if is_harness_keep_warm_edit(path)
-        && value
-            .as_str()
-            .is_none_or(|horizon| horizon.parse::<super::KeepWarm>().is_err())
-    {
-        invalid_value!("harness.keep_warm must be off or a duration such as 2h");
-    }
-    if is_harness_keep_warm_min_ttl_edit(path)
-        && value
-            .as_str()
-            .is_none_or(|floor| floor.parse::<super::KeepWarm>().is_err())
-    {
-        invalid_value!("harness.keep_warm_min_ttl must be off or a duration such as 15m");
-    }
-    if matches!(
-        path,
-        [root, leaf] if root == "theme" && leaf == "scheme"
-    ) {
-        let Some(scheme) = value.as_str() else {
-            invalid_value!("theme.scheme must be a string");
-        };
-        if let Err(err) = super::scheme::validate_explicit_scheme(scheme) {
-            invalid_value!("{err}");
+        ["agents", "subagents", "timeout" | "grace"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("{} must be a duration string", path.join("."));
+            };
+            if let Err(err) = crate::utils::time::parse_compact_duration(raw) {
+                invalid_value!("{} {err}; use a duration such as 30m or 5m", path.join("."));
+            }
         }
-    }
-    if matches!(
-        path,
-        [root, child, leaf] if root == "theme" && child == "glyphs" && leaf == "set"
-    ) {
-        let Some(source) = value.as_str() else {
-            invalid_value!("theme.glyphs.set must be a string");
-        };
-        if let Err(err) = validate_glyph_source(source) {
-            invalid_value!("{err}");
+        ["agents", "hibernate", "unload_after"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!(
+                    "agents.hibernate.unload_after must be \"off\" or a duration string"
+                );
+            };
+            if let Err(err) = super::HibernateConfig::parse_unload_after(raw) {
+                invalid_value!("{err}");
+            }
         }
-    }
-    if let [root, child, set, namespace, role] = path
-        && root == "theme"
-        && child == "glyphs"
-        && is_named_glyph_set(set)
-        && GlyphRole::from_namespaced(namespace, role).is_some()
-    {
-        let Some(glyph) = value.as_str() else {
-            invalid_value!("theme.glyphs.{set}.{namespace}.{role} must be a string");
-        };
-        if let Err(err) = validate_glyph_cells(glyph) {
-            invalid_value!("sidebar glyph `{namespace}.{role}` {err}");
+        ["gc", "tmp_floor_percent"] => {
+            if value
+                .as_integer()
+                .is_none_or(|value| !(0..=100).contains(&value))
+            {
+                invalid_value!("gc.tmp_floor_percent must be 0-100");
+            }
         }
+        ["agents", "max-workflow-depth"] => {
+            if value
+                .as_integer()
+                .is_none_or(|value| !(1..=255).contains(&value))
+            {
+                invalid_value!("agents.max-workflow-depth must be a whole number from 1 to 255");
+            }
+        }
+        ["harness", "budget"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("{} must be a string ending in `/day`", path.join("."));
+            };
+            raw.parse::<super::DayCap>()
+                .map_err(|err| ConfigEditErr::InvalidValue(err.to_string()))?;
+        }
+        ["accounts", kind @ "budget", _] | ["accounts", kind, _, "budget"]
+            if segments.len() == 3 || is_named_account_kind(kind) =>
+        {
+            let Some(raw) = value.as_str() else {
+                invalid_value!(
+                    "{} must be a string ending in `/day` or `/month`",
+                    path.join(".")
+                );
+            };
+            raw.parse::<super::AccountCap>()
+                .map_err(|err| ConfigEditErr::InvalidValue(err.to_string()))?;
+        }
+        ["harness", "turn_budget"] => {
+            let Some(raw) = value.as_str() else {
+                invalid_value!("harness.turn_budget must be a plain dollar amount string");
+            };
+            raw.parse::<super::harness::TurnCap>()
+                .map_err(|err| ConfigEditErr::InvalidValue(err.to_string()))?;
+        }
+        ["harness", "auto_compact"] => {
+            if !value.as_str().is_some_and(|raw| {
+                raw == "off" || crate::store::message::AutoCompact::parse_native_window(raw).is_ok()
+            }) {
+                invalid_value!(
+                    "harness.auto_compact must be off or a token count from 100k through 1M, such as 272k"
+                );
+            }
+        }
+        ["harness", key @ ("smart_compact" | "flip_compact")] => {
+            if !value.as_str().is_some_and(|raw| {
+                raw == "off" || crate::store::message::AutoCompact::parse(raw).is_ok()
+            }) {
+                invalid_value!(
+                    "harness.{key} must be off, a token count such as 180k, or a percentage such as 70%"
+                );
+            }
+        }
+        ["harness", "compact_instruction"] => {
+            if !value.is_str() {
+                invalid_value!("harness.compact_instruction must be a string");
+            }
+        }
+        ["harness", "idle_compact"] => {
+            let Some(mode) = value.as_str() else {
+                invalid_value!("harness.idle_compact must be a string");
+            };
+            if mode.parse::<super::IdleCompact>().is_err() {
+                invalid_value!(
+                    "harness.idle_compact must be off or a positive token floor in digits or k, such as 100k or 1000k"
+                );
+            }
+        }
+        ["harness", "keep_warm"] => {
+            if value
+                .as_str()
+                .is_none_or(|horizon| horizon.parse::<super::KeepWarm>().is_err())
+            {
+                invalid_value!("harness.keep_warm must be off or a duration such as 2h");
+            }
+        }
+        ["harness", "keep_warm_min_ttl"] => {
+            if value
+                .as_str()
+                .is_none_or(|floor| floor.parse::<super::KeepWarm>().is_err())
+            {
+                invalid_value!("harness.keep_warm_min_ttl must be off or a duration such as 15m");
+            }
+        }
+        ["theme", "scheme"] => {
+            let Some(scheme) = value.as_str() else {
+                invalid_value!("theme.scheme must be a string");
+            };
+            if let Err(err) = super::scheme::validate_explicit_scheme(scheme) {
+                invalid_value!("{err}");
+            }
+        }
+        ["theme", "glyphs", "set"] => {
+            let Some(source) = value.as_str() else {
+                invalid_value!("theme.glyphs.set must be a string");
+            };
+            if let Err(err) = validate_glyph_source(source) {
+                invalid_value!("{err}");
+            }
+        }
+        ["theme", "glyphs", set, namespace, role]
+            if is_named_glyph_set(set) && GlyphRole::from_namespaced(namespace, role).is_some() =>
+        {
+            let Some(glyph) = value.as_str() else {
+                invalid_value!("theme.glyphs.{set}.{namespace}.{role} must be a string");
+            };
+            if let Err(err) = validate_glyph_cells(glyph) {
+                invalid_value!("sidebar glyph `{namespace}.{role}` {err}");
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
 
-fn is_sidebar_theme_scheme_edit(path: &[String]) -> bool {
-    matches!(path, [root] if root == "theme")
-        || matches!(path, [root, leaf] if root == "theme" && leaf == "scheme")
-}
-
-fn is_harness_smart_compact_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "smart_compact")
-}
-
-fn is_harness_auto_compact_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "auto_compact")
-}
-
-fn is_harness_compact_instruction_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "compact_instruction")
-}
-
-fn is_harness_idle_compact_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "idle_compact")
-}
-
-fn is_harness_keep_warm_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "keep_warm")
-}
-
-fn is_harness_keep_warm_min_ttl_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "keep_warm_min_ttl")
-}
-
-fn is_harness_prompt_cache_ttl_edit(path: &[String]) -> bool {
-    matches!(path, [root, table, _] | [root, table, _, _] if root == "harness" && table == "prompt_cache_ttl")
-}
-
-fn is_harness_cache_keepalive_max_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "cache_keepalive_max")
-}
-
-fn is_harness_flip_compact_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "flip_compact")
-}
-
-fn is_daily_budget_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "budget")
-}
-
-fn is_account_budget_edit(path: &[String]) -> bool {
-    matches!(path, [root, child, _] if root == "accounts" && child == "budget")
-        || matches!(path, [root, kind, _, field] if root == "accounts" && is_named_account_kind(kind) && field == "budget")
-}
-
-fn is_invalid_capacity_get_shape(path: &[String]) -> bool {
-    let [root, capacity, rest @ ..] = path else {
-        return false;
-    };
-    if root != "accounts" || capacity != "capacity" {
-        return false;
-    }
-    match rest {
-        [] => false,
-        [kind] => super::AccountCapacityOverrides::capacities_for_kind(kind).is_err(),
-        [kind, plan_key] => {
-            super::AccountCapacityOverrides::validate_entry_path(kind, plan_key).is_err()
-        }
-        [kind, plan_key, field] => {
-            super::AccountCapacityOverrides::validate_entry_path(kind, plan_key).is_err()
-                || !matches!(field.as_str(), "units" | "until")
-        }
-        _ => true,
-    }
-}
-
-fn is_turn_budget_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "harness" && child == "turn_budget")
-}
-
-fn is_auto_redeem_min_gain_edit(path: &[String]) -> bool {
-    matches!(path, [root, table, leaf] | [root, table, _, leaf] if root == "harness" && table == "auto_redeem" && leaf == "min_gain")
-}
-
-fn is_gc_duration_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "gc" && matches!(child.as_str(), "older_than" | "tmp_grace"))
-}
-
-fn is_sidebar_glyph_string_edit(path: &[String]) -> bool {
-    matches!(path, [root, child] if root == "theme" && child == "glyphs")
-        || matches!(path, [root, child, leaf] if root == "theme" && child == "glyphs" && leaf == "set")
-        || matches!(
-            path,
-            [root, child, set, namespace, role]
-                if root == "theme"
-                    && child == "glyphs"
-                    && is_named_glyph_set(set)
-                    && GlyphRole::from_namespaced(namespace, role).is_some()
-        )
-}
-
 fn normalize_set_key(path: &[String], value: &Value) -> Result<Vec<String>> {
-    if matches!(path, [root] if root == "theme") {
-        if !value.is_str() {
-            invalid_value!("theme shorthand sets a scheme string");
+    match path_segments(path).as_slice() {
+        ["theme"] => {
+            if !value.is_str() {
+                invalid_value!("theme shorthand sets a scheme string");
+            }
+            Ok(["theme", "scheme"].into_iter().map(str::to_owned).collect())
         }
-        return Ok(["theme", "scheme"].into_iter().map(str::to_owned).collect());
-    }
-    if matches!(path, [root, child] if root == "theme" && child == "glyphs") {
-        if !value.is_str() {
-            invalid_value!("theme.glyphs shorthand sets a glyph set string");
+        ["theme", "glyphs"] => {
+            if !value.is_str() {
+                invalid_value!("theme.glyphs shorthand sets a glyph set string");
+            }
+            Ok(["theme", "glyphs", "set"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect())
         }
-        return Ok(["theme", "glyphs", "set"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect());
+        _ => Ok(path.to_vec()),
     }
-    Ok(path.to_vec())
 }
 
 fn set_document_value(doc: &mut DocumentMut, path: &[String], value: Value) -> Result<()> {
