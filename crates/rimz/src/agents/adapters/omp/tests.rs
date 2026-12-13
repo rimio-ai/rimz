@@ -218,10 +218,12 @@ fn zero_context_is_distinct_from_unknown_and_live_dollars_stay_absent() {
     let observation = OmpAdapter.observe_context("omp", &json!({"session_id":"s","context_pct":0,"context_window":32768,"total_tokens":0,"model":"probe","effort":"high","total_cost_usd":100}));
     assert!(observation.is_some());
     let context = observation.unwrap().context;
-    assert_eq!(
-        context.tokens.as_ref().and_then(|t| t.used_percentage),
-        Some(0)
-    );
+    let reading = context
+        .tokens
+        .as_ref()
+        .and_then(|t| t.reading())
+        .expect("explicit zero reading");
+    assert_eq!(reading.occupancy_tokens(), Some(0));
     assert_eq!(context.model_id.as_deref(), Some("probe"));
     assert!(context.cost.is_none());
 }
@@ -379,4 +381,115 @@ fn empty_truncation_replaces_cost_history() {
     let replaced = OmpAdapter.parse_spend(&path, Some(&parsed.cursor), &prices);
     assert!(matches!(replaced.update, spending::SpendUpdate::Replace));
     assert_eq!(replaced.cursor.offset, 0);
+}
+
+#[test]
+fn omp_readings_project_provider_and_call_post_compaction_estimate_and_windowless_companion() {
+    use crate::agents::context::reading::CallSplit;
+
+    let normal = json!({
+        "session_id": "s",
+        "context_window": 200_000,
+        "context_pct": 25,
+        "total_tokens": 50_000,
+        "input_tokens": 10_000,
+        "cache_write_input_tokens": 1_000,
+        "cache_read_input_tokens": 39_000,
+        "output_tokens": 500,
+    });
+    let expected_call = CallSplit::new(Some(10_000), Some(1_000), Some(39_000), Some(500)).unwrap();
+    let s_normal = OmpAdapter
+        .observe_context("omp", &normal)
+        .unwrap()
+        .context
+        .tokens
+        .unwrap()
+        .reading()
+        .unwrap();
+    let d_normal_out = OmpAdapter
+        .decode_hook("agent_end", &normal, &BTreeMap::new())
+        .unwrap();
+    let d_normal = d_normal_out.lifecycle().unwrap().usage.reading().unwrap();
+    for reading in [s_normal, d_normal] {
+        assert_eq!(reading.occupancy_tokens(), Some(50_000));
+        assert_eq!(reading.call(), Some(expected_call));
+        assert!(reading.is_measured());
+        assert_eq!(reading.companion_percent(), None);
+    }
+
+    let windowless = json!({
+        "session_id": "s",
+        "context_pct": 37,
+        "total_tokens": 40_000,
+    });
+    let s_windowless = OmpAdapter
+        .observe_context("omp", &windowless)
+        .unwrap()
+        .context
+        .tokens
+        .unwrap()
+        .reading()
+        .unwrap();
+    let d_windowless_out = OmpAdapter
+        .decode_hook("agent_end", &windowless, &BTreeMap::new())
+        .unwrap();
+    let d_windowless = d_windowless_out
+        .lifecycle()
+        .unwrap()
+        .usage
+        .reading()
+        .unwrap();
+    for reading in [s_windowless, d_windowless] {
+        assert_eq!(reading.occupancy_tokens(), Some(40_000));
+        assert_eq!(reading.call(), None);
+        assert_eq!(reading.companion_percent(), Some(37.0));
+    }
+
+    let estimate = json!({
+        "session_id": "s",
+        "hook_event_name": "session_compact",
+        "context_window": 200_000,
+        "context_pct": 6,
+        "total_tokens": 12_000,
+        "context_is_estimate": true,
+    });
+    let s_estimate = OmpAdapter
+        .observe_context("omp", &estimate)
+        .unwrap()
+        .context
+        .tokens
+        .unwrap()
+        .reading()
+        .unwrap();
+    let d_estimate_out = OmpAdapter
+        .decode_hook("session_compact", &estimate, &BTreeMap::new())
+        .unwrap();
+    let d_estimate = d_estimate_out.lifecycle().unwrap().usage.reading().unwrap();
+    for reading in [s_estimate, d_estimate] {
+        assert!(reading.is_estimate());
+        assert_eq!(reading.occupancy_tokens(), Some(12_000));
+        assert_eq!(reading.call(), None);
+    }
+
+    let empty_compact = json!({
+        "session_id": "s",
+        "hook_event_name": "session_compact",
+        "context_window": 200_000,
+    });
+    let s_cleared = OmpAdapter
+        .observe_context("omp", &empty_compact)
+        .unwrap()
+        .context
+        .tokens
+        .unwrap();
+    assert_eq!(s_cleared.reading(), None);
+    assert!(s_cleared.explicit_clear_at().is_some());
+    assert_eq!(s_cleared.context_window_size, Some(200_000));
+    let d_cleared_out = OmpAdapter
+        .decode_hook("session_compact", &empty_compact, &BTreeMap::new())
+        .unwrap();
+    let d_cleared = &d_cleared_out.lifecycle().unwrap().usage;
+    assert!(d_cleared.is_reading_cleared());
+    assert_eq!(d_cleared.reading(), None);
+    assert_eq!(d_cleared.context_window, Some(200_000));
 }

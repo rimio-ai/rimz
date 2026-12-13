@@ -393,4 +393,39 @@ await test("deletion during arrival cannot revive the session", async () => {
   release({}); await flush();
   assert.deepEqual(payloads().slice(before).filter(p => p.session_id === "A").map(p => [p.hook_event_name, p.on_screen]), [["session_ended", true]], "a status read that outlives deletion must not revive the session");
 });
+await test("compaction ended clears gauge while failed keeps it", async () => {
+  const f = fixture(); const cleanup = await f.start();
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "step", model, agent: "build" });
+  await f.emit("session.step.ended", { sessionID: "A", assistantMessageID: "step", tokens: usage });
+  await f.emit("session.compaction.failed", { sessionID: "A" });
+  assert.equal(last().hook_event_name, "session_compacted");
+  assert.equal(last().is_error, true);
+  assert.equal(last().input_tokens, 100);
+  await f.emit("session.compaction.ended", { sessionID: "A" });
+  assert.equal(last().hook_event_name, "session_compacted");
+  assert.equal(last().is_error, false);
+  assert.equal(last().input_tokens, undefined);
+  assert.equal(last().total_tokens, undefined);
+  assert.equal(last().model, "m");
+  assert.equal(last().context_window, 200000);
+  await cleanup?.();
+});
+await test("enrich stops at completed compaction boundary", async () => {
+  const f = fixture();
+  let historyCalls = 0;
+  f.ctx.client.message.list = async () => { historyCalls++; return { data: [assistant(usage)], cursor: {} }; };
+  f.messages.set("A", [assistant(usage, "pre"), { type: "compaction", id: "cmp", status: "completed" }]);
+  const cleanup = await f.start();
+  assert.equal(last()?.hook_event_name, "client_idle");
+  assert.equal(last().input_tokens, undefined, "completed compaction must stop enrich from reading pre-compaction usage");
+  assert.equal(last().total_tokens, undefined);
+  assert.equal(historyCalls, 0, "completed compaction must not paginate past the boundary");
+  await cleanup?.();
+
+  const failed = fixture();
+  failed.messages.set("A", [assistant(usage, "pre"), { type: "compaction", id: "cmp-fail", status: "failed" }]);
+  const cleanupFailed = await failed.start();
+  assert.equal(last()?.input_tokens, 100, "failed compaction must not hide the pre-compaction split");
+  await cleanupFailed?.();
+});
 assert.deepEqual(failures, [], failures.join("\n"));

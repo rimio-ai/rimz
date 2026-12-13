@@ -2738,6 +2738,7 @@ fn pi_session_payload(session_id: &str) -> serde_json::Value {
         "context_pct": 12,
         "context_window": 200_000,
         "total_tokens": 24_000,
+        "input_tokens": 24_000,
     })
 }
 
@@ -4499,8 +4500,19 @@ fn pi_bridge_adopts_an_existing_rich_root_with_the_live_signal() {
     assert_eq!(child.status, crate::agents::AgentStatus::Running);
     assert_eq!(child.model.as_deref(), Some("gpt-5.6-sol"));
     assert_eq!(child.effort.as_deref(), Some("xhigh"));
-    assert_eq!(child.usage.context_pct, Some(12));
-    assert_eq!(child.usage.total_tokens, Some(24_000));
+    assert_eq!(
+        child
+            .context_fill()
+            .and_then(crate::agents::context::reading::ContextFill::display_percent),
+        Some(12)
+    );
+    assert_eq!(
+        child
+            .usage
+            .reading()
+            .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
+        Some(24_000)
+    );
 }
 
 #[test]
@@ -4602,6 +4614,82 @@ fn pi_compaction_failure_closes_the_active_bracket() {
     assert_eq!(agent.status, crate::agents::AgentStatus::Running);
     assert!(agent.compacting_since.is_none());
     assert_eq!(agent.compaction_count, 0);
+}
+
+#[test]
+fn pi_bare_session_compact_clears_sidecar_and_durable_readings() {
+    let (_dir, store) = hooks_test_store();
+    let adapter = crate::agents::definition_by_kind("pi").unwrap();
+    feed_pi(
+        &store,
+        adapter,
+        "session_start",
+        pi_session_payload("compact-session"),
+    );
+
+    let before_sidecar =
+        crate::store::agent_context::read_one(store.runtime_paths(), "pi", "compact-session")
+            .expect("seeded sidecar");
+    assert_eq!(
+        before_sidecar
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading())
+            .and_then(|reading| reading.occupancy_tokens()),
+        Some(24_000)
+    );
+
+    feed_pi(
+        &store,
+        adapter,
+        "tool_execution_end",
+        serde_json::json!({
+            "session_id": "compact-session",
+            "tool_name": "bash",
+        }),
+    );
+    let after_tool =
+        crate::store::agent_context::read_one(store.runtime_paths(), "pi", "compact-session")
+            .expect("sidecar after non-context tool hook");
+    assert_eq!(
+        after_tool
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading())
+            .and_then(|reading| reading.occupancy_tokens()),
+        Some(24_000)
+    );
+
+    feed_pi(
+        &store,
+        adapter,
+        "session_compact",
+        serde_json::json!({ "session_id": "compact-session" }),
+    );
+
+    let after_compact =
+        crate::store::agent_context::read_one(store.runtime_paths(), "pi", "compact-session")
+            .expect("sidecar after bare session_compact");
+    let tokens = after_compact
+        .context
+        .tokens
+        .as_ref()
+        .expect("sidecar tokens after clear");
+    assert_eq!(tokens.reading(), None);
+    assert_eq!(tokens.reading_shape(), None);
+    assert!(tokens.reading_observed_at().is_some());
+    assert_eq!(tokens.context_window_size, Some(200_000));
+
+    let snapshot = store.snapshot_cached().unwrap();
+    let agent = snapshot
+        .agents
+        .iter()
+        .find(|state| state.agent_id == "compact-session")
+        .unwrap();
+    assert_eq!(agent.usage.reading(), None);
+    assert_eq!(agent.usage.context_window, Some(200_000));
 }
 
 #[test]

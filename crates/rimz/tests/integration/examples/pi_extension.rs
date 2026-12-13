@@ -529,8 +529,14 @@ if (Math.abs(byEvent.turn_end.total_cost_usd - 0.9) > 1e-9) {{
 if (Math.abs(boundary.total_cost_usd - 1.15) > 1e-9) {{
   throw new Error(`boundary cost was ${{boundary.total_cost_usd}}`);
 }}
-if (boundary.input_tokens !== 10 || boundary.cache_write_input_tokens !== 2) {{
-  throw new Error(`boundary lost turn_end token split: ${{JSON.stringify(boundary)}}`);
+if (byEvent.turn_end.input_tokens !== 10 || byEvent.turn_end.cache_write_input_tokens !== 2) {{
+  throw new Error(`turn_end lost token split: ${{JSON.stringify(byEvent.turn_end)}}`);
+}}
+if ("input_tokens" in byEvent.session_compact || "cache_write_input_tokens" in byEvent.session_compact) {{
+  throw new Error(`session_compact kept pre-compaction token split: ${{JSON.stringify(byEvent.session_compact)}}`);
+}}
+if ("input_tokens" in boundary || "cache_write_input_tokens" in boundary) {{
+  throw new Error(`post-compaction boundary kept stale token split: ${{JSON.stringify(boundary)}}`);
 }}
 if ("total_cost_usd" in byEvent.session_shutdown) {{
   throw new Error(`shutdown kept cost: ${{JSON.stringify(byEvent.session_shutdown)}}`);
@@ -1254,6 +1260,63 @@ for (const childId of ["child-1", "child-2"]) {
     );
   }
 }
+"#,
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn pi_compaction_clears_hydrated_and_live_call_splits() {
+    run_lineage_harness(
+        None,
+        r#"const handlers = makeInstance();
+const branch = [
+  {
+    type: "message",
+    message: {
+      role: "assistant",
+      usage: { input: 500, output: 20, cacheRead: 1000, cacheWrite: 50, cost: { total: 0.4 } },
+    },
+  },
+  { type: "compaction", usage: { cost: { total: 0.1 } } },
+];
+const ctx = {
+  sessionManager: {
+    getSessionId: () => "sess-compact-hydrate",
+    getCwd: () => "/work/tree",
+    getBranch: () => branch,
+  },
+  model: { id: "claude-haiku-4-5", provider: "anthropic" },
+};
+handlers.get("session_start")({ reason: "resume" }, ctx);
+handlers.get("turn_end")({
+  message: {
+    role: "assistant",
+    usage: { input: 70, output: 5, cacheRead: 30, cacheWrite: 10, cost: { total: 0.05 } },
+  },
+}, ctx);
+handlers.get("session_compact")({
+  reason: "manual",
+  willRetry: false,
+  compactionEntry: { type: "compaction", usage: { cost: { total: 0.02 } } },
+}, ctx);
+handlers.get("turn_end")({
+  message: {
+    role: "assistant",
+    usage: { input: 25, output: 4, cacheRead: 15, cacheWrite: 0, cost: { total: 0.03 } },
+  },
+}, ctx);
+
+const payloads = await waitForPayloads(process.env.RIMZ_CAPTURE, 4);
+const started = payloads.find((ev) => ev.hook_event_name === "session_start");
+const compacted = payloads.find((ev) => ev.hook_event_name === "session_compact");
+const turns = payloads.filter((ev) => ev.hook_event_name === "turn_end");
+assert.equal(started.input_tokens, undefined, "compaction entry must stop branch hydration from resurrecting a pre-compaction split");
+assert.equal(started.cache_read_input_tokens, undefined);
+assert.equal(compacted.input_tokens, undefined, "session_compact must drop the pre-compaction split");
+assert.equal(compacted.cache_read_input_tokens, undefined);
+assert.equal(turns.some((ev) => ev.input_tokens === 70), true);
+assert.equal(turns.some((ev) => ev.input_tokens === 25), true);
 "#,
     );
 }

@@ -93,7 +93,7 @@ impl HookCapability for OmpAdapter {
             Vec::new()
         };
         decoded.set_ask(questions, detail.clone());
-        decoded.set_observed_context(self.observe_context("omp", payload));
+        decoded.set_observed_context(payloads::context_for_event("omp", Some(event), payload));
         let native_key = optional_payload_string(payload, &["tool_call_id"]);
         let signal = match event {
             "session_start" => Some(LifecycleSignal::Registered),
@@ -164,20 +164,28 @@ impl HookCapability for OmpAdapter {
             _ => None,
         };
         if let Some(signal) = signal {
+            let omp_reading =
+                payloads::reading(&parsed, payload, Some(event), jiff::Timestamp::UNIX_EPOCH);
             let mut observation =
                 AgentLifecycleObservation::new(parsed.session_id.map(Into::into), signal)
                     .with_worktree_from_payload(payload);
             observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
             observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
+            match omp_reading {
+                payloads::OmpReading::Reading(reading) => {
+                    observation.usage = observation::AgentUsageSummary::from_reading(reading)
+                        .with_context_window(parsed.context_window);
+                }
+                payloads::OmpReading::Cleared(_) => {
+                    observation.usage = observation::AgentUsageSummary::cleared()
+                        .with_context_window(parsed.context_window);
+                }
+                payloads::OmpReading::None => {
+                    observation.usage.context_window = parsed.context_window;
+                }
+            }
             observation.launch.model = parsed.model;
             observation.launch.effort = parsed.effort;
-            observation.usage.context_pct = observation::payload_context_pct(payload, None);
-            observation.usage.context_window = parsed.context_window;
-            observation.usage.total_tokens = parsed.total_tokens;
-            observation.usage.fresh_input_tokens = parsed.input_tokens;
-            observation.usage.output_tokens = parsed.output_tokens;
-            observation.usage.cache_read_input_tokens = parsed.cache_read_input_tokens;
-            observation.usage.cache_write_input_tokens = parsed.cache_write_input_tokens;
             decoded.attach_lifecycle(observation);
         }
         Ok(decoded)

@@ -697,13 +697,7 @@ pub fn subagent_stop(session_id: &str, child_id: &str) -> Value {
     })
 }
 
-pub fn pi_session_start(
-    session_id: &str,
-    model: &str,
-    effort: &str,
-    branch: &str,
-    context_pct: u8,
-) -> Value {
+pub fn pi_session_start(session_id: &str, model: &str, effort: &str, branch: &str) -> Value {
     json!({
         "hook_event_name": "session_start",
         "session_id": session_id,
@@ -711,7 +705,6 @@ pub fn pi_session_start(
         "effort": effort,
         "worktree_path": format!("/work/query-engine-{branch}"),
         "worktree_branch": branch,
-        "context_pct": context_pct,
         "context_window": 272000,
     })
 }
@@ -733,6 +726,12 @@ pub fn pi_tool_execution_end(session_id: &str, tool: &str, edits: bool) -> Value
         json!({
             "tool_name": tool,
             "edits": edits,
+            "input_tokens": 100_000,
+            "cache_write_input_tokens": 2_800,
+            "cache_read_input_tokens": 6_000,
+            "output_tokens": 5_440,
+            "total_tokens": 114_240,
+            "context_pct": 42,
         }),
     )
 }
@@ -773,7 +772,6 @@ fn pi_envelope(event: &str, session_id: &str, extra: Value) -> Value {
     let mut payload = json!({
         "hook_event_name": event,
         "session_id": session_id,
-        "context_pct": 42,
         "context_window": 272000,
     });
     if let (Some(base), Some(extra)) = (payload.as_object_mut(), extra.as_object()) {

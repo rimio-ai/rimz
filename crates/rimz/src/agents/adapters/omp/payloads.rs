@@ -3,9 +3,9 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
 use crate::agents::context::{
-    AgentContext, AgentCurrentUsage, AgentRateLimits, AgentTokenUsage, RateLimitWindow,
-    WindowSource,
+    AgentContext, AgentRateLimits, AgentTokenUsage, RateLimitWindow, WindowSource,
 };
 use crate::agents::{ContextObservation, non_empty_trimmed};
 use crate::transcript::{AskOption, AskQuestion};
@@ -27,6 +27,7 @@ pub(super) struct Payload {
     pub output_tokens: Option<u64>,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_write_input_tokens: Option<u64>,
+    pub context_is_estimate: Option<bool>,
     pub aborted: Option<bool>,
     pub skipped: Option<bool>,
 }
@@ -73,26 +74,87 @@ pub(super) fn questions(input: &Value) -> Vec<AskQuestion> {
         .collect()
 }
 
+pub(super) enum OmpReading {
+    Reading(ContextReading),
+    Cleared(jiff::Timestamp),
+    None,
+}
+
+pub(super) fn reading(
+    parsed: &Payload,
+    payload: &Value,
+    event: Option<&str>,
+    observed_at: jiff::Timestamp,
+) -> OmpReading {
+    let exact_pct = payload
+        .get("context_pct")
+        .or_else(|| payload.get("context_window_pct"))
+        .and_then(Value::as_f64)
+        .and_then(Occupancy::percent);
+    let occ = parsed.total_tokens.map(Occupancy::tokens).or(exact_pct);
+    let call = CallSplit::new(
+        parsed.input_tokens,
+        parsed.cache_write_input_tokens,
+        parsed.cache_read_input_tokens,
+        parsed.output_tokens,
+    )
+    .filter(|call| !call.is_zero_input());
+    let companion = parsed
+        .context_window
+        .is_none_or(|window| window == 0)
+        .then(|| exact_pct.and_then(Occupancy::as_percent))
+        .flatten();
+    let is_estimate = parsed.context_is_estimate == Some(true)
+        || (event == Some("session_compact") && call.is_none());
+    if is_estimate {
+        return match occ {
+            Some(occ) => OmpReading::Reading(
+                ContextReading::post_compaction_estimate(occ, observed_at)
+                    .with_optional_companion_percent(companion),
+            ),
+            None => OmpReading::Cleared(observed_at),
+        };
+    }
+    match (occ, call) {
+        (Some(occ), Some(call)) => OmpReading::Reading(
+            ContextReading::provider_and_call(occ, call, observed_at)
+                .with_optional_companion_percent(companion),
+        ),
+        (Some(occ), None) => OmpReading::Reading(
+            ContextReading::occupancy_only(occ, OccupancyMeasure::ProviderFigure, observed_at)
+                .with_optional_companion_percent(companion),
+        ),
+        (None, Some(call)) => OmpReading::Reading(
+            ContextReading::from_call(call, observed_at).with_optional_companion_percent(companion),
+        ),
+        (None, None) => OmpReading::None,
+    }
+}
+
 pub(super) fn context(source: &str, payload: &Value) -> Option<ContextObservation> {
+    let event = payload.get("hook_event_name").and_then(Value::as_str);
+    context_for_event(source, event, payload)
+}
+
+pub(super) fn context_for_event(
+    source: &str,
+    event: Option<&str>,
+    payload: &Value,
+) -> Option<ContextObservation> {
     let parsed = parse(payload);
-    let id = parsed.session_id?;
-    let current = AgentCurrentUsage {
-        input_tokens: parsed.input_tokens,
-        output_tokens: parsed.output_tokens,
-        cache_creation_input_tokens: parsed.cache_write_input_tokens,
-        cache_read_input_tokens: parsed.cache_read_input_tokens,
+    let id = parsed.session_id.clone()?;
+    let observed_at = jiff::Timestamp::now();
+    let tokens = match reading(&parsed, payload, event, observed_at) {
+        OmpReading::Reading(reading) => {
+            Some(AgentTokenUsage::from_reading(reading).with_context_window(parsed.context_window))
+        }
+        OmpReading::Cleared(at) => {
+            Some(AgentTokenUsage::cleared(at).with_context_window(parsed.context_window))
+        }
+        OmpReading::None => parsed
+            .context_window
+            .map(|window| AgentTokenUsage::default().with_context_window(Some(window))),
     };
-    let tokens = AgentTokenUsage {
-        context_window_size: parsed.context_window,
-        used_percentage: crate::agents::observation::payload_context_pct(payload, None),
-        current_context_tokens: parsed.total_tokens,
-        current_usage: (!current.is_zero()).then_some(current),
-        ..AgentTokenUsage::default()
-    };
-    let has_tokens = tokens.context_window_size.is_some()
-        || tokens.used_percentage.is_some()
-        || tokens.current_context_tokens.is_some()
-        || tokens.current_usage.is_some();
     let windows = payload
         .get("rate_limits")
         .and_then(Value::as_array)
@@ -100,7 +162,7 @@ pub(super) fn context(source: &str, payload: &Value) -> Option<ContextObservatio
         .flatten()
         .filter_map(window)
         .collect::<Vec<_>>();
-    if parsed.model.is_none() && parsed.effort.is_none() && !has_tokens && windows.is_empty() {
+    if parsed.model.is_none() && parsed.effort.is_none() && tokens.is_none() && windows.is_empty() {
         return None;
     }
     ContextObservation::new(
@@ -108,9 +170,9 @@ pub(super) fn context(source: &str, payload: &Value) -> Option<ContextObservatio
         AgentContext {
             model_id: parsed.model,
             effort: parsed.effort,
-            tokens: has_tokens.then_some(tokens),
+            tokens,
             rate_limits: (!windows.is_empty()).then_some(AgentRateLimits { windows }),
-            ..AgentContext::new(source, jiff::Timestamp::now())
+            ..AgentContext::new(source, observed_at)
         },
     )
 }

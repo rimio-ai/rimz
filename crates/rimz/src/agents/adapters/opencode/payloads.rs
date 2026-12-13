@@ -31,7 +31,6 @@ pub(super) struct OpencodeHookPayload {
     pub effort: Option<String>,
     pub context_window: Option<u64>,
     pub context_capacity: Option<u64>,
-    pub total_tokens: Option<u64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cache_read_input_tokens: Option<u64>,
@@ -80,9 +79,9 @@ mod tests {
         let parsed = decode_or_default::<OpencodeHookPayload>(&json!("not an object"));
         assert!(parsed.session_id.is_none());
         let typed = decode_or_default::<OpencodeHookPayload>(
-            &json!({ "total_tokens": "bad", "session_id": "ses_1" }),
+            &json!({ "input_tokens": "bad", "session_id": "ses_1" }),
         );
         assert!(typed.session_id.is_none());
-        assert!(typed.total_tokens.is_none());
+        assert!(typed.input_tokens.is_none());
     }
 }

@@ -43,7 +43,9 @@ mod spend;
 mod transcript;
 
 use crate::agents::capabilities::*;
-use crate::agents::context::reading::{ChannelReadingShape, ContextReadingShape};
+use crate::agents::context::reading::{
+    CallSplit, ChannelReadingShape, ContextReading, ContextReadingShape,
+};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,9 +54,7 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::AskKind;
-use super::context::{
-    AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentTokenUsage,
-};
+use super::context::{AgentContext, AgentCost, AgentRateLimits, AgentTokenUsage};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
@@ -65,7 +65,7 @@ use super::definition::{
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
 use super::managed_source::ManagedSource;
-use super::observation::{payload_context_pct, payload_has_context_observation};
+use super::observation::{AgentUsageSummary, payload_has_context_observation};
 use super::pricing::PriceBook;
 use super::{
     AgentLifecycleObservation, AnswerActions, HookOutput, HookRouting, Result, SanitizedPrompt,
@@ -914,9 +914,6 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
             .then(|| ask::answer_detail(payload))
             .flatten(),
         );
-        if payload_has_context_observation(payload) {
-            decoded.set_observed_context(pi_observed_context(self.spec().kind, payload));
-        }
         if matches!(event_name, "subagent_started" | "subagent_stopped") {
             let signal = if event_name == "subagent_started" {
                 LifecycleSignal::SubagentStarted
@@ -946,12 +943,15 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
             observation.parent_agent_id = Some(parent_agent_id);
             observation.task = optional_payload_string(payload, &["subagent_label"])
                 .and_then(|value| non_empty_trimmed(&value));
-            if event_name == "subagent_stopped" {
-                observation.usage.total_tokens =
-                    payload.get("total_tokens").and_then(Value::as_u64);
-            }
             decoded.attach_lifecycle(observation);
             return Ok(decoded);
+        }
+        if payload_has_context_observation(payload) || event_name == "session_compact" {
+            decoded.set_observed_context(pi_observed_context_for_event(
+                self.spec().kind,
+                Some(event_name),
+                payload,
+            ));
         }
 
         let parsed = payloads::parse_payload(payload);
@@ -1033,15 +1033,17 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
             AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
         observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
         observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
+        if let Some(reading) = pi_reading(&parsed, Timestamp::UNIX_EPOCH) {
+            observation.usage =
+                AgentUsageSummary::from_reading(reading).with_context_window(parsed.context_window);
+        } else if event_name == "session_compact" {
+            observation.usage =
+                AgentUsageSummary::cleared().with_context_window(parsed.context_window);
+        } else {
+            observation.usage.context_window = parsed.context_window;
+        }
         observation.launch.model = parsed.model;
         observation.launch.effort = parsed.effort;
-        observation.usage.context_pct = payload_context_pct(payload, None);
-        observation.usage.context_window = parsed.context_window;
-        observation.usage.total_tokens = parsed.total_tokens;
-        observation.usage.cache_read_input_tokens = parsed.cache_read_input_tokens;
-        observation.usage.cache_write_input_tokens = parsed.cache_write_input_tokens;
-        observation.usage.fresh_input_tokens = parsed.input_tokens;
-        observation.usage.output_tokens = parsed.output_tokens;
         decoded.set_final_message(
             (event_name == "agent_settled")
                 .then_some(parsed.last_assistant_message)
@@ -1146,25 +1148,40 @@ impl crate::agents::capabilities::SpendingCapability for PiAdapter {
     }
 }
 
+fn pi_reading(parsed: &payloads::PiHookPayload, observed_at: Timestamp) -> Option<ContextReading> {
+    CallSplit::new(
+        parsed.input_tokens,
+        parsed.cache_write_input_tokens,
+        parsed.cache_read_input_tokens,
+        parsed.output_tokens,
+    )
+    .filter(|call| !call.is_zero_input())
+    .map(|call| ContextReading::from_call(call, observed_at))
+}
+
 fn pi_observed_context(source: &str, payload: &Value) -> Option<super::ContextObservation> {
+    let event_name = payload.get("hook_event_name").and_then(Value::as_str);
+    pi_observed_context_for_event(source, event_name, payload)
+}
+
+fn pi_observed_context_for_event(
+    source: &str,
+    event_name: Option<&str>,
+    payload: &Value,
+) -> Option<super::ContextObservation> {
     let parsed = payloads::parse_payload(payload);
     let agent_id = parsed.session_id.clone()?;
     let model_provider = parsed.model_provider.as_deref().and_then(non_empty_trimmed);
     let sub_provider = parsed.provider.as_deref().and_then(non_empty_trimmed);
-    let current_usage = pi_current_usage(&parsed);
-    let tokens = {
-        let usage = AgentTokenUsage {
-            context_window_size: parsed.context_window,
-            used_percentage: payload_context_pct(payload, None),
-            current_context_tokens: None,
-            current_usage,
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        };
-        (usage.context_window_size.is_some()
-            || usage.used_percentage.is_some()
-            || usage.current_usage.is_some())
-        .then_some(usage)
+    let observed_at = Timestamp::now();
+    let tokens = if let Some(reading) = pi_reading(&parsed, observed_at) {
+        Some(AgentTokenUsage::from_reading(reading).with_context_window(parsed.context_window))
+    } else if event_name == Some("session_compact") {
+        Some(AgentTokenUsage::cleared(observed_at).with_context_window(parsed.context_window))
+    } else {
+        parsed
+            .context_window
+            .map(|window| AgentTokenUsage::default().with_context_window(Some(window)))
     };
     let cost = parsed
         .total_cost_usd
@@ -1202,19 +1219,9 @@ fn pi_observed_context(source: &str, payload: &Value) -> Option<super::ContextOb
         cost,
         tokens,
         rate_limits,
-        ..AgentContext::new(source, Timestamp::now())
+        ..AgentContext::new(source, observed_at)
     };
     super::ContextObservation::new(agent_id, context)
-}
-
-fn pi_current_usage(parsed: &payloads::PiHookPayload) -> Option<AgentCurrentUsage> {
-    let usage = AgentCurrentUsage {
-        input_tokens: parsed.input_tokens,
-        output_tokens: parsed.output_tokens,
-        cache_creation_input_tokens: parsed.cache_write_input_tokens,
-        cache_read_input_tokens: parsed.cache_read_input_tokens,
-    };
-    (!usage.is_zero()).then_some(usage)
 }
 
 // Pi's global discovery directory under the login's home, never the
