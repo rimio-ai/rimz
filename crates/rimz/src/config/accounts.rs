@@ -22,6 +22,10 @@ pub enum AccountBudgetConfigError {
     )]
     Unsupported { kind: String },
     #[error(
+        "unsupported `accounts.{kind}.{name}.budget`; remove it because {kind} has no durable account-spend source with authoritative account-level dollars"
+    )]
+    UnsupportedNamed { kind: String, name: LoginName },
+    #[error(
         "`accounts.{kind}.{name}.budget` needs `history = \"standalone\"`: a shared account's spend is counted with {kind}@default; use `[accounts.budget].{kind}` for a shared-pool cap"
     )]
     SharedHistory { kind: String, name: LoginName },
@@ -62,7 +66,7 @@ impl std::str::FromStr for AccountCap {
             .parse::<BudgetSpec>()
             .map_err(|_| AccountCapParseError::InvalidAmount(raw.to_owned()))?;
         if spec.window != BudgetWindow::Session {
-            return Err(AccountCapParseError::WindowRequired(raw.to_owned()));
+            return Err(AccountCapParseError::InvalidAmount(raw.to_owned()));
         }
         let cents = usd_to_cents(spec.cap_usd).map_err(|err| match err {
             CentsError::TooLarge => AccountCapParseError::TooLarge(raw.to_owned()),
@@ -324,16 +328,12 @@ impl AccountsConfig {
             }
         }
         for kind in crate::agents::known_kinds() {
-            let Some(accounts) = self.named(&AgentKind::new_unchecked(kind)) else {
+            let agent_kind = AgentKind::new_unchecked(kind);
+            let Some(accounts) = self.named(&agent_kind) else {
                 continue;
             };
             for (name, account) in accounts {
-                if account.budget.is_some()
-                    && let Err(error) = self.validate_budget_for_login(&LoginKey {
-                        kind: AgentKind::new_unchecked(kind),
-                        name: name.clone(),
-                    })
-                {
+                if let Err(error) = validate_named_account_budget(&agent_kind, name, account) {
                     errors.push((format!("accounts.{kind}.{name}.budget"), error));
                 }
             }
@@ -352,15 +352,8 @@ impl AccountsConfig {
         if let Some(account) = self
             .named(&login.kind)
             .and_then(|accounts| accounts.get(&login.name))
-            && account.budget.is_some()
         {
-            Self::validate_budget_kind(kind)?;
-            if account.history.effective_for(&login.kind) != AccountHistory::Standalone {
-                return Err(AccountBudgetConfigError::SharedHistory {
-                    kind: kind.to_owned(),
-                    name: login.name.clone(),
-                });
-            }
+            validate_named_account_budget(&login.kind, &login.name, account)?;
         }
         Ok(())
     }
@@ -368,6 +361,32 @@ impl AccountsConfig {
     pub fn validate_budget_kind(kind: &str) -> Result<(), AccountBudgetConfigError> {
         validate_budget_descriptor(kind, crate::agents::spec_by_kind(kind))
     }
+}
+
+fn validate_named_account_budget(
+    kind: &AgentKind,
+    name: &LoginName,
+    account: &NamedAccount,
+) -> Result<(), AccountBudgetConfigError> {
+    if account.budget.is_none() {
+        return Ok(());
+    }
+    AccountsConfig::validate_budget_kind(kind.as_str()).map_err(|error| match error {
+        AccountBudgetConfigError::Unsupported { kind } => {
+            AccountBudgetConfigError::UnsupportedNamed {
+                kind,
+                name: name.clone(),
+            }
+        }
+        other => other,
+    })?;
+    if account.history.effective_for(kind) != AccountHistory::Standalone {
+        return Err(AccountBudgetConfigError::SharedHistory {
+            kind: kind.as_str().to_owned(),
+            name: name.clone(),
+        });
+    }
+    Ok(())
 }
 
 fn validate_budget_descriptor(
@@ -666,9 +685,10 @@ impl Visitor<'_> for UsageLimitVisitor {
     where
         E: de::Error,
     {
-        Ok(UsageLimitUsd {
-            cents: value.saturating_mul(100),
-        })
+        let cents = value
+            .checked_mul(100)
+            .ok_or_else(|| E::custom("usage limit is too large"))?;
+        Ok(UsageLimitUsd { cents })
     }
 
     fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
@@ -690,8 +710,12 @@ impl Visitor<'_> for UsageLimitVisitor {
                 "usage limit must be a finite non-negative number",
             ));
         }
+        let cents = (value * 100.0).round();
+        if !cents.is_finite() || cents >= u64::MAX as f64 {
+            return Err(E::custom("usage limit is too large"));
+        }
         Ok(UsageLimitUsd {
-            cents: (value * 100.0).round() as u64,
+            cents: cents as u64,
         })
     }
 }
