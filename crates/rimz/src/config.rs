@@ -88,8 +88,8 @@ mod worktree;
 #[cfg(test)]
 pub(crate) use accounts::UsageLimitUsd;
 pub use accounts::{
-    AccountBudgetConfigError, AccountCap, AccountCapParseError, AccountCapacityOverrides,
-    AccountHistory, AccountLabelError, AccountsConfig, NamedAccount,
+    AccountBudgetConfigError, AccountCap, AccountCapacityOverrides, AccountHistory, AccountsConfig,
+    NamedAccount,
 };
 use agents::{AgentsConfig, SubagentProfilesConfig, split_repo_profile};
 pub use agents::{
@@ -156,7 +156,7 @@ pub(crate) use notifications::{
 pub use notifications::{NotificationKind, NotificationsPrefs};
 #[cfg(test)]
 pub(crate) use notifications::{NotificationTrigger, NotifyCondition, NotifyHandler};
-pub use palette::{CombinationFields, CombinationKey, CombinationKeyErr, PaletteConfig, PinNotice};
+pub use palette::{CombinationFields, CombinationKey, PaletteConfig, PinNotice};
 pub(crate) use pets::PetsGlyphMode;
 pub use pets::{CellAspect, PetsConfig};
 pub use project_file::{ProjectKeyNotice, project_key_notices};
@@ -533,7 +533,7 @@ impl ConfigErr {
     }
 }
 
-pub type Result<T> = std::result::Result<T, ConfigErr>;
+type Result<T> = std::result::Result<T, ConfigErr>;
 
 /// Non-fatal configuration findings retained for user-facing entry points.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -547,9 +547,9 @@ pub struct ConfigNotices {
     pub definition_warnings: Vec<crate::packs::Problem>,
     pub failed_definitions: BTreeMap<String, BTreeSet<PathBuf>>,
     /// [`definitions::LoadedDefinitions::failed_trees`].
-    pub failed_trees: BTreeMap<String, effective::ProfileScope>,
+    failed_trees: BTreeMap<String, effective::ProfileScope>,
     /// [`definitions::LoadedDefinitions::failed_teams`].
-    pub failed_teams: BTreeSet<String>,
+    pub(crate) failed_teams: BTreeSet<String>,
     /// Scoped setting labels silently running on the host off Linux, for doctor only.
     pub scoped_fallbacks: Vec<String>,
     pub skipped_loop_tasks: BTreeMap<String, String>,
