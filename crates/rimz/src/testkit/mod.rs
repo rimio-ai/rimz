@@ -127,6 +127,23 @@ pub fn spending_scope_from_warm_walker(
         .scoped
 }
 
+pub fn serve_spending_workspace_request(
+    walker: &mut crate::agents::spending::SpendingWalker,
+    runtime: &crate::disk::paths::RuntimePaths,
+    project_root: &std::path::Path,
+    spec: &crate::agents::spending::HeadlineSpec,
+) -> crate::agents::spending::SpendingCaches {
+    let request = crate::agents::spending::service::SpendingServiceRequest::workspace(
+        runtime.workspace_id.clone(),
+        Some(project_root.to_path_buf()),
+        Vec::new(),
+        None,
+        std::collections::HashMap::new(),
+        spec.clone(),
+    );
+    crate::agents::spending::serve_request(walker, runtime, &request, &mut |_| {})
+}
+
 pub fn agent_state(kind: &str, agent_id: &str, at: jiff::Timestamp) -> crate::agents::AgentState {
     crate::agents::AgentState::seed(
         crate::ids::AgentKind::new_unchecked(kind),
