@@ -400,6 +400,10 @@ fn model_catalog_and_defaults() {
         ("gemini-4-hydrogen-high", Some("antigravity")),
         ("gemini-x", Some("antigravity")),
         ("gemini-pro-orchestrator-neon", Some("antigravity")),
+        ("grok-4.7", Some("grok")),
+        ("grok-4.6", Some("grok")),
+        ("grok-x", Some("grok")),
+        ("grok-4.7[fast]", Some("grok")),
         ("opus[1m]", Some("claude")),
         ("fable[1m]", Some("claude")),
         ("sonnet[1m]", Some("claude")),
@@ -462,6 +466,9 @@ fn model_catalog_and_defaults() {
     }
     for model in [Some("gemini-4-hydrogen-high"), Some("gemini-x"), None] {
         assert_eq!(definition_defaults("antigravity", model).effort, None);
+    }
+    for model in [Some("grok-4.7"), Some("grok-x"), None] {
+        assert_eq!(definition_defaults("grok", model).effort, None);
     }
     for (alias, id) in [
         ("astra", "gpt-6-astra"),

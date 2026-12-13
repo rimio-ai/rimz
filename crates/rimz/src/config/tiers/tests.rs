@@ -2,10 +2,12 @@ use super::*;
 
 #[test]
 fn tier_lists_accept_models_without_a_native_owner() {
-    let parsed = toml::from_str::<TierConfig>("junior = ['deepseek-v4.1-flash', 'sol', 'sonnet']");
+    let parsed = toml::from_str::<TierConfig>(
+        "junior = ['deepseek-v4.1-flash', 'sol', 'sonnet', 'grok-4.7']",
+    );
     assert!(parsed.is_ok(), "unowned models must load: {parsed:?}");
     let table = parsed.unwrap();
-    let actual = ["opencode", "pi", "claude", "codex"].map(|family| {
+    let actual = ["opencode", "pi", "claude", "codex", "grok"].map(|family| {
         let pick = table
             .walk(
                 ModelTier::Junior,
@@ -27,6 +29,7 @@ fn tier_lists_accept_models_without_a_native_owner() {
             ("pi".into(), "deepseek-v4.1-flash".into()),
             ("claude".into(), "sonnet".into()),
             ("codex".into(), "sol".into()),
+            ("grok".into(), "grok-4.7".into()),
         ]
     );
 }

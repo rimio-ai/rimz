@@ -903,6 +903,8 @@ fn fast_support_and_provider_switch_follow_adapter_rules() {
     }
 
     let claude = find_runtime("claude").unwrap();
+    let codex = find_runtime("codex").unwrap();
+    let grok = find_runtime("grok").unwrap();
     let pi = find_runtime("pi").unwrap();
     let opencode = find_runtime("opencode").unwrap();
     let antigravity = find_runtime("antigravity").unwrap();
@@ -940,6 +942,42 @@ fn fast_support_and_provider_switch_follow_adapter_rules() {
     assert_eq!(
         ModelCatalog::switches_provider(antigravity, "claude-sonnet-4-6[1m]"),
         None
+    );
+    for model in ["grok-4.7", "grok-4.7[fast]"] {
+        assert_eq!(
+            ModelCatalog::switches_provider(claude, model),
+            Some("grok"),
+            "{model}"
+        );
+        assert_eq!(
+            ModelCatalog::switches_provider(codex, model),
+            Some("grok"),
+            "{model}"
+        );
+        assert_eq!(
+            ModelCatalog::switches_provider(antigravity, model),
+            Some("grok"),
+            "{model}"
+        );
+        assert_eq!(
+            ModelCatalog::switches_provider(grok, model),
+            None,
+            "{model}"
+        );
+        assert_eq!(ModelCatalog::switches_provider(pi, model), None, "{model}");
+        assert_eq!(
+            ModelCatalog::switches_provider(opencode, model),
+            None,
+            "{model}"
+        );
+    }
+    assert_eq!(
+        ModelCatalog::switches_provider(grok, "claude-opus-4-6"),
+        Some("claude")
+    );
+    assert_eq!(
+        ModelCatalog::switches_provider(grok, "astra"),
+        Some("codex")
     );
 }
 
@@ -1005,6 +1043,34 @@ fn describe_covers_unlisted_spellings_and_unlisted_variants() {
     assert_eq!(gemini_id.effort.max_runs_as.as_deref(), Some("xhigh"));
     assert!(!gemini_id.fast);
     assert_eq!(gemini_id.source, ModelSource::Unlisted);
+
+    let grok_id = catalog.describe("grok-4.7");
+    assert_eq!(grok_id.id, None);
+    assert_eq!(grok_id.provider.as_deref(), Some("grok"));
+    assert_eq!(grok_id.display_tier, None);
+    assert_eq!(grok_id.tier_source, None);
+    assert_eq!(grok_id.routing_tier, None);
+    assert!(grok_id.aliases.is_empty());
+    assert_eq!(grok_id.effort.status, EffortAuthority::Unchecked);
+    assert_eq!(grok_id.effort.levels, usual());
+    assert_eq!(grok_id.effort.default, None);
+    assert!(!grok_id.fast);
+    assert_eq!(grok_id.source, ModelSource::Unlisted);
+
+    let grok_variant = catalog.describe("grok-4.7[fast]");
+    assert_eq!(grok_variant.provider.as_deref(), Some("grok"));
+    assert_eq!(grok_variant.source, ModelSource::Unlisted);
+
+    let grok_tier_config = MachineConfig {
+        tiers: toml::from_str::<TierConfig>(r#"senior = ["grok-4.7"]"#).unwrap(),
+        ..MachineConfig::default()
+    };
+    let grok_tier_catalog = ModelCatalog::build(&grok_tier_config, &paths, no_login);
+    let grok_tier_entry = grok_tier_catalog.entry_for("grok-4.7").unwrap();
+    assert_eq!(grok_tier_entry.provider.as_deref(), Some("grok"));
+    assert_eq!(grok_tier_entry.id.as_deref(), Some("grok-4.7"));
+    assert_eq!(grok_tier_entry.routing_tier, Some(ModelTier::Senior));
+    assert_eq!(grok_tier_entry.source, ModelSource::TiersConfig);
 
     // Completely unknown spelling has no provider, no tier, unchecked usual list, unsupported fast.
     let unknown = catalog.describe("totally-custom-model");

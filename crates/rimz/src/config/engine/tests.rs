@@ -381,6 +381,53 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "codex/-/astra/-",
         ),
         (
+            "launch: --model grok- moves a single-provider profile to grok",
+            world().run(|t, p| {
+                let req = Launch {
+                    model: Some("grok-4.7"),
+                    ..launch_of(def("rev", "codex", Some("astra"), None), None)
+                };
+                launch(&req, t, p)
+            }),
+            "grok/-/grok-4.7/-",
+        ),
+        (
+            "launch: --model grok- on a model-client file keeps its kind",
+            world().run(|t, p| {
+                let req = Launch {
+                    model: Some("grok-4.7"),
+                    ..launch_of(def("worker", "pi", None, None), None)
+                };
+                launch(&req, t, p)
+            }),
+            "pi/-/grok-4.7/-",
+        ),
+        (
+            "launch: --model grok- runs on a model-client harness",
+            world().run(|t, p| {
+                let req = Launch {
+                    model: Some("grok-4.7"),
+                    ..launch_of(
+                        def("rev", "codex", Some("astra"), None),
+                        Some(rt("opencode")),
+                    )
+                };
+                launch(&req, t, p)
+            }),
+            "opencode/-/grok-4.7/-",
+        ),
+        (
+            "launch: --model grok- under an incompatible harness refuses",
+            world().run(|t, p| {
+                let req = Launch {
+                    model: Some("grok-4.7"),
+                    ..launch_of(def("rev", "codex", None, None), Some(rt("codex")))
+                };
+                launch(&req, t, p)
+            }),
+            "Harness: `grok-4.7` is a Grok model, and harness `codex` cannot run it; pass a Codex `model` or drop `harness`.",
+        ),
+        (
             "launch: --model on a bare name keeps its kind",
             world().run(|t, p| {
                 let req = Launch {
@@ -1436,6 +1483,12 @@ fn pinned_tier_walk_skips_unowned_entries_across_build_and_pick() {
     let (agy, agy_builds) = run_recording(agy_tiers, "codex", "antigravity");
     let (agy_engine, ()) = agy.expect("antigravity skips unowned and keeps claude- prefix");
 
+    let grok_tiers = "junior = ['deepseek-v4.1-flash', 'sonnet', 'grok-4.7']\n\
+                      senior = []\n\
+                      principal = []";
+    let (grok, grok_builds) = run_recording(grok_tiers, "codex", "grok");
+    let (grok_engine, ()) = grok.expect("grok skips unowned and picks grok- prefix");
+
     assert_eq!(
         (
             (
@@ -1451,6 +1504,7 @@ fn pinned_tier_walk_skips_unowned_entries_across_build_and_pick() {
             ),
             (claude_refuse.is_err(), refuse_builds),
             (spell(&agy_engine), agy_builds),
+            (spell(&grok_engine), grok_builds),
         ),
         (
             (
@@ -1474,6 +1528,10 @@ fn pinned_tier_walk_skips_unowned_entries_across_build_and_pick() {
                     "antigravity".to_owned(),
                     Some("claude-sonnet-4-6".to_owned())
                 )],
+            ),
+            (
+                "grok/-/grok-4.7/junior".to_owned(),
+                vec![("grok".to_owned(), Some("grok-4.7".to_owned()))],
             ),
         ),
         "claude_refuse={claude_refuse:?}"
