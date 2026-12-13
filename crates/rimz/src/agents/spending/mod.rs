@@ -352,6 +352,7 @@ pub struct SpendingWalker {
     memo: Option<SpendingMemo>,
     discovery: discovery::SpendingDiscoveryIndex,
     closed_days: closed_days::ClosedDays,
+    user_inputs: Option<user_input::UserInputLedger>,
 }
 
 #[derive(Clone, Debug)]
@@ -400,7 +401,16 @@ impl SpendingWalker {
             memo: None,
             discovery: discovery::SpendingDiscoveryIndex::default(),
             closed_days: closed_days::ClosedDays::default(),
+            user_inputs: None,
         }
+    }
+
+    fn user_inputs(&mut self) -> std::sync::Arc<Vec<user_input::UserInputRecord>> {
+        self.user_inputs
+            .get_or_insert_with(
+                || user_input::UserInputLedger::new(&crate::disk::paths::logs_dir()),
+            )
+            .refresh()
     }
 
     /// Discover the historical spend stores through this walker's warm,

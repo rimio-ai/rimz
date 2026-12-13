@@ -745,6 +745,265 @@ fn fresh_publication_derives_other_rooms_without_fleet_folds() {
     }
 }
 
+struct MultiRoomFixture<const N: usize> {
+    dir: tempfile::TempDir,
+    projects: [std::path::PathBuf; N],
+    runtimes: [RuntimePaths; N],
+    files: Vec<super::super::SpendingFile>,
+    now_secs: u64,
+}
+
+impl<const N: usize> MultiRoomFixture<N> {
+    fn new(rooms: [&str; N]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = rooms.map(|room| dir.path().join(room));
+        let runtimes = projects.each_ref().map(|project| {
+            let runtime = RuntimePaths::under(WorkspaceId::from_project_root(project), dir.path())
+                .expect("runtime paths");
+            runtime.ensure_dirs().expect("runtime dirs");
+            runtime
+        });
+        let now_secs = unix_secs_now();
+        let files = projects
+            .iter()
+            .enumerate()
+            .map(|(index, project)| {
+                let path = dir.path().join(format!("history-{index}/chat.jsonl"));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(
+                    &path,
+                    claude_cost_line_in(
+                        now_secs - 60,
+                        index as f64 + 1.25,
+                        &index.to_string(),
+                        project,
+                    ),
+                )
+                .unwrap();
+                super::super::SpendingFile {
+                    adapter: crate::agents::definition_by_kind("claude").unwrap(),
+                    login: crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked(
+                        "claude",
+                    )),
+                    path,
+                }
+            })
+            .collect();
+        Self {
+            dir,
+            projects,
+            runtimes,
+            files,
+            now_secs,
+        }
+    }
+}
+
+fn safe_local_zone(now_secs: u64) -> &'static str {
+    ["Etc/GMT+8", "UTC", "Etc/GMT-8"]
+        .into_iter()
+        .find(|zone| {
+            super::super::local_day_start_secs(now_secs, Some(zone))
+                .is_some_and(|start| ((4 * 3_600)..=(20 * 3_600)).contains(&(now_secs - start)))
+        })
+        .expect("one 8h-spaced fixed zone is at least 4h from local midnight")
+}
+
+#[track_caller]
+fn run_with_isolated_rimz_home(test_name: &str, body: impl FnOnce()) {
+    const MARKER: &str = "RIMZ_TEST_SPENDING_USER_INPUT_ISOLATED";
+    if std::env::var_os(MARKER).is_some() {
+        body();
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path().join(".rimz"))
+        .env(MARKER, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("running 1 test"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+#[test]
+fn fresh_publication_derives_other_rooms_without_reopening_user_inputs() {
+    run_with_isolated_rimz_home(
+        "agents::spending::engine::tests::fresh_publication_derives_other_rooms_without_reopening_user_inputs",
+        || {
+            let fixture = MultiRoomFixture::new(["a", "b", "c"]);
+            for project in &fixture.projects {
+                crate::agents::spending::user_input::append(
+                    &crate::agents::spending::user_input::UserInputRecord {
+                        at: Timestamp::from_second(fixture.now_secs as i64 - 120).unwrap(),
+                        kind: crate::ids::AgentKind::new_unchecked("claude"),
+                        origin: Some(project.clone()),
+                    },
+                );
+            }
+            let _discovered = override_discovered_spending_files_for_test(fixture.files.clone());
+            let spec = HeadlineSpec {
+                mode: SpendWindowMode::Session,
+                timezone: Some(safe_local_zone(fixture.now_secs).into()),
+            };
+            let mut walker = SpendingWalker::new();
+            let mut open_deltas = Vec::new();
+            let mut results = Vec::new();
+            for (project, runtime) in fixture.projects.iter().zip(&fixture.runtimes) {
+                let before = crate::testkit::rotating_log_opens();
+                results.push(compute_fleet_spending_with_walker(
+                    &mut walker,
+                    runtime,
+                    Some(project),
+                    &spec,
+                ));
+                open_deltas.push(crate::testkit::rotating_log_opens() - before);
+            }
+            assert!(
+                open_deltas[0] >= 1,
+                "the first room must read user inputs: {open_deltas:?}"
+            );
+            assert_eq!(
+                &open_deltas[1..],
+                &[0, 0],
+                "scope-only rooms must reuse the walker's user-input ledger: {open_deltas:?}"
+            );
+
+            let mut ledger = crate::agents::spending::user_input::UserInputLedger::new(
+                &crate::disk::paths::logs_dir(),
+            );
+            let user_inputs = ledger.refresh();
+            let raw = read_spending_cache(&fixture.runtimes[0].shared_spending_cursor_path());
+            let counted = super::super::dedup_cached_entries(&fixture.files, &raw).into_counted();
+            for ((project, runtime), result) in
+                fixture.projects.iter().zip(&fixture.runtimes).zip(results)
+            {
+                assert!(result.workspace.tally.headline.usd > 0.0);
+                let scope = SpendScope::from_roots(Some(project), &[]);
+                let walked = super::super::aggregate_counted_rollups(
+                    &fixture.files,
+                    &raw,
+                    &counted,
+                    &super::super::contested_session_locations(&fixture.files, &raw),
+                    Some(&scope),
+                    super::super::HeadlineContext {
+                        user_inputs: &user_inputs,
+                        now_secs: fixture.now_secs,
+                        spec: &spec,
+                    },
+                    Default::default(),
+                );
+                let expected = crate::agents::spending::WorkspaceSpendingCache::from_scoped(
+                    &scope.hash(),
+                    result.provider.refreshed_at_ms,
+                    walked.workspace,
+                );
+                assert_eq!(result.workspace, expected);
+                assert_eq!(
+                    read_workspace_spending_cache(&runtime.workspace_spending_path(&scope.hash())),
+                    expected,
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn user_input_append_is_seen_on_scope_only_and_walk_paths() {
+    run_with_isolated_rimz_home(
+        "agents::spending::engine::tests::user_input_append_is_seen_on_scope_only_and_walk_paths",
+        || {
+            let fixture = MultiRoomFixture::new(["a", "b"]);
+            let _discovered = override_discovered_spending_files_for_test(fixture.files);
+            crate::agents::spending::user_input::append(
+                &crate::agents::spending::user_input::UserInputRecord {
+                    at: Timestamp::from_second(fixture.now_secs as i64 - 120).unwrap(),
+                    kind: crate::ids::AgentKind::new_unchecked("claude"),
+                    origin: Some(fixture.dir.path().join("unrelated")),
+                },
+            );
+            let spec = HeadlineSpec::default();
+            let mut walker = SpendingWalker::new();
+
+            let first_a = compute_fleet_spending_with_walker(
+                &mut walker,
+                &fixture.runtimes[0],
+                Some(&fixture.projects[0]),
+                &spec,
+            );
+            assert_eq!(first_a.workspace.tally.headline.usd, 0.0);
+
+            let before_b_unchanged = crate::testkit::rotating_log_opens();
+            let first_b = compute_fleet_spending_with_walker(
+                &mut walker,
+                &fixture.runtimes[1],
+                Some(&fixture.projects[1]),
+                &spec,
+            );
+            assert_eq!(
+                crate::testkit::rotating_log_opens() - before_b_unchanged,
+                0,
+                "unchanged scope-only derive must not reopen the user-input log"
+            );
+            assert_eq!(first_b.workspace.tally.headline.usd, 0.0);
+
+            let scope_b_hash = SpendScope::from_roots(Some(&fixture.projects[1]), &[]).hash();
+            std::fs::remove_file(fixture.runtimes[1].workspace_spending_path(&scope_b_hash))
+                .unwrap();
+            crate::agents::spending::user_input::append(
+                &crate::agents::spending::user_input::UserInputRecord {
+                    at: Timestamp::from_second(fixture.now_secs as i64 - 120).unwrap(),
+                    kind: crate::ids::AgentKind::new_unchecked("claude"),
+                    origin: Some(fixture.projects[1].clone()),
+                },
+            );
+            let second_b = compute_fleet_spending_with_walker(
+                &mut walker,
+                &fixture.runtimes[1],
+                Some(&fixture.projects[1]),
+                &spec,
+            );
+            assert!((second_b.workspace.tally.headline.usd - 2.25).abs() < 1e-9);
+
+            let scope_a_hash = SpendScope::from_roots(Some(&fixture.projects[0]), &[]).hash();
+            std::fs::remove_file(fixture.runtimes[0].shared_provider_spending_path()).unwrap();
+            std::fs::remove_file(fixture.runtimes[0].workspace_spending_path(&scope_a_hash))
+                .unwrap();
+            crate::agents::spending::user_input::append(
+                &crate::agents::spending::user_input::UserInputRecord {
+                    at: Timestamp::from_second(fixture.now_secs as i64 - 120).unwrap(),
+                    kind: crate::ids::AgentKind::new_unchecked("claude"),
+                    origin: Some(fixture.projects[0].clone()),
+                },
+            );
+            let second_a = compute_fleet_spending_with_walker(
+                &mut walker,
+                &fixture.runtimes[0],
+                Some(&fixture.projects[0]),
+                &spec,
+            );
+            assert!((second_a.workspace.tally.headline.usd - 1.25).abs() < 1e-9);
+
+            std::fs::remove_file(fixture.runtimes[0].workspace_spending_path(&scope_a_hash))
+                .unwrap();
+            let before_a_unchanged = crate::testkit::rotating_log_opens();
+            let third_a = compute_fleet_spending_with_walker(
+                &mut walker,
+                &fixture.runtimes[0],
+                Some(&fixture.projects[0]),
+                &spec,
+            );
+            assert_eq!(crate::testkit::rotating_log_opens() - before_a_unchanged, 0);
+            assert!((third_a.workspace.tally.headline.usd - 1.25).abs() < 1e-9);
+        },
+    );
+}
+
 #[test]
 fn shared_spending_lock_serves_the_elected_publish_to_a_contender() {
     let dir = tempfile::tempdir().unwrap();

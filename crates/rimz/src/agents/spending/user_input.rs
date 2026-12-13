@@ -6,11 +6,13 @@
 //! still contributes to the tally.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::disk::paths::logs_dir;
+use crate::disk::rotating::IncrementalFold;
 use crate::ids::AgentKind;
 
 const NAME: &str = "user-inputs.log.jsonl";
@@ -39,17 +41,31 @@ pub fn append_in(state_root: &Path, record: &UserInputRecord) {
     crate::disk::rotating::append(&log_path(state_root), MAX_BYTES, &record);
 }
 
-pub(super) fn load() -> Vec<UserInputRecord> {
-    load_in(&logs_dir())
+pub(super) struct UserInputLedger {
+    fold: IncrementalFold<Arc<Vec<UserInputRecord>>>,
 }
 
+impl UserInputLedger {
+    pub(super) fn new(state_root: &Path) -> Self {
+        Self {
+            fold: IncrementalFold::new(log_path(state_root)),
+        }
+    }
+
+    pub(super) fn refresh(&mut self) -> Arc<Vec<UserInputRecord>> {
+        Arc::clone(self.fold.refresh(|records, record| {
+            Arc::make_mut(records).push(record);
+        }))
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
 pub fn load_in(state_root: &Path) -> Vec<UserInputRecord> {
-    let path = log_path(state_root);
-    let mut records = Vec::new();
-    crate::disk::rotating::visit_records(&path, |record: UserInputRecord| {
-        records.push(record);
-    });
-    records
+    let mut ledger = UserInputLedger::new(state_root);
+    let records = ledger.refresh();
+    drop(ledger);
+    Arc::unwrap_or_clone(records)
 }
 
 fn log_path(state_root: &Path) -> PathBuf {
@@ -76,9 +92,10 @@ mod tests {
         append_in(dir.path(), &record(20, Some("relative/worktree")));
 
         assert!(dir.path().join("user-inputs.log.jsonl").is_file());
+        let mut ledger = UserInputLedger::new(dir.path());
         assert_eq!(
-            load_in(dir.path()),
-            vec![record(10, Some("/tmp/repo/worktree")), record(20, None),]
+            ledger.refresh().as_slice(),
+            &[record(10, Some("/tmp/repo/worktree")), record(20, None)]
         );
     }
 
@@ -100,9 +117,66 @@ mod tests {
         )
         .expect("write current");
 
+        let mut ledger = UserInputLedger::new(dir.path());
         assert_eq!(
-            load_in(dir.path()),
-            vec![record(10, Some("/tmp/one")), record(20, Some("/tmp/two")),]
+            ledger.refresh().as_slice(),
+            &[record(10, Some("/tmp/one")), record(20, Some("/tmp/two"))]
         );
+    }
+
+    #[test]
+    fn ledger_unchanged_avoids_reopen_and_append_reads_only_new_lines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = record(10, Some("/tmp/one"));
+        let second = record(20, Some("/tmp/two"));
+        append_in(dir.path(), &first);
+
+        let mut ledger = UserInputLedger::new(dir.path());
+        let before = crate::testkit::rotating_log_opens();
+        assert_eq!(ledger.refresh().as_slice(), std::slice::from_ref(&first));
+        assert_eq!(crate::testkit::rotating_log_opens() - before, 1);
+
+        let unchanged_before = crate::testkit::rotating_log_opens();
+        assert_eq!(ledger.refresh().as_slice(), std::slice::from_ref(&first));
+        assert_eq!(crate::testkit::rotating_log_opens() - unchanged_before, 0);
+
+        append_in(dir.path(), &second);
+        let append_before = crate::testkit::rotating_log_opens();
+        assert_eq!(
+            ledger.refresh().as_slice(),
+            &[first.clone(), second.clone()]
+        );
+        assert_eq!(crate::testkit::rotating_log_opens() - append_before, 1);
+
+        let after_before = crate::testkit::rotating_log_opens();
+        assert_eq!(ledger.refresh().as_slice(), &[first, second]);
+        assert_eq!(crate::testkit::rotating_log_opens() - after_before, 0);
+    }
+
+    #[test]
+    fn ledger_rotation_preserves_order_and_truncation_resets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = log_path(dir.path());
+        let first = record(10, Some("/tmp/one"));
+        let second = record(20, Some("/tmp/two"));
+        let third = record(30, Some("/tmp/three"));
+        append_in(dir.path(), &first);
+
+        let mut ledger = UserInputLedger::new(dir.path());
+        assert_eq!(ledger.refresh().as_slice(), std::slice::from_ref(&first));
+
+        std::fs::rename(&path, crate::disk::rotating::rotated_path(&path)).expect("rotate");
+        append_in(dir.path(), &second);
+        assert_eq!(ledger.refresh().as_slice(), &[first.clone(), second]);
+
+        let unchanged_before = crate::testkit::rotating_log_opens();
+        assert_eq!(ledger.refresh().len(), 2);
+        assert_eq!(crate::testkit::rotating_log_opens() - unchanged_before, 0);
+
+        std::fs::write(&path, "").expect("truncate");
+        assert_eq!(ledger.refresh().as_slice(), std::slice::from_ref(&first));
+
+        append_in(dir.path(), &third);
+        assert_eq!(ledger.refresh().as_slice(), &[first, third]);
     }
 }
