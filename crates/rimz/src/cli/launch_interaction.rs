@@ -582,11 +582,9 @@ pub(super) fn resume_receipt_started_fresh(stdout: &str) -> bool {
 
 pub(super) fn fresh_receipt_already_running(stdout: &str, stderr: &str) -> bool {
     stdout.trim().is_empty()
-        && stderr.lines().any(|line| {
-            let trimmed = line.trim();
-            trimmed.ends_with(" is already running")
-                || trimmed.contains(" is already running in worktree `")
-        })
+        && stderr
+            .lines()
+            .any(rimz::launcher::is_already_running_notice)
 }
 
 fn report_cohort_resume(

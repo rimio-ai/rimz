@@ -26323,6 +26323,81 @@ fn continue_outcome_details_shares_card_details_builder() {
 }
 
 #[test]
+fn esc_from_continue_outcome_selects_highlighted_seat_card() {
+    let wt = CardPlace::Worktree {
+        name: "palette-seams".to_owned(),
+        path: PathBuf::from("/workspace/worktrees/palette-seams"),
+    };
+    let mut coder = actions_test_card("sess-coder", 1, "@coder", "palette-seams", wt.clone(), None);
+    coder.team = Some("forge".to_owned());
+    coder.role = Some("coder".to_owned());
+    let mut scout = actions_test_card("sess-scout", 2, "@scout", "palette-seams", wt.clone(), None);
+    scout.team = Some("forge".to_owned());
+    scout.role = Some("scout".to_owned());
+    let mut reviewer =
+        actions_test_card("sess-reviewer", 3, "@reviewer", "palette-seams", wt, None);
+    reviewer.team = Some("forge".to_owned());
+    reviewer.role = Some("reviewer".to_owned());
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(vec![coder, scout, reviewer], true);
+    assert_eq!(state.entries()[state.selected].id, "sess-coder");
+
+    state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
+        ContinueReport {
+            kind: ContinueRunKind::Continue,
+            team: "forge".to_owned(),
+            lane: "palette-seams".to_owned(),
+            opener_label: "@coder".to_owned(),
+            seats: vec![
+                ContinueSeatOutcome {
+                    team: "forge".to_owned(),
+                    role: "scout".to_owned(),
+                    lane: "palette-seams".to_owned(),
+                    seat: "forge.scout".to_owned(),
+                    focus_target: ContinueFocusTarget::TeamSeat {
+                        team: "forge".to_owned(),
+                        role: "scout".to_owned(),
+                        lane: "palette-seams".to_owned(),
+                    },
+                    kind: SeatOutcomeKind::Resumed,
+                },
+                ContinueSeatOutcome {
+                    team: "forge".to_owned(),
+                    role: "reviewer".to_owned(),
+                    lane: "palette-seams".to_owned(),
+                    seat: "forge.reviewer".to_owned(),
+                    focus_target: ContinueFocusTarget::TeamSeat {
+                        team: "forge".to_owned(),
+                        role: "reviewer".to_owned(),
+                        lane: "palette-seams".to_owned(),
+                    },
+                    kind: SeatOutcomeKind::StartedFresh {
+                        reason: ContinueReason::from_fresh_receipt(),
+                    },
+                },
+            ],
+            stop: ContinueStopKind::Completed,
+        },
+    )));
+
+    assert_eq!(
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.continue_outcome().is_none());
+    assert_eq!(
+        state.entries()[state.selected].id,
+        "sess-reviewer",
+        "Esc from Continue outcome view must select the highlighted seat's published card"
+    );
+}
+
+#[test]
 fn tick_ages_marks_dirty_when_details_active_or_started_changes() {
     use rimz::store::snapshot::SidebarWorktreeKind;
 

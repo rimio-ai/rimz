@@ -6346,8 +6346,19 @@ impl PaletteState {
         match (code, modifiers) {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
             (KeyCode::Esc, _) => {
+                let highlighted_id = self
+                    .continue_outcome()
+                    .and_then(ContinueOutcomeState::selected_seat)
+                    .and_then(|seat| self.published_target_card(&seat.focus_target))
+                    .map(|card| card.id.clone());
                 self.close_takeover();
                 self.notice = None;
+                if let Some(id) = highlighted_id {
+                    self.card_target = Some(id.clone());
+                    if let Some(pos) = self.entries().iter().position(|entry| entry.id == id) {
+                        self.selected = pos;
+                    }
+                }
                 KeyOutcome::Continue
             }
             (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
