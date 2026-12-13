@@ -47,6 +47,85 @@ pub(super) enum ScannedItem {
     },
 }
 
+impl ScannedItem {
+    pub(super) fn source_path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Ready { source_path, .. } | Self::Unreadable { source_path, .. } => {
+                source_path.as_ref()
+            }
+        }
+    }
+}
+
+pub(super) enum LiveItem<'a> {
+    Ready { digest: &'a str },
+    Unreadable { reason: String },
+}
+
+pub(super) struct ItemDecision {
+    pub state: ItemState,
+    pub current_digest: Option<String>,
+    pub granted_digest: Option<String>,
+    pub granted_at: Option<jiff::Timestamp>,
+    pub reason: Option<String>,
+}
+
+pub(super) fn decide_item_state(
+    live: Option<LiveItem<'_>>,
+    unreadable_scope: Option<&str>,
+    record: Option<&ItemGrantHeader>,
+) -> Option<ItemDecision> {
+    match (live, record) {
+        (Some(LiveItem::Ready { digest }), Some(rec)) if rec.digest == digest => {
+            Some(ItemDecision {
+                state: ItemState::Granted,
+                current_digest: Some(digest.to_owned()),
+                granted_digest: Some(rec.digest.clone()),
+                granted_at: Some(rec.granted_at),
+                reason: None,
+            })
+        }
+        (Some(LiveItem::Ready { digest }), Some(rec)) => Some(ItemDecision {
+            state: ItemState::Changed,
+            current_digest: Some(digest.to_owned()),
+            granted_digest: Some(rec.digest.clone()),
+            granted_at: Some(rec.granted_at),
+            reason: None,
+        }),
+        (Some(LiveItem::Ready { digest }), None) => Some(ItemDecision {
+            state: ItemState::New,
+            current_digest: Some(digest.to_owned()),
+            granted_digest: None,
+            granted_at: None,
+            reason: None,
+        }),
+        (Some(LiveItem::Unreadable { reason }), rec) => Some(ItemDecision {
+            state: ItemState::Unreadable,
+            current_digest: None,
+            granted_digest: rec.map(|r| r.digest.clone()),
+            granted_at: rec.map(|r| r.granted_at),
+            reason: Some(reason),
+        }),
+        (None, Some(rec)) => match unreadable_scope {
+            Some(reason) => Some(ItemDecision {
+                state: ItemState::Unreadable,
+                current_digest: None,
+                granted_digest: Some(rec.digest.clone()),
+                granted_at: Some(rec.granted_at),
+                reason: Some(reason.to_owned()),
+            }),
+            None => Some(ItemDecision {
+                state: ItemState::Removed,
+                current_digest: None,
+                granted_digest: Some(rec.digest.clone()),
+                granted_at: Some(rec.granted_at),
+                reason: None,
+            }),
+        },
+        (None, None) => None,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ScannedProject {
     pub items: BTreeMap<ItemId, ScannedItem>,
@@ -170,26 +249,11 @@ pub(super) fn unreadable_reason(reason: &str, source_path: Option<&Path>) -> Str
 }
 
 pub(super) fn extract_kind_env(doc: &toml::Value, kind: &str) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
     let Some(entries) = doc.get("agents").and_then(toml::Value::as_array) else {
-        return env;
+        return BTreeMap::new();
     };
-    for entry in entries {
-        let Some(table) = entry.as_table() else {
-            continue;
-        };
-        if table.get("name").and_then(toml::Value::as_str) != Some(kind) {
-            continue;
-        }
-        if let Some(env_table) = table.get("env").and_then(toml::Value::as_table) {
-            for (key, value) in env_table {
-                if let Some(val) = value.as_str() {
-                    env.insert(key.clone(), val.to_owned());
-                }
-            }
-        }
-    }
-    env
+    let (mut merged, _) = merge_agent_env_tables(entries);
+    merged.remove(kind).unwrap_or_default()
 }
 
 pub(super) fn scan_project(project_root: &Path, config_root: &Path) -> ScannedProject {
@@ -284,33 +348,74 @@ fn mark_config_scope_unreadable(
     scanned.warnings.push(warning);
 }
 
-pub(super) fn extract_config_kind(
+#[derive(Default)]
+struct ConfigExtractErrors {
+    bad_items: BTreeMap<String, String>,
+    unreadable_scope: Option<String>,
+}
+
+pub(super) fn extract_config_kind_cached(
     doc: &toml::Value,
     config_path: &Path,
     kind: ItemKind,
 ) -> CachedConfigKind {
     let mut extracted = CachedConfigKind::default();
+    let errors = extract_config_kind(doc, Some(config_path), kind, |name, value| {
+        let (json, _) = toml_to_canonical_json(value);
+        #[cfg(any(test, feature = "testkit"))]
+        super::testkit::count_hash();
+        let digest = sha256_prefixed(json.as_bytes());
+        extracted
+            .items
+            .insert(ItemId::new(kind, name), CachedConfigItem::Ready { digest });
+    });
+    for (name, reason) in errors.bad_items {
+        let id = ItemId::new(kind, &name);
+        extracted.warnings.push(format!(
+            "{}: {}: {reason}",
+            display_path(config_path),
+            id.display_escaped(),
+        ));
+        extracted
+            .items
+            .insert(id, CachedConfigItem::Unreadable { reason });
+    }
+    if let Some(reason) = errors.unreadable_scope {
+        extracted.unreadable_scope = Some(reason.clone());
+        extracted.warnings.push(reason);
+    }
+    extracted
+}
+
+fn extract_config_kind(
+    doc: &toml::Value,
+    config_path: Option<&Path>,
+    kind: ItemKind,
+    mut on_item: impl FnMut(&str, &toml::Value),
+) -> ConfigExtractErrors {
+    let mut errors = ConfigExtractErrors::default();
+    let scope_error = |msg: &str| {
+        config_path.map_or_else(
+            || msg.to_owned(),
+            |path| format!("{}: {msg}", display_path(path)),
+        )
+    };
     match kind {
         ItemKind::Task => {
             if let Some(tasks_value) = doc.get("tasks") {
                 if let Some(tasks) = tasks_value.as_table() {
                     for (name, row) in tasks {
-                        let (json, _) = toml_to_canonical_json(row);
-                        #[cfg(any(test, feature = "testkit"))]
-                        super::testkit::count_hash();
-                        let digest = sha256_prefixed(json.as_bytes());
-                        extracted.items.insert(
-                            ItemId::new(ItemKind::Task, name),
-                            CachedConfigItem::Ready { digest },
-                        );
+                        if name.is_empty() {
+                            errors
+                                .bad_items
+                                .insert(String::new(), "empty task name".to_owned());
+                            continue;
+                        }
+                        on_item(name, row);
                     }
                 } else {
-                    let reason = format!(
-                        "{}: invalid type for `tasks`: expected a table",
-                        display_path(config_path)
-                    );
-                    extracted.unreadable_scope = Some(reason.clone());
-                    extracted.warnings.push(reason);
+                    errors.unreadable_scope =
+                        Some(scope_error("invalid type for `tasks`: expected a table"));
                 }
             }
         }
@@ -320,31 +425,24 @@ pub(super) fn extract_config_kind(
                     if let Some(servers_value) = lsp_table.get("servers") {
                         if let Some(servers) = servers_value.as_table() {
                             for (name, row) in servers {
-                                let (json, _) = toml_to_canonical_json(row);
-                                #[cfg(any(test, feature = "testkit"))]
-                                super::testkit::count_hash();
-                                let digest = sha256_prefixed(json.as_bytes());
-                                extracted.items.insert(
-                                    ItemId::new(ItemKind::Lsp, name),
-                                    CachedConfigItem::Ready { digest },
-                                );
+                                if name.is_empty() {
+                                    errors.bad_items.insert(
+                                        String::new(),
+                                        "empty language server name".to_owned(),
+                                    );
+                                    continue;
+                                }
+                                on_item(name, row);
                             }
                         } else {
-                            let reason = format!(
-                                "{}: invalid type for `lsp.servers`: expected a table",
-                                display_path(config_path)
-                            );
-                            extracted.unreadable_scope = Some(reason.clone());
-                            extracted.warnings.push(reason);
+                            errors.unreadable_scope = Some(scope_error(
+                                "invalid type for `lsp.servers`: expected a table",
+                            ));
                         }
                     }
                 } else {
-                    let reason = format!(
-                        "{}: invalid type for `lsp`: expected a table",
-                        display_path(config_path)
-                    );
-                    extracted.unreadable_scope = Some(reason.clone());
-                    extracted.warnings.push(reason);
+                    errors.unreadable_scope =
+                        Some(scope_error("invalid type for `lsp`: expected a table"));
                 }
             }
         }
@@ -353,108 +451,59 @@ pub(super) fn extract_config_kind(
                 && let Some(entries) = agents_value.as_array()
             {
                 let (merged, bad_kinds) = merge_agent_env_tables(entries);
-                for (kind_name, reason) in bad_kinds {
-                    extracted.items.insert(
-                        ItemId::new(ItemKind::Env, &kind_name),
-                        CachedConfigItem::Unreadable {
-                            reason: reason.clone(),
-                        },
-                    );
-                    extracted.warnings.push(format!(
-                        "{}: env:{}: {reason}",
-                        display_path(config_path),
-                        crate::packs::one_line(&kind_name),
-                    ));
+                for (kind_name, env_map) in merged {
+                    let env_table = env_map
+                        .into_iter()
+                        .map(|(key, val)| (key, toml::Value::String(val)))
+                        .collect();
+                    on_item(&kind_name, &toml::Value::Table(env_table));
                 }
-                for (kind_name, env_table) in merged {
-                    let id = ItemId::new(ItemKind::Env, &kind_name);
-                    if extracted.items.contains_key(&id) {
-                        continue;
-                    }
-                    let (json, _) = toml_to_canonical_json(&toml::Value::Table(env_table));
-                    #[cfg(any(test, feature = "testkit"))]
-                    super::testkit::count_hash();
-                    let digest = sha256_prefixed(json.as_bytes());
-                    extracted
-                        .items
-                        .insert(id, CachedConfigItem::Ready { digest });
-                }
+                errors.bad_items = bad_kinds;
             }
         }
         ItemKind::Account => {
             if let Some(accounts_value) = doc.get("accounts") {
                 if let Some(accounts) = accounts_value.as_table() {
                     for (provider, value) in accounts {
-                        if value.is_table() {
-                            continue;
+                        if !value.is_table() {
+                            if provider.is_empty() {
+                                errors.bad_items.insert(
+                                    String::new(),
+                                    "empty account provider name".to_owned(),
+                                );
+                                continue;
+                            }
+                            on_item(provider, value);
                         }
-                        let (json, _) = toml_to_canonical_json(value);
-                        #[cfg(any(test, feature = "testkit"))]
-                        super::testkit::count_hash();
-                        let digest = sha256_prefixed(json.as_bytes());
-                        extracted.items.insert(
-                            ItemId::new(ItemKind::Account, provider),
-                            CachedConfigItem::Ready { digest },
-                        );
                     }
                 } else {
-                    let reason = format!(
-                        "{}: invalid type for `accounts`: expected a table",
-                        display_path(config_path)
-                    );
-                    extracted.unreadable_scope = Some(reason.clone());
-                    extracted.warnings.push(reason);
+                    errors.unreadable_scope =
+                        Some(scope_error("invalid type for `accounts`: expected a table"));
                 }
             }
         }
         _ => {}
     }
-    extracted
+    errors
 }
 
 fn extract_single_config_content(doc: &toml::Value, id: &ItemId) -> Option<GrantedContent> {
-    let json = match id.kind {
-        ItemKind::Task => {
-            let row = doc.get("tasks")?.as_table()?.get(&id.name)?;
-            toml_to_canonical_json(row).0
+    let mut found = None;
+    extract_config_kind(doc, None, id.kind, |name, value| {
+        if name == id.name {
+            found = Some(toml_to_canonical_json(value).0);
         }
-        ItemKind::Lsp => {
-            let row = doc
-                .get("lsp")?
-                .as_table()?
-                .get("servers")?
-                .as_table()?
-                .get(&id.name)?;
-            toml_to_canonical_json(row).0
-        }
-        ItemKind::Env => {
-            let entries = doc.get("agents")?.as_array()?;
-            let (mut merged, bad_kinds) = merge_agent_env_tables(entries);
-            if bad_kinds.contains_key(&id.name) {
-                return None;
-            }
-            let env_table = merged.remove(&id.name)?;
-            toml_to_canonical_json(&toml::Value::Table(env_table)).0
-        }
-        ItemKind::Account => {
-            let value = doc.get("accounts")?.as_table()?.get(&id.name)?;
-            if value.is_table() {
-                return None;
-            }
-            toml_to_canonical_json(value).0
-        }
-        _ => return None,
-    };
-    Some(GrantedContent::Config { json })
+    });
+    found.map(|json| GrantedContent::Config { json })
 }
 
 fn merge_agent_env_tables(
     entries: &[toml::Value],
 ) -> (
-    BTreeMap<String, toml::map::Map<String, toml::Value>>,
+    BTreeMap<String, BTreeMap<String, String>>,
     BTreeMap<String, String>,
 ) {
-    let mut merged: BTreeMap<String, toml::map::Map<String, toml::Value>> = BTreeMap::new();
+    let mut merged: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut bad_kinds: BTreeMap<String, String> = BTreeMap::new();
     for entry in entries {
         let Some(table) = entry.as_table() else {
@@ -470,10 +519,9 @@ fn merge_agent_env_tables(
             continue;
         };
         let Some(env_table) = env_value.as_table() else {
-            bad_kinds.insert(
-                name.to_owned(),
-                "invalid type for `agents[].env`: expected a table".to_owned(),
-            );
+            bad_kinds
+                .entry(name.to_owned())
+                .or_insert_with(|| "invalid type for `agents[].env`: expected a table".to_owned());
             continue;
         };
         if env_table.is_empty() {
@@ -481,8 +529,20 @@ fn merge_agent_env_tables(
         }
         let target = merged.entry(name.to_owned()).or_default();
         for (key, value) in env_table {
-            target.insert(key.clone(), value.clone());
+            if let Some(val) = value.as_str() {
+                target.insert(key.clone(), val.to_owned());
+            } else {
+                bad_kinds.entry(name.to_owned()).or_insert_with(|| {
+                    format!(
+                        "invalid type for `agents[].env.{}`: expected a string",
+                        crate::packs::one_line(key)
+                    )
+                });
+            }
         }
+    }
+    for kind in bad_kinds.keys() {
+        merged.remove(kind);
     }
     (merged, bad_kinds)
 }
@@ -1200,167 +1260,17 @@ pub(super) fn scan_single_item_digest(
             _ => None,
         };
     }
-    if id.kind.is_definition_item() {
-        return scan_single_definition_digest(project_root, config_root, id);
-    }
-    scan_single_workflow_digest(project_root, config_root, &id.name)
-}
-
-fn is_safe_single_component(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains('\0')
-}
-
-fn scan_single_definition_digest(
-    project_root: &Path,
-    config_root: &Path,
-    id: &ItemId,
-) -> Option<String> {
-    let namespace = id.kind.definition_namespace()?;
-    let (dot_rimz, canon_rimz) = repo_dot_rimz(project_root, config_root).ok()??;
-    if id.name.starts_with("/raw:") {
-        let entries = repo_definition_files(project_root, config_root).ok()?;
-        for entry in entries {
-            if let RepoDefinitionEntry::File {
-                kind,
-                resolved,
-                relative,
-                symlink_target,
-                ..
-            } = entry
-                && ItemKind::from_definition_item_type(kind) == Some(id.kind)
-                && definition_item_name(namespace, &relative) == id.name
-            {
-                let meta = std::fs::metadata(&resolved).ok()?;
-                let cached = cache::read_file_digest_cached(&resolved, &meta).ok()?;
-                return Some(match symlink_target {
-                    Some(link_target) => {
-                        format_symlink("symlink-file", Some(&cached.digest), &link_target)
-                    }
-                    None => cached.digest,
-                });
-            }
-        }
-        return None;
-    }
-    if !is_safe_single_component(&id.name) {
-        return None;
-    }
-    let dir = dot_rimz.join(namespace);
-    let dir_meta = std::fs::symlink_metadata(&dir).ok()?;
-    let target_dir = if dir_meta.file_type().is_symlink() {
-        match contained_symlink(
-            &dir,
-            &canon_rimz,
-            SymlinkTarget::Dir,
-            ".rimz/",
-            "repository definitions",
-        )
-        .ok()?
-        {
-            ContainedSymlink::Contained { target, .. } => target,
-            ContainedSymlink::Refused { .. } => return None,
-        }
-    } else if dir_meta.file_type().is_dir() {
-        dir.canonicalize().ok()?
+    let scanned = if id.kind == ItemKind::Workflow {
+        scan_workflows_only(project_root, config_root)
     } else {
-        return None;
+        let mut scanned = ScannedProject::default();
+        scan_definition_items(project_root, config_root, &mut scanned);
+        scanned
     };
-    let file_name = format!("{}.md", id.name);
-    let path = dir.join(&file_name);
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    let (resolved, symlink_target) = if meta.file_type().is_symlink() {
-        match contained_symlink(
-            &path,
-            &canon_rimz,
-            SymlinkTarget::File,
-            ".rimz/",
-            "repository definitions",
-        )
-        .ok()?
-        {
-            ContainedSymlink::Contained {
-                target,
-                link_target,
-            } => (target, Some(link_target)),
-            ContainedSymlink::Refused { .. } => return None,
-        }
-    } else if meta.file_type().is_file() {
-        (target_dir.join(&file_name), None)
-    } else {
-        return None;
-    };
-    let file_meta = std::fs::metadata(&resolved).ok()?;
-    let cached = cache::read_file_digest_cached(&resolved, &file_meta).ok()?;
-    Some(match symlink_target {
-        Some(link_target) => format_symlink("symlink-file", Some(&cached.digest), &link_target),
-        None => cached.digest,
-    })
-}
-
-fn scan_single_workflow_digest(
-    project_root: &Path,
-    config_root: &Path,
-    name: &str,
-) -> Option<String> {
-    if !is_safe_single_component(name) || name.starts_with('.') {
-        return None;
+    match scanned.items.get(id) {
+        Some(ScannedItem::Ready { digest, .. }) => Some(digest.clone()),
+        _ => None,
     }
-    let (_, canon_rimz) = repo_dot_rimz(project_root, config_root).ok()??;
-    let dir = project_root.join(WORKFLOWS_REL);
-    let dir_meta = std::fs::symlink_metadata(&dir).ok()?;
-    let read_target = if dir_meta.file_type().is_symlink() {
-        match contained_symlink(
-            &dir,
-            &canon_rimz,
-            SymlinkTarget::Dir,
-            ".rimz/",
-            "repository workflows",
-        )
-        .ok()?
-        {
-            ContainedSymlink::Contained { target, .. } => target,
-            ContainedSymlink::Refused { .. } => return None,
-        }
-    } else if dir_meta.file_type().is_dir() {
-        dir.clone()
-    } else {
-        return None;
-    };
-    if same_path(
-        &read_target,
-        &crate::disk::paths::workflows_dir_under(&crate::disk::paths::agents_home()),
-    ) {
-        return None;
-    }
-    let wf_path = dir.join(name);
-    let wf_meta = std::fs::symlink_metadata(&wf_path).ok()?;
-    let claim_target = if wf_meta.file_type().is_symlink() {
-        match contained_symlink(
-            &wf_path,
-            &canon_rimz,
-            SymlinkTarget::Any,
-            ".rimz/",
-            "repository workflows",
-        )
-        .ok()?
-        {
-            ContainedSymlink::Contained { target, .. } if target.is_dir() => target,
-            _ => return None,
-        }
-    } else if wf_meta.file_type().is_dir() {
-        wf_path.clone()
-    } else {
-        return None;
-    };
-    if !matches!(probe_workflow_claim(&claim_target), WorkflowClaim::Claims) {
-        return None;
-    }
-    snapshot_workflow_dir_digest(&wf_path).ok()
 }
 
 pub(super) fn build_item_reports(
@@ -1370,155 +1280,81 @@ pub(super) fn build_item_reports(
     let ids: BTreeSet<&ItemId> = scanned.items.keys().chain(records.keys()).collect();
     let mut reports = Vec::with_capacity(ids.len());
     for id in ids {
-        let report = match (scanned.items.get(id), records.get(id)) {
-            (
-                Some(ScannedItem::Ready {
-                    digest,
-                    source_path,
-                    ..
-                }),
-                None,
-            ) => ItemReport {
-                id: id.clone(),
-                state: ItemState::New,
-                current_digest: Some(digest.clone()),
-                granted_digest: None,
-                granted_at: None,
-                diff: None,
-                reason: None,
-                privilege: None,
-                source_path: source_path.clone(),
+        let live_item = scanned.items.get(id);
+        let source_path = live_item.and_then(ScannedItem::source_path).cloned();
+        let live = live_item.map(|item| match item {
+            ScannedItem::Ready { digest, .. } => LiveItem::Ready { digest },
+            ScannedItem::Unreadable { reason, .. } => LiveItem::Unreadable {
+                reason: reason.clone(),
             },
-            (
+        });
+        let record = records.get(id);
+        let Some(mut decision) = decide_item_state(
+            live,
+            scanned.unreadable_scopes.get(&id.kind).map(String::as_str),
+            record.map(|(_, rec)| rec.as_ref()),
+        ) else {
+            continue;
+        };
+        let mut diff = None;
+        if decision.state == ItemState::Changed
+            && let (
                 Some(ScannedItem::Ready {
-                    digest,
-                    source_path,
-                    ..
-                }),
-                Some((_, record)),
-            ) if record.digest == *digest => ItemReport {
-                id: id.clone(),
-                state: ItemState::Granted,
-                current_digest: Some(digest.clone()),
-                granted_digest: Some(record.digest.clone()),
-                granted_at: Some(record.granted_at),
-                diff: None,
-                reason: None,
-                privilege: None,
-                source_path: source_path.clone(),
-            },
-            (
-                Some(ScannedItem::Ready {
-                    digest,
-                    content,
-                    source_path,
+                    digest, content, ..
                 }),
                 Some((record_path, _)),
-            ) => {
-                let Some(full_record) = store::read_item_record(record_path)? else {
-                    reports.push(ItemReport {
-                        id: id.clone(),
+            ) = (live_item, record)
+        {
+            match store::read_item_record(record_path)? {
+                None => {
+                    decision = ItemDecision {
                         state: ItemState::New,
                         current_digest: Some(digest.clone()),
                         granted_digest: None,
                         granted_at: None,
-                        diff: None,
                         reason: None,
-                        privilege: None,
-                        source_path: source_path.clone(),
-                    });
-                    continue;
-                };
-                if full_record.digest == *digest {
-                    ItemReport {
-                        id: id.clone(),
+                    };
+                }
+                Some(full_record) if full_record.digest == *digest => {
+                    decision = ItemDecision {
                         state: ItemState::Granted,
                         current_digest: Some(digest.clone()),
                         granted_digest: Some(full_record.digest),
                         granted_at: Some(full_record.granted_at),
-                        diff: None,
                         reason: None,
-                        privilege: None,
-                        source_path: source_path.clone(),
-                    }
-                } else {
+                    };
+                }
+                Some(full_record) => {
+                    decision.granted_digest = Some(full_record.digest);
+                    decision.granted_at = Some(full_record.granted_at);
                     match materialize_item_content(scanned, id, digest, content) {
-                        Ok((_, live_content)) => ItemReport {
-                            id: id.clone(),
-                            state: ItemState::Changed,
-                            current_digest: Some(digest.clone()),
-                            granted_digest: Some(full_record.digest),
-                            granted_at: Some(full_record.granted_at),
-                            diff: Some(diff_item_content(
+                        Ok((_, live_content)) => {
+                            diff = Some(diff_item_content(
                                 record_path,
                                 &full_record.content,
                                 &live_content,
-                            )?),
-                            reason: None,
-                            privilege: None,
-                            source_path: source_path.clone(),
-                        },
-                        Err(reason) => ItemReport {
-                            id: id.clone(),
-                            state: ItemState::Unreadable,
-                            current_digest: None,
-                            granted_digest: Some(full_record.digest),
-                            granted_at: Some(full_record.granted_at),
-                            diff: None,
-                            reason: Some(reason),
-                            privilege: None,
-                            source_path: source_path.clone(),
-                        },
+                            )?);
+                        }
+                        Err(reason) => {
+                            decision.state = ItemState::Unreadable;
+                            decision.current_digest = None;
+                            decision.reason = Some(reason);
+                        }
                     }
                 }
             }
-            (
-                Some(ScannedItem::Unreadable {
-                    reason,
-                    source_path,
-                }),
-                record,
-            ) => ItemReport {
-                id: id.clone(),
-                state: ItemState::Unreadable,
-                current_digest: None,
-                granted_digest: record.map(|(_, rec)| rec.digest.clone()),
-                granted_at: record.map(|(_, rec)| rec.granted_at),
-                diff: None,
-                reason: Some(reason.clone()),
-                privilege: None,
-                source_path: source_path.clone(),
-            },
-            (None, Some((_, record))) => {
-                if let Some(reason) = scanned.unreadable_scopes.get(&id.kind) {
-                    ItemReport {
-                        id: id.clone(),
-                        state: ItemState::Unreadable,
-                        current_digest: None,
-                        granted_digest: Some(record.digest.clone()),
-                        granted_at: Some(record.granted_at),
-                        diff: None,
-                        reason: Some(reason.clone()),
-                        privilege: None,
-                        source_path: None,
-                    }
-                } else {
-                    ItemReport {
-                        id: id.clone(),
-                        state: ItemState::Removed,
-                        current_digest: None,
-                        granted_digest: Some(record.digest.clone()),
-                        granted_at: Some(record.granted_at),
-                        diff: None,
-                        reason: None,
-                        privilege: None,
-                        source_path: None,
-                    }
-                }
-            }
-            (None, None) => continue,
-        };
-        reports.push(report);
+        }
+        reports.push(ItemReport {
+            id: id.clone(),
+            state: decision.state,
+            current_digest: decision.current_digest,
+            granted_digest: decision.granted_digest,
+            granted_at: decision.granted_at,
+            diff,
+            reason: decision.reason,
+            privilege: None,
+            source_path,
+        });
     }
     Ok(reports)
 }

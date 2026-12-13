@@ -652,6 +652,78 @@ pub(crate) struct RepoTrustSnapshot {
     pub unreadable_scopes: BTreeMap<ItemKind, String>,
 }
 
+fn live_from_scanned(item: &scan::ScannedItem) -> scan::LiveItem<'_> {
+    match item {
+        scan::ScannedItem::Ready { digest, .. } => scan::LiveItem::Ready { digest },
+        scan::ScannedItem::Unreadable {
+            reason,
+            source_path,
+        } => scan::LiveItem::Unreadable {
+            reason: scan::unreadable_reason(reason, source_path.as_deref()),
+        },
+    }
+}
+
+fn status_from_decision(
+    id: &ItemId,
+    decision: scan::ItemDecision,
+    project_root: &Path,
+) -> Option<RepoItemStatus> {
+    match decision.state {
+        ItemState::Granted => Some(RepoItemStatus::Granted),
+        ItemState::Removed => None,
+        state => Some(RepoItemStatus::Held(HeldItemRefusal::direct(
+            id.clone(),
+            state,
+            decision.reason,
+            Some(project_root.to_path_buf()),
+        ))),
+    }
+}
+
+fn decide_repo_item_status(
+    project_root: &Path,
+    config_root: &Path,
+    workspace_id: &WorkspaceId,
+    id: &ItemId,
+    live: Option<scan::LiveItem<'_>>,
+    unreadable_scope: Option<&str>,
+) -> Result<Option<RepoItemStatus>> {
+    let record = match &live {
+        Some(scan::LiveItem::Ready { .. }) => {
+            store::read_item_record_header(&store::item_record_path(config_root, workspace_id, id))?
+        }
+        None if unreadable_scope.is_some() => {
+            store::read_item_record_header(&store::item_record_path(config_root, workspace_id, id))?
+        }
+        _ => None,
+    };
+    Ok(
+        scan::decide_item_state(live, unreadable_scope, record.as_deref())
+            .and_then(|decision| status_from_decision(id, decision, project_root)),
+    )
+}
+
+fn unreadable_scope_refusals(
+    project_root: &Path,
+    config_root: &Path,
+    workspace_id: &WorkspaceId,
+    kind: ItemKind,
+    reason: &str,
+) -> Result<Vec<(ItemId, HeldItemRefusal)>> {
+    let records = store::read_item_record_headers_for_kind(config_root, workspace_id, kind)?;
+    let mut refusals = Vec::new();
+    for (id, (_, rec)) in records {
+        if let Some(decision) = scan::decide_item_state(None, Some(reason), Some(rec.as_ref()))
+            && let Some(RepoItemStatus::Held(refusal)) =
+                status_from_decision(&id, decision, project_root)
+        {
+            refusals.push((id, refusal));
+        }
+    }
+    Ok(refusals)
+}
+
 pub(crate) fn project_snapshot_with_roots(
     project_root: &Path,
     config_root: &Path,
@@ -660,56 +732,22 @@ pub(crate) fn project_snapshot_with_roots(
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut items = BTreeMap::new();
     for (id, item) in &scanned.items {
-        let status = match item {
-            scan::ScannedItem::Ready { digest, .. } => {
-                let record = store::read_item_record_header(&store::item_record_path(
-                    config_root,
-                    &workspace_id,
-                    id,
-                ))?;
-                match record {
-                    Some(rec) if rec.digest == *digest => RepoItemStatus::Granted,
-                    Some(_) => RepoItemStatus::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::Changed,
-                        None,
-                        Some(project_root.to_path_buf()),
-                    )),
-                    None => RepoItemStatus::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::New,
-                        None,
-                        Some(project_root.to_path_buf()),
-                    )),
-                }
-            }
-            scan::ScannedItem::Unreadable {
-                reason,
-                source_path,
-            } => RepoItemStatus::Held(HeldItemRefusal::direct(
-                id.clone(),
-                ItemState::Unreadable,
-                Some(scan::unreadable_reason(reason, source_path.as_deref())),
-                Some(project_root.to_path_buf()),
-            )),
-        };
-        items.insert(id.clone(), status);
+        if let Some(status) = decide_repo_item_status(
+            project_root,
+            config_root,
+            &workspace_id,
+            id,
+            Some(live_from_scanned(item)),
+            None,
+        )? {
+            items.insert(id.clone(), status);
+        }
     }
     for (kind, reason) in &scanned.unreadable_scopes {
-        let kind_records =
-            store::read_item_record_headers_for_kind(config_root, &workspace_id, *kind)?;
-        for id in kind_records.keys() {
-            if !items.contains_key(id) {
-                items.insert(
-                    id.clone(),
-                    RepoItemStatus::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::Unreadable,
-                        Some(reason.clone()),
-                        Some(project_root.to_path_buf()),
-                    )),
-                );
-            }
+        for (id, refusal) in
+            unreadable_scope_refusals(project_root, config_root, &workspace_id, *kind, reason)?
+        {
+            items.entry(id).or_insert(RepoItemStatus::Held(refusal));
         }
     }
     Ok(RepoTrustSnapshot {
@@ -747,39 +785,20 @@ pub(crate) fn project_task_statuses_with_roots(
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut statuses = BTreeMap::new();
     for (id, item) in extracted.items {
-        let status = match item {
-            cache::CachedConfigItem::Ready { digest } => {
-                let record = store::read_item_record_header(&store::item_record_path(
-                    config_root,
-                    &workspace_id,
-                    &id,
-                ))?;
-                match record {
-                    Some(rec) if rec.digest == digest => RepoItemStatus::Granted,
-                    Some(_) => RepoItemStatus::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::Changed,
-                        None,
-                        Some(project_root.to_path_buf()),
-                    )),
-                    None => RepoItemStatus::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::New,
-                        None,
-                        Some(project_root.to_path_buf()),
-                    )),
-                }
-            }
-            cache::CachedConfigItem::Unreadable { reason } => {
-                RepoItemStatus::Held(HeldItemRefusal::direct(
-                    id.clone(),
-                    ItemState::Unreadable,
-                    Some(reason),
-                    Some(project_root.to_path_buf()),
-                ))
-            }
+        let live = match item {
+            cache::CachedConfigItem::Ready { ref digest } => scan::LiveItem::Ready { digest },
+            cache::CachedConfigItem::Unreadable { reason } => scan::LiveItem::Unreadable { reason },
         };
-        statuses.insert(id, status);
+        if let Some(status) = decide_repo_item_status(
+            project_root,
+            config_root,
+            &workspace_id,
+            &id,
+            Some(live),
+            None,
+        )? {
+            statuses.insert(id, status);
+        }
     }
     Ok(Some(ProjectTaskStatuses {
         config_doc,
@@ -908,44 +927,28 @@ pub(crate) fn repo_workflow_scan_with_roots(
         if id.kind != ItemKind::Workflow {
             continue;
         }
-        let entry = match item {
-            scan::ScannedItem::Ready {
-                digest,
-                source_path,
-                ..
-            } => {
-                let record = store::read_item_record_header(&store::item_record_path(
-                    config_root,
-                    &workspace_id,
-                    id,
-                ))?;
-                match (source_path, record) {
-                    (Some(path), Some(record)) if record.digest == *digest => {
-                        RepoWorkflowEntry::Granted(path.clone())
-                    }
-                    (_, Some(_)) => RepoWorkflowEntry::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::Changed,
-                        None,
-                        Some(project_root.to_path_buf()),
-                    )),
-                    (_, None) => RepoWorkflowEntry::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::New,
-                        None,
-                        Some(project_root.to_path_buf()),
-                    )),
-                }
-            }
-            scan::ScannedItem::Unreadable {
-                reason,
-                source_path,
-            } => RepoWorkflowEntry::Held(HeldItemRefusal::direct(
-                id.clone(),
-                ItemState::Unreadable,
-                Some(scan::unreadable_reason(reason, source_path.as_deref())),
-                Some(project_root.to_path_buf()),
-            )),
+        let Some(status) = decide_repo_item_status(
+            project_root,
+            config_root,
+            &workspace_id,
+            id,
+            Some(live_from_scanned(item)),
+            None,
+        )?
+        else {
+            continue;
+        };
+        let entry = match status {
+            RepoItemStatus::Granted => match item.source_path() {
+                Some(path) => RepoWorkflowEntry::Granted(path.clone()),
+                None => RepoWorkflowEntry::Held(HeldItemRefusal::direct(
+                    id.clone(),
+                    ItemState::Changed,
+                    None,
+                    Some(project_root.to_path_buf()),
+                )),
+            },
+            RepoItemStatus::Held(refusal) => RepoWorkflowEntry::Held(refusal),
         };
         entries.insert(id.name.clone(), entry);
     }
@@ -955,23 +958,16 @@ pub(crate) fn repo_workflow_scan_with_roots(
             .or_insert(RepoWorkflowEntry::Refused(reason));
     }
     if let Some(reason) = scanned.unreadable_scopes.get(&ItemKind::Workflow) {
-        let records = store::read_item_record_headers_for_kind(
+        for (id, refusal) in unreadable_scope_refusals(
+            project_root,
             config_root,
             &workspace_id,
             ItemKind::Workflow,
-        )?;
-        for id in records.keys() {
-            if !entries.contains_key(&id.name) {
-                entries.insert(
-                    id.name.clone(),
-                    RepoWorkflowEntry::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::Unreadable,
-                        Some(reason.clone()),
-                        Some(project_root.to_path_buf()),
-                    )),
-                );
-            }
+            reason,
+        )? {
+            entries
+                .entry(id.name)
+                .or_insert(RepoWorkflowEntry::Held(refusal));
         }
     }
     Ok(RepoWorkflowScan {
@@ -1032,22 +1028,19 @@ pub(crate) fn agent_env_with_roots(
     let scanned = scan::scan_config_kind_only(project_root, config_root, ItemKind::Env);
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let id = ItemId::new(ItemKind::Env, kind);
-    let record =
-        store::read_item_record_header(&store::item_record_path(config_root, &workspace_id, &id))?;
-    match (scanned.items.get(&id), record) {
-        (
-            Some(scan::ScannedItem::Unreadable {
-                reason,
-                source_path,
-            }),
-            _,
-        ) => Ok(AgentEnv::Held(HeldItemRefusal::direct(
-            id,
-            ItemState::Unreadable,
-            Some(scan::unreadable_reason(reason, source_path.as_deref())),
-            Some(project_root.to_path_buf()),
-        ))),
-        (Some(scan::ScannedItem::Ready { digest, .. }), Some(rec)) if rec.digest == *digest => {
+    let status = decide_repo_item_status(
+        project_root,
+        config_root,
+        &workspace_id,
+        &id,
+        scanned.items.get(&id).map(live_from_scanned),
+        scanned
+            .unreadable_scopes
+            .get(&ItemKind::Env)
+            .map(String::as_str),
+    )?;
+    match status {
+        Some(RepoItemStatus::Granted) => {
             let env = scanned
                 .config_doc
                 .as_ref()
@@ -1059,30 +1052,8 @@ pub(crate) fn agent_env_with_roots(
                 Ok(AgentEnv::Apply(env))
             }
         }
-        (Some(scan::ScannedItem::Ready { .. }), Some(_)) => {
-            Ok(AgentEnv::Held(HeldItemRefusal::direct(
-                id,
-                ItemState::Changed,
-                None,
-                Some(project_root.to_path_buf()),
-            )))
-        }
-        (Some(scan::ScannedItem::Ready { .. }), None) => Ok(AgentEnv::Held(
-            HeldItemRefusal::direct(id, ItemState::New, None, Some(project_root.to_path_buf())),
-        )),
-        (None, Some(_)) => {
-            if let Some(reason) = scanned.unreadable_scopes.get(&ItemKind::Env) {
-                Ok(AgentEnv::Held(HeldItemRefusal::direct(
-                    id,
-                    ItemState::Unreadable,
-                    Some(reason.clone()),
-                    Some(project_root.to_path_buf()),
-                )))
-            } else {
-                Ok(AgentEnv::Unconfigured)
-            }
-        }
-        (None, None) => Ok(AgentEnv::Unconfigured),
+        Some(RepoItemStatus::Held(refusal)) => Ok(AgentEnv::Held(refusal)),
+        None => Ok(AgentEnv::Unconfigured),
     }
 }
 
@@ -1140,21 +1111,17 @@ pub(crate) fn project_logins_with_roots(
     let mut entries = BTreeMap::new();
 
     if let Some(reason) = &warning {
-        let records = store::read_item_record_headers_for_kind(
+        for (id, refusal) in unreadable_scope_refusals(
+            project_root,
             config_root,
             &workspace_id,
             ItemKind::Account,
-        )?;
-        for id in records.keys() {
-            if !scanned.items.contains_key(id) {
+            reason,
+        )? {
+            if !scanned.items.contains_key(&id) {
                 entries.insert(
-                    AgentKind::new_unchecked(id.name.clone()),
-                    ProjectLoginEntry::Held(HeldItemRefusal::direct(
-                        id.clone(),
-                        ItemState::Unreadable,
-                        Some(reason.clone()),
-                        Some(project_root.to_path_buf()),
-                    )),
+                    AgentKind::new_unchecked(id.name),
+                    ProjectLoginEntry::Held(refusal),
                 );
             }
         }
@@ -1192,39 +1159,23 @@ pub(crate) fn project_logins_with_roots(
                 }
             };
             let id = ItemId::new(ItemKind::Account, provider);
-            let entry = match scanned.items.get(&id) {
-                Some(scan::ScannedItem::Ready { digest, .. }) => {
-                    let record = store::read_item_record_header(&store::item_record_path(
-                        config_root,
-                        &workspace_id,
-                        &id,
-                    ))?;
-                    match record {
-                        Some(rec) if rec.digest == *digest => ProjectLoginEntry::Apply(login),
-                        Some(_) => ProjectLoginEntry::Held(HeldItemRefusal::direct(
-                            id,
-                            ItemState::Changed,
-                            None,
-                            Some(project_root.to_path_buf()),
-                        )),
-                        None => ProjectLoginEntry::Held(HeldItemRefusal::direct(
-                            id,
-                            ItemState::New,
-                            None,
-                            Some(project_root.to_path_buf()),
-                        )),
-                    }
-                }
-                Some(scan::ScannedItem::Unreadable {
-                    reason,
-                    source_path,
-                }) => ProjectLoginEntry::Held(HeldItemRefusal::direct(
-                    id,
-                    ItemState::Unreadable,
-                    Some(scan::unreadable_reason(reason, source_path.as_deref())),
-                    Some(project_root.to_path_buf()),
-                )),
-                None => continue,
+            let Some(live) = scanned.items.get(&id).map(live_from_scanned) else {
+                continue;
+            };
+            let Some(status) = decide_repo_item_status(
+                project_root,
+                config_root,
+                &workspace_id,
+                &id,
+                Some(live),
+                None,
+            )?
+            else {
+                continue;
+            };
+            let entry = match status {
+                RepoItemStatus::Granted => ProjectLoginEntry::Apply(login),
+                RepoItemStatus::Held(refusal) => ProjectLoginEntry::Held(refusal),
             };
             entries.insert(kind, entry);
         }
