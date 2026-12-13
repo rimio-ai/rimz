@@ -1,6 +1,3 @@
-//! `[harness.auto_redeem]`: what RimZ spends at the limit, as table defaults and
-//! per-provider subtables that set only what differs.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
@@ -11,7 +8,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::ids::AgentKind;
 use crate::utils::time::{DurationUnit, parse_duration_units};
 
-/// Minimum blocked time an automatic reset-credit redemption buys by default.
 const DEFAULT_MIN_GAIN: &str = "72h";
 
 const MIN_GAIN_UNITS: &[DurationUnit] = &[
@@ -21,7 +17,6 @@ const MIN_GAIN_UNITS: &[DurationUnit] = &[
     DurationUnit::Day,
 ];
 
-/// Which capacity follows the included subscription windows.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SpendOrder {
@@ -30,34 +25,24 @@ pub enum SpendOrder {
     ResetsFirst,
 }
 
-/// How far automatic redemption goes for a provider, each level including the
-/// one before it.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RedeemLevel {
-    /// Spend a credit only to save it from expiring.
     #[default]
     Rescue,
-    /// Also spend into a spent window whose natural reset is at least
-    /// `min_gain` away, and a credit that keeps the window's schedule and would
-    /// die within a day of that reset.
     Gain,
-    /// Also pace credits that restart the window through the week.
     Paced,
 }
 
-/// The table: defaults for every provider, then each provider's overrides.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct AutoRedeemConfig {
     pub level: RedeemLevel,
-    /// A duration with an s, m, h, or d unit.
     pub min_gain: String,
     pub spend_order: SpendOrder,
     #[serde(flatten)]
     providers: BTreeMap<String, ProviderRedeem>,
 }
 
-/// One provider's subtable; an unset key falls through to the table default.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct ProviderRedeem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,7 +57,6 @@ struct ProviderRedeem {
     spend_order: Option<SpendOrder>,
 }
 
-/// The policy one provider runs under, resolved from the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RedeemPolicy {
     pub level: RedeemLevel,
@@ -92,10 +76,6 @@ impl Default for AutoRedeemConfig {
 }
 
 impl AutoRedeemConfig {
-    /// The policy for `kind`: its subtable's keys over the table defaults. The
-    /// subtable of a provider auto-redeem does not serve is ignored, as its
-    /// room-entry warning says, and `paced` runs as `gain` for a provider that
-    /// cannot pace.
     pub fn policy(&self, kind: &AgentKind) -> RedeemPolicy {
         let provider = self
             .providers
@@ -120,10 +100,6 @@ impl AutoRedeemConfig {
         }
     }
 
-    /// One room-entry warning per provider subtable whose provider has no
-    /// automatic redemption, and per subtable that sets `paced` for a provider
-    /// that cannot pace. A `paced` default such a provider inherits runs as
-    /// `gain` silently.
     pub(crate) fn provider_warnings(&self) -> Vec<(String, String)> {
         self.providers
             .iter()
@@ -166,8 +142,6 @@ impl<'de> Deserialize<'de> for AutoRedeemConfig {
                 formatter.write_str("the [harness.auto_redeem] table")
             }
 
-            // A key that is neither a setting nor a provider kind is consumed as
-            // `IgnoredAny`, so the unknown-key notice reports it.
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut config = AutoRedeemConfig::default();
                 while let Some(key) = map.next_key::<String>()? {
@@ -206,7 +180,7 @@ where
 }
 
 fn default_min_gain() -> Duration {
-    // This in-source default is validated by `min_gain_defaults_and_parses_supported_units`.
+    // 72h in MIN_GAIN_UNITS; every_provider_defaults_to_rescue_with_a_72h_gain_and_credits_first.
     parse_min_gain(DEFAULT_MIN_GAIN).expect("DEFAULT_MIN_GAIN must be a supported duration")
 }
 
