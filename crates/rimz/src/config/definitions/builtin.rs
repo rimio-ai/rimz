@@ -8,23 +8,23 @@
 
 use std::borrow::Cow;
 
+use crate::agents::AgentDefinition;
 use crate::config::PromptSource;
 
+const CLAUDE: &str = include_str!("builtin/claude.md");
 const FILES: [(&str, &str); 5] = [
     ("antigravity", include_str!("builtin/antigravity.md")),
-    ("claude", include_str!("builtin/claude.md")),
+    ("claude", CLAUDE),
     ("codex", include_str!("builtin/codex.md")),
     ("opencode", include_str!("builtin/opencode.md")),
     ("pi", include_str!("builtin/pi.md")),
 ];
 
-/// The built-in base text for `kind`, or `None` for a kind that takes no system prompt.
-pub(super) fn text(kind: &str) -> Option<Cow<'static, str>> {
-    if !crate::agents::find_definition(kind)
-        .is_some_and(|definition| definition.spec().launch.takes_system_prompt())
-    {
+pub(super) fn text(definition: &AgentDefinition) -> Option<Cow<'static, str>> {
+    if !definition.spec().launch.takes_system_prompt() {
         return None;
     }
+    let kind = definition.spec().kind;
     if let Some((_, text)) = FILES.iter().find(|(name, _)| *name == kind) {
         return Some(Cow::Borrowed(text));
     }
@@ -32,12 +32,7 @@ pub(super) fn text(kind: &str) -> Option<Cow<'static, str>> {
         ""
     } else {
         // The embedded files parse, as the suite's test over every built-in base proves.
-        FILES
-            .iter()
-            .find(|(name, _)| *name == "claude")
-            .and_then(|(_, text)| {
-                super::frontmatter::split(&PromptSource::built_in_origin("claude"), text).ok()
-            })
+        super::frontmatter::split(&PromptSource::built_in_origin("claude"), CLAUDE)
             .map_or("", |(_, body)| body)
     };
     Some(Cow::Owned(format!(
