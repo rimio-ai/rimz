@@ -7331,3 +7331,52 @@ fn hibernate_swap_and_startup_relaunch_wait_parse_bare_numbers_and_validate() {
             .is_err()
     );
 }
+
+#[test]
+fn empty_named_account_upsert_and_check_validate_merged_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let invalid = "[tmux]\nhistory_limit = \"bad\"\n";
+    std::fs::write(&config_path, invalid).unwrap();
+
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        config_path.clone(),
+        dir.path().join("definitions"),
+    ));
+    let claude = crate::ids::AgentKind::new_unchecked("claude");
+    let personal: crate::ids::LoginName = "personal".parse().unwrap();
+
+    let check_err = editor
+        .check_named_account_update(&claude, &personal, None, None)
+        .expect_err("empty named-account check must reject invalid config.toml");
+    assert!(
+        matches!(check_err, ConfigEditErr::ValidateMerged { .. }),
+        "expected ValidateMerged from check_named_account_update, got: {check_err:?}"
+    );
+
+    let upsert_err = editor
+        .upsert_named_account(&claude, &personal, None, None, None)
+        .expect_err("empty named-account upsert must reject invalid config.toml");
+    assert!(
+        matches!(upsert_err, ConfigEditErr::ValidateMerged { .. }),
+        "expected ValidateMerged from upsert_named_account, got: {upsert_err:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        invalid,
+        "failed empty upsert must leave config.toml untouched"
+    );
+
+    std::fs::write(
+        &config_path,
+        "[accounts.claude.personal]\n[tmux]\nhistory_limit = \"bad\"\n",
+    )
+    .unwrap();
+    let existing_err = editor
+        .upsert_named_account(&claude, &personal, None, None, None)
+        .expect_err("no-op upsert on existing account must still validate config.toml");
+    assert!(
+        matches!(existing_err, ConfigEditErr::ValidateMerged { .. }),
+        "expected ValidateMerged on existing empty account, got: {existing_err:?}"
+    );
+}
