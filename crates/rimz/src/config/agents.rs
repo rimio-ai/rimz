@@ -161,31 +161,40 @@ impl Default for AgentsConfig {
 impl AgentsConfig {
     /// The wait before each startup relaunch; zero when relaunches are off.
     pub fn startup_relaunch_wait(&self) -> Result<Duration, StartupRelaunchWaitErr> {
-        use crate::utils::time::{DurationUnit, parse_duration_units};
-
         const CEILING: Duration = Duration::from_secs(24 * 60 * 60);
         if self.startup_relaunches == 0 {
             return Ok(Duration::ZERO);
         }
-        let refuse = |reason: String| StartupRelaunchWaitErr {
-            value: self.startup_relaunch_wait.clone(),
-            reason,
-        };
-        let wait = parse_duration_units(
-            &self.startup_relaunch_wait,
-            &[
-                DurationUnit::Second,
-                DurationUnit::Minute,
-                DurationUnit::Hour,
-                DurationUnit::Day,
-            ],
-        )
-        .map_err(|err| refuse(err.to_string()))?;
-        if wait > CEILING {
-            return Err(refuse("longer than 24h".to_owned()));
-        }
-        Ok(wait)
+        parse_duration_under(&self.startup_relaunch_wait, CEILING, "24h").map_err(|reason| {
+            StartupRelaunchWaitErr {
+                value: self.startup_relaunch_wait.clone(),
+                reason,
+            }
+        })
     }
+}
+
+fn parse_duration_under(
+    value: &str,
+    ceiling: Duration,
+    ceiling_label: &str,
+) -> Result<Duration, String> {
+    use crate::utils::time::{DurationUnit, parse_duration_units};
+
+    let duration = parse_duration_units(
+        value,
+        &[
+            DurationUnit::Second,
+            DurationUnit::Minute,
+            DurationUnit::Hour,
+            DurationUnit::Day,
+        ],
+    )
+    .map_err(|err| err.to_string())?;
+    if duration > ceiling {
+        return Err(format!("longer than {ceiling_label}"));
+    }
+    Ok(duration)
 }
 
 /// `agents.startup-relaunch-wait` holds no wait a launch can use.
@@ -253,29 +262,16 @@ impl HibernateConfig {
     pub(super) fn parse_unload_after(
         value: &str,
     ) -> Result<Option<Duration>, HibernateScheduleErr> {
-        use crate::utils::time::{DurationUnit, parse_duration_units};
         if value.trim() == "off" {
             return Ok(None);
         }
-        let refuse = |reason: String| HibernateScheduleErr {
-            key: "unload_after",
-            value: value.into(),
-            reason,
-        };
-        let duration = parse_duration_units(
-            value,
-            &[
-                DurationUnit::Second,
-                DurationUnit::Minute,
-                DurationUnit::Hour,
-                DurationUnit::Day,
-            ],
-        )
-        .map_err(|error| refuse(error.to_string()))?;
-        if duration > UNLOAD_CEILING {
-            return Err(refuse("longer than 30d".into()));
-        }
-        Ok(Some(duration))
+        parse_duration_under(value, UNLOAD_CEILING, "30d")
+            .map(Some)
+            .map_err(|reason| HibernateScheduleErr {
+                key: "unload_after",
+                value: value.into(),
+                reason,
+            })
     }
 
     pub(crate) fn unload_after(&self) -> Result<Option<Duration>, HibernateScheduleErr> {
@@ -283,27 +279,14 @@ impl HibernateConfig {
     }
 
     pub fn swap_schedule(&self) -> Result<Schedule, HibernateScheduleErr> {
-        use crate::utils::time::{DurationUnit, parse_duration_units};
         let parse = |key, value: &str| {
-            let refuse = |reason: String| HibernateScheduleErr {
-                key,
-                value: value.into(),
-                reason,
-            };
-            let duration = parse_duration_units(
-                value,
-                &[
-                    DurationUnit::Second,
-                    DurationUnit::Minute,
-                    DurationUnit::Hour,
-                    DurationUnit::Day,
-                ],
-            )
-            .map_err(|error| refuse(error.to_string()))?;
-            if duration > SWAP_CEILING {
-                return Err(refuse("longer than 24h".into()));
-            }
-            Ok(duration)
+            parse_duration_under(value, SWAP_CEILING, "24h").map_err(|reason| {
+                HibernateScheduleErr {
+                    key,
+                    value: value.into(),
+                    reason,
+                }
+            })
         };
         let after = parse("after", &self.after)?;
         let deep_after = parse("deep_after", &self.deep_after)?;
@@ -436,14 +419,14 @@ impl Default for SubagentsConfig {
 
 impl SubagentsConfig {
     /// Default idle grace before a finished subagent's pane closes.
-    pub const DEFAULT_LINGER: Duration = Duration::from_secs(10 * 60);
+    pub(super) const DEFAULT_LINGER: Duration = Duration::from_secs(10 * 60);
 
     /// Idle grace before a finished subagent's pane closes; at least `1m`.
     pub fn linger(&self) -> Result<Duration, SubagentLingerErr> {
         Self::parse_linger(&self.linger)
     }
 
-    /// Configured linger, or [`Self::DEFAULT_LINGER`] when invalid.
+    /// Configured linger, or `Self::DEFAULT_LINGER` when invalid.
     pub fn linger_or_default(&self) -> Duration {
         self.linger().unwrap_or(Self::DEFAULT_LINGER)
     }
@@ -655,28 +638,23 @@ impl ProfilesConfig {
 
     /// The nearest profile maximum, else `fallback`; explicit `off` stops inheritance.
     pub fn keep_warm(&self, name: Option<&str>, fallback: super::KeepWarm) -> super::KeepWarm {
-        name.and_then(|name| {
-            self.setting(name, |profile| {
-                profile
-                    .keep_warm
-                    .as_ref()
-                    .and_then(|policy| policy.fields().max)
-            })
-        })
-        .unwrap_or(fallback)
-    }
-
-    /// The nearest declared value; explicit off values stop the walk. Loaded definition chains
-    /// arrive resolved; rows whose `agent` kind names a base row still follow it within this table.
-    pub(crate) fn setting<T>(&self, name: &str, pick: impl Fn(&Profile) -> Option<T>) -> Option<T> {
-        let mut profile = self.0.get(name)?;
+        let Some(mut profile) = name.and_then(|name| self.0.get(name)) else {
+            return fallback;
+        };
         for _ in 0..self.0.len() {
-            if let Some(setting) = pick(profile) {
-                return Some(setting);
+            if let Some(max) = profile
+                .keep_warm
+                .as_ref()
+                .and_then(|policy| policy.fields().max)
+            {
+                return max;
             }
-            profile = self.0.get(&profile.agent)?;
+            let Some(parent) = self.0.get(&profile.agent) else {
+                break;
+            };
+            profile = parent;
         }
-        None
+        fallback
     }
 }
 
@@ -749,11 +727,7 @@ pub(crate) fn repo_profile_key(bare: &str) -> String {
 
 pub(super) fn split_repo_profile(name: &str) -> Option<&str> {
     let bare = name.strip_prefix('~')?;
-    if is_safe_name(bare) {
-        return Some(bare);
-    }
-    let (team, role) = bare.split_once('.')?;
-    (is_safe_name(team) && is_safe_name(role)).then_some(bare)
+    (is_safe_name(bare) || is_safe_seat_name(bare)).then_some(bare)
 }
 
 pub(crate) fn split_profile_key(name: &str) -> ProfileKey<'_> {
@@ -975,7 +949,10 @@ impl Isolation {
     ///
     /// True on Linux when `RIMZ_SANDBOX_HOST_PATHS` is present and `RIMZ_HOST_MNT_NS` is absent
     /// or differs from `current_ns` (or `current_ns` cannot be read). False off Linux.
-    pub fn in_mount_view_with(env: &BTreeMap<String, String>, current_ns: Option<&str>) -> bool {
+    pub(super) fn in_mount_view_with(
+        env: &BTreeMap<String, String>,
+        current_ns: Option<&str>,
+    ) -> bool {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (env, current_ns);
@@ -1461,7 +1438,7 @@ pub struct RoleBinding {
     pub keep_warm: Option<super::KeepWarmPolicy>,
 }
 
-pub(crate) fn retired_agents_key(doc: &toml::Table) -> Option<String> {
+pub(super) fn retired_agents_key(doc: &toml::Table) -> Option<String> {
     let agents = doc.get("agents").and_then(toml::Value::as_table)?;
     if agents.contains_key("git-reminder") {
         return Some(
