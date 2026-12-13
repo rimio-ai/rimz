@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --budget 5 --existing     ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin
+ $ rimz agents launch brainstormer --existing --budget 5     ⏎ launch  ⇥ options  ⇧⇥ prompt  ^s pin
