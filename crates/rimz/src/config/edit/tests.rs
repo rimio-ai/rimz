@@ -7380,3 +7380,120 @@ fn empty_named_account_upsert_and_check_validate_merged_config() {
         "expected ValidateMerged on existing empty account, got: {existing_err:?}"
     );
 }
+
+#[test]
+fn commented_default_line_ignores_lines_inside_multiline_strings() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        config_path.clone(),
+        dir.path().join("definitions"),
+    ));
+
+    std::fs::write(
+        &config_path,
+        "[harness]\ncompact_instruction = \"\"\"\n# keep_warm = \"off\"\n\"\"\"\n",
+    )
+    .unwrap();
+    editor.set("harness.keep_warm", "1h").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("harness.compact_instruction"))
+            .unwrap()
+            .as_str(),
+        Some("# keep_warm = \"off\"\n")
+    );
+    assert_eq!(
+        editor.get(Some("harness.keep_warm")).unwrap().as_str(),
+        Some("1h")
+    );
+
+    editor.unset("harness.keep_warm").unwrap();
+    let after_unset = std::fs::read_to_string(&config_path).unwrap();
+    assert_eq!(
+        editor
+            .get(Some("harness.compact_instruction"))
+            .unwrap()
+            .as_str(),
+        Some("# keep_warm = \"off\"\n")
+    );
+    assert!(
+        after_unset.ends_with("# keep_warm = \"off\"\n"),
+        "unset must restore the commented default outside the multiline string: {after_unset}"
+    );
+
+    std::fs::write(
+        &config_path,
+        "[harness]\ncompact_instruction = \"\"\"\n[tmux]\n# pane_border_lines = \"single\"\n\"\"\"\n# keep_warm = \"off\"\n",
+    )
+    .unwrap();
+    editor.set("harness.keep_warm", "1h").unwrap();
+    let after_header = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        !after_header.contains("\n# keep_warm = \"off\""),
+        "real commented default after a multiline string with [tmux] must uncomment in place: {after_header}"
+    );
+    assert_eq!(
+        editor
+            .get(Some("harness.compact_instruction"))
+            .unwrap()
+            .as_str(),
+        Some("[tmux]\n# pane_border_lines = \"single\"\n")
+    );
+    editor.set("tmux.pane_border_lines", "heavy").unwrap();
+    assert_eq!(
+        editor
+            .get(Some("harness.compact_instruction"))
+            .unwrap()
+            .as_str(),
+        Some("[tmux]\n# pane_border_lines = \"single\"\n")
+    );
+    assert_eq!(
+        editor.get(Some("tmux.pane_border_lines")).unwrap().as_str(),
+        Some("heavy")
+    );
+
+    std::fs::write(
+        &config_path,
+        "[harness]\ncompact_instruction = '''\n# keep_warm = \"off\"\n[tmux]\n# pane_border_lines = \"single\"\n'''\n# keep_warm = \"off\"\n",
+    )
+    .unwrap();
+    editor.set("harness.keep_warm", "1h").unwrap();
+    let after_literal = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        after_literal.contains("'''\n# keep_warm = \"off\"\n[tmux]\n# pane_border_lines = \"single\"\n'''\nkeep_warm = \"1h\"\n"),
+        "literal multiline string must stay intact while real commented default uncomments: {after_literal}"
+    );
+
+    std::fs::write(
+        &config_path,
+        "[harness]\ncompact_instruction = \"\"\"\nkeep \\\"\\\"\\\" open\n# keep_warm = \"off\"\nend with quotes\"\"\"\"\"\n# keep_warm = \"off\"\n",
+    )
+    .unwrap();
+    editor.set("harness.keep_warm", "1h").unwrap();
+    let after_escapes = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        after_escapes.contains("end with quotes\"\"\"\"\"\nkeep_warm = \"1h\"\n"),
+        "escaped triple quotes must keep multiline open and 5-quote closer must close it: {after_escapes}"
+    );
+    assert_eq!(
+        editor
+            .get(Some("harness.compact_instruction"))
+            .unwrap()
+            .as_str(),
+        Some("keep \"\"\" open\n# keep_warm = \"off\"\nend with quotes\"\"")
+    );
+
+    std::fs::write(
+        &config_path,
+        "[harness]\ncompact_instruction = \"single line \\\"\\\"\\\"\"\n# keep_warm = \"off\"\n",
+    )
+    .unwrap();
+    editor.set("harness.keep_warm", "1h").unwrap();
+    let after_single = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        after_single
+            .contains("compact_instruction = \"single line \\\"\\\"\\\"\"\nkeep_warm = \"1h\"\n"),
+        "escaped triple quotes in a single-line string must not enter multiline mode: {after_single}"
+    );
+}
