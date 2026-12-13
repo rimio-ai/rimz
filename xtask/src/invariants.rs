@@ -92,6 +92,7 @@ pub(crate) fn invariants(root: &Path) -> Result<()> {
     ensure_inline_tests_stay_small(&files)?;
     ensure_deep_journeys_name_their_backend(root)?;
     trust::ensure_trust_covers_repo_inputs(root, &files)?;
+    trust::ensure_trust_review_surfaces_show_privilege(root)?;
     comments::ensure_no_disallowed_comments(root, &files)?;
     Ok(())
 }
