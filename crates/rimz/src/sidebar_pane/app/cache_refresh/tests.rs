@@ -296,3 +296,207 @@ fn a_younger_faster_pane_sets_the_refresh_budget() {
     );
     assert!(waited < Duration::from_secs(2), "waited {waited:?}");
 }
+
+#[test]
+fn breach_breakdown_names_fire_timers_and_daemon_view_repair() {
+    crate::lane::set(crate::lane::WorkLane::CacheRefresh);
+    let dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        dir.path().to_path_buf(),
+        super::super::fixtures::workspace(),
+        "sess",
+        None,
+    );
+    let data = Mutex::new(HostData::default());
+    publish(&mut data.lock().unwrap().views.lock(), fold(Instant::now()));
+    let (requests, _pending) = channel();
+    let mut meter = TickMeter::new(TickLoop::CacheRefresh, Duration::from_secs(60));
+    let mut refresh_state = crate::sidebar::refresh::ProducerRefreshState::default();
+
+    for pass in 0..5 {
+        let mut pass_meter = PassMeter {
+            meter: &mut meter,
+            diag: &diag,
+            state: &mut refresh_state,
+        };
+        let result = metered_refresh_pass(
+            &data,
+            &requests,
+            Duration::from_secs(60),
+            &mut pass_meter,
+            |_, state| {
+                state.step_pass("accounts", || ());
+                if pass == 2 {
+                    Err(crate::sidebar::produce::ProduceErr::Fixture {
+                        path: std::path::PathBuf::from("fixture"),
+                        reason: "returned error".into(),
+                    })
+                } else {
+                    Ok(())
+                }
+            },
+            || {
+                for _ in 0..20 {
+                    crate::lane::count_spawn();
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            },
+            || {
+                for _ in 0..15 {
+                    crate::lane::count_spawn();
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            },
+        );
+        if pass == 2 {
+            assert!(result.is_err());
+        } else {
+            assert!(result.is_ok(), "pass {pass} failed: {result:?}");
+        }
+    }
+
+    let log_path = diag.log_path().unwrap();
+    let raw = std::fs::read_to_string(&log_path).expect("breach diagnostic must be emitted");
+    let envelopes: Vec<crate::diag::record::DiagEnvelope> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(envelopes.len(), 1);
+    match &envelopes[0].event {
+        crate::diag::record::DiagEvent::TickBudgetBreach {
+            tick_loop,
+            spawns,
+            spawns_by_step,
+            wall_ms_by_step,
+            ..
+        } => {
+            assert_eq!(*tick_loop, TickLoop::CacheRefresh);
+            assert_eq!(*spawns, 35);
+            assert_eq!(spawns_by_step.get("fire_timers"), Some(&20));
+            assert_eq!(spawns_by_step.get("daemon_view_repair"), Some(&15));
+            assert!(
+                wall_ms_by_step
+                    .get("fire_timers")
+                    .is_some_and(|&ms| ms >= 1),
+                "fire_timers wall_ms missing: {wall_ms_by_step:?}"
+            );
+            assert!(
+                wall_ms_by_step
+                    .get("daemon_view_repair")
+                    .is_some_and(|&ms| ms >= 1),
+                "daemon_view_repair wall_ms missing: {wall_ms_by_step:?}"
+            );
+        }
+        other => panic!("unexpected diagnostic: {other:?}"),
+    }
+}
+
+#[test]
+fn no_fold_and_panicked_passes_run_maintenance_without_tick_or_step_growth() {
+    crate::lane::set(crate::lane::WorkLane::CacheRefresh);
+    let dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        dir.path().to_path_buf(),
+        super::super::fixtures::workspace(),
+        "sess",
+        None,
+    );
+    let data = Mutex::new(HostData::default());
+    publish(&mut data.lock().unwrap().views.lock(), fold(Instant::now()));
+    let (requests, _pending) = channel();
+    let mut meter = TickMeter::new(TickLoop::CacheRefresh, Duration::from_secs(60));
+    let mut refresh_state = crate::sidebar::refresh::ProducerRefreshState::default();
+
+    {
+        let mut pass_meter = PassMeter {
+            meter: &mut meter,
+            diag: &diag,
+            state: &mut refresh_state,
+        };
+        metered_refresh_pass(
+            &data,
+            &requests,
+            Duration::from_secs(60),
+            &mut pass_meter,
+            |_, state| {
+                state.step_pass("accounts", || ());
+                Ok(())
+            },
+            || (),
+            || (),
+        )
+        .unwrap();
+    }
+    assert_eq!(refresh_state.pass_steps().len(), 3);
+    let retained_capacity = refresh_state.pass_steps().capacity();
+    assert!(retained_capacity >= 3);
+
+    let empty_data = Mutex::new(HostData::default());
+    let (closed_requests, pending) = channel();
+    drop(pending);
+    let timers_ran = Cell::new(0);
+    let repairs_ran = Cell::new(0);
+
+    for _ in 0..6 {
+        let mut pass_meter = PassMeter {
+            meter: &mut meter,
+            diag: &diag,
+            state: &mut refresh_state,
+        };
+        let result = metered_refresh_pass(
+            &empty_data,
+            &closed_requests,
+            Duration::from_millis(5),
+            &mut pass_meter,
+            |_, _| Ok(()),
+            || {
+                timers_ran.set(timers_ran.get() + 1);
+                for _ in 0..40 {
+                    crate::lane::count_spawn();
+                }
+            },
+            || repairs_ran.set(repairs_ran.get() + 1),
+        );
+        assert!(result.is_err());
+        assert_eq!(refresh_state.pass_steps().len(), 0);
+        assert_eq!(refresh_state.pass_steps().capacity(), retained_capacity);
+    }
+
+    for _ in 0..6 {
+        let mut pass_meter = PassMeter {
+            meter: &mut meter,
+            diag: &diag,
+            state: &mut refresh_state,
+        };
+        let result = metered_refresh_pass(
+            &data,
+            &requests,
+            Duration::from_secs(60),
+            &mut pass_meter,
+            |_, state| {
+                state.step_pass("pre_panic", || ());
+                panic!("boom");
+            },
+            || {
+                timers_ran.set(timers_ran.get() + 1);
+                for _ in 0..40 {
+                    crate::lane::count_spawn();
+                }
+            },
+            || repairs_ran.set(repairs_ran.get() + 1),
+        );
+        assert!(
+            result.as_ref().is_err_and(|error| error.contains("boom")),
+            "{result:?}"
+        );
+        assert_eq!(refresh_state.pass_steps().len(), 0);
+        assert_eq!(refresh_state.pass_steps().capacity(), retained_capacity);
+    }
+
+    assert_eq!(timers_ran.get(), 12);
+    assert_eq!(repairs_ran.get(), 12);
+    assert!(
+        !diag.log_path().unwrap().exists(),
+        "no-fold and panicked passes must record no tick"
+    );
+}
