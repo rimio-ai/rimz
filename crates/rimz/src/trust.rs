@@ -173,6 +173,8 @@ pub struct SurfaceSummary {
 pub struct RepoWorkflows {
     pub state: TrustState,
     pub folders: BTreeMap<String, PathBuf>,
+    pub(crate) surface_hash: Option<String>,
+    pub(crate) config_hash: Option<[u8; 32]>,
     pub(crate) refused: BTreeMap<String, String>,
     pub(crate) refused_dir: Option<String>,
     pub(crate) unreadable_files: Vec<UnreadableRepoFile>,
@@ -196,12 +198,19 @@ pub(crate) fn repo_workflows_with_roots(
             .map(|surface| surface.snapshot.hash.as_str()),
         record.as_ref(),
     );
-    let folders = loaded
-        .surface
-        .map_or_else(BTreeMap::new, |surface| surface.folders);
+    let (folders, surface_hash, config_hash) = match loaded.surface {
+        Some(surface) => (
+            surface.folders,
+            Some(surface.snapshot.hash),
+            surface.config_hash,
+        ),
+        None => (BTreeMap::new(), None, None),
+    };
     Ok(RepoWorkflows {
         state,
         folders,
+        surface_hash,
+        config_hash,
         refused: loaded.refused_workflows,
         refused_dir: loaded.refused_workflows_dir,
         unreadable_files: loaded.unreadable_files,
@@ -716,6 +725,7 @@ struct SurfaceSnapshot {
 
 struct LoadedSurface {
     config: Option<ProjectConfig>,
+    config_hash: Option<[u8; 32]>,
     definitions: Vec<String>,
     folders: BTreeMap<String, PathBuf>,
     snapshot: SurfaceSnapshot,
@@ -807,7 +817,10 @@ fn format_refused_workflow_link(path: &Path, link_target: &Path, reason: &str) -
 }
 
 fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<ProjectSurfaceLoad> {
-    let config = read_project_config_at(project_root, config_root)?;
+    let (config, config_hash) = match read_project_file_at(project_root, config_root)? {
+        Some((text, config)) => (Some(config), Some(Sha256::digest(text.as_bytes()).into())),
+        None => (None, None),
+    };
     let definition_entries =
         crate::config::definitions::repo_definition_files(project_root, config_root)
             .map_err(|(path, source)| TrustErr::Io { path, source })?;
@@ -840,6 +853,7 @@ fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<Proje
     Ok(ProjectSurfaceLoad {
         surface: Some(LoadedSurface {
             config,
+            config_hash,
             definitions: definitions.into_keys().collect(),
             folders: discovered.folders,
             snapshot,

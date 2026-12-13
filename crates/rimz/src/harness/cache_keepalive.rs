@@ -3,7 +3,7 @@
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -216,6 +216,116 @@ impl SeatPolicy {
         now: Timestamp,
     ) -> Option<Duration> {
         holds(agent, self.horizon(agent, peers, harness), harness, now)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SeatRepoKey {
+    MachineOnly,
+    Trusted {
+        surface_hash: String,
+        config_hash: Option<[u8; 32]>,
+    },
+}
+
+fn probe_repo_key(project_root: Option<&Path>, config_root: Option<&Path>) -> Option<SeatRepoKey> {
+    let Some((root, cfg)) = project_root.zip(config_root) else {
+        return Some(SeatRepoKey::MachineOnly);
+    };
+    let workflows = crate::trust::repo_workflows_with_roots(root, cfg).ok()?;
+    if workflows.state != crate::trust::TrustState::Trusted {
+        return Some(SeatRepoKey::MachineOnly);
+    }
+    Some(SeatRepoKey::Trusted {
+        surface_hash: workflows.surface_hash?,
+        config_hash: workflows.config_hash,
+    })
+}
+
+#[derive(Default)]
+pub struct SeatPolicyMemo {
+    cached: Option<CachedSeatPolicy>,
+}
+
+struct CachedSeatPolicy {
+    machine: Arc<MachineConfig>,
+    project_root: Option<PathBuf>,
+    config_root: Option<PathBuf>,
+    repo_key: SeatRepoKey,
+    policy: SeatPolicy,
+}
+
+impl std::fmt::Debug for SeatPolicyMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeatPolicyMemo")
+            .field("cached", &self.cached.is_some())
+            .finish()
+    }
+}
+
+impl SeatPolicyMemo {
+    pub fn load(
+        &mut self,
+        machine: &Arc<MachineConfig>,
+        project_root: Option<&Path>,
+    ) -> SeatPolicy {
+        let config_root = project_root.map(|_| crate::disk::paths::rimz_home());
+        self.load_with_roots(machine, project_root, config_root, || {})
+    }
+
+    fn load_with_roots(
+        &mut self,
+        machine: &Arc<MachineConfig>,
+        project_root: Option<&Path>,
+        config_root: Option<PathBuf>,
+        after_pre_probe: impl FnOnce(),
+    ) -> SeatPolicy {
+        let repo_key = probe_repo_key(project_root, config_root.as_deref());
+        if let Some(ref key) = repo_key
+            && let Some(cached) = &self.cached
+            && Arc::ptr_eq(&cached.machine, machine)
+            && cached.project_root.as_deref() == project_root
+            && cached.config_root.as_deref() == config_root.as_deref()
+            && cached.repo_key == *key
+        {
+            return cached.policy.clone();
+        }
+        after_pre_probe();
+        let (policy, cacheable) =
+            match (repo_key.as_ref(), project_root.zip(config_root.as_deref())) {
+                (Some(SeatRepoKey::Trusted { .. }), Some((root, cfg))) => {
+                    #[cfg(any(test, feature = "testkit"))]
+                    crate::testkit::host_pass::count(
+                        crate::testkit::host_pass::Counter::SeatPolicyLoad,
+                    );
+                    match crate::config::effective::load_with_roots(machine, root, cfg) {
+                        Ok(launch) => {
+                            let post_key = probe_repo_key(project_root, config_root.as_deref());
+                            (SeatPolicy::from_launch(launch), post_key == repo_key)
+                        }
+                        Err(_) => (
+                            SeatPolicy::from_launch(crate::config::effective::load_seat_tables(
+                                machine, None,
+                            )),
+                            false,
+                        ),
+                    }
+                }
+                (Some(SeatRepoKey::MachineOnly), _) => (SeatPolicy::load(machine, None), true),
+                (None, _) | (Some(SeatRepoKey::Trusted { .. }), None) => {
+                    (SeatPolicy::load(machine, None), false)
+                }
+            };
+        self.cached = repo_key
+            .filter(|_| cacheable)
+            .map(|repo_key| CachedSeatPolicy {
+                machine: Arc::clone(machine),
+                project_root: project_root.map(Path::to_path_buf),
+                config_root,
+                repo_key,
+                policy: policy.clone(),
+            });
+        policy
     }
 }
 

@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::agents::spending::{
@@ -15,7 +16,7 @@ use crate::agents::spending::{
 use crate::agents::{AgentAccount, AgentState};
 use crate::config::MachineConfig;
 use crate::forge::pr_state::PrLink;
-use crate::harness::cache_keepalive::SeatPolicy;
+use crate::harness::cache_keepalive::{SeatPolicy, SeatPolicyMemo};
 use crate::ids::{AgentKind, AgentSessionId};
 use crate::store::snapshot::SidebarSnapshot;
 use crate::{RuntimePaths, Store};
@@ -125,6 +126,7 @@ pub struct ProducerRefreshState {
     session_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
     pass_steps: PassSteps,
     bookings: bookings::BookingsState,
+    seat_policy: SeatPolicyMemo,
 }
 
 impl ProducerRefreshState {
@@ -265,7 +267,7 @@ pub(super) fn refresh_heavy_lanes(
     daemon_probe_agents: &[AgentState],
     state_paths: &crate::StatePaths,
     runtime: &RuntimePaths,
-    config: &MachineConfig,
+    config: &Arc<MachineConfig>,
     spending_startup: crate::agents::spending::service::SpendingServiceStartup,
     pass: RefreshPass,
     diag: &crate::diag::DiagSink,
@@ -372,7 +374,7 @@ pub(super) fn refresh_heavy_lanes(
     });
     let seated = !base.agents.is_empty();
     let policy = if seated {
-        SeatPolicy::load(config, base.project_root.as_deref())
+        state.seat_policy.load(config, base.project_root.as_deref())
     } else {
         SeatPolicy::default()
     };
@@ -553,18 +555,24 @@ pub(super) fn refresh_heavy_lanes(
             state_paths,
             runtime,
             config,
-            seated.then_some(teams),
+            |root| {
+                if seated {
+                    policy.clone()
+                } else {
+                    state.seat_policy.load(config, Some(root))
+                }
+            },
             &mut state.bookings,
         )
     });
     steps.step("launched", || {
-        launched::refresh_launched_for(
-            base,
-            store.as_ref(),
-            runtime,
-            config,
-            seated.then_some(teams),
-        )
+        launched::refresh_launched_for(base, store.as_ref(), runtime, |root| {
+            if seated {
+                policy.clone()
+            } else {
+                state.seat_policy.load(config, Some(root))
+            }
+        })
     });
     let pr_cache = steps.step("pr_states", || {
         produce_pr_states(base, runtime, pass, state, probe_demand)
@@ -587,231 +595,4 @@ fn orphan_sweep_due(checked_at_ms: Option<u64>, now_ms: u64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::WorkspaceId;
-    use crate::agents::{AgentState, AgentStatus};
-    use jiff::Timestamp;
-
-    #[test]
-    fn codex_origin_overrides_read_transcript_and_worktree_from_snapshot() {
-        let dir = tempfile::tempdir().unwrap();
-        let transcript = dir.path().join("rollout.jsonl");
-        let worktree = dir.path().join("repo");
-        let now = Timestamp::now();
-        let agent = AgentState {
-            status: AgentStatus::Running,
-            worktree_path: Some(worktree.display().to_string()),
-            transcript_path: Some(transcript.display().to_string()),
-            ..crate::testkit::agent_state("codex", "codex-1", now)
-        };
-        let snapshot = SidebarSnapshot::build_with_agents(
-            WorkspaceId::from_project_root(&worktree),
-            vec![agent],
-            now,
-        );
-
-        let overrides = codex_origin_overrides(&snapshot);
-
-        assert_eq!(overrides.get(&transcript), Some(&worktree));
-    }
-
-    fn runtime_root() -> (tempfile::TempDir, RuntimePaths) {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = WorkspaceId::from_project_root(dir.path());
-        let runtime = RuntimePaths::under(workspace, dir.path()).unwrap();
-        runtime.ensure_dirs().unwrap();
-        (dir, runtime)
-    }
-
-    fn publish(runtime: &RuntimePaths, scope_hash: &str, usd: f64) {
-        let mut cache = WorkspaceSpendingCache {
-            scope_hash: scope_hash.to_owned(),
-            ..WorkspaceSpendingCache::default()
-        };
-        cache.tally.year.usd = usd;
-        crate::agents::spending::write_workspace_spending_cache(
-            &runtime.workspace_spending_path(scope_hash),
-            &cache,
-        );
-    }
-
-    #[test]
-    fn scope_hash_miss_serves_the_sole_published_tally() {
-        let (_dir, runtime) = runtime_root();
-        publish(&runtime, &"a".repeat(64), 12.5);
-
-        let served = matching_workspace_cache(&runtime, &"b".repeat(64));
-
-        assert_eq!(
-            served.tally.year.usd, 12.5,
-            "a reader whose roots lag the producer reads the published tally, not an empty room"
-        );
-    }
-
-    #[test]
-    fn scope_hash_hit_prefers_its_own_sidecar() {
-        let (_dir, runtime) = runtime_root();
-        let mine = "c".repeat(64);
-        publish(&runtime, &mine, 3.0);
-        publish(&runtime, &"d".repeat(64), 99.0);
-
-        let served = matching_workspace_cache(&runtime, &mine);
-
-        assert_eq!(served.tally.year.usd, 3.0);
-    }
-
-    #[test]
-    fn ambiguous_publications_stay_unknown() {
-        let (_dir, runtime) = runtime_root();
-        publish(&runtime, &"e".repeat(64), 7.0);
-        publish(&runtime, &"f".repeat(64), 9.0);
-
-        let served = matching_workspace_cache(&runtime, &"0".repeat(64));
-
-        assert!(
-            served.tally.is_zero(),
-            "two candidates name no single producer publication to trust"
-        );
-    }
-
-    #[test]
-    fn no_publication_stays_unknown() {
-        let (_dir, runtime) = runtime_root();
-
-        let served = matching_workspace_cache(&runtime, &"a".repeat(64));
-
-        assert!(served.tally.is_zero());
-    }
-
-    #[test]
-    fn orphan_sweep_scan_is_ttl_gated() {
-        assert!(orphan_sweep_due(None, 1_000));
-        assert!(!orphan_sweep_due(Some(1_000), 1_001));
-        assert!(orphan_sweep_due(
-            Some(1_000),
-            1_000 + ORPHAN_SWEEP_SCAN_TTL.as_millis() as u64
-        ));
-    }
-
-    #[test]
-    fn heavy_lanes_load_seat_policy_for_bare_harness_seat() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = WorkspaceId::from_project_root(dir.path());
-        let state_paths = crate::StatePaths::under(workspace.clone(), dir.path()).unwrap();
-        let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
-        state_paths.ensure_dirs().unwrap();
-        runtime.ensure_dirs().unwrap();
-        let home = dir.path().join("home");
-        std::fs::create_dir_all(home.join("agents")).unwrap();
-        std::fs::write(
-            home.join("agents/codex.md"),
-            "---\ndescription: Codex base\nsmart-compact: 60k\ntools: [Read]\n---\nCodex house.\n",
-        )
-        .unwrap();
-        let mut config = MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
-        config.harness.smart_compact = None;
-        let now = Timestamp::now();
-        let mut bare = crate::testkit::agent_state("codex", "codex-bare", now);
-        bare.status = AgentStatus::Running;
-        bare.turn_started_at = Some(now);
-        bare.usage.total_tokens = Some(62_000);
-        bare.profile = None;
-        bare.team = None;
-        bare.record = None;
-        let mut snapshot = SidebarSnapshot::build_with_agents(workspace, vec![bare.clone()], now);
-        std::sync::Arc::make_mut(&mut snapshot.agent_panes).push(
-            crate::store::snapshot::PaneAgent {
-                checkout: None,
-                root_lane: false,
-                lane: None,
-                kind: bare.kind.clone(),
-                kind_ordinal: None,
-                name: None,
-                name_explicit: false,
-                profile: None,
-                role: None,
-                channel: None,
-                agent_id: Some(bare.agent_id.clone()),
-                pane_id: crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%1"),
-                pane_pid: None,
-                worktree_path: None,
-                worktree_branch: None,
-            },
-        );
-        let mut refresh_state = ProducerRefreshState::default();
-        refresh_heavy_lanes(
-            &snapshot,
-            &[],
-            &state_paths,
-            &runtime,
-            &config,
-            crate::agents::spending::service::SpendingServiceStartup::OneShot,
-            RefreshPass::OneShot,
-            &crate::diag::DiagSink::disabled(),
-            &mut refresh_state,
-        );
-        let claim = crate::harness::soft_compact::claim_pending(
-            &runtime,
-            &bare.kind,
-            None,
-            Some(bare.agent_id.as_str()),
-        )
-        .expect("bare harness seat must arm smart-compaction reminder from its harness base");
-        assert_eq!(claim.agent_id, bare.agent_id);
-        assert_eq!(claim.rung, 1);
-        assert_eq!(
-            claim.threshold,
-            crate::store::message::AutoCompact::Tokens(60_000)
-        );
-    }
-
-    #[test]
-    fn refresh_state_reuses_pass_steps_buffer() {
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = WorkspaceId::from_project_root(dir.path());
-        let state_paths = crate::StatePaths::under(workspace.clone(), dir.path()).unwrap();
-        let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
-        state_paths.ensure_dirs().unwrap();
-        runtime.ensure_dirs().unwrap();
-        let home = dir.path().join("home");
-        let config = MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
-        let snapshot = SidebarSnapshot::build_with_agents(workspace, Vec::new(), Timestamp::now());
-        let mut refresh_state = ProducerRefreshState::default();
-        let pass = |state: &mut ProducerRefreshState| {
-            refresh_heavy_lanes(
-                &snapshot,
-                &[],
-                &state_paths,
-                &runtime,
-                &config,
-                crate::agents::spending::service::SpendingServiceStartup::OneShot,
-                RefreshPass::OneShot,
-                &crate::diag::DiagSink::disabled(),
-                state,
-            );
-        };
-
-        pass(&mut refresh_state);
-        let pass_len = refresh_state.pass_steps().len();
-        let pass_capacity = refresh_state.pass_steps().capacity();
-        assert!(pass_len > 0);
-
-        while refresh_state.pass_steps().capacity() == pass_capacity {
-            refresh_state.pass_steps.step("sentinel", || ());
-        }
-        let grown_capacity = refresh_state.pass_steps().capacity();
-
-        pass(&mut refresh_state);
-        assert_eq!(
-            refresh_state.pass_steps().len(),
-            pass_len,
-            "a pass starts from a cleared recorder"
-        );
-        assert_eq!(
-            refresh_state.pass_steps().capacity(),
-            grown_capacity,
-            "a pass refills the retained buffer"
-        );
-    }
-}
+mod tests;
