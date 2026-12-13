@@ -184,6 +184,9 @@ impl Catalog {
                             .extend(claims.iter().map(|claim| claim.path.clone()));
                     }
                     loaded.errors.push(error);
+                    if claims.iter().any(|claim| claim.kind == ItemType::Teams) {
+                        loaded.failed_teams.insert(name.clone());
+                    }
                     for claim in claims.iter().filter(|claim| claim.kind == ItemType::Teams) {
                         if let Ok(text) = texts.read_text(&claim.path)
                             && let Ok((yaml, _)) = super::frontmatter::split(&claim.path, &text)
