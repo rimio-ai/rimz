@@ -411,6 +411,69 @@ harness = "   "
 }
 
 #[test]
+fn palette_pins_trim_padded_toml_fields_without_altering_json_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"
+[[palette.pins]]
+profile = "  coder  "
+model = " neon "
+harness = " agy "
+effort = " high "
+
+[[palette.pins]]
+profile = "   "
+
+[[palette.pins]]
+profile = "coder"
+model = "   "
+
+[[palette.pins]]
+profile = "coder"
+effort = "   "
+"#,
+    )
+    .unwrap();
+
+    let loaded = MachineConfig::load_from(&path, &dir.path().join("agents")).unwrap();
+    assert_eq!(
+        loaded.palette.pins(),
+        &[CombinationKey::new(CombinationFields {
+            profile: "coder".to_owned(),
+            model: Some("neon".to_owned()),
+            harness: Some("antigravity".to_owned()),
+            effort: Some("high".to_owned()),
+            ..CombinationFields::default()
+        })
+        .unwrap()]
+    );
+    assert_eq!(
+        loaded.palette.invalid_pins(),
+        &[
+            PinNotice {
+                index: 2,
+                reason: "profile cannot be empty".to_owned(),
+            },
+            PinNotice {
+                index: 3,
+                reason: "`model` cannot be empty".to_owned(),
+            },
+            PinNotice {
+                index: 4,
+                reason: "`effort` cannot be empty".to_owned(),
+            },
+        ]
+    );
+
+    let legacy_json: CombinationKey =
+        serde_json::from_str(r#"{"profile":" coder ","model":" neon "}"#).unwrap();
+    assert_eq!(legacy_json.profile(), " coder ");
+    assert_eq!(legacy_json.model(), Some(" neon "));
+}
+
+#[test]
 fn prompt_history_defaults_true_and_round_trips() {
     let default = PaletteConfig::default();
     assert!(default.prompt_history);
