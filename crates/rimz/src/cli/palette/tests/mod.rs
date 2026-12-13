@@ -29651,3 +29651,92 @@ fn pinned_recent_and_picker_written_model_keep_selected_row() {
         "typing non-model flag after picker-written --model must keep recent row selected"
     );
 }
+
+#[test]
+fn plan_view_fast_field_matches_form_wording_across_providers() {
+    use std::time::Instant;
+
+    use super::plan::{ExplainPlan, ExplainPrompt};
+
+    let render_plan = |kind: &str,
+                       fast: Option<bool>,
+                       fast_source: Option<&str>,
+                       cols: u16,
+                       rows: u16|
+     -> String {
+        let mut state = picker_test_state(None, FoldedHistory::default());
+        press_text(&mut state, "brain");
+        let t0 = Instant::now();
+        let _ = state.open_plan_view(t0).expect("plan target");
+        let plan = ExplainPlan {
+            isolation: "host".to_owned(),
+            isolation_source: "machine policy".to_owned(),
+            target: "brainstormer".to_owned(),
+            kind: kind.to_owned(),
+            account: format!("{kind}@default"),
+            cwd: "/workspace/rimz".to_owned(),
+            profile: None,
+            overrides: Vec::new(),
+            mode: Some("auto".to_owned()),
+            model: Some("opus".to_owned()),
+            effort: Some("high".to_owned()),
+            effort_source: Some("profile brainstormer".to_owned()),
+            fast,
+            fast_source: fast_source.map(str::to_owned),
+            code_mode: Some(true),
+            code_mode_source: Some("built-in harness base".to_owned()),
+            auto_compact: None,
+            auto_compact_source: None,
+            budget: None,
+            program: kind.to_owned(),
+            provider_argv: vec![kind.to_owned()],
+            argv: vec![kind.to_owned()],
+            prompt: ExplainPrompt::default(),
+            sandbox: None,
+            skill_links: None,
+            warnings: Vec::new(),
+        };
+        state.set_plan_loaded_for_test(plan, t0);
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, cols, rows, true))
+    };
+
+    let wide_unset = render_plan("codex", None, None, 100, 30);
+    let wide_fast_line = wide_unset
+        .lines()
+        .find(|line| line.contains("fast"))
+        .expect("wide fast line");
+    assert!(
+        wide_fast_line.contains("off (provider setting auto)") && !wide_fast_line.contains('…'),
+        "wide unset fast line must read like the form without truncating: {wide_fast_line:?}"
+    );
+
+    let narrow_unset = render_plan("claude", None, None, 60, 16);
+    assert!(
+        narrow_unset.contains("fast      off (provider setting auto)"),
+        "narrow unset fast line must read like the form:\n{narrow_unset}"
+    );
+
+    let explicit_on = render_plan("claude", Some(true), Some("flag"), 100, 30);
+    assert!(
+        explicit_on.contains("fast          on (flag)"),
+        "explicit fast=true must keep source:\n{explicit_on}"
+    );
+
+    let explicit_off = render_plan("codex", Some(false), Some("profile brainstormer"), 100, 30);
+    assert!(
+        explicit_off.contains("fast          off (profile brainstormer)"),
+        "explicit fast=false must keep source:\n{explicit_off}"
+    );
+
+    let unsupported = render_plan("antigravity", None, None, 100, 30);
+    assert!(
+        unsupported.contains("fast          not on antigravity"),
+        "unsupported provider must say not on <provider>:\n{unsupported}"
+    );
+
+    let command = render_plan("command", None, None, 100, 30);
+    assert!(
+        command.contains("fast          not supported"),
+        "command harness must say not supported:\n{command}"
+    );
+}

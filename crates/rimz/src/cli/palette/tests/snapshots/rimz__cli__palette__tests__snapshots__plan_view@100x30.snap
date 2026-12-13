@@ -12,7 +12,7 @@ expression: buffer_text(&buffer)
    profile       brainstormer ← built-in harness base codex
    model         astra                           overrides     --model astra
    effort        high (profile brainstormer)     mode          auto
-   fast          auto                            code-mode     on (built-in harness base codex)
+   fast          off (provider setting auto)     code-mode     on (built-in harness base codex)
    auto-compact  272000 (machine default)        budget        no cap
    cwd           /workspace/rimz
 

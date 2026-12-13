@@ -13,7 +13,7 @@ expression: buffer_text(&buffer)
    profile       forge.coder ← built-in harness base claude
    model         fable                           overrides     none
    effort        high (profile coder)            mode          auto
-   fast          auto                            code-mode     on (built-in harness base claude)
+   fast          off (provider setting auto)     code-mode     on (built-in harness base claude)
    auto-compact  272000 (machine default)        budget        no cap
    cwd           /workspace/rimz
 
