@@ -737,7 +737,7 @@ min-memory = "1GB"
 | `cpu-pressure`, `io-pressure`, `memory-pressure` | unset | Percent from `1` to `100`. Holds an automated launch when either the 10-second or 60-second Linux pressure-stall average reaches it. |
 | `min-memory` | unset | Positive size such as `8GB`. Holds an automated launch while available memory is below it. |
 | `min-disk` | unset | Positive size such as `20GB`. Holds an automated launch while free disk at the launch checkout is below it. |
-| `wait-timeout` | `4m` | Positive `s`/`m`/`h` duration, at most `9m`, bounding how long a blocking automated start waits before failing with the last hold. |
+| `wait-timeout` | `4m` | Positive `s`/`m`/`h` duration, at most `9m`, bounding how long a held start waits across start-gate retries before failing with the last hold. |
 
 Idle, waiting, paused, hibernated, compacting, and live agents whose last turn errored count as open; ended or dead agents, failed launches, and provider-built-in subagents do not. A launch must fit its whole agent layout under every applicable cap, counting automated starts already let through but not yet launched. A launch whose layout is larger than an applicable cap fails immediately with the key and the fix instead of waiting. Workflow agent and team steps wait whether you or a loop task started the run. A workflow run started with `rimz workflow run --skip-capacity` launches its steps past these holds, counts afterwards, and counts as automated.
 

@@ -551,8 +551,16 @@ const NO_FRESH_SEAT: &str =
     "a launch that opens no fresh seat cannot carry a stay, schema, or timeout";
 
 pub fn prepare_layout(
+    request: LayoutRequest,
+    interaction: &mut dyn Interaction,
+) -> Result<Preparation> {
+    prepare_layout_with_clock(request, interaction, &start_gate::SystemClock)
+}
+
+fn prepare_layout_with_clock(
     mut request: LayoutRequest,
     interaction: &mut dyn Interaction,
+    clock: &dyn start_gate::GateClock,
 ) -> Result<Preparation> {
     request.context.machine.require_readable_core_for_launch()?;
     // A team keeps its leader's run but launches as a staying loop task's team does.
@@ -567,7 +575,7 @@ pub fn prepare_layout(
             .is_some_and(|leader| resident_leader(&request, leader, embedded))
         && let Some(leader) = request.leader_run.take()
     {
-        return supervised::prepare_run_layout(request, leader, interaction);
+        return supervised::prepare_run_layout(request, leader, interaction, clock);
     }
     let mut args = request;
     let ctx = &args.context;
@@ -621,11 +629,6 @@ pub fn prepare_layout(
         .as_deref()
         .map(LaneName::dashed)
         .or_else(|| default_lane.clone());
-    let mut snapshot = if args.launch.ask.spec().is_some() && lane.is_some() {
-        Some(ctx.store.snapshot_cached()?)
-    } else {
-        None
-    };
     let embedded = args.embedded_workflow.as_deref().map_or(
         crate::harness::plan::EmbeddedAdmission::None,
         crate::harness::plan::EmbeddedAdmission::Workflow,
@@ -645,7 +648,7 @@ pub fn prepare_layout(
             .as_ref()
             .is_some_and(|run| run.loop_fire.is_some())
         || fire_env.is_some();
-    let mut projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
+    let projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
     let caller = if matches!(args.starter, Starter::Workflow) || fire_stamped {
         None
     } else {
@@ -679,7 +682,6 @@ pub fn prepare_layout(
             .as_ref()
             .filter(|_| !matches!(args.starter, Starter::Workflow)),
     );
-    let mut throttle_turn = None;
     let mut reported_warnings = Vec::new();
     let resume_scope = if selection == Selection::Cohort {
         let scope = if args.launch.teams_scene
@@ -733,37 +735,70 @@ pub fn prepare_layout(
             ..overrides.clone()
         }),
     };
-    let (mut layout, teams, team_name, inferred_lane, qualified_spec, warnings, resolved_seats) =
-        match resolution_ask {
-            ResolutionAsk::Fresh { seat, knobs } => {
-                let pass_request = seat_resolver::LayoutPassRequest {
-                    seat,
-                    knobs,
-                    scope: args.launch.profile_scope(),
-                    prompt: args.launch.prompt.as_deref(),
-                    budget: args.launch.cohort.budget,
-                    lane: args.launch.qualifying_lane(lane.as_ref()),
-                    enforce_name_cardinality: args.launch.name.is_some(),
-                    embedded,
-                    teams_scene: args.launch.teams_scene,
-                    one_seat: args.launch.one_seat,
-                    call: args.launch.call.as_ref(),
-                };
-                let run_pass = |snapshot: Option<&crate::store::snapshot::SidebarSnapshot>,
-                                interaction: &mut dyn Interaction,
-                                reported_warnings: &mut Vec<
-                    crate::harness::plan::LaunchFinalizeWarning,
-                >| {
+    let (
+        mut layout,
+        teams,
+        team_name,
+        inferred_lane,
+        qualified_spec,
+        warnings,
+        resolved_seats,
+        projection,
+        throttle_turn,
+    ) = match resolution_ask {
+        ResolutionAsk::Fresh { seat, knobs } => {
+            let pass_request = seat_resolver::LayoutPassRequest {
+                seat,
+                knobs,
+                scope: args.launch.profile_scope(),
+                prompt: args.launch.prompt.as_deref(),
+                budget: args.launch.cohort.budget,
+                lane: args.launch.qualifying_lane(lane.as_ref()),
+                enforce_name_cardinality: args.launch.name.is_some(),
+                embedded,
+                teams_scene: args.launch.teams_scene,
+                one_seat: args.launch.one_seat,
+                call: args.launch.call.as_ref(),
+            };
+            let start_class = start_gate::classify_start(
+                args.starter,
+                caller.is_some(),
+                has_loop_fire,
+                ancestry::workflow_run_env().is_some(),
+            );
+            let gate_ctx = start_gate::GateContext {
+                throttle: &machine_config.throttle,
+                root: &workspace.project_root,
+                task: &gate_task,
+                automation_stamped: automation.is_some(),
+                skip_capacity: args.skip_capacity,
+            };
+            let mut initial_projection = Some(projection);
+            let ((pass, projection), throttle_turn) = start_gate::run_attempts(
+                start_class,
+                &gate_ctx,
+                interaction,
+                clock,
+                |attempt_now, interaction| {
+                    let projection = match initial_projection.take() {
+                        Some(projection) => projection,
+                        None => store.runtime_projection(crate::RuntimeScope::Audit)?,
+                    };
+                    let snapshot = if args.launch.ask.spec().is_some() && lane.is_some() {
+                        Some(ctx.store.snapshot_cached()?)
+                    } else {
+                        None
+                    };
                     let facts = seat_resolver::ResolveFacts::read(
                         store.runtime_paths(),
                         store.paths(),
                         &workspace.project_root,
                         &machine_config,
-                        jiff::Timestamp::now(),
+                        attempt_now,
                     );
-                    seat_resolver::resolve_layout_pass(
+                    let pass = seat_resolver::resolve_layout_pass(
                         &pass_request,
-                        snapshot,
+                        snapshot.as_ref(),
                         &machine_config,
                         &effective,
                         &facts,
@@ -774,169 +809,160 @@ pub fn prepare_layout(
                                 fresh_launch,
                                 warning,
                                 interaction,
-                                reported_warnings,
-                            );
-                        }
-                        err.source
-                    })
-                };
-                let mut pass = run_pass(snapshot.as_ref(), interaction, &mut reported_warnings)?;
-                let start_class = start_gate::classify_start(
-                    args.starter,
-                    caller.is_some(),
-                    has_loop_fire,
-                    ancestry::workflow_run_env().is_some(),
-                );
-                if start_gate::should_gate(start_class) {
-                    let pass_cells = cohort_cells(&pass.layout);
-                    let pass_inputs = reconcile::reconcile_inputs(
-                        &args.launch,
-                        args.leader_run.as_ref(),
-                        &pass.layout,
-                        pass.qualified_spec.as_deref(),
-                    )?;
-                    let reconciles_only = reconcile::cohort_target(
-                        workspace,
-                        &machine_config.agents.worktree,
-                        explicit_worktree_name.as_deref(),
-                        pass.team_name.as_deref(),
-                        pass_cells.len(),
-                    )?
-                    .is_some_and(|(_, path)| {
-                        matches!(
-                            reconcile::inspect_cohort_launch(
-                                &projection.agents,
-                                &path,
-                                pass.team_name.as_deref(),
-                                &pass_cells,
-                                &pass_inputs,
-                            ),
-                            reconcile::CohortCheck::Present { .. }
-                        )
-                    });
-                    if !reconciles_only {
-                        crate::harness::lanes::admit_launch_worktree_name(
-                            workspace,
-                            &machine_config.agents.worktree,
-                            &projection.agents,
-                            explicit_worktree_name.as_deref(),
-                        )?;
-                        let checkout = start_gate::existing_checkout(
-                            cwd.as_deref().or(args.workflow_base.as_deref()),
-                            workspace,
-                            &machine_config.agents.worktree,
-                            explicit_worktree_name.as_deref(),
-                        )?;
-                        let groups = start_gate::group_seat_kinds(
-                            pass.seats.iter().map(|seat| &seat.cell.kind),
-                        );
-                        if !groups.is_empty() {
-                            if let Some(turn) = start_gate::run_gate(
-                                start_class,
-                                &start_gate::GateContext {
-                                    throttle: &machine_config.throttle,
-                                    root: &workspace.project_root,
-                                    checkout: &checkout,
-                                    task: &gate_task,
-                                    automation_stamped: automation.is_some(),
-                                    skip_capacity: args.skip_capacity,
-                                },
-                                &groups,
-                                interaction,
-                            )? {
-                                throttle_turn = Some(turn);
-                            }
-                            projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
-                            if args.launch.ask.spec().is_some() && lane.is_some() {
-                                snapshot = Some(ctx.store.snapshot_cached()?);
-                            }
-                            pass =
-                                run_pass(snapshot.as_ref(), interaction, &mut reported_warnings)?;
-                        }
-                    }
-                }
-                (
-                    pass.layout,
-                    pass.teams,
-                    pass.team_name,
-                    pass.inferred_lane,
-                    pass.qualified_spec,
-                    pass.warnings,
-                    Some(pass.seats),
-                )
-            }
-            ResolutionAsk::Replay(resolve_overrides) => {
-                let FinalizedLaunch {
-                    resolved,
-                    preset: _preset,
-                    warnings,
-                    inferred_lane,
-                    qualified_spec,
-                } = resolve::resolve_finalized_launch(
-                    snapshot.as_ref(),
-                    &machine_config,
-                    &effective,
-                    args.launch.profile_scope(),
-                    args.launch.ask.spec(),
-                    args.launch
-                        .prompt
-                        .as_deref()
-                        .filter(|_| selection != Selection::Cohort),
-                    &resolve_overrides,
-                    args.launch.cohort.budget,
-                    args.launch.ask.max_turns(),
-                    args.launch.qualifying_lane(lane.as_ref()),
-                    args.launch.name.is_some(),
-                    Some((store.runtime_paths(), store.paths())),
-                    embedded,
-                    args.launch.teams_scene,
-                    jiff::Timestamp::now(),
-                )
-                .inspect_err(|err| {
-                    if let Some(err) =
-                        err.downcast_ref::<crate::harness::plan::LaunchFinalizeError>()
-                    {
-                        for warning in err.warnings() {
-                            let _ = emit_launch_warning(
-                                fresh_launch,
-                                warning,
-                                interaction,
                                 &mut reported_warnings,
                             );
                         }
+                        err.source
+                    })?;
+                    let admission = if start_gate::should_gate(start_class) {
+                        let pass_cells = cohort_cells(&pass.layout);
+                        let pass_inputs = reconcile::reconcile_inputs(
+                            &args.launch,
+                            args.leader_run.as_ref(),
+                            &pass.layout,
+                            pass.qualified_spec.as_deref(),
+                        )?;
+                        let reconciles_only = reconcile::cohort_target(
+                            workspace,
+                            &machine_config.agents.worktree,
+                            explicit_worktree_name.as_deref(),
+                            pass.team_name.as_deref(),
+                            pass_cells.len(),
+                        )?
+                        .is_some_and(|(_, path)| {
+                            matches!(
+                                reconcile::inspect_cohort_launch(
+                                    &projection.agents,
+                                    &path,
+                                    pass.team_name.as_deref(),
+                                    &pass_cells,
+                                    &pass_inputs,
+                                ),
+                                reconcile::CohortCheck::Present { .. }
+                            )
+                        });
+                        if reconciles_only {
+                            None
+                        } else {
+                            crate::harness::lanes::admit_launch_worktree_name(
+                                workspace,
+                                &machine_config.agents.worktree,
+                                &projection.agents,
+                                explicit_worktree_name.as_deref(),
+                            )?;
+                            let groups = start_gate::group_seat_kinds(
+                                pass.seats.iter().map(|seat| &seat.cell.kind),
+                            );
+                            if groups.is_empty() {
+                                None
+                            } else {
+                                let checkout = start_gate::existing_checkout(
+                                    cwd.as_deref().or(args.workflow_base.as_deref()),
+                                    workspace,
+                                    &machine_config.agents.worktree,
+                                    explicit_worktree_name.as_deref(),
+                                )?;
+                                Some(start_gate::MachineAdmission { checkout, groups })
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    Ok(start_gate::AttemptStep::Ready {
+                        value: (pass, projection),
+                        admission,
+                    })
+                },
+            )?;
+            (
+                pass.layout,
+                pass.teams,
+                pass.team_name,
+                pass.inferred_lane,
+                pass.qualified_spec,
+                pass.warnings,
+                Some(pass.seats),
+                projection,
+                throttle_turn,
+            )
+        }
+        ResolutionAsk::Replay(resolve_overrides) => {
+            let snapshot = if args.launch.ask.spec().is_some() && lane.is_some() {
+                Some(ctx.store.snapshot_cached()?)
+            } else {
+                None
+            };
+            let FinalizedLaunch {
+                resolved,
+                preset: _preset,
+                warnings,
+                inferred_lane,
+                qualified_spec,
+            } = resolve::resolve_finalized_launch(
+                snapshot.as_ref(),
+                &machine_config,
+                &effective,
+                args.launch.profile_scope(),
+                args.launch.ask.spec(),
+                args.launch
+                    .prompt
+                    .as_deref()
+                    .filter(|_| selection != Selection::Cohort),
+                &resolve_overrides,
+                args.launch.cohort.budget,
+                args.launch.ask.max_turns(),
+                args.launch.qualifying_lane(lane.as_ref()),
+                args.launch.name.is_some(),
+                Some((store.runtime_paths(), store.paths())),
+                embedded,
+                args.launch.teams_scene,
+                jiff::Timestamp::now(),
+            )
+            .inspect_err(|err| {
+                if let Some(err) = err.downcast_ref::<crate::harness::plan::LaunchFinalizeError>() {
+                    for warning in err.warnings() {
+                        let _ = emit_launch_warning(
+                            fresh_launch,
+                            warning,
+                            interaction,
+                            &mut reported_warnings,
+                        );
                     }
-                })?;
-                let spec = args.launch.ask.spec().unwrap_or_default();
-                if args.launch.teams_scene && resolved.team_name.is_none() {
-                    bail!("unknown team `{spec}`");
                 }
-                if args.launch.one_seat {
-                    require_one_seat(spec, &resolved.layout, resolved.team_name.as_deref())?;
-                }
-                if args.launch.call.as_ref().is_some_and(CallSpec::asks)
-                    && resolved.layout.agent_cells().next().is_none()
-                {
-                    return Err(crate::harness::call::SeatRefusal::NoAgent {
-                        spec: spec.to_owned(),
-                    }
-                    .into());
-                }
-                let ResolvedLaunch {
-                    teams,
-                    layout,
-                    team_name,
-                } = resolved;
-                (
-                    layout,
-                    teams,
-                    team_name,
-                    inferred_lane,
-                    qualified_spec,
-                    warnings,
-                    None,
-                )
+            })?;
+            let spec = args.launch.ask.spec().unwrap_or_default();
+            if args.launch.teams_scene && resolved.team_name.is_none() {
+                bail!("unknown team `{spec}`");
             }
-        };
+            if args.launch.one_seat {
+                require_one_seat(spec, &resolved.layout, resolved.team_name.as_deref())?;
+            }
+            if args.launch.call.as_ref().is_some_and(CallSpec::asks)
+                && resolved.layout.agent_cells().next().is_none()
+            {
+                return Err(crate::harness::call::SeatRefusal::NoAgent {
+                    spec: spec.to_owned(),
+                }
+                .into());
+            }
+            let ResolvedLaunch {
+                teams,
+                layout,
+                team_name,
+            } = resolved;
+            (
+                layout,
+                teams,
+                team_name,
+                inferred_lane,
+                qualified_spec,
+                warnings,
+                None,
+                projection,
+                None,
+            )
+        }
+    };
     let raw_spec = args.launch.ask.spec().map(str::to_owned);
     if let Some(spec) = qualified_spec {
         args.launch.ask.set_spec(spec);

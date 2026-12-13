@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 450
+surface-budget = 451
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1535
+surface-budget = 1538
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -1100,7 +1100,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 12
+surface-budget = 14
 
 [[module]]
 path = "crates/rimz/src/harness/when"
