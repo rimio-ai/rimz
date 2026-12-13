@@ -994,3 +994,169 @@ fn every_surface_shows_the_stored_record_over_a_live_context_for_every_adapter()
     }
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn scoped_provider_panels_match_full_fold_with_sign_in_and_alternate() {
+    use crate::agents::context::SignIn;
+    use crate::agents::spending::SpendWindow;
+    use crate::agents::{AgentAccount, ProviderAccountScope, SpendTally};
+    use crate::ids::LoginKey;
+    use crate::testkit::host_pass::{Counter, thread_counters};
+
+    let config: crate::config::MachineConfig = toml::from_str(
+        "[accounts.codex.work]\nhome = \"/srv/rimz-test-work\"\n[theme.display]\nprovider_list = ['claude']\nprovider_tabs = 'never'\nmax_provider_blocks = 1\n",
+    )
+    .unwrap();
+    let claude_key: LoginKey = "claude@default".parse().unwrap();
+    let pi_key: LoginKey = "pi@default".parse().unwrap();
+    let codex_work: LoginKey = "codex@work".parse().unwrap();
+
+    let mut codex_agent = root_agent("codex", "codex-work-1", None);
+    codex_agent.login = Some(codex_work.name.clone());
+    let mut agents = vec![
+        root_agent("claude", "claude-1", None),
+        root_agent("pi", "pi-1", None),
+        codex_agent,
+    ];
+    let panes: Vec<_> = agents
+        .iter_mut()
+        .enumerate()
+        .map(|(idx, agent)| {
+            let live = pane(
+                &format!("terminal_{idx}"),
+                agent.kind.as_str(),
+                "/repo/main",
+            );
+            agent.pane = Some(live.clone());
+            live
+        })
+        .collect();
+    let (_dir, _runtime, base) = runtime();
+    let snapshot = SidebarSnapshot::build_with_agents(base.workspace_id.clone(), agents, base.now)
+        .with_live_panes(panes, None);
+
+    let pi_account = AgentAccount {
+        metered: Some(true),
+        plan: Some("max".to_owned()),
+        sub_provider: Some("anthropic".to_owned()),
+        account_key: Some("acct-anthropic".to_owned()),
+        scope: ProviderAccountScope::sub_provider("anthropic", "oauth"),
+        credentials: BTreeMap::from([
+            (
+                "anthropic".to_owned(),
+                AgentAccount {
+                    metered: Some(true),
+                    plan: Some("max".to_owned()),
+                    account_key: Some("acct-anthropic".to_owned()),
+                    scope: ProviderAccountScope::sub_provider("anthropic", "oauth"),
+                    ..Default::default()
+                },
+            ),
+            (
+                "openai".to_owned(),
+                AgentAccount {
+                    metered: Some(true),
+                    plan: Some("pro".to_owned()),
+                    plan_name: Some("ChatGPT Pro".to_owned()),
+                    account_key: Some("acct-openai".to_owned()),
+                    scope: ProviderAccountScope::sub_provider("openai", "oauth"),
+                    ..Default::default()
+                },
+            ),
+        ]),
+        ..Default::default()
+    };
+    let accounts = BTreeMap::from([
+        (
+            claude_key.clone(),
+            AgentAccount {
+                metered: Some(true),
+                plan: Some("max".to_owned()),
+                ..Default::default()
+            },
+        ),
+        (pi_key.clone(), pi_account),
+        (
+            codex_work.clone(),
+            AgentAccount {
+                metered: Some(false),
+                account_id: Some("org-work".to_owned()),
+                ..Default::default()
+            },
+        ),
+    ]);
+    let provider_spending = BTreeMap::from([
+        (
+            claude_key.clone(),
+            SpendTally {
+                week: SpendWindow {
+                    usd: 15.0,
+                    sessions: 3,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+        (
+            pi_key.clone(),
+            SpendTally {
+                week: SpendWindow {
+                    usd: 5.0,
+                    sessions: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
+    ]);
+    let logins = crate::agents::RoomLoginSet::new(
+        Some(crate::ids::RoomLogins::default().into()),
+        Some(crate::agents::LoginCatalog::from_config(&config.accounts).unwrap()),
+        BTreeMap::new(),
+    )
+    .with_agents(&snapshot.agents);
+
+    let full = fold_machine_config_with(
+        snapshot.clone(),
+        &config,
+        accounts.clone(),
+        &provider_spending,
+        RemoteControlServerHealth::default(),
+        &config.remote_control,
+        &logins,
+        PanelScope::InUse,
+    );
+    assert_eq!(full.agents[0].sign_in, Some(SignIn::Subscription));
+    assert_eq!(full.agents[2].sign_in, Some(SignIn::ApiKey));
+    assert!(
+        full.providers
+            .iter()
+            .any(|panel| panel.kind == "pi" && panel.alternates.len() == 1),
+        "fixture must exercise a Pi alternate credential"
+    );
+    assert_eq!(
+        full.providers
+            .iter()
+            .map(SidebarProviderPanel::login_key)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([claude_key, pi_key, codex_work]),
+        "PanelScope::InUse must include every in-use login past provider_list"
+    );
+
+    let counts = thread_counters();
+    let before = counts.get(Counter::ApplyMachineConfig);
+    let scoped = build_provider_panels_with(
+        &snapshot,
+        &config,
+        &accounts,
+        &provider_spending,
+        RemoteControlServerHealth::default(),
+        &config.remote_control,
+        &logins,
+        PanelScope::InUse,
+    );
+    let after = counts.get(Counter::ApplyMachineConfig);
+
+    assert_eq!(after - before, 0);
+    assert_eq!(scoped, full.providers);
+}

@@ -60,10 +60,10 @@ use self::cohort_spend::refresh_cohort_spend_for;
 use self::daemon_reap::refresh_codex_daemon_reap_cache;
 use self::git_stats::refresh_diff_stats_for;
 use self::pr::produce_pr_states;
-use self::rate_limits::refresh_rate_limits;
+use self::rate_limits::refresh_rate_limits_panels;
 use self::sessions::refresh_live_sessions;
 use self::usage::refresh_account_usage;
-use super::enrich::{PanelScope, RemoteControlServerHealth, fold_machine_config_with};
+use super::enrich::{PanelScope, RemoteControlServerHealth, build_provider_panels_with};
 use super::meter::PassSteps;
 use crate::utils::time::unix_now_ms;
 
@@ -301,12 +301,11 @@ pub(super) fn refresh_heavy_lanes(
         // Rate-limit persistence and same-pass usage scheduling use resolved
         // provider panels, not the bare rollup. Final folds merge the
         // just-written cache read-only.
-        let mut panels = fold_machine_config_with(
-            base.clone(),
+        let mut panels = build_provider_panels_with(
+            base,
             config,
-            accounts.clone(),
+            &accounts,
             &spending.provider.spending.by_login,
-            // This scoped fold is not returned as the final snapshot.
             RemoteControlServerHealth::default(),
             &room_remote_control,
             &logins,
@@ -314,12 +313,9 @@ pub(super) fn refresh_heavy_lanes(
         );
         // Live session windows reach the display only through the cache this
         // step writes, so they are gathered here and nowhere in the fold.
-        panels.gather_live_windows(&rate_limits::identity_floors(runtime));
-        refresh_rate_limits(&mut panels, runtime, &logins);
-        // `with_provider_aggregates` rebuilds panels with empty credit fields;
-        // the scoped producer fold must reapply the shared cache before
-        // auto-redeem can evaluate the already-known reset credits.
-        credits::apply_credits_cache(&mut panels, runtime, &config.accounts, &logins);
+        base.gather_live_windows_into(&mut panels, &rate_limits::identity_floors(runtime));
+        refresh_rate_limits_panels(&mut panels, base.now, runtime, &logins);
+        credits::apply_credits_cache_panels(&mut panels, runtime, &config.accounts, &logins);
         panels
     });
 
@@ -430,7 +426,7 @@ pub(super) fn refresh_heavy_lanes(
     });
     steps.step("auto_redeem", || {
         crate::harness::auto_redeem::redeem_credits(
-            &panels.providers,
+            &panels,
             &credits::idle_reset_credits(runtime, &logins),
             runtime,
             &logins,

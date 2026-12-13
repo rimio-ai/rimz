@@ -356,10 +356,7 @@ pub struct SidebarSnapshot {
     /// account-scoped budgets, aggregate spend/tokens, and brand emblem.
     /// One block folds every session of one login, with Pi backing credentials
     /// nested as alternates. The rendered snapshot carries only the room's
-    /// current login per kind. Built by
-    /// `Self::with_provider_aggregates` in the machine-config fold (it needs
-    /// config and an account probe the pure reducer can't read), so the
-    /// placeholder/persisted snapshot leaves it empty.
+    /// current login per kind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<SidebarProviderPanel>,
     /// Account-global JSONL-computed spend and token tally — configured

@@ -1569,7 +1569,7 @@ reason = "Both caller-varying inputs and the thirteen ordered effects stay: Host
 
 [[verdict]]
 kind = "item"
-key = "sidebar::refresh::rate_limits::project_rate_limits"
+key = "sidebar::refresh::rate_limits::project_rate_limits_panels"
 reason = "Pass 29e: shared fusion and one producer/login boundary leave cx 9.8 (cognitive/cyclomatic/SLOC 27/35/154). Surviving policies: room-login retention and eligibility (5ed3dc2bd, 1216f58a1), unmetered clearing and scope isolation (5c9d149e5), foreign-account clearing (ecf0350ee), unconditional omission completion (032eebd1b), optional ordered tracing (2e7a6eb5a), idle freshness (fe996ea64, tightened by 28dedb821) and scoped expiry (4468b85cb), newly parked refill refresh (6da4f68af), reset advance only outside unknown cache (c39851bf5), unknown-episode opening/rearming (7757ab974), and preservation of the authoritative bound copy (bbfa6b230). Per-window fusion is shared through the index; the superseded authoritative-drop policy and account-cache deletion are not projector branches. Phase extraction would move these distinct decisions without removing them."
 
 [[verdict]]

@@ -14,7 +14,7 @@ use crate::agents::account::{
 use crate::agents::context::RateLimitWindowKey;
 use crate::agents::{AccountUsageIdentity, AgentRateLimits, RateLimitWindow, RoomLoginSet};
 use crate::ids::LoginKey;
-use crate::store::snapshot::SidebarSnapshot;
+use crate::store::snapshot::{SidebarProviderPanel, SidebarSnapshot};
 use crate::utils::time::unix_now_ms;
 
 #[cfg(test)]
@@ -365,18 +365,37 @@ pub(in crate::sidebar) fn apply_cached_rate_limits(
     runtime: &RuntimePaths,
     logins: &RoomLoginSet,
 ) {
-    if snapshot.providers.is_empty() {
+    apply_cached_rate_limits_panels(&mut snapshot.providers, snapshot.now, runtime, logins);
+}
+
+fn apply_cached_rate_limits_panels(
+    providers: &mut [SidebarProviderPanel],
+    now: Timestamp,
+    runtime: &RuntimePaths,
+    logins: &RoomLoginSet,
+) {
+    if providers.is_empty() {
         return;
     }
     let cached = read_rate_limits_cache(&RateLimitsCache::shared_path(runtime));
     let floors = identity_floors(runtime);
-    let _ = project_rate_limits(snapshot, &cached, &floors, logins, false, None);
+    let _ = project_rate_limits_panels(providers, now, &cached, &floors, logins, false, None);
+}
+
+#[cfg(test)]
+pub(super) fn refresh_rate_limits(
+    snapshot: &mut SidebarSnapshot,
+    runtime: &RuntimePaths,
+    logins: &RoomLoginSet,
+) {
+    refresh_rate_limits_panels(&mut snapshot.providers, snapshot.now, runtime, logins);
 }
 
 /// Fuse live account windows into the shared cache and project producer panels.
 /// An in-use login without a panel drops out; other logins and scopes survive.
-pub(super) fn refresh_rate_limits(
-    snapshot: &mut SidebarSnapshot,
+pub(super) fn refresh_rate_limits_panels(
+    providers: &mut [SidebarProviderPanel],
+    now: Timestamp,
     runtime: &RuntimePaths,
     logins: &RoomLoginSet,
 ) {
@@ -387,14 +406,21 @@ pub(super) fn refresh_rate_limits(
                 .ok()
                 .flatten()
         else {
-            apply_cached_rate_limits(snapshot, runtime, logins);
+            apply_cached_rate_limits_panels(providers, now, runtime, logins);
             return;
         };
         let cached = read_rate_limits_cache(&path);
         let floors = identity_floors(runtime);
         let trace = rate_limits_trace_path(runtime);
-        let (next, reset_kinds) =
-            project_rate_limits(snapshot, &cached, &floors, logins, true, trace.as_deref());
+        let (next, reset_kinds) = project_rate_limits_panels(
+            providers,
+            now,
+            &cached,
+            &floors,
+            logins,
+            true,
+            trace.as_deref(),
+        );
         if let Some(next) = next {
             // Best-effort: the writer logs a failure, and the next pass fuses again.
             let _ = write_rate_limits_cache(&path, &next);
@@ -467,6 +493,7 @@ fn complete_omitted_duration_windows(prior: &[RateLimitWindow], current: &mut Ag
     );
 }
 
+#[cfg(test)]
 fn project_rate_limits(
     snapshot: &mut SidebarSnapshot,
     cached: &RateLimitsCache,
@@ -475,24 +502,37 @@ fn project_rate_limits(
     producer: bool,
     trace: Option<&Path>,
 ) -> (Option<RateLimitsCache>, Vec<AccountUsageKey>) {
-    // The snapshot's single projection clock, so the idle-window reset
-    // projection agrees with the dashboard windows resolved on the same frame.
-    let now = snapshot.now;
+    project_rate_limits_panels(
+        &mut snapshot.providers,
+        snapshot.now,
+        cached,
+        floors,
+        logins,
+        producer,
+        trace,
+    )
+}
+
+fn project_rate_limits_panels(
+    providers: &mut [SidebarProviderPanel],
+    now: Timestamp,
+    cached: &RateLimitsCache,
+    floors: &BTreeMap<LoginKey, Timestamp>,
+    logins: &RoomLoginSet,
+    producer: bool,
+    trace: Option<&Path>,
+) -> (Option<RateLimitsCache>, Vec<AccountUsageKey>) {
     let mut next = RateLimitsCache {
         refreshed_at_ms: unix_now_ms(),
         ..cached.clone()
     };
     let in_use = logins.keys_in_use();
     next.entries.retain(|key, _| {
-        !in_use.contains(&key.login)
-            || snapshot
-                .providers
-                .iter()
-                .any(|panel| panel.login_key() == key.login)
+        !in_use.contains(&key.login) || providers.iter().any(|panel| panel.login_key() == key.login)
     });
     let mut refresh_logins = BTreeSet::new();
 
-    for panel in &mut snapshot.providers {
+    for panel in providers.iter_mut() {
         let metered_keys: BTreeSet<_> = std::iter::once(&*panel)
             .chain(&panel.alternates)
             .filter(|panel| panel.metered)
@@ -646,9 +686,8 @@ fn project_rate_limits(
     }
 
     (
-        (producer
-            && (!snapshot.providers.is_empty() || next.entries.len() != cached.entries.len()))
-        .then_some(next),
+        (producer && (!providers.is_empty() || next.entries.len() != cached.entries.len()))
+            .then_some(next),
         refresh_logins.into_iter().collect(),
     )
 }
