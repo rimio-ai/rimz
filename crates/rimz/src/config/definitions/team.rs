@@ -260,7 +260,14 @@ pub(super) fn load(
             &mut names,
         );
         let mark_failed = |loaded: &mut LoadedDefinitions, name: &str, role_names: &[String]| {
-            if check_team_name(name, loaded, commands).is_ok() {
+            if check_team_name(
+                name,
+                &loaded.agent_profiles,
+                &loaded.subagent_profiles,
+                commands,
+            )
+            .is_ok()
+            {
                 loaded.failed_teams.insert(name.to_owned());
             }
             for failed in std::iter::once(name).chain(role_names.iter().map(String::as_str)) {
@@ -288,7 +295,12 @@ pub(super) fn load(
                 role_names,
             } => {
                 if item.pack.is_some()
-                    && let Err(error) = check_team_name(&name, loaded, commands)
+                    && let Err(error) = check_team_name(
+                        &name,
+                        &loaded.agent_profiles,
+                        &loaded.subagent_profiles,
+                        commands,
+                    )
                 {
                     push_error(loaded, item.error(error));
                     mark_failed(loaded, &name, &role_names);
@@ -376,11 +388,15 @@ pub(super) fn load(
                     .collect(),
             );
             validate_team_map(
-                loaded
-                    .teams
-                    .0
-                    .iter()
-                    .filter(|(name, _)| check_team_name(name, loaded, commands).is_ok()),
+                loaded.teams.0.iter().filter(|(name, _)| {
+                    check_team_name(
+                        name,
+                        &loaded.agent_profiles,
+                        &loaded.subagent_profiles,
+                        commands,
+                    )
+                    .is_ok()
+                }),
                 &table,
                 commands,
                 |_| false,
@@ -585,12 +601,13 @@ pub(super) fn load_repo(input: RepoTeamsInput<'_>) -> RepoTeamsOutput {
     output
 }
 
-fn check_team_name(
+pub(super) fn check_team_name(
     name: &str,
-    loaded: &LoadedDefinitions,
+    agent_profiles: &ProfilesConfig,
+    subagent_profiles: &ProfilesConfig,
     commands: &super::CommandsConfig,
 ) -> Result<(), crate::harness::spec::LayoutErr> {
-    for profiles in [&loaded.agent_profiles, &loaded.subagent_profiles] {
+    for profiles in [agent_profiles, subagent_profiles] {
         crate::harness::spec::validate_team_name(name, profiles, commands)?;
     }
     Ok(())

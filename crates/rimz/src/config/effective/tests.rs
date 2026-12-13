@@ -8883,3 +8883,92 @@ fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
         resolved.errors
     );
 }
+
+#[test]
+fn conflicting_pack_team_claims_mark_team_failed_for_effective_and_launch_lookups() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "agents/worker.md",
+        "---\ndescription: Worker\nharness: claude\n---\nWorker.\n",
+    );
+
+    let alpha = tempdir().unwrap();
+    write_test_file(
+        alpha.path(),
+        "rimz-packs.toml",
+        "[[pack]]\nname = \"alpha\"\ndescription = \"Alpha\"\npath = \".\"\n",
+    );
+    let team_md =
+        "---\ndescription: Pair\nroles:\n  - profile: worker\n    role: lead\n---\nTeam.\n";
+    write_test_file(alpha.path(), "teams/pair.md", team_md);
+    write_test_file(alpha.path(), "teams/claude.md", team_md);
+    write_test_file(alpha.path(), "teams/worker-fast.md", team_md);
+    write_test_file(alpha.path(), "teams/mixed.md", team_md);
+    crate::packs::install(home.path(), alpha.path()).unwrap();
+
+    let beta = tempdir().unwrap();
+    write_test_file(
+        beta.path(),
+        "rimz-packs.toml",
+        "[[pack]]\nname = \"beta\"\ndescription = \"Beta\"\npath = \".\"\n",
+    );
+    write_test_file(beta.path(), "teams/pair.md", team_md);
+    write_test_file(beta.path(), "teams/claude.md", team_md);
+    write_test_file(beta.path(), "teams/worker-fast.md", team_md);
+    write_test_file(
+        beta.path(),
+        "agents/mixed.md",
+        "---\ndescription: Mixed\nharness: claude\n---\nMixed.\n",
+    );
+    crate::packs::install(home.path(), beta.path()).unwrap();
+
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let effective = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    for name in ["pair", "mixed"] {
+        assert!(
+            matches!(
+                load_effective_team_with_roots(
+                    &machine,
+                    None,
+                    home.path(),
+                    name,
+                    std::iter::empty()
+                ),
+                Err(EffectiveConfigErr::FailedDefinition(_))
+            ),
+            "expected FailedDefinition for conflicting pack team `{name}`"
+        );
+        assert!(
+            matches!(
+                effective.block_failed_team_with_repo(name, false),
+                Err(EffectiveConfigErr::FailedDefinition(_))
+            ),
+            "expected launch to block conflicting pack team `{name}`"
+        );
+    }
+
+    for reserved in ["claude", "worker-fast"] {
+        assert!(
+            load_effective_team_with_roots(
+                &machine,
+                None,
+                home.path(),
+                reserved,
+                std::iter::empty()
+            )
+            .unwrap()
+            .is_none(),
+            "expected Ok(None) for reserved conflicting pack team `{reserved}`"
+        );
+        assert!(
+            effective
+                .block_failed_team_with_repo(reserved, false)
+                .is_ok(),
+            "expected reserved conflicting pack team `{reserved}` to stay out of failed_teams"
+        );
+    }
+}

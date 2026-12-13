@@ -1998,9 +1998,16 @@ fn load_resolved(
             && !loaded.subagent_profiles.0.contains_key(name)
             && !loaded.teams.0.contains_key(name)
     });
-    loaded
-        .failed_teams
-        .retain(|name| loaded.failed.contains_key(name));
+    loaded.failed_teams.retain(|name| {
+        loaded.failed.contains_key(name)
+            && team::check_team_name(
+                name,
+                &loaded.agent_profiles,
+                &loaded.subagent_profiles,
+                commands,
+            )
+            .is_ok()
+    });
     let declares = |tree: &Namespace, name: &str| {
         tree.definitions.contains_key(name) || tree.failed.contains(name)
     };
