@@ -308,7 +308,7 @@ fn theme_count() -> usize {
     catalog().len()
 }
 
-fn theme_names() -> impl Iterator<Item = &'static str> {
+pub(super) fn theme_names() -> impl Iterator<Item = &'static str> {
     catalog().keys().map(String::as_str)
 }
 

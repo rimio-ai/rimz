@@ -65,7 +65,7 @@ fn quick_settings_order_and_offered_values_match_spec() {
     }
 
     let schemes = QUICK_SETTINGS[0].values();
-    assert_eq!(schemes.len(), scheme_swatches().len());
+    assert_eq!(schemes.len(), crate::config::scheme_swatches().len());
     assert_eq!(schemes[0].display, DEFAULT_SCHEME);
 
     let widths = QUICK_SETTINGS[3].values();

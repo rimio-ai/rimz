@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use super::color::ThemeMode;
 use super::display::CardDensityMode;
 use super::keys::{bundled_keymap_list, bundled_keymap_names, is_bundled_keymap};
-use super::scheme::validate_explicit_scheme;
+use super::scheme::{theme_names, validate_explicit_scheme};
 use super::theme::ThemeStyle;
-use super::{ConfigEditor, DEFAULT_SCHEME, MachineConfigFileKind, RoomStyle, scheme_swatches};
+use super::{ConfigEditor, DEFAULT_SCHEME, MachineConfigFileKind, RoomStyle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuickApply {
@@ -161,9 +161,9 @@ impl QuickSetting {
         match self.kind {
             QuickSettingKind::ThemeScheme => {
                 let mut out = vec![set_value(self.key, DEFAULT_SCHEME, DEFAULT_SCHEME, true)];
-                for swatch in scheme_swatches() {
-                    if swatch.name != DEFAULT_SCHEME {
-                        out.push(set_value(self.key, &swatch.name, &swatch.name, false));
+                for name in theme_names() {
+                    if name != DEFAULT_SCHEME {
+                        out.push(set_value(self.key, name, name, false));
                     }
                 }
                 out
