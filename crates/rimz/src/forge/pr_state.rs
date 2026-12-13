@@ -328,7 +328,7 @@ fn pr_state_probe_ok_default() -> bool {
 }
 
 pub(crate) fn read_pr_state_cache(path: &Path) -> PrStateCache {
-    crate::disk::atomic::read_json_cache(path)
+    (*crate::disk::parse_cache::read_json_cache_matching::<PrStateCache>(path, |_| true)).clone()
 }
 
 #[cfg(test)]

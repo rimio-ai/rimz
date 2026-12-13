@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -127,13 +128,10 @@ impl std::fmt::Debug for BookingsState {
     }
 }
 
-pub(in crate::sidebar) fn read_bookings_cache(path: &Path) -> BookingsCache {
-    let cache: BookingsCache = crate::disk::atomic::read_json_cache(path);
-    if cache.version == BOOKINGS_CACHE_VERSION {
-        cache
-    } else {
-        BookingsCache::default()
-    }
+pub(in crate::sidebar) fn read_bookings_cache(path: &Path) -> Arc<BookingsCache> {
+    crate::disk::parse_cache::read_json_cache_matching(path, |cache: &BookingsCache| {
+        cache.version == BOOKINGS_CACHE_VERSION
+    })
 }
 
 pub(super) fn refresh_bookings_for(
@@ -174,7 +172,7 @@ pub(super) fn refresh_bookings_for(
         version: BOOKINGS_CACHE_VERSION,
         bookings,
     };
-    if refreshed == prior {
+    if refreshed == *prior {
         return;
     }
     if let Err(error) = crate::disk::atomic::write_temp_then_rename_cache(&path, &refreshed) {

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::disk::atomic;
-use crate::sidebar::refresh::git_stats::WorktreeRootsCache;
+use crate::sidebar::refresh::git_stats::{WorktreeRootsCache, read_group_roots_cache};
 use crate::utils::time::unix_now_ms;
 use crate::workspace::RootClass;
 
@@ -31,7 +31,7 @@ pub(in crate::sidebar::produce) fn project_group_roots(
     min_refreshed_at_ms: Option<u64>,
 ) -> (Vec<PathBuf>, BTreeMap<PathBuf, String>) {
     let cache_path = runtime.group_roots_path();
-    let cache: Option<WorktreeRootsCache> = atomic::read_json_cache(&cache_path);
+    let cache = read_group_roots_cache(&cache_path);
     let now_ms = unix_now_ms();
     // The freshness floor is `ProduceOptions::min_roots_cache_ms` on the host,
     // which a session boundary sets and a focus move leaves unset, and the
@@ -41,6 +41,7 @@ pub(in crate::sidebar::produce) fn project_group_roots(
     let floor_ok =
         |w: &&WorktreeRootsCache| min_refreshed_at_ms.is_none_or(|min| w.refreshed_at_ms >= min);
     if let Some(cached) = cache
+        .as_ref()
         .as_ref()
         .filter(|w| w.is_fresh(now_ms))
         .filter(floor_ok)

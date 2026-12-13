@@ -1,8 +1,10 @@
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
@@ -116,12 +118,10 @@ impl<T: DeserializeOwned> ParseCache<T> {
         if let Some(value) = self.get_stamped(&stamped) {
             return Some(value);
         }
-        let mut file = std::fs::File::open(path).ok()?;
-        let mut bytes = Vec::new();
-        io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+        let (stamp, bytes) = read_stamped_bytes(path).ok()?;
         let read_stamp = StampedPath {
             path: stamped.path,
-            stamp: FileStamp::from_metadata(&file.metadata().ok()?),
+            stamp,
         };
         let value = Arc::new(serde_json::from_slice(&bytes).ok()?);
         self.store_stamped(&read_stamp, Arc::clone(&value));
@@ -189,7 +189,7 @@ impl<T> KeyedParseCache<T> {
                 return Err(map_io(error));
             }
         };
-        self.try_read_entry(path, stamp, || std::fs::read(path), map_io, parse)
+        self.try_read_entry_stamped(path, stamp, || read_stamped_bytes(path), map_io, parse)
     }
 
     #[cfg(test)]
@@ -205,6 +205,7 @@ impl<T> KeyedParseCache<T> {
         })
     }
 
+    #[cfg(test)]
     fn try_read_entry<E>(
         &self,
         path: &Path,
@@ -213,14 +214,31 @@ impl<T> KeyedParseCache<T> {
         map_io: impl FnOnce(io::Error) -> E,
         parse: impl FnOnce(&[u8]) -> Result<Option<T>, E>,
     ) -> Result<Option<Arc<T>>, E> {
+        self.try_read_entry_stamped(
+            path,
+            stamp,
+            || read().map(|bytes| (stamp.unwrap_or(FileStamp::MISSING), bytes)),
+            map_io,
+            parse,
+        )
+    }
+
+    fn try_read_entry_stamped<E>(
+        &self,
+        path: &Path,
+        stamp: Option<FileStamp>,
+        read: impl FnOnce() -> io::Result<(FileStamp, Vec<u8>)>,
+        map_io: impl FnOnce(io::Error) -> E,
+        parse: impl FnOnce(&[u8]) -> Result<Option<T>, E>,
+    ) -> Result<Option<Arc<T>>, E> {
         if let Some(entry) = self.entries.borrow().get(path)
             && entry.stamp == stamp
         {
             return Ok(entry.value.clone());
         }
-        let value = if stamp.is_some() {
-            let bytes = match read() {
-                Ok(bytes) => bytes,
+        let (stored_stamp, value) = if stamp.is_some() {
+            let (read_stamp, bytes) = match read() {
+                Ok(pair) => pair,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     self.remove(path);
                     return Ok(None);
@@ -233,16 +251,16 @@ impl<T> KeyedParseCache<T> {
             #[cfg(any(test, feature = "testkit"))]
             testkit::parse();
             match parse(&bytes) {
-                Ok(value) => value.map(Arc::new),
+                Ok(value) => (Some(read_stamp), value.map(Arc::new)),
                 Err(error) => {
                     self.remove(path);
                     return Err(error);
                 }
             }
         } else {
-            None
+            (None, None)
         };
-        self.store_entry(path, stamp, value.clone());
+        self.store_entry(path, stored_stamp, value.clone());
         Ok(value)
     }
 
@@ -274,6 +292,82 @@ impl<T: DeserializeOwned> KeyedParseCache<T> {
     }
 }
 
+fn read_stamped_bytes(path: &Path) -> io::Result<(FileStamp, Vec<u8>)> {
+    let mut file = std::fs::File::open(path)?;
+    read_stamped_from(&mut file, |file| {
+        Ok(FileStamp::from_metadata(&file.metadata()?))
+    })
+}
+
+fn read_stamped_from<R: io::Read>(
+    reader: &mut R,
+    stat: impl FnOnce(&R) -> io::Result<FileStamp>,
+) -> io::Result<(FileStamp, Vec<u8>)> {
+    let stamp = stat(reader)?;
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    Ok((stamp, bytes))
+}
+
+fn json_cache_for<T: 'static>() -> Rc<KeyedParseCache<T>> {
+    thread_local! {
+        static CACHES: RefCell<HashMap<TypeId, Box<dyn Any>>> = RefCell::new(HashMap::new());
+    }
+    CACHES.with(|caches| {
+        let mut caches = caches.borrow_mut();
+        if let Some(cache) = caches
+            .get(&TypeId::of::<T>())
+            .and_then(|entry| entry.downcast_ref::<Rc<KeyedParseCache<T>>>())
+        {
+            return Rc::clone(cache);
+        }
+        let cache = Rc::new(KeyedParseCache::<T>::default());
+        caches.insert(TypeId::of::<T>(), Box::new(Rc::clone(&cache)));
+        cache
+    })
+}
+
+fn default_json_cache<T: Default + 'static>() -> Arc<T> {
+    thread_local! {
+        static DEFAULTS: RefCell<HashMap<TypeId, Box<dyn Any>>> = RefCell::new(HashMap::new());
+    }
+    DEFAULTS.with(|defaults| {
+        let mut defaults = defaults.borrow_mut();
+        if let Some(value) = defaults
+            .get(&TypeId::of::<T>())
+            .and_then(|entry| entry.downcast_ref::<Arc<T>>())
+        {
+            return Arc::clone(value);
+        }
+        let value = Arc::new(T::default());
+        defaults.insert(TypeId::of::<T>(), Box::new(Arc::clone(&value)));
+        value
+    })
+}
+
+fn read_json_cache_with<T: DeserializeOwned + 'static>(
+    path: &Path,
+    accept: impl FnOnce(&T) -> bool,
+) -> Option<Arc<T>> {
+    #[cfg(any(test, feature = "testkit"))]
+    testkit::lane_load();
+    json_cache_for::<T>()
+        .read_with(path, |bytes| {
+            #[cfg(any(test, feature = "testkit"))]
+            testkit::lane_parse();
+            serde_json::from_slice::<T>(bytes).ok().filter(accept)
+        })
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn read_json_cache_matching<T: Default + DeserializeOwned + 'static>(
+    path: &Path,
+    accept: impl FnOnce(&T) -> bool,
+) -> Arc<T> {
+    read_json_cache_with(path, accept).unwrap_or_else(default_json_cache::<T>)
+}
+
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) mod testkit {
     use std::cell::Cell;
@@ -281,6 +375,8 @@ pub(crate) mod testkit {
     thread_local! {
         static STATS: Cell<usize> = const { Cell::new(0) };
         static PARSES: Cell<usize> = const { Cell::new(0) };
+        static LANE_LOADS: Cell<usize> = const { Cell::new(0) };
+        static LANE_PARSES: Cell<usize> = const { Cell::new(0) };
     }
 
     pub(super) fn stat() {
@@ -291,8 +387,20 @@ pub(crate) mod testkit {
         PARSES.set(PARSES.get() + 1);
     }
 
+    pub(super) fn lane_load() {
+        LANE_LOADS.set(LANE_LOADS.get() + 1);
+    }
+
+    pub(super) fn lane_parse() {
+        LANE_PARSES.set(LANE_PARSES.get() + 1);
+    }
+
     pub fn read_counts() -> (usize, usize) {
         (STATS.get(), PARSES.get())
+    }
+
+    pub fn lane_read_counts() -> (usize, usize) {
+        (LANE_LOADS.get(), LANE_PARSES.get())
     }
 }
 

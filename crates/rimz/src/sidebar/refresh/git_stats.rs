@@ -42,6 +42,14 @@ pub(in crate::sidebar) struct DiffStats {
     pub removed: u32,
 }
 
+pub(in crate::sidebar) fn read_diff_stats_cache(path: &Path) -> Arc<DiffStatsCache> {
+    crate::disk::parse_cache::read_json_cache_matching(path, |_| true)
+}
+
+pub(in crate::sidebar) fn read_group_roots_cache(path: &Path) -> Arc<Option<WorktreeRootsCache>> {
+    crate::disk::parse_cache::read_json_cache_matching(path, Option::is_some)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct DiffStatsCache {
     /// Bounded by retirement: the elected writer of a refreshing pass drops an
@@ -540,9 +548,9 @@ fn refresh_diff_stats(
     now_ms: u64,
     pass: RefreshPass,
     state: &mut GitRefreshState,
-) -> DiffStatsCache {
+) -> Arc<DiffStatsCache> {
     state.retain_needed(needed);
-    let cache: DiffStatsCache = atomic::read_json_cache(cache_path);
+    let cache = read_diff_stats_cache(cache_path);
     let thawed: BTreeMap<_, _> = state
         .hibernated
         .difference(hibernated)
@@ -581,7 +589,7 @@ fn refresh_diff_stats(
     let selected: HashSet<&str> = selection.iter().map(|(path, _)| path.as_str()).collect();
     let lock_path = runtime.lock_path("diff-stats.lock");
     let fresh = || {
-        let cache: DiffStatsCache = atomic::read_json_cache(cache_path);
+        let cache = read_diff_stats_cache(cache_path);
         let selection_stale = stale(&cache)
             .iter()
             .any(|(path, _)| selected.contains(path.as_str()));
@@ -618,12 +626,12 @@ fn refresh_diff_stats(
             if changed && let Err(err) = atomic::write_temp_then_rename_cache(cache_path, &cache) {
                 tracing::warn!(path = %cache_path.display(), error = %err, "sidebar diff-stats cache write failed");
             }
-            cache
+            Arc::new(cache)
         }
         // No peer publication read fresh in time: refresh locally for our own
         // frame, without overwriting the elected producer's map.
         Coalesced::ProduceLocal => {
-            let mut cache = cache;
+            let mut cache = (*cache).clone();
             let refreshed = refresh_entries(&selection, &cache, now_ms, pass, state);
             state.record_first_parents(refreshed.first_parents);
             for item in refreshed.entries {
@@ -636,7 +644,7 @@ fn refresh_diff_stats(
                 state.record_repo(item.path.clone(), item.common_dir);
                 state.replace_if_successful(item.path, item.untracked_memo);
             }
-            cache
+            Arc::new(cache)
         }
     }
 }

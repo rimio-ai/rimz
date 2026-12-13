@@ -415,7 +415,8 @@ fn pass(
         state,
     )
     .entries
-    .remove(repo.path_str())
+    .get(repo.path_str())
+    .cloned()
     .unwrap()
 }
 

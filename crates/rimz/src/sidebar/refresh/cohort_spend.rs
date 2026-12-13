@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -23,13 +24,10 @@ pub(in crate::sidebar) struct CohortSpendCache {
     pub groups: BTreeMap<String, SidebarCohortEffort>,
 }
 
-pub(in crate::sidebar) fn read_cohort_spend_cache(path: &Path) -> CohortSpendCache {
-    let cache: CohortSpendCache = crate::disk::atomic::read_json_cache(path);
-    if cache.version == COHORT_SPEND_CACHE_VERSION {
-        cache
-    } else {
-        CohortSpendCache::default()
-    }
+pub(in crate::sidebar) fn read_cohort_spend_cache(path: &Path) -> Arc<CohortSpendCache> {
+    crate::disk::parse_cache::read_json_cache_matching(path, |cache: &CohortSpendCache| {
+        cache.version == COHORT_SPEND_CACHE_VERSION
+    })
 }
 
 fn cache_due(cache: &CohortSpendCache, now_ms: u64) -> bool {
@@ -182,15 +180,15 @@ mod tests {
             )]),
         };
         crate::disk::atomic::write_temp_then_rename_cache(&path, &cache).unwrap();
-        assert_eq!(read_cohort_spend_cache(&path), cache);
+        assert_eq!(*read_cohort_spend_cache(&path), cache);
 
         let mut stale = cache;
         stale.version += 1;
         crate::disk::atomic::write_temp_then_rename_cache(&path, &stale).unwrap();
-        assert_eq!(read_cohort_spend_cache(&path), CohortSpendCache::default());
+        assert_eq!(*read_cohort_spend_cache(&path), CohortSpendCache::default());
         stale.version = 2;
         crate::disk::atomic::write_temp_then_rename_cache(&path, &stale).unwrap();
-        assert_eq!(read_cohort_spend_cache(&path), CohortSpendCache::default());
+        assert_eq!(*read_cohort_spend_cache(&path), CohortSpendCache::default());
     }
 
     #[test]
