@@ -197,7 +197,7 @@ fn wake_during_reclaim_waits_for_publication_and_thaws() {
             &paths,
             entry,
             &scope,
-            HibernateConfig::default().schedule().unwrap(),
+            HibernateConfig::default().swap_schedule().unwrap(),
             || Ok(true),
             |_| {
                 let paths = &paths;
@@ -239,7 +239,7 @@ fn record_is_published_only_after_freeze_and_successful_reclaim() {
         &paths,
         entry,
         &scope,
-        HibernateConfig::default().schedule().unwrap(),
+        HibernateConfig::default().swap_schedule().unwrap(),
         || Ok(true),
         |bytes| {
             assert_eq!(bytes, 300);
@@ -282,7 +282,7 @@ fn reclaim_and_publication_failures_thaw_without_a_record() {
             &paths,
             entry,
             &scope,
-            HibernateConfig::default().schedule().unwrap(),
+            HibernateConfig::default().swap_schedule().unwrap(),
             || Ok(true),
             |_| {
                 if publication {
@@ -511,7 +511,7 @@ fn deepen_advances_once_per_due_step_and_preserves_the_stretch() {
     entry.anon_at_freeze = 600;
     entry.reclaimed_bytes = 300;
     crate::store::hibernate::record(&paths, entry.clone()).unwrap();
-    let schedule = HibernateConfig::default().schedule().unwrap();
+    let schedule = HibernateConfig::default().swap_schedule().unwrap();
     for (step, seconds, bytes) in [(1, 1800, 400), (2, 3600, 500), (3, 5400, 600)] {
         let now = jiff::Timestamp::from_second(seconds).unwrap();
         assert!(
@@ -547,7 +547,7 @@ fn equal_schedule_reclaims_all_at_freeze_and_zero_requests_advance() {
         deep_after: "30m".into(),
         ..Default::default()
     }
-    .schedule()
+    .swap_schedule()
     .unwrap();
     freeze_and_record_with(
         &paths,
@@ -577,7 +577,7 @@ fn equal_schedule_reclaims_all_at_freeze_and_zero_requests_advance() {
             &paths,
             &entry,
             &scope,
-            HibernateConfig::default().schedule().unwrap(),
+            HibernateConfig::default().swap_schedule().unwrap(),
             jiff::Timestamp::from_second(1800).unwrap(),
             |bytes| {
                 assert_eq!(bytes, 0);
@@ -601,7 +601,7 @@ fn deepen_does_not_republish_after_a_wake_during_reclaim() {
         &paths,
         &entry,
         &scope,
-        HibernateConfig::default().schedule().unwrap(),
+        HibernateConfig::default().swap_schedule().unwrap(),
         jiff::Timestamp::from_second(5400).unwrap(),
         |_| {
             std::fs::write(scope.as_path().join("cgroup.events"), "frozen 0\n").unwrap();
@@ -639,7 +639,7 @@ fn deepen_withdraws_stale_entries_and_never_recreates_a_woken_entry() {
                 &paths,
                 &entry,
                 &scope,
-                HibernateConfig::default().schedule().unwrap(),
+                HibernateConfig::default().swap_schedule().unwrap(),
                 jiff::Timestamp::from_second(1800).unwrap(),
                 |_| panic!("stale entry reclaimed")
             )

@@ -297,17 +297,7 @@ impl HibernateConfig {
                 reason: "must be at least agents.hibernate.after".into(),
             });
         }
-        Ok(Schedule {
-            after,
-            deep_after,
-            unload_after: None,
-        })
-    }
-
-    pub fn schedule(&self) -> Result<Schedule, HibernateScheduleErr> {
-        let mut schedule = self.swap_schedule()?;
-        schedule.unload_after = self.unload_after()?;
-        Ok(schedule)
+        Ok(Schedule { after, deep_after })
     }
 }
 
@@ -315,7 +305,6 @@ impl HibernateConfig {
 pub struct Schedule {
     pub(crate) after: Duration,
     deep_after: Duration,
-    pub(crate) unload_after: Option<Duration>,
 }
 
 impl Schedule {

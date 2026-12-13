@@ -15,7 +15,12 @@ fn schedule_blockers_offer_the_built_in_defaults() {
             unload_after: unload_after.into(),
             ..Default::default()
         };
-        let blocker = crate::blocker::Blocker::from(config.schedule().unwrap_err());
+        let err = config
+            .swap_schedule()
+            .err()
+            .or_else(|| config.unload_after().err())
+            .unwrap();
+        let blocker = crate::blocker::Blocker::from(err);
         let defaults = HibernateConfig::default();
         for (key, value) in [
             ("after", defaults.after),

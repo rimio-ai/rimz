@@ -319,10 +319,11 @@ impl Policy {
         config: &MachineConfig,
         keep_warm: &SeatPolicy,
     ) -> Result<Self, crate::config::HibernateScheduleErr> {
-        let schedule = config.agents.hibernate.schedule()?;
+        let swap_schedule = config.agents.hibernate.swap_schedule()?;
+        let unload_after = config.agents.hibernate.unload_after()?;
         Ok(Self {
-            swap_schedule: Some(schedule),
-            unload_after: schedule.unload_after,
+            swap_schedule: Some(swap_schedule),
+            unload_after,
             remote_control: config.remote_control.clone(),
             harness: config.harness.clone(),
             keep_warm: keep_warm.clone(),
