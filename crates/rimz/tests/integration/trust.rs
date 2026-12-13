@@ -561,8 +561,14 @@ fn folder_trust_status_grant_and_revoke_scope() {
         .args(["trust", "grant", "--harness", "absent,codex"])
         .assert()
         .failure()
-        .stderr(contains("unknown or undetected"))
-        .stderr(contains("codex already decided"));
+        .stderr(contains("unknown or undetected"));
+    assert!(
+        rimz::trust::status_with_roots(&env.project_root, &env.rimz_home())
+            .unwrap()
+            .items
+            .iter()
+            .all(|item| item.state == rimz::trust::ItemState::New)
+    );
     command()
         .args([
             "trust",
@@ -3030,4 +3036,306 @@ fn trust_status_heading_summarizes_mixed_item_states() {
     let stdout = String::from_utf8_lossy(&mixed_changed.stdout);
     assert!(stdout.contains("trust: 1 granted, 1 changed"), "{stdout}");
     assert!(!stdout.contains("trust: stale"), "{stdout}");
+}
+
+#[test]
+fn trust_grant_clears_folder_trust_dismissal_only_after_success() {
+    let env = Env::new();
+    env.write_config(
+        &env.project_root,
+        "[tasks.real]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+    );
+    let ws_dir = env
+        .rimz_home()
+        .join("trust")
+        .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str());
+    let dismissal = ws_dir.join("folder-trust-prompt.toml");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(&dismissal, "declined = [\"claude\"]\n").unwrap();
+
+    env.rimz()
+        .args(["trust", "grant", "task:missing"])
+        .assert()
+        .failure();
+    assert!(
+        dismissal.exists(),
+        "failed selector grant must not clear folder-trust dismissal"
+    );
+
+    let items_blocker = ws_dir.join("items");
+    std::fs::write(&items_blocker, "block items dir").unwrap();
+    env.rimz().args(["trust", "grant"]).assert().failure();
+    assert!(
+        dismissal.exists(),
+        "failed room-wide grant must not clear folder-trust dismissal"
+    );
+    std::fs::remove_file(&items_blocker).unwrap();
+
+    env.rimz()
+        .args(["trust", "grant", "task:real"])
+        .assert()
+        .success();
+    assert!(
+        !dismissal.exists(),
+        "successful selector grant clears folder-trust dismissal"
+    );
+
+    std::fs::write(&dismissal, "declined = [\"claude\"]\n").unwrap();
+    env.rimz().args(["trust", "grant"]).assert().success();
+    assert!(
+        !dismissal.exists(),
+        "successful room-wide grant clears folder-trust dismissal"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn trust_grant_harness_with_selector_grants_only_named_item_and_rejects_unknown_without_writes() {
+    let env = Env::new();
+    std::fs::create_dir(env.project_root.join(".git")).unwrap();
+    std::fs::write(env.project_root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[[agents]]\nname = \"claude\"\nenv = { A = \"1\" }\n\n",
+            "[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+        ),
+    );
+    let bin = write_env_dump_shim(&env, "codex");
+    let config = env.home_root.join("codex.toml");
+    std::fs::write(&config, "# preserved\n").unwrap();
+    let command = || {
+        let mut cmd = env.rimz();
+        cmd.env("PATH", &bin).env("RIMZ_CODEX_CONFIG", &config);
+        cmd
+    };
+
+    for args in [
+        &["trust", "grant", "--harness", "absent"][..],
+        &["trust", "grant", "--harness", "task:nightly"][..],
+        &["trust", "grant", "--harness", "absent,codex"][..],
+    ] {
+        let out = command().args(args).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "{args:?} must fail on unknown harness:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("unknown or undetected"),
+            "{args:?} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let status = rimz::trust::status_with_roots(&env.project_root, &env.rimz_home()).unwrap();
+        assert!(
+            status
+                .items
+                .iter()
+                .all(|item| item.state == rimz::trust::ItemState::New),
+            "{args:?} must write no project trust record: {:?}",
+            status.items
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "# preserved\n",
+            "{args:?} must write no provider folder trust"
+        );
+    }
+
+    let granted = command()
+        .args([
+            "trust",
+            "grant",
+            "--harness",
+            "codex",
+            "task:nightly",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        granted.status.success(),
+        "combined --harness codex task:nightly must succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&granted.stdout),
+        String::from_utf8_lossy(&granted.stderr),
+    );
+    let report: serde_json::Value = serde_json::from_slice(&granted.stdout).unwrap();
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item["id"] == "task:nightly")
+            .unwrap()["state"],
+        "granted",
+        "{report}"
+    );
+    assert_eq!(
+        items
+            .iter()
+            .find(|item| item["id"] == "env:claude")
+            .unwrap()["state"],
+        "new",
+        "combined --harness codex task:nightly must grant only task:nightly:\n{report}"
+    );
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("trust_level = \"trusted\""),
+        "codex folder trust must be written"
+    );
+
+    env.rimz()
+        .args(["accounts", "add", "claude", "team"])
+        .assert()
+        .success();
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[accounts]\nclaude = \"team\"\n\n",
+            "[[agents]]\nname = \"claude\"\nenv = { A = \"1\" }\n\n",
+            "[tasks.nightly]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+        ),
+    );
+    let claude_bin = write_env_dump_shim(&env, "claude");
+    let granted_account = crate::common::hermetic_providers(&env, &mut env.rimz())
+        .env("PATH", &claude_bin)
+        .args([
+            "trust",
+            "grant",
+            "account:claude",
+            "--harness",
+            "claude",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        granted_account.status.success(),
+        "granting pending account:claude with --harness claude must succeed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&granted_account.stdout),
+        String::from_utf8_lossy(&granted_account.stderr),
+    );
+    let account_report: serde_json::Value =
+        serde_json::from_slice(&granted_account.stdout).unwrap();
+    let claude_row = account_report["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "claude")
+        .unwrap();
+    assert_eq!(claude_row["login"], "team", "{account_report}");
+    assert_eq!(claude_row["state"], "decided", "{account_report}");
+    assert!(
+        env.rimz_home()
+            .join("accounts/claude/team/.claude.json")
+            .exists(),
+        "team account folder trust file must be written"
+    );
+}
+
+#[test]
+fn trust_revoke_json_includes_project_and_lsp_reconcile_warnings() {
+    use serde_json::json;
+
+    let env = Env::new();
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    let stub = crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"));
+    let root = env.project_root.canonicalize().unwrap();
+    env.write_config(
+        &env.project_root,
+        &format!(
+            concat!(
+                "[[hooks]]\nevent = 'stop'\ncommand = 'true'\n\n",
+                "[lsp.servers.proj]\ncommand = [{stub:?}]\nextensions = ['py']\nroot-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n",
+            ),
+            stub = stub
+        ),
+    );
+    env.rimz().args(["trust", "grant"]).assert().success();
+
+    let dir = env
+        .runtime_root
+        .join("rimz/lsp")
+        .join(rimz::lsp::registry::key(&root, "proj").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = json!({
+        "root": root,
+        "project": env.project_root,
+        "server": "proj",
+        "nonce": "dead-sock",
+        "broker_pid": std::process::id(),
+        "broker_start_token": rimz::proc::process_start_token(std::process::id()).unwrap(),
+        "server_pid": null,
+        "server_start_token": null,
+        "state": {"dormant": {"since_ms": 0, "reason": null}},
+        "started_at_ms": 0,
+        "ready_at_ms": null,
+        "estimate_bytes": 0,
+        "settings_hash": "proj-hash",
+        "request_count": 0,
+        "last_request_at_ms": null,
+        "peak_rss_kb": 0,
+        "leases": []
+    });
+    std::fs::write(dir.join("entry.json"), entry.to_string()).unwrap();
+
+    let revoke_json_out = env
+        .rimz()
+        .args(["trust", "revoke", "--json"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&revoke_json_out.stdout);
+    let stderr = String::from_utf8_lossy(&revoke_json_out.stderr);
+    assert!(
+        revoke_json_out.status.success(),
+        "revoke --json must succeed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let body: serde_json::Value = serde_json::from_slice(&revoke_json_out.stdout).unwrap();
+    let warnings: Vec<&str> = body["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry.as_str())
+        .collect();
+    assert!(
+        warnings.iter().any(|w| w.contains("hooks")),
+        "revoke --json warnings must include project warnings: {body}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("trust: lsp:") && w.contains("proj")),
+        "revoke --json warnings must include LSP reconcile warnings: {body}"
+    );
+    assert!(
+        stderr.contains("warning: ") && stderr.contains("hooks") && stderr.contains("trust: lsp:"),
+        "revoke --json stderr must print warnings:\n{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("trust: lsp:").count(),
+        1,
+        "revoke --json stderr must not duplicate LSP reconcile warning:\n{stderr}"
+    );
+
+    env.rimz().args(["trust", "grant"]).assert().success();
+    let revoke_human = env
+        .rimz()
+        .args(["--color", "never", "trust", "revoke"])
+        .output()
+        .unwrap();
+    assert!(revoke_human.status.success());
+    let human_stdout = String::from_utf8_lossy(&revoke_human.stdout);
+    let human_stderr = String::from_utf8_lossy(&revoke_human.stderr);
+    assert!(
+        human_stdout.contains("warnings:")
+            && human_stdout.contains("hooks")
+            && human_stdout.contains("trust: lsp:")
+            && human_stdout.contains("proj"),
+        "revoke human output must list project and LSP warnings:\n{human_stdout}"
+    );
+    assert!(
+        human_stderr.contains("trust: lsp:") && human_stderr.contains("proj"),
+        "revoke human stderr must keep LSP reconcile warning:\n{human_stderr}"
+    );
 }

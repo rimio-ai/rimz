@@ -575,7 +575,6 @@ fn birth_prompt_offers_summary_dismisses_and_grant_cleans_dismissal() {
     assert!(birth_prompt_due(dir.path(), home.path()));
 
     grant_with_roots(dir.path(), home.path()).expect("grant");
-    assert!(!dismissal_path.exists());
     assert!(!birth_prompt_due(dir.path(), home.path()));
 }
 
@@ -3481,4 +3480,134 @@ fn malformed_birth_prompt_dismissal_reads_as_no_dismissal() {
         birth_prompt_with_roots(dir.path(), home.path()),
         Err(TrustErr::Io { path: err_path, .. }) if err_path == path
     ));
+}
+
+#[test]
+fn grant_all_warns_and_keeps_item_ungranted_when_materialize_fails() {
+    let dir = project_with("");
+    write_definition_file(
+        dir.path(),
+        "agents/coder.md",
+        "---\ndescription: Coder\nharness: claude\n---\nCoder.\n",
+    );
+    write_definition_file(
+        dir.path(),
+        "agents/helper.md",
+        "---\ndescription: Helper\nharness: claude\n---\nHelper.\n",
+    );
+    let home = tempdir().expect("home");
+    let coder_id = ItemId::new(ItemKind::Agent, "coder");
+    let helper_id = ItemId::new(ItemKind::Agent, "helper");
+
+    let scanned = super::scan::scan_project(dir.path(), home.path());
+    std::fs::remove_file(dir.path().join(".rimz/agents/coder.md")).expect("remove coder");
+
+    let report = grant_scanned_with_roots(dir.path(), home.path(), scanned)
+        .expect("grant_scanned_with_roots succeeds with warning");
+    assert_eq!(find_item(&report, &helper_id).state, ItemState::Granted);
+    assert_ne!(find_item(&report, &coder_id).state, ItemState::Granted);
+    assert!(
+        !is_item_granted_with_roots(dir.path(), home.path(), &coder_id)
+            .expect("coder must stay ungranted")
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("agent:coder")),
+        "expected warning naming agent:coder, got {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn grant_offer_leaves_edited_items_held_and_grants_unchanged_items() {
+    let dir = project_with(
+        "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'v1']\n\
+         [tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'b1']\n\
+         [tasks.gamma]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'g1']\n",
+    );
+    let home = tempdir().expect("home");
+    let alpha = ItemId::new(ItemKind::Task, "alpha");
+    let beta = ItemId::new(ItemKind::Task, "beta");
+    let gamma = ItemId::new(ItemKind::Task, "gamma");
+
+    grant_item_with_roots(dir.path(), home.path(), &alpha).expect("initial alpha grant");
+    std::fs::write(
+        dir.path().join(".rimz/config.toml"),
+        "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'v2']\n\
+         [tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'b1']\n\
+         [tasks.gamma]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'g1']\n",
+    )
+    .expect("edit alpha before offer");
+
+    let offer = birth_prompt_with_roots(dir.path(), home.path())
+        .expect("offer")
+        .expect("three pending items");
+    assert_eq!(offer.items.len(), 3);
+
+    std::fs::write(
+        dir.path().join(".rimz/config.toml"),
+        "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'v3']\n\
+         [tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'b2']\n\
+         [tasks.gamma]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'g1']\n",
+    )
+    .expect("edit alpha and beta after offer");
+
+    let outcome = grant_offer_with_roots(home.path(), &offer).expect("grant offer");
+    assert_eq!(outcome.granted, vec![gamma.clone()]);
+    assert_eq!(outcome.stale, vec![alpha.clone(), beta.clone()]);
+    assert_eq!(find_item(&outcome.report, &alpha).state, ItemState::Changed);
+    assert_eq!(find_item(&outcome.report, &beta).state, ItemState::New);
+    assert_eq!(find_item(&outcome.report, &gamma).state, ItemState::Granted);
+
+    let after = status_with_roots(dir.path(), home.path()).expect("status after");
+    assert_eq!(find_item(&after, &alpha).state, ItemState::Changed);
+    assert_eq!(find_item(&after, &beta).state, ItemState::New);
+    assert_eq!(find_item(&after, &gamma).state, ItemState::Granted);
+}
+
+#[test]
+fn granting_unrelated_item_preserves_birth_prompt_dismissal() {
+    let dir = project_with("[accounts]\nclaude = 'work'\n");
+    let home = tempdir().expect("home");
+    let account = ItemId::new(ItemKind::Account, "claude");
+    let task = ItemId::new(ItemKind::Task, "sync");
+
+    let initial = birth_prompt_with_roots(dir.path(), home.path())
+        .expect("initial birth prompt")
+        .expect("account pending");
+    assert_eq!(initial.item_ids(), vec![account.clone()]);
+    dismiss_birth_prompt_offer_with_roots(dir.path(), home.path(), &initial).expect("dismiss");
+    assert!(
+        birth_prompt_with_roots(dir.path(), home.path())
+            .expect("dismissed check")
+            .is_none()
+    );
+
+    std::fs::write(
+        dir.path().join(".rimz/config.toml"),
+        "[accounts]\nclaude = 'work'\n\n\
+         [tasks.sync]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+    )
+    .expect("add task");
+    grant_item_with_roots(dir.path(), home.path(), &task).expect("grant unrelated task");
+
+    assert!(
+        birth_prompt_with_roots(dir.path(), home.path())
+            .expect("birth prompt after unrelated grant")
+            .is_none(),
+        "granting an unrelated item must not clear dismissal for an unchanged pending set"
+    );
+
+    std::fs::write(
+        dir.path().join(".rimz/config.toml"),
+        "[accounts]\nclaude = 'personal'\n\n\
+         [tasks.sync]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['true']\n",
+    )
+    .expect("edit pending account");
+    let changed = birth_prompt_with_roots(dir.path(), home.path())
+        .expect("birth prompt after pending change")
+        .expect("changed pending set must re-prompt");
+    assert_eq!(changed.item_ids(), vec![account]);
 }

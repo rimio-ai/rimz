@@ -247,9 +247,17 @@ pub struct TrustOffer {
 }
 
 impl TrustOffer {
+    #[cfg(test)]
     fn item_ids(&self) -> Vec<ItemId> {
         self.items.iter().map(|item| item.id.clone()).collect()
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct OfferGrant {
+    pub report: TrustReport,
+    pub granted: Vec<ItemId>,
+    pub stale: Vec<ItemId>,
 }
 
 pub fn item_offer(project_root: &Path, ids: &[ItemId]) -> Result<Option<TrustOffer>> {
@@ -274,12 +282,88 @@ fn item_offer_with_roots(
     ))
 }
 
-pub fn grant_offer(offer: &TrustOffer) -> Result<TrustReport> {
+pub fn grant_offer(offer: &TrustOffer) -> Result<OfferGrant> {
     grant_offer_with_roots(&rimz_home(), offer)
 }
 
-fn grant_offer_with_roots(config_root: &Path, offer: &TrustOffer) -> Result<TrustReport> {
-    grant_items_with_roots(&offer.project_root, config_root, &offer.item_ids())
+fn grant_offer_with_roots(config_root: &Path, offer: &TrustOffer) -> Result<OfferGrant> {
+    let workspace_id = WorkspaceId::from_project_root(&offer.project_root);
+    let mut scanned = scan::scan_project(&offer.project_root, config_root);
+    let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
+    let now = Timestamp::now();
+    let mut granted = Vec::new();
+    let mut stale = Vec::new();
+
+    for offered in &offer.items {
+        let Some(expected_digest) = offered.current_digest.as_deref() else {
+            stale.push(offered.id.clone());
+            continue;
+        };
+        match scanned.items.get(&offered.id).cloned() {
+            Some(scan::ScannedItem::Ready {
+                digest,
+                source_path,
+                content,
+            }) if digest == expected_digest => {
+                let (fresh_digest, granted_content) = match scan::materialize_item_content(
+                    &scanned,
+                    &offered.id,
+                    &digest,
+                    &content,
+                ) {
+                    Ok(materialized) => materialized,
+                    Err(reason) => {
+                        record_materialize_failure(&mut scanned, &offered.id, source_path, reason);
+                        stale.push(offered.id.clone());
+                        continue;
+                    }
+                };
+                if fresh_digest != expected_digest {
+                    if let Some(scan::ScannedItem::Ready {
+                        digest: scanned_digest,
+                        ..
+                    }) = scanned.items.get_mut(&offered.id)
+                    {
+                        *scanned_digest = fresh_digest;
+                    }
+                    stale.push(offered.id.clone());
+                    continue;
+                }
+                write_granted_record(
+                    &offer.project_root,
+                    config_root,
+                    &workspace_id,
+                    &mut scanned,
+                    &mut records,
+                    &offered.id,
+                    &digest,
+                    fresh_digest,
+                    granted_content,
+                    now,
+                )?;
+                granted.push(offered.id.clone());
+            }
+            _ => {
+                stale.push(offered.id.clone());
+            }
+        }
+    }
+
+    if !granted.is_empty() {
+        let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
+    }
+    let report = assemble_report(
+        &offer.project_root,
+        config_root,
+        workspace_id,
+        scanned,
+        &records,
+    )?;
+    Ok(OfferGrant {
+        report,
+        granted,
+        stale,
+    })
 }
 
 fn birth_prompt_with_roots(project_root: &Path, config_root: &Path) -> Result<Option<TrustOffer>> {
@@ -383,7 +467,7 @@ pub fn consume_legacy_notice(project_root: &Path) -> Result<bool> {
     consume_legacy_notice_with_roots(project_root, &rimz_home())
 }
 
-pub fn consume_legacy_notice_with_roots(project_root: &Path, config_root: &Path) -> Result<bool> {
+fn consume_legacy_notice_with_roots(project_root: &Path, config_root: &Path) -> Result<bool> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     store::remove_legacy_trust_file(config_root, &workspace_id)
 }
@@ -396,23 +480,38 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
 }
 
 pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
+    let scanned = scan::scan_project(project_root, config_root);
+    grant_scanned_with_roots(project_root, config_root, scanned)
+}
+
+fn grant_scanned_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    mut scanned: scan::ScannedProject,
+) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
-    let mut scanned = scan::scan_project(project_root, config_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
     let now = Timestamp::now();
 
-    let ready_items: Vec<(ItemId, String, scan::ScanContent)> = scanned
+    let ready_items: Vec<(ItemId, String, Option<PathBuf>, scan::ScanContent)> = scanned
         .items
         .iter()
         .filter_map(|(id, item)| match item {
             scan::ScannedItem::Ready {
-                digest, content, ..
-            } => Some((id.clone(), digest.clone(), content.clone())),
+                digest,
+                source_path,
+                content,
+            } => Some((
+                id.clone(),
+                digest.clone(),
+                source_path.clone(),
+                content.clone(),
+            )),
             scan::ScannedItem::Unreadable { .. } => None,
         })
         .collect();
 
-    for (id, digest, content) in ready_items {
+    for (id, digest, source_path, content) in ready_items {
         let unchanged = records
             .valid
             .get(&id)
@@ -423,27 +522,23 @@ pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<Trust
         let (fresh_digest, granted_content) =
             match scan::materialize_item_content(&scanned, &id, &digest, &content) {
                 Ok(materialized) => materialized,
-                Err(_) => continue,
+                Err(reason) => {
+                    record_materialize_failure(&mut scanned, &id, source_path, reason);
+                    continue;
+                }
             };
-        let record = store::ItemGrantRecord {
-            project_root: project_root.to_path_buf(),
-            item: id.clone(),
-            digest: fresh_digest.clone(),
-            granted_at: now,
-            content: granted_content,
-        };
-        let path = store::write_item_record(config_root, &workspace_id, &record)?;
-        records.corrupt.retain(|corrupt| corrupt.path != path);
-        if fresh_digest != digest
-            && let Some(scan::ScannedItem::Ready {
-                digest: scanned_digest,
-                ..
-            }) = scanned.items.get_mut(&id)
-        {
-            *scanned_digest = fresh_digest;
-        }
-        let header = Arc::new(store::ItemGrantHeader::from(&record));
-        records.valid.insert(id, (path, header));
+        write_granted_record(
+            project_root,
+            config_root,
+            &workspace_id,
+            &mut scanned,
+            &mut records,
+            &id,
+            &digest,
+            fresh_digest,
+            granted_content,
+            now,
+        )?;
     }
 
     let removed_ids: Vec<ItemId> = records
@@ -464,7 +559,6 @@ pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<Trust
     }
 
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
-    store::remove_birth_prompt_dismissal(&store::birth_prompt_path(config_root, &workspace_id));
 
     assemble_report(project_root, config_root, workspace_id, scanned, &records)
 }
@@ -499,25 +593,18 @@ fn grant_items_with_roots(
                     item: id.clone(),
                     reason,
                 })?;
-                let record = store::ItemGrantRecord {
-                    project_root: project_root.to_path_buf(),
-                    item: id.clone(),
-                    digest: fresh_digest.clone(),
-                    granted_at: now,
-                    content: granted_content,
-                };
-                let path = store::write_item_record(config_root, &workspace_id, &record)?;
-                records.corrupt.retain(|corrupt| corrupt.path != path);
-                if fresh_digest != digest
-                    && let Some(scan::ScannedItem::Ready {
-                        digest: scanned_digest,
-                        ..
-                    }) = scanned.items.get_mut(id)
-                {
-                    *scanned_digest = fresh_digest;
-                }
-                let header = Arc::new(store::ItemGrantHeader::from(&record));
-                records.valid.insert(id.clone(), (path, header));
+                write_granted_record(
+                    project_root,
+                    config_root,
+                    &workspace_id,
+                    &mut scanned,
+                    &mut records,
+                    id,
+                    &digest,
+                    fresh_digest,
+                    granted_content,
+                    now,
+                )?;
             }
             Some(scan::ScannedItem::Unreadable { reason, .. }) => {
                 return Err(TrustErr::UnreadableItem {
@@ -541,18 +628,71 @@ fn grant_items_with_roots(
     }
 
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
-    store::remove_birth_prompt_dismissal(&store::birth_prompt_path(config_root, &workspace_id));
     assemble_report(project_root, config_root, workspace_id, scanned, &records)
 }
 
-pub fn revoke_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
+#[allow(clippy::too_many_arguments)]
+fn write_granted_record(
+    project_root: &Path,
+    config_root: &Path,
+    workspace_id: &WorkspaceId,
+    scanned: &mut scan::ScannedProject,
+    records: &mut store::LoadedRecordHeaders,
+    id: &ItemId,
+    scanned_digest_before: &str,
+    fresh_digest: String,
+    granted_content: store::GrantedContent,
+    granted_at: Timestamp,
+) -> Result<()> {
+    let record = store::ItemGrantRecord {
+        project_root: project_root.to_path_buf(),
+        item: id.clone(),
+        digest: fresh_digest.clone(),
+        granted_at,
+        content: granted_content,
+    };
+    let path = store::write_item_record(config_root, workspace_id, &record)?;
+    records.corrupt.retain(|corrupt| corrupt.path != path);
+    if fresh_digest != scanned_digest_before
+        && let Some(scan::ScannedItem::Ready {
+            digest: scanned_digest,
+            ..
+        }) = scanned.items.get_mut(id)
+    {
+        *scanned_digest = fresh_digest;
+    }
+    let header = Arc::new(store::ItemGrantHeader::from(&record));
+    records.valid.insert(id.clone(), (path, header));
+    Ok(())
+}
+
+fn record_materialize_failure(
+    scanned: &mut scan::ScannedProject,
+    id: &ItemId,
+    source_path: Option<PathBuf>,
+    reason: String,
+) {
+    scanned.warnings.push(format!(
+        "could not grant {}: {reason}",
+        id.display_escaped()
+    ));
+    scanned.items.insert(
+        id.clone(),
+        scan::ScannedItem::Unreadable {
+            reason,
+            source_path,
+        },
+    );
+}
+
+fn revoke_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     store::remove_all_item_records(config_root, &workspace_id)?;
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
     status_with_roots(project_root, config_root)
 }
 
-pub fn revoke_item_with_roots(
+fn revoke_item_with_roots(
     project_root: &Path,
     config_root: &Path,
     id: &ItemId,
