@@ -3242,7 +3242,7 @@ fn place_conflicts_with_extras(place: &Place, existing: bool, extras: &[String])
     match place {
         Place::Root => false,
         Place::Tree(_) => has_extra_flag(extras, "--channel"),
-        Place::Cwd(_) => existing || has_extra_flag(extras, "--existing"),
+        Place::Cwd(_) => existing,
     }
 }
 

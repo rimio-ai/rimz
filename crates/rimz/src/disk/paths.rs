@@ -1742,7 +1742,7 @@ fn command_history_dir_under(home: &Path) -> PathBuf {
     home.join("command-history")
 }
 
-pub fn command_history_path_under(home: &Path) -> PathBuf {
+pub(crate) fn command_history_path_under(home: &Path) -> PathBuf {
     command_history_dir_under(home).join("commands.json")
 }
 
