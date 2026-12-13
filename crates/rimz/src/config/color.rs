@@ -281,14 +281,7 @@ pub fn parse_hex(value: &str) -> Result<(u8, u8, u8), String> {
 
 pub fn nearest_xterm_index(red: u8, green: u8, blue: u8) -> u8 {
     let mut best = (u32::MAX, 16_u8);
-    for index in 16..=231 {
-        let (r, g, b) = xterm_rgb(index);
-        let distance = distance_squared((red, green, blue), (r, g, b));
-        if distance < best.0 {
-            best = (distance, index);
-        }
-    }
-    for index in 232..=255 {
+    for index in 16..=255 {
         let (r, g, b) = xterm_rgb(index);
         let distance = distance_squared((red, green, blue), (r, g, b));
         if distance < best.0 {
