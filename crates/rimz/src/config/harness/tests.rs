@@ -739,3 +739,108 @@ fn idle_compact_rejects_bad_values() {
             );
     }
 }
+
+#[test]
+fn off_or_duration_codecs_keep_warm_and_token_display_pin() {
+    let fields: [(&str, &str, Duration, &str); 3] = [
+        (
+            "typing_hold",
+            "30s",
+            Duration::from_secs(30),
+            "harness.typing_hold must be off or a non-zero duration such as 30s",
+        ),
+        (
+            "cache_keepalive_max",
+            "6h",
+            Duration::from_secs(6 * 3600),
+            "harness.cache_keepalive_max must be off or a non-zero duration such as 6h",
+        ),
+        (
+            "keep_warm_min_ttl",
+            "15m",
+            Duration::from_secs(15 * 60),
+            "harness.keep_warm_min_ttl must be off or a duration such as 15m",
+        ),
+    ];
+
+    for (field, sample, expected_duration, expected_err) in fields {
+        for (raw, expected) in [("off", None), (sample, Some(expected_duration))] {
+            let config: HarnessConfig =
+                toml::from_str(&format!("{field} = {raw:?}")).expect("valid field value");
+            let parsed = match field {
+                "typing_hold" => config.typing_hold,
+                "cache_keepalive_max" => config.cache_keepalive_max,
+                "keep_warm_min_ttl" => config.keep_warm_min_ttl,
+                other => unreachable!("unexpected field {other}"),
+            };
+            assert_eq!(parsed, expected, "{field}={raw}");
+            let encoded = toml::to_string(&config).expect("serialize harness config");
+            let table: toml::Table = toml::from_str(&encoded).expect("parse rendered table");
+            assert_eq!(
+                table.get(field).and_then(toml::Value::as_str),
+                Some(raw),
+                "{field}={raw}: {encoded}"
+            );
+            assert_eq!(
+                toml::from_str::<HarnessConfig>(&encoded).expect("reparse harness config"),
+                config,
+                "{field}={raw}"
+            );
+        }
+
+        for bad in ["0s", "bogus"] {
+            let err = toml::from_str::<HarnessConfig>(&format!("{field} = {bad:?}")).unwrap_err();
+            assert_eq!(err.message(), expected_err, "{field}={bad}: {err}");
+        }
+
+        let wrong_type = toml::from_str::<HarnessConfig>(&format!("{field} = 30")).unwrap_err();
+        assert_eq!(
+            wrong_type.message(),
+            "invalid type: integer `30`, expected a string",
+            "{field}=30: {wrong_type}"
+        );
+        assert_ne!(wrong_type.message(), expected_err, "{field}=30");
+    }
+
+    assert_eq!("off".parse::<KeepWarm>(), Ok(KeepWarm::Off));
+    assert_eq!(
+        "2h".parse::<KeepWarm>(),
+        Ok(KeepWarm::For(Duration::from_secs(7200)))
+    );
+    let kw_err = "0s".parse::<KeepWarm>().unwrap_err();
+    assert_eq!(kw_err, KeepWarmParseError);
+    assert_eq!(
+        kw_err.to_string(),
+        "keep-warm takes off or a duration such as 2h"
+    );
+
+    assert_eq!(
+        [
+            AutoCompactWindow::Off.to_string(),
+            AutoCompactWindow::Tokens(272_000).to_string(),
+            AutoCompactWindow::Tokens(272_001).to_string(),
+            IdleCompact::Off.to_string(),
+            IdleCompact::Tokens(100_000).to_string(),
+            IdleCompact::Tokens(100_001).to_string(),
+        ],
+        ["off", "272k", "272001", "off", "100k", "100001"]
+    );
+}
+
+#[test]
+fn harness_durations_accept_days_and_refuse_milliseconds() {
+    let day = Duration::from_secs(86_400);
+    let config: HarnessConfig = toml::from_str("typing_hold = \"1d\"").expect("1d typing_hold");
+    assert_eq!(config.typing_hold, Some(day));
+    let err = toml::from_str::<HarnessConfig>("typing_hold = \"500ms\"").unwrap_err();
+    assert_eq!(
+        err.message(),
+        "harness.typing_hold must be off or a non-zero duration such as 30s"
+    );
+
+    assert_eq!("1d".parse::<KeepWarm>(), Ok(KeepWarm::For(day)));
+    assert_eq!(
+        "500ms".parse::<KeepWarm>().unwrap_err().to_string(),
+        "keep-warm takes off or a duration such as 2h"
+    );
+}

@@ -344,3 +344,14 @@ fn loop_memo_isolates_frames_with_differing_home() {
     assert!(!rel_home.tasks.0.contains_key("tilde"));
     assert!(rel_home.skipped_tasks.0.contains_key("tilde"));
 }
+
+#[test]
+fn default_timeout_accepts_days_and_refuses_milliseconds_with_unit_list() {
+    let config: LoopConfig =
+        toml::from_str("default-timeout = \"1d\"\n").expect("1d default timeout");
+    assert_eq!(config.default_timeout.as_deref(), Some("1d"));
+
+    let err = toml::from_str::<LoopConfig>("default-timeout = \"500ms\"\n")
+        .expect_err("millisecond default timeout");
+    assert_eq!(err.message(), "unknown duration unit `ms`; use s/m/h/d");
+}

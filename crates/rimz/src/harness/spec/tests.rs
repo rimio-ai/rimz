@@ -5758,3 +5758,29 @@ fn harness_refusal_sanitizes_pack_model_and_team_role_control_sequences() {
         "{team_rendered:?}"
     );
 }
+
+#[test]
+fn effective_auto_compact_applies_machine_default_only_to_enforced_kinds() {
+    let cases = [
+        ("", "claude", Some("272000")),
+        ("", "antigravity", Some("272000")),
+        ("", "amp", None),
+        ("auto_compact = '300k'", "claude", Some("300000")),
+        ("auto_compact = '300k'", "amp", None),
+        ("auto_compact = 'off'", "claude", None),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(toml_text, kind, _)| {
+            let harness: crate::config::HarnessConfig = toml::from_str(toml_text).unwrap();
+            let mut profile = ResolvedProfile::bare(kind);
+            profile.auto_compact_default = harness.auto_compact_default();
+            (toml_text, kind, profile.effective_auto_compact())
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(toml_text, kind, want)| (toml_text, kind, want.map(str::to_owned)))
+        .collect();
+    assert_eq!(actual, expected);
+}

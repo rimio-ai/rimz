@@ -565,4 +565,48 @@ when = { kind = ["waiting"], worktree = ["feat/*"], handle = ["@planner"] }
             Err(NotificationsConfigErr::ReservedTemplateVar { var, .. }) if var == "title"
         ));
     }
+
+    #[test]
+    fn unknown_template_var_and_at_prefixed_bad_handle_glob_keep_exact_messages() {
+        let unknown = NotificationsPrefs {
+            handler: vec![NotifyHandler {
+                name: Some("bad".to_owned()),
+                command: "notify {{nope}}".to_owned(),
+                ..NotifyHandler::default()
+            }],
+            ..NotificationsPrefs::default()
+        };
+        assert_eq!(
+            unknown.validate().unwrap_err().to_string(),
+            "unknown notification template variable `{{nope}}` in [notifications.handler #1 `bad`].command; supported variables: kind, agent, handle, status, worktree, task, count, unread, pane, root, title, body"
+        );
+
+        let bad_handle = NotificationsPrefs {
+            handler: vec![NotifyHandler {
+                command: "notify".to_owned(),
+                when: NotifyCondition {
+                    handle: vec!["@[".to_owned()],
+                    ..NotifyCondition::default()
+                },
+                ..NotifyHandler::default()
+            }],
+            ..NotificationsPrefs::default()
+        };
+        let normalized_err = Pattern::new("[").unwrap_err().to_string();
+        let err = bad_handle.validate().unwrap_err();
+        assert_eq!(
+            err,
+            NotificationsConfigErr::InvalidGlob {
+                field: "[notifications.handler #1].when.handle".to_owned(),
+                pattern: "@[".to_owned(),
+                error: normalized_err.clone(),
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "invalid notification glob `@[` in [notifications.handler #1].when.handle: {normalized_err}"
+            )
+        );
+    }
 }
