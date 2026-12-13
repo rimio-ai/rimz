@@ -1,6 +1,7 @@
 //! CLI coverage for room-fleet and provider-account dollar caps.
 
 use assert_cmd::assert::OutputAssertExt;
+use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 
 use crate::common::Env;
@@ -962,4 +963,20 @@ fn budget_lift_continue_is_withdrawn_once_the_agent_is_prompted() {
         withdrawn.last_sent_at.is_none(),
         "never typed: {withdrawn:?}"
     );
+}
+
+#[test]
+fn budget_command_rejects_provider_aliases_with_canonical_kind() {
+    let env = Env::new();
+    for (alias, canonical) in [("agy", "antigravity"), ("mcode", "minimax")] {
+        env.rimz()
+            .args(["budget", "--account", alias, "100/day", "--no-continue"])
+            .assert()
+            .failure()
+            .stderr(contains("alias"))
+            .stderr(contains(canonical))
+            .stderr(contains("remove"))
+            .stderr(contains("no durable account-spend source"))
+            .stderr(contains(format!("accounts.budget.{canonical}")).not());
+    }
 }
