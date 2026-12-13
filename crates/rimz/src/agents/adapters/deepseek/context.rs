@@ -1,21 +1,24 @@
 //! Context-fill, model, and reasoning-effort folding over `log.rs`.
 
-use super::log::{RecordKind, SessionLog, TokenUsage};
+use jiff::Timestamp;
+
+use super::log::{RecordKind, SessionLog};
+use crate::agents::context::reading::{CallSplit, ContextReading};
 use crate::agents::model_display::display_model_for_kind;
 use crate::agents::{
-    AgentCurrentUsage, AgentTokenUsage, FieldPatch, LocalContextPatch, LocalTokenPatch,
+    AgentTokenUsage, AgentUsageSummary, FieldPatch, LocalContextPatch, LocalTokenPatch,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Occupancy {
-    /// No `assistant/message.usage` and no committed compaction observed yet.
     NoneYet,
-    /// Last measured `assistant/message.usage` not superseded by compaction.
-    Measured(TokenUsage),
-    /// A committed compaction (`compaction/summary` or `compact-checkpoint`)
-    /// invalidated earlier prompt counts; dsh records no exact post-compaction
-    /// prompt token count until the next LLM call completes.
-    PostCompactionUnknown,
+    Measured {
+        call: CallSplit,
+        observed_at: Timestamp,
+    },
+    PostCompactionUnknown {
+        observed_at: Timestamp,
+    },
 }
 
 struct ContextSummary {
@@ -67,17 +70,32 @@ fn summarize(log: &SessionLog) -> ContextSummary {
                 if let Some(model) = model {
                     model_id = Some(model.clone());
                 }
-                if let Some(usage) = usage {
-                    occupancy = Occupancy::Measured(*usage);
+                if let Some(call) = usage.and_then(|usage| {
+                    CallSplit::new(
+                        Some(usage.input_tokens),
+                        usage.cache_write_tokens,
+                        usage.cache_read_tokens,
+                        Some(usage.output_tokens),
+                    )
+                    .filter(|call| !call.is_zero_input())
+                }) {
+                    occupancy = Occupancy::Measured {
+                        call,
+                        observed_at: record.time,
+                    };
                 }
             }
             RecordKind::CompactionSummary { .. } => {
-                occupancy = Occupancy::PostCompactionUnknown;
+                occupancy = Occupancy::PostCompactionUnknown {
+                    observed_at: record.time,
+                };
             }
             RecordKind::UserMessage { source_kind, .. }
                 if source_kind.as_deref() == Some("compact-checkpoint") =>
             {
-                occupancy = Occupancy::PostCompactionUnknown;
+                occupancy = Occupancy::PostCompactionUnknown {
+                    observed_at: record.time,
+                };
             }
             RecordKind::TurnStart
             | RecordKind::TurnEnd { .. }
@@ -101,13 +119,18 @@ fn summarize(log: &SessionLog) -> ContextSummary {
     }
 }
 
-pub(super) fn folded_context_pct(log: &SessionLog) -> Option<u8> {
+pub(super) fn folded_usage(log: &SessionLog) -> Option<AgentUsageSummary> {
     let summary = summarize(log);
-    let (Occupancy::Measured(usage), Some(window)) = (summary.occupancy, summary.context_window)
-    else {
-        return None;
-    };
-    (window > 0).then(|| (usage.context_tokens().saturating_mul(100) / window).min(100) as u8)
+    match summary.occupancy {
+        Occupancy::Measured { call, .. } => Some(
+            AgentUsageSummary::from_reading(ContextReading::from_call(call, Timestamp::UNIX_EPOCH))
+                .with_context_window(summary.context_window),
+        ),
+        Occupancy::PostCompactionUnknown { .. } => {
+            Some(AgentUsageSummary::cleared().with_context_window(summary.context_window))
+        }
+        Occupancy::NoneYet => None,
+    }
 }
 
 pub(super) fn refresh_context(log: &SessionLog) -> LocalContextPatch {
@@ -123,42 +146,24 @@ pub(super) fn refresh_context(log: &SessionLog) -> LocalContextPatch {
         Some(effort) => FieldPatch::Set(effort),
         None => FieldPatch::Clear,
     };
-    let tokens =
-        match summary.occupancy {
-            Occupancy::Measured(usage) => {
-                LocalTokenPatch::ReplaceCurrentPreservingSession(Some(AgentTokenUsage {
-                    context_window_size: summary.context_window,
-                    current_usage: Some(AgentCurrentUsage {
-                        input_tokens: Some(usage.input_tokens),
-                        output_tokens: Some(usage.output_tokens),
-                        cache_creation_input_tokens: usage.cache_write_tokens,
-                        cache_read_input_tokens: usage.cache_read_tokens,
-                    }),
-                    ..AgentTokenUsage::default()
-                }))
-            }
-            Occupancy::PostCompactionUnknown => LocalTokenPatch::ReplaceCurrentPreservingSession(
-                summary.context_window.map(|window| AgentTokenUsage {
-                    context_window_size: Some(window),
-                    ..AgentTokenUsage::default()
-                }),
-            ),
-            Occupancy::NoneYet if !log.has_torn_tail() => {
-                LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-                    context_window_size: summary.context_window,
-                    current_usage: Some(AgentCurrentUsage::default()),
-                    ..AgentTokenUsage::default()
-                }))
-            }
-            Occupancy::NoneYet => {
-                LocalTokenPatch::PreserveEstablished(summary.context_window.map(|window| {
-                    AgentTokenUsage {
-                        context_window_size: Some(window),
-                        ..AgentTokenUsage::default()
-                    }
-                }))
-            }
-        };
+    let tokens = match summary.occupancy {
+        Occupancy::Measured { call, observed_at } => {
+            LocalTokenPatch::ReplaceCurrentPreservingSession(Some(
+                AgentTokenUsage::from_reading(ContextReading::from_call(call, observed_at))
+                    .with_context_window(summary.context_window),
+            ))
+        }
+        Occupancy::PostCompactionUnknown { observed_at } => {
+            LocalTokenPatch::ReplaceCurrentPreservingSession(Some(
+                AgentTokenUsage::cleared(observed_at).with_context_window(summary.context_window),
+            ))
+        }
+        Occupancy::NoneYet => LocalTokenPatch::PreserveEstablished(
+            summary
+                .context_window
+                .map(|window| AgentTokenUsage::default().with_context_window(Some(window))),
+        ),
+    };
 
     LocalContextPatch {
         model_id,

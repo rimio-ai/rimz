@@ -656,13 +656,13 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
     };
     let refresh = refresh_wire_path(&path, "s1", stat, &ctx).unwrap();
     let tokens = refresh.context.tokens.clone().into_value().unwrap();
-    assert_eq!(tokens.used_percentage, Some(19));
-    // A step's count sits beside its own split and needs no scalar.
-    assert_eq!(tokens.current_context_tokens, None);
+    let reading = tokens.reading().expect("step reading");
+    assert_eq!(reading.occupancy_tokens(), Some(50_030));
     assert_eq!(
-        tokens.current_usage.unwrap().cache_read_input_tokens,
+        reading.call().and_then(|call| call.raw_cache_read()),
         Some(10_000)
     );
+    assert_eq!(tokens.current_context_tokens, None);
     assert_eq!(
         refresh.context.model_id.as_set().map(String::as_str),
         Some("kimi-for-coding")
@@ -699,7 +699,7 @@ fn usage_records_drive_context_spend_and_additive_scopes() {
         tokens.reading().and_then(|r| r.occupancy_tokens()),
         Some(12_000)
     );
-    assert_eq!(tokens.used_percentage, Some(5));
+    assert_eq!(tokens.reading().and_then(|r| r.call()), None);
 
     let parsed = spend::parse(&path, None, &super::super::PriceBook::fixture());
     let snapshot = wire::WireSnapshot::read(&path).unwrap();
@@ -788,11 +788,17 @@ fn compaction_and_effective_model_config_drive_context() {
     let attribution = wire::effective_attribution(&records);
     assert_eq!(attribution.display_model().as_deref(), Some("large"));
     assert_eq!(attribution.thinking_effort.as_deref(), Some("low"));
-    assert_eq!(wire::latest_context_tokens(&records), Some(12_000));
+    assert_eq!(
+        wire::latest_context_state(&records),
+        wire::WireContextState::Compacted {
+            tokens_after: Some(12_000),
+            observed_at: Timestamp::from_millisecond(6).ok(),
+        }
+    );
 }
 
 #[test]
-fn wire_without_usage_emits_fresh_sentinel() {
+fn wire_without_usage_emits_no_reading_or_fresh_sentinel() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wire.jsonl");
     std::fs::write(
@@ -823,8 +829,159 @@ fn wire_without_usage_emits_fresh_sentinel() {
         .tokens
         .into_value()
         .unwrap();
-    assert_eq!(tokens.used_percentage, None);
-    assert!(tokens.current_usage.unwrap().is_zero());
+    assert_eq!(tokens.context_window_size, Some(262_144));
+    assert_eq!(tokens.reading(), None);
+    assert_eq!(tokens.current_usage, None);
+}
+
+#[test]
+fn step_reading_excludes_output_and_boundaries_drop_stale_calls() {
+    use crate::agents::context::reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingShapeMarker,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("prices.json");
+    let ctx = LocalContextRefreshCtx {
+        open_permission_since: None,
+        prior_permission_settle: None,
+        login_env: &std::collections::BTreeMap::new(),
+        agent_id: "s1",
+        model_hint: None,
+        prior_session_name: None,
+        prior_model_display_name: None,
+        current_transcript_path: None,
+        prior_transcript_path: None,
+        prior_transcript_stat: None,
+        prior_spend_fold: None,
+        prior_model_context_limits_key: None,
+        shared_pricing_cache_path: &cache,
+    };
+    let refresh = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, body).unwrap();
+        let stat = TranscriptStat::from_path(&path).unwrap();
+        refresh_wire_path(&path, "s1", stat, &ctx)
+            .unwrap()
+            .context
+            .tokens
+            .into_value()
+            .unwrap()
+    };
+
+    let step_body = concat!(
+        "{\"type\":\"usage.record\",\"time\":1770000000500,\"model\":\"moonshot/kimi-k2.5\",\"usageScope\":\"turn\",\"usage\":{\"inputOther\":99999,\"output\":1}}\n",
+        "{\"type\":\"context.append_loop_event\",\"time\":1770000001000,\"event\":{\"type\":\"step.end\",\"uuid\":\"step-1\",\"usage\":{\"inputOther\":40000,\"output\":5000,\"inputCacheRead\":10000,\"inputCacheCreation\":30}}}\n",
+    );
+    let step_tokens = refresh("step.jsonl", step_body);
+    let expected_call = CallSplit::new(Some(40_000), Some(30), Some(10_000), Some(5_000)).unwrap();
+    let step_ts = Timestamp::from_millisecond(1_770_000_001_000).unwrap();
+    assert_eq!(step_tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(
+        step_tokens.reading(),
+        Some(ContextReading::from_call(expected_call, step_ts))
+    );
+    assert_eq!(
+        step_tokens
+            .reading()
+            .and_then(ContextReading::occupancy_tokens),
+        Some(50_030)
+    );
+
+    let compacted_body = format!(
+        "{step_body}{{\"type\":\"context.apply_compaction\",\"time\":1770000002000,\"tokensBefore\":50030,\"tokensAfter\":12000}}\n"
+    );
+    let compacted_tokens = refresh("compacted.jsonl", &compacted_body);
+    let cmp_ts = Timestamp::from_millisecond(1_770_000_002_000).unwrap();
+    assert_eq!(
+        compacted_tokens.reading_shape,
+        Some(ReadingShapeMarker::OccupancyProviderFigure)
+    );
+    assert_eq!(
+        compacted_tokens.reading(),
+        Some(ContextReading::occupancy_only(
+            Occupancy::tokens(12_000),
+            OccupancyMeasure::ProviderFigure,
+            cmp_ts,
+        ))
+    );
+    assert_eq!(compacted_tokens.current_usage, None);
+
+    let missing_after_body = format!(
+        "{step_body}{{\"type\":\"context.apply_compaction\",\"time\":1770000003000,\"tokensBefore\":50030}}\n"
+    );
+    let missing_after_tokens = refresh("missing-after.jsonl", &missing_after_body);
+    assert_eq!(missing_after_tokens.reading(), None);
+    assert_eq!(missing_after_tokens.current_usage, None);
+    assert_eq!(
+        missing_after_tokens.reading_observed_at,
+        Some(Timestamp::from_millisecond(1_770_000_003_000).unwrap())
+    );
+
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "kimi",
+        "s1",
+        crate::agents::AgentContext::new("kimi", step_ts),
+    );
+    let step_path = dir.path().join("step.jsonl");
+    let step_refresh = refresh_wire_path(
+        &step_path,
+        "s1",
+        TranscriptStat::from_path(&step_path).unwrap(),
+        &ctx,
+    )
+    .unwrap();
+    record.apply_local_refresh(&KIMI_DESCRIPTOR, step_refresh, step_ts);
+    assert_eq!(
+        record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|t| t.reading())
+            .and_then(ContextReading::occupancy_tokens),
+        Some(50_030)
+    );
+    let missing_path = dir.path().join("missing-after.jsonl");
+    let missing_refresh = refresh_wire_path(
+        &missing_path,
+        "s1",
+        TranscriptStat::from_path(&missing_path).unwrap(),
+        &ctx,
+    )
+    .unwrap();
+    record.apply_local_refresh(
+        &KIMI_DESCRIPTOR,
+        missing_refresh,
+        Timestamp::from_millisecond(1_770_000_003_000).unwrap(),
+    );
+    assert_eq!(
+        record.context.tokens.as_ref().and_then(|t| t.reading()),
+        None
+    );
+
+    let clear_body = format!("{step_body}{{\"type\":\"context.clear\",\"time\":1770000004000}}\n");
+    let clear_tokens = refresh("clear.jsonl", &clear_body);
+    let clear_ts = Timestamp::from_millisecond(1_770_000_004_000).unwrap();
+    assert_eq!(
+        clear_tokens.reading_shape,
+        Some(ReadingShapeMarker::OccupancyProviderFigure)
+    );
+    assert_eq!(
+        clear_tokens.reading(),
+        Some(ContextReading::occupancy_only(
+            Occupancy::tokens(0),
+            OccupancyMeasure::ProviderFigure,
+            clear_ts,
+        ))
+    );
+    assert_eq!(clear_tokens.current_usage, None);
+
+    let empty_tokens = refresh(
+        "empty.jsonl",
+        "{\"type\":\"context.append_loop_event\",\"time\":1,\"event\":{\"type\":\"tool.result\"}}\n",
+    );
+    assert_eq!(empty_tokens.reading(), None);
+    assert_eq!(empty_tokens.current_usage, None);
 }
 
 #[test]
@@ -887,7 +1044,14 @@ fn unknown_and_malformed_wire_records_do_not_block_following_facts() {
             .collect::<Vec<_>>(),
         ["valid prompt", "valid answer"]
     );
-    assert_eq!(wire::latest_context_tokens(&records), Some(10));
+    assert_eq!(
+        wire::latest_context_state(&records),
+        wire::WireContextState::Step {
+            call: crate::agents::context::reading::CallSplit::new(Some(10), None, None, None)
+                .unwrap(),
+            observed_at: Some(jiff::Timestamp::from_millisecond(7).unwrap()),
+        }
+    );
     assert_eq!(wire::usage_records(&records).len(), 1);
 }
 
@@ -1036,16 +1200,9 @@ fn live_cost_prices_the_full_file_outside_the_bounded_tail() {
             .unwrap()
             > 0.0
     );
-    assert!(
-        refresh
-            .context
-            .tokens
-            .into_value()
-            .unwrap()
-            .current_usage
-            .unwrap()
-            .is_zero()
-    );
+    let tokens = refresh.context.tokens.into_value().unwrap();
+    assert_eq!(tokens.reading(), None);
+    assert_eq!(tokens.current_usage, None);
 }
 
 #[test]

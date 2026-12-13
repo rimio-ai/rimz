@@ -65,13 +65,6 @@ pub(super) struct TokenUsage {
 }
 
 impl TokenUsage {
-    /// Total tokens occupying the prompt context window (`input + cacheRead + cacheWrite`).
-    pub(super) fn context_tokens(self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.cache_read_tokens.unwrap_or(0))
-            .saturating_add(self.cache_write_tokens.unwrap_or(0))
-    }
-
     /// True when every billable token bucket is zero.
     pub(super) fn is_empty(self) -> bool {
         self.input_tokens == 0

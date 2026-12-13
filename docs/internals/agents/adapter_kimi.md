@@ -139,7 +139,7 @@ The folds read these records:
 | `context.append_loop_event` steps and text parts | transcript: assistant steps, without thinking or tool plumbing |
 | assistant-role `context.append_message` | transcript: explicit hook or block output. User and injected context messages are ignored |
 | `config.update`, `llm.request` | attribution: display alias, provider and canonical model, thinking effort |
-| `usage.record` | cost, and the newest turn-scoped record as the current-usage split |
+| `usage.record` | cost |
 | `step.end.usage`, `context.clear`, `context.apply_compaction` | the context fill |
 | `subagent.*`, `turn.ended`, `step.begin`, `step.end`, `turn.prompt` | child derivation and the child-fired check |
 
@@ -149,15 +149,13 @@ The log also carries approval, interaction, compaction-bracket, retry, and task 
 
 The model is the effective alias: the latest `config.update` or `llm.request` `modelAlias`, else the latest `llm.request` model, else the agent's model hint, else `default_model` from `config.toml`. `wire::normalize_model_alias` strips one leading `kimi-code/` wrapper and nothing else. The thinking effort is the latest non-empty `thinkingEffort` from either record.
 
-Kimi's stock pane does not persist its live `agent.status.updated` ratio, so `wire::latest_context_tokens` derives the fill from boundaries in tail order:
+Kimi's stock pane does not persist its live `agent.status.updated` ratio, so `wire::latest_context_state` derives the context reading from boundaries in tail order:
 
-- A `step.end` with nonzero usage sets the fill to the sum of its four fields (`inputOther`, `inputCacheRead`, `inputCacheCreation`, `output`). A zero-usage step keeps the earlier value.
-- `context.clear` sets the fill to 0.
-- `context.apply_compaction` sets it to `tokensAfter`.
+- A `step.end` with nonzero input usage (`inputOther`, `inputCacheRead`, `inputCacheCreation`) builds a `Call` reading from that step's own split (excluding `output` from occupancy). An empty or zero-input step keeps the earlier state.
+- `context.clear` builds an occupancy-only reading of 0 tokens with no call split.
+- `context.apply_compaction` with `tokensAfter` builds an occupancy-only reading of `tokensAfter` tokens with no call split; when `tokensAfter` is absent it emits an explicit clear so any prior count and split are dropped rather than retained.
 
-When a clear or a compaction is newer than the latest counted step, the fill also publishes as `current_context_tokens` (`wire::context_replaced_since_step`), because the tail still holds the older step's split and the scalar must outrank it as the card's numerator. A step's own count includes its output and matches that step's split, so it publishes no scalar.
-
-The window is `max_context_size` from `[models.<alias>.overrides]`, else from `[models.<alias>]`, in `config.toml`, else 262,144 tokens. With no context boundary in the tail, the refresh publishes the shared unknown-fill, zero-usage sentinel under `LocalTokenPatch::PreserveEstablished`, so an established meter holds its value ([reading rules](./adapter.md#reading-rules)).
+The window is `max_context_size` from `[models.<alias>.overrides]`, else from `[models.<alias>]`, in `config.toml`, else 262,144 tokens. With no context boundary in the tail, the refresh emits only `context_window_size` with no reading under `LocalTokenPatch::PreserveEstablished`, so an established meter holds its value ([reading rules](./adapter.md#reading-rules)).
 
 The card's session preview is the `title` in the session's `state.json`. `wire::session_title` drops Kimi's pre-prompt `New Session` placeholder, so a new session shows no preview until Kimi titles it from the first prompt. A rename replaces the title.
 
@@ -196,7 +194,7 @@ Spend comes only from `usage.record`. `spend::fold_records` walks records in ord
 2. The latest `llm.request` as `<provider>/<model>`.
 3. The latest `llm.request` `model` alone.
 
-With none priced, the record stays visible at zero cost under the request's normalized alias, else the record's model, and enters the shared unknown-model refresh path. The adapter never guesses a model such as K2.5. A record with no timestamp, or with no model label at all, is skipped. Every record counts toward session spend whatever its `usageScope`, full-compaction requests included. Only the turn scope also marks a record as the current turn's split.
+With none priced, the record stays visible at zero cost under the request's normalized alias, else the record's model, and enters the shared unknown-model refresh path. The adapter never guesses a model such as K2.5. A record with no timestamp, or with no model label at all, is skipped. Every record counts toward session spend whatever its `usageScope`, full-compaction requests included.
 
 Every spend consumer reads the main wire plus every `agents/<id>/wire.jsonl` in the session (`wire::session_wires`), and every entry's thread id is the session directory name, so child spend lands on the parent session. Fleet discovery globs `sessions/*/*/agents/*/wire.jsonl` (`spending_sources_at`) and gives each wire its own byte-offset cursor. The live card cost prices the main wire from the refresh snapshot and each child wire in full. The turn-end fallback prices the same set through `session_spend_transcripts`, and its upward-only reconciliation keeps the parent's child-inclusive total. `subagent.completed.usage` is never priced, so a child's spend counts once. Child cards get no live dollar refresh.
 

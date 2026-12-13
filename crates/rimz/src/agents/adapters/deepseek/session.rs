@@ -256,12 +256,7 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
             latest_prompt,
             native_prompt_detail,
             waiting_since,
-            usage: super::context::folded_context_pct(log).map(|pct| {
-                crate::agents::AgentUsageSummary {
-                    context_pct: Some(pct),
-                    ..Default::default()
-                }
-            }),
+            usage: super::context::folded_usage(log),
         },
     }
 }

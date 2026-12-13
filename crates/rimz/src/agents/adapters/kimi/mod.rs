@@ -19,8 +19,10 @@ use jiff::Timestamp;
 use serde_json::Value;
 use tracing::debug;
 
-use super::context::reading::{ChannelReadingShape, ContextReadingShape};
-use super::context::{AgentCurrentUsage, AgentTokenUsage};
+use super::context::AgentTokenUsage;
+use super::context::reading::{
+    ChannelReadingShape, ContextReading, ContextReadingShape, Occupancy, OccupancyMeasure,
+};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
     HookCoverage, HookInstallSupport, LifecycleAnnotations, LocalSessionDiscovery,
@@ -757,7 +759,6 @@ fn refresh_wire_path(
     let snapshot = wire::WireSnapshot::read(path)?;
     let records = snapshot.tail_records();
     let attribution = wire::effective_attribution(records);
-    let latest_usage = wire::latest_turn_usage(records);
     let configured =
         spend::configured_model(ctx.login_env).map(|model| wire::normalize_model_alias(&model));
     let model_id = attribution
@@ -765,43 +766,49 @@ fn refresh_wire_path(
         .or_else(|| ctx.model_hint.map(wire::normalize_model_alias))
         .or(configured);
     let context_window_size = configured_context_window(model_id.as_deref()).or(Some(262_144));
-    let tokens = if let Some(input) = wire::latest_context_tokens(records) {
-        Some(AgentTokenUsage {
-            context_window_size,
-            used_percentage: context_window_size.map(|window| percentage(input, window)),
-            // A step's count includes its output and sits beside that step's
-            // split. A compaction or clear leaves only the older step's split
-            // in the tail, so the count is published to outrank it.
-            current_context_tokens: wire::context_replaced_since_step(records).then_some(input),
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: latest_usage
-                    .as_ref()
-                    .and_then(|record| record.usage.input_other),
-                output_tokens: latest_usage.as_ref().and_then(|record| record.usage.output),
-                cache_creation_input_tokens: latest_usage
-                    .as_ref()
-                    .and_then(|record| record.usage.input_cache_creation),
-                cache_read_input_tokens: latest_usage
-                    .as_ref()
-                    .and_then(|record| record.usage.input_cache_read),
-            }),
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        })
-    } else {
-        // No usage record in the bounded tail. Emit the shared fresh sentinel —
-        // unknown fill over zeroed step usage — so the merge layer preserves an
-        // established session's context meter instead of flashing it to 0% when a
-        // heavy tool record pushes the last usage record out of the tail window.
-        // A brand-new session still resolves to the empty baseline.
-        Some(AgentTokenUsage {
-            context_window_size,
-            used_percentage: None,
-            current_context_tokens: None,
-            current_usage: Some(AgentCurrentUsage::default()),
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        })
+    let tokens = match wire::latest_context_state(records) {
+        wire::WireContextState::Step { call, observed_at } => {
+            let observed_at = observed_at.unwrap_or_else(Timestamp::now);
+            Some(
+                AgentTokenUsage::from_reading(ContextReading::from_call(call, observed_at))
+                    .with_context_window(context_window_size),
+            )
+        }
+        wire::WireContextState::Cleared { observed_at } => {
+            let observed_at = observed_at.unwrap_or_else(Timestamp::now);
+            Some(
+                AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+                    Occupancy::tokens(0),
+                    OccupancyMeasure::ProviderFigure,
+                    observed_at,
+                ))
+                .with_context_window(context_window_size),
+            )
+        }
+        wire::WireContextState::Compacted {
+            tokens_after: Some(tokens_after),
+            observed_at,
+        } => {
+            let observed_at = observed_at.unwrap_or_else(Timestamp::now);
+            Some(
+                AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+                    Occupancy::tokens(tokens_after),
+                    OccupancyMeasure::ProviderFigure,
+                    observed_at,
+                ))
+                .with_context_window(context_window_size),
+            )
+        }
+        wire::WireContextState::Compacted {
+            tokens_after: None,
+            observed_at,
+        } => {
+            let observed_at = observed_at.unwrap_or_else(Timestamp::now);
+            Some(AgentTokenUsage::cleared(observed_at).with_context_window(context_window_size))
+        }
+        wire::WireContextState::NoneYet => {
+            Some(AgentTokenUsage::default().with_context_window(context_window_size))
+        }
     };
     let prices = super::pricing::cached_book(ctx.shared_pricing_cache_path);
     let mut spend = spend::parse_snapshot(path, &snapshot, &prices);
@@ -855,15 +862,6 @@ fn valid_main_wire(path: &Path, session_id: &str) -> bool {
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             == Some(session_id)
-}
-
-fn percentage(used: u64, capacity: u64) -> u8 {
-    if capacity == 0 {
-        return 0;
-    }
-    ((used as f64 / capacity as f64) * 100.0)
-        .round()
-        .clamp(0.0, 100.0) as u8
 }
 
 fn configured_context_window(model_hint: Option<&str>) -> Option<u64> {

@@ -1145,9 +1145,14 @@ fn refresh_ctx<'a>(
     }
 }
 
-fn card_from_context(context: AgentContext, folded_pct: Option<u8>) -> AgentCard {
+fn card_from_context(
+    context: AgentContext,
+    folded_usage: Option<crate::agents::AgentUsageSummary>,
+) -> AgentCard {
     let mut agent = AgentState::stub("deepseek", "sess-ctx", AgentStatus::Success);
-    agent.usage.context_pct = folded_pct;
+    if let Some(usage) = folded_usage {
+        agent.usage = usage;
+    }
     agent.attach_context(Some(context));
     AgentCard::from_agent(
         &agent,
@@ -1930,13 +1935,7 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
         Timestamp::from_millisecond(t0 + 3_000).unwrap(),
     );
     let log1 = read_session_log(&log_path).unwrap();
-    let card1 = card_from_context(
-        record.context.clone(),
-        fold_log(&log1)
-            .state
-            .usage
-            .and_then(|usage| usage.context_pct),
-    );
+    let card1 = card_from_context(record.context.clone(), fold_log(&log1).state.usage);
     assert_eq!(
         card1.context_fill().and_then(ContextFill::display_percent),
         Some(40)
@@ -1977,15 +1976,9 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     );
     let log_fail = read_session_log(&log_path).unwrap();
     assert_eq!(
-        card_from_context(
-            record.context.clone(),
-            fold_log(&log_fail)
-                .state
-                .usage
-                .and_then(|usage| usage.context_pct)
-        )
-        .context_fill()
-        .and_then(ContextFill::display_percent),
+        card_from_context(record.context.clone(), fold_log(&log_fail).state.usage)
+            .context_fill()
+            .and_then(ContextFill::display_percent),
         Some(40)
     );
 
@@ -2055,7 +2048,13 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     );
     let log_cmp = read_session_log(&log_path).unwrap();
     let folded_cmp = fold_log(&log_cmp);
-    assert_eq!(folded_cmp.state.usage, None);
+    let usage_cmp = folded_cmp
+        .state
+        .usage
+        .as_ref()
+        .expect("compacted local fold publishes explicit clear");
+    assert!(usage_cmp.is_reading_cleared());
+    assert_eq!(usage_cmp.reading(), None);
     let tokens_cmp = record
         .context
         .tokens
@@ -2066,12 +2065,9 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
     assert_eq!(record.context.model_id.as_deref(), Some("deepseek-flash"));
     assert_eq!(record.context.effort.as_deref(), Some("high"));
     assert_eq!(
-        card_from_context(
-            record.context.clone(),
-            folded_cmp.state.usage.and_then(|usage| usage.context_pct),
-        )
-        .context_fill()
-        .and_then(ContextFill::display_percent),
+        card_from_context(record.context.clone(), folded_cmp.state.usage)
+            .context_fill()
+            .and_then(ContextFill::display_percent),
         None
     );
 
@@ -2112,16 +2108,14 @@ fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_
             .state
             .usage
             .as_ref()
-            .and_then(|usage| usage.context_pct),
-        Some(10)
+            .and_then(|usage| usage.reading())
+            .and_then(|reading| reading.occupancy_tokens()),
+        Some(104_858)
     );
     assert_eq!(
-        card_from_context(
-            record.context.clone(),
-            folded_next.state.usage.and_then(|usage| usage.context_pct),
-        )
-        .context_fill()
-        .and_then(ContextFill::display_percent),
+        card_from_context(record.context.clone(), folded_next.state.usage)
+            .context_fill()
+            .and_then(ContextFill::display_percent),
         Some(10)
     );
 }
@@ -2192,14 +2186,16 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
         "sess-fresh",
         AgentContext::new("deepseek", Timestamp::from_millisecond(t0 + 1_500).unwrap()),
     );
-    established.context.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(1_048_576),
-        current_usage: Some(crate::agents::AgentCurrentUsage {
-            input_tokens: Some(420_000),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    established.context.tokens = Some(
+        crate::agents::AgentTokenUsage::from_reading(
+            crate::agents::context::reading::ContextReading::from_call(
+                crate::agents::context::reading::CallSplit::new(Some(420_000), None, None, None)
+                    .unwrap(),
+                Timestamp::from_millisecond(t0 + 1_500).unwrap(),
+            ),
+        )
+        .with_context_window(Some(1_048_576)),
+    );
     established.apply_local_refresh(
         &DEEPSEEK_SPEC,
         fresh_refresh,
@@ -4851,4 +4847,111 @@ fn deepseek_profile_model_preset_refusal_names_model_json() {
         err.contains("model.json") && !err.contains("in `args`"),
         "{err}"
     );
+}
+
+#[test]
+fn context_refresh_and_fold_log_emit_marked_readings_without_fresh_sentinel() {
+    use crate::agents::context::reading::{CallSplit, ContextReading, ReadingShapeMarker};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let session_dir = dsh_home.join("sessions/--work-repo--/sess-marked");
+    fs::create_dir_all(&session_dir).unwrap();
+    let log_path = session_dir.join(ZSTD_LOG_FILENAME);
+    let pricing_path = dir.path().join("pricing.sqlite");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let t0 = 1_760_000_000_000_i64;
+
+    let fresh_bytes = frame(&[
+        header_line("sess-marked", t0, "/work/repo"),
+        request_context_line(0, t0 + 500, "deepseek-flash", Some(1_048_576)),
+    ]);
+    fs::write(&log_path, &fresh_bytes).unwrap();
+    let fresh_log = read_session_log(&log_path).unwrap();
+    assert_eq!(fold_log(&fresh_log).state.usage, None);
+    let fresh_refresh = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(&login_env, "sess-marked", None, None, &pricing_path),
+        )
+        .unwrap();
+    let fresh_tokens = fresh_refresh.context.tokens.into_value().unwrap();
+    assert_eq!(fresh_tokens.reading(), None);
+    assert_eq!(fresh_tokens.current_usage, None);
+    assert_eq!(fresh_tokens.context_window_size, Some(1_048_576));
+
+    let mut bytes = fresh_bytes;
+    bytes.extend_from_slice(&frame(&[append_assistant_line(
+        1,
+        t0 + 2_000,
+        "deepseek-flash",
+        json!([{ "type": "text", "text": "ok" }]),
+        Some(json!({
+            "inputTokens": 120_000,
+            "outputTokens": 8_000,
+            "cacheReadTokens": 200_000,
+            "cacheWriteTokens": 100_000
+        })),
+    )]));
+    fs::write(&log_path, &bytes).unwrap();
+    let measured_log = read_session_log(&log_path).unwrap();
+    let folded = fold_log(&measured_log);
+    let usage = folded.state.usage.expect("folded marked Call usage");
+    let expected_call =
+        CallSplit::new(Some(120_000), Some(100_000), Some(200_000), Some(8_000)).unwrap();
+    assert_eq!(usage.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(usage.context_window, Some(1_048_576));
+    assert_eq!(
+        usage.reading(),
+        Some(ContextReading::from_call(
+            expected_call,
+            Timestamp::UNIX_EPOCH
+        ))
+    );
+
+    let measured_refresh = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(&login_env, "sess-marked", None, None, &pricing_path),
+        )
+        .unwrap();
+    let measured_tokens = measured_refresh.context.tokens.into_value().unwrap();
+    assert_eq!(
+        measured_tokens.reading_shape,
+        Some(ReadingShapeMarker::Call)
+    );
+    assert_eq!(
+        measured_tokens.reading(),
+        Some(ContextReading::from_call(
+            expected_call,
+            Timestamp::from_millisecond(t0 + 2_000).unwrap(),
+        ))
+    );
+
+    bytes.extend_from_slice(&frame(&[event_line(
+        "compaction/summary",
+        2,
+        t0 + 5_000,
+        json!({
+            "compactionId": "cmp-1",
+            "summary": [{ "type": "text", "text": "s" }],
+            "shadowedRange": { "start": 0, "end": 1 },
+            "shadowedSeqs": [1],
+            "shadowedTokenCount": 420_000,
+            "provider": "deepseek-official",
+            "model": "deepseek-flash"
+        }),
+    )]));
+    fs::write(&log_path, &bytes).unwrap();
+    let compacted_log = read_session_log(&log_path).unwrap();
+    let folded_cmp = fold_log(&compacted_log)
+        .state
+        .usage
+        .expect("explicit clear");
+    assert!(folded_cmp.is_reading_cleared());
+    assert_eq!(folded_cmp.reading(), None);
+    assert_eq!(folded_cmp.context_window, Some(1_048_576));
+    let merged = folded_cmp.merge(Some(&usage), None);
+    assert_eq!(merged.reading(), None);
+    assert_eq!(merged.context_window, Some(1_048_576));
 }
