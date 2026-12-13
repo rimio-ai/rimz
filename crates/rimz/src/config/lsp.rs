@@ -1,5 +1,3 @@
-//! Shared language-server declarations and machine memory policy.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -60,7 +58,6 @@ pub enum LspServerKind {
 }
 
 impl LspServerKind {
-    /// Whether this server kind answers semantic navigation and outline queries.
     pub(crate) const fn supports_navigation(self) -> bool {
         !matches!(self, Self::Ruff)
     }

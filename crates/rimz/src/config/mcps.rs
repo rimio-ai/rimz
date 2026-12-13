@@ -1,6 +1,3 @@
-//! Profile `mcps` selections: the RimZ MCP capabilities a launch serves and
-//! the user's own MCP servers it keeps.
-
 use std::fmt;
 use std::str::FromStr;
 
@@ -8,8 +5,6 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::mcp::catalog::{Capability, LoadMode};
 
-/// One `mcps` entry: `*`, `rimz`, a RimZ capability (`rimz-lsp`), or a
-/// user server's name, with an optional load mode (`github:deferred`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct McpName {
@@ -17,7 +12,6 @@ pub struct McpName {
     mode: Option<LoadMode>,
 }
 
-/// The entry that admits every server and capability.
 const ALL: &str = "*";
 
 impl McpName {
@@ -29,7 +23,6 @@ impl McpName {
         self.mode
     }
 
-    /// The `*` entry.
     pub(crate) fn all() -> Self {
         Self {
             name: ALL.to_owned(),
@@ -37,24 +30,18 @@ impl McpName {
         }
     }
 
-    /// `*`, which keeps every one of the user's servers and every capability.
     pub fn is_all(&self) -> bool {
         self.name == ALL
     }
 
-    /// The group of the profile vocabulary (`Capability::LISTED`) the entry names; none for
-    /// `rimz-blackboard` or `rimz-submit`, which an exec request an older build recorded may
-    /// still carry.
     pub fn capability(&self) -> Option<Capability> {
         Capability::from_listed_name(&self.name)
     }
 
-    /// `*` or `rimz`, either of which serves every RimZ capability.
     pub fn serves_every_capability(&self) -> bool {
         self.is_all() || self.name == crate::mcp::catalog::SERVER_NAME
     }
 
-    /// The user's own server the entry names: not `*`, `rimz`, or a group of RimZ's server.
     pub fn user_server(&self) -> Option<&str> {
         let rimz = self.is_all()
             || self.name == crate::mcp::catalog::SERVER_NAME
@@ -63,14 +50,10 @@ impl McpName {
     }
 }
 
-/// Whether an `mcps` selection limits what a launch loads: a list without
-/// `*` does, an absent one does not.
 pub fn mcps_limit(mcps: Option<&[McpName]>) -> bool {
     mcps.is_some_and(|entries| !entries.iter().any(McpName::is_all))
 }
 
-/// The RimZ capabilities an `mcps` selection serves, of those a list may name
-/// (`Capability::LISTED`): every one when absent or when it lists `*` or `rimz`.
 pub fn mcp_capabilities(mcps: Option<&[McpName]>) -> Vec<Capability> {
     let Some(entries) = mcps else {
         return Capability::LISTED.to_vec();
@@ -88,7 +71,6 @@ pub fn mcp_capabilities(mcps: Option<&[McpName]>) -> Vec<Capability> {
         .collect()
 }
 
-/// The load mark on the `rimz` entry of an `mcps` selection.
 pub fn server_mark(mcps: Option<&[McpName]>) -> Option<LoadMode> {
     mcps.unwrap_or_default()
         .iter()
@@ -96,8 +78,6 @@ pub fn server_mark(mcps: Option<&[McpName]>) -> Option<LoadMode> {
         .and_then(McpName::mode)
 }
 
-/// Each capability an `mcps` selection serves, with its load mark: its own entry's, else the
-/// `rimz` entry's, which marks every served capability that has none of its own.
 pub fn served_marks(mcps: Option<&[McpName]>) -> Vec<(Capability, Option<LoadMode>)> {
     let entries = mcps.unwrap_or_default();
     let server_mark = server_mark(mcps);
@@ -187,12 +167,10 @@ pub enum McpListErr {
     DuplicateName(McpName),
 }
 
-/// The names of the profile vocabulary (`Capability::LISTED`), comma-separated.
 fn listed_names() -> String {
     Capability::LISTED.map(Capability::name).join(", ")
 }
 
-/// Why a profile list may not name `capability`, for capabilities outside `Capability::LISTED`.
 pub(crate) fn unlisted_refusal(capability: Capability) -> Option<&'static str> {
     match capability {
         Capability::Blackboard => Some(
@@ -207,9 +185,6 @@ pub(crate) fn unlisted_refusal(capability: Capability) -> Option<&'static str> {
     }
 }
 
-/// Adds `entry` to `entries`; `false` when the same entry is already there, and an error when
-/// the same name is there with another mark or the entry names an unlisted capability
-/// (`rimz-blackboard`, `rimz-submit`).
 pub(crate) fn push_mcp_entry(
     entries: &mut Vec<McpName>,
     entry: McpName,
@@ -339,11 +314,11 @@ mod tests {
                 && submit_error.contains("schema"),
             "{submit_error}"
         );
-        // An exec request an older build recorded still decodes an entry naming the board.
         let recorded: McpName = "rimz-blackboard".parse().unwrap();
         assert_eq!(
             (recorded.capability(), recorded.user_server()),
-            (None, None)
+            (None, None),
+            "an exec request an older build recorded still decodes an entry naming the board without serving a capability or user server"
         );
         assert_eq!(
             parse_mcp_list(&["github".to_owned(), "github".to_owned()]).unwrap_err(),
