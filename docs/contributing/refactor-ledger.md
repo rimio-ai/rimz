@@ -252,9 +252,9 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `store/subagent_context` | holds | `250f10820` | 30 | reached by integration and sidebar enrichment. |
 | `store/run` | holds; landed pass-31d | `2f84d791a` | 30 | `WakeupFrame` is the pinned run-wake wire; `RunStatus` owns the one human label. |
 | `store/active_time` | holds | `250f10820` | 30 | floored by `read_for_keys`. |
-| `theme` | holds; landed pass-22b | `339310452` | 30 | every re-export has an outside reader; OKLab blends private. |
+| `theme` | holds; landed pass-22b; pass-r1-006 | `3b986d19ff` | 30 | `Palette` owns ramp sampling with `pub` slot fields and private raw/OKLab blends, status heads keep only their four primitives, and every re-export has an outside reader. |
 | `transcript` | holds; landed pass-24a; pass-29g; pass-r1-003 | `03a73e5a81` | 30 | `SectionOrigin` and its entry encoding sit beside `origin()`; owns the recent-answer scan (`has_recent_answer`). |
-| `trust` | holds; landed pass-22b | `339310452` | 30 | `_with_roots` seams private except `grant_with_roots`. |
+| `trust` | holds; landed pass-22b; pass-r1-006 | `3b986d19ff` | 30 | one strict TOML reader and `TrustErr::Parse` with opaque `pub` `ProjectConfig` and private projection types, and explicit `_with_roots` seams (`status_with_roots` `pub`, `repo_workflows_with_roots` and `grant_with_roots` `pub(crate)`, rest private). |
 | `wakeup` | holds; landed pass-24a; pass-r1-003 | `03a73e5a81` | 30 | the sidebar wire at L2 below `store`; owns the one fresh-heartbeat reader (`read_fresh_heartbeats`). |
 | `web` | holds; landed pass-28b | `83b184ffb` | 30 | `pixel_ttyd_pids` is the renderer's one read of current-page ttyd daemons. |
 | `pixel_wire` | holds; landed pass-28b | `67e525bf6` | 30 | leaf kitty placeholder encoding shared by native and browser renderers. |
@@ -284,8 +284,7 @@ One row per intended upward edge, `` `from` → `to` `` with an optional `to::{a
 | --- | ---: | --- | --- |
 | `store` → `agents` | 134 | keep | the store folds the agent model |
 | `config` → `agents` | 17 | keep | catalog and spec vocabulary are the shared language below the store |
-| `theme` → `agents` | 5 | keep | same |
-| `trust` → `agents` | 1 | keep | same |
+| `theme` → `agents` | 8 | keep | same; provider specs, emblems, status/phase, rate-limit window and pace reading |
 | `proc` → `agents` | 4 | keep | same; pane-probe classification needs the catalog |
 | `config` → `store::message` | 3 | keep | `AutoCompact` is persisted record data; the persisted home wins |
 | `config` → `harness::spec` | 9 | keep | harness owns layout validation and resolution |
@@ -402,4 +401,6 @@ Refactor candidates a pass judged real but could not land, each with its concret
 - `config/definitions/catalog` ↔ `config/definitions/project`: the harness-base file rule (an `agents/` file whose stem is a kind or alias) is spelled in `crates/rimz/src/config/definitions/catalog.rs::kind_base`, `crates/rimz/src/config/definitions/catalog.rs::Catalog::new`, `crates/rimz/src/config/definitions/project.rs::probe_repo_claimed_names` and `crates/rimz/src/config/definitions/project.rs::resolve_repo_definitions`; blocked because unifying them edits `project.rs` in area 009.
 - `config/definitions/builtin` ↔ `agents`: `crates/rimz/src/agents/tools.rs::system_prompt_appends` (re-exported as `crate::agents::system_prompt_appends`) has `crates/rimz/src/config/definitions/builtin.rs::text` as its sole caller; blocked because reading the spec field directly in `builtin.rs` orphans the helper in `agents` (another area).
 - `config/definitions/customization` ↔ `packs`: the `crates/rimz/src/utils/env.rs::absolute_path` plus `crates/rimz/src/utils/path.rs::normalize_path_lexical` idiom repeats in `crates/rimz/src/config/definitions/customization.rs::PackOverride::own_path` and `crates/rimz/src/packs/{layout.rs,transaction.rs,mod.rs}`; blocked because extracting one shared helper edits `utils` and `packs` in other areas.
+- `theme/fmt` ↔ `room/judgment`: `crates/rimz/src/room/judgment.rs::one_line` copies `crates/rimz/src/theme/fmt.rs::one_line`; blocked because replacing it edits `room` in another area.
+- `theme/fmt` ↔ `room/judgment` ↔ `cli/render`: `crates/rimz/src/room/judgment.rs::home_relative_path_to` re-spells the home-relative rule and `crates/rimz/src/cli/render/mod.rs::home_relative_path` and `crates/rimz/src/cli/render/mod.rs::home_relative_path_to` duplicate the `normalize_path_lexical` wrapper over `crates/rimz/src/theme/fmt.rs::home_relative_to`; blocked because unifying them edits `room` and `cli/render` in other areas.
 - Reported, not fixed: substring daemon classification, per-attempt refresh budget.
