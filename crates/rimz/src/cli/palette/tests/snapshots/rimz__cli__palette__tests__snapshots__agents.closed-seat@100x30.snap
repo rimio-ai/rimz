@@ -16,8 +16,8 @@ expression: buffer_text(&buffer)
  ✓ @early-flare    claude  palette pop-up brief       1h  │   model   Opus 5.5 · high
  ○ @open-river     claude  stage the file split       2h  │   session rev-019a
  ☾ @stable-module  claude  wakes when pr[target-pr…  49m  │ ───────────────────────────────────────
- ○ sh                                                     │ ⏎ reopens its saved session in a
- ⑂ engine-dedup                                  1 above  │ background tab, focuses it, and closes.
+ ○ sh                                                     │ ⏎ reopens its saved session in a new
+ ⑂ engine-dedup                                  1 above  │ tab and takes you there.
  ⑂ stage-file ✓ #2146                             ⑃ open  │
  ○ @deft-forge     codex   ralph schema               3h  │
  ⑂ palette-seams · forge ◌ #2231                  ⑃ open  │

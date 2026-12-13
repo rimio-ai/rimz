@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -286,6 +288,16 @@ fn build_rows<'a>(
     }
 }
 
+fn visible_closed_index(state: &PaletteState) -> (usize, HashMap<&str, &ClosedRow>) {
+    let visible = state.visible_closed_rows();
+    let total = visible.len();
+    let mut by_session = HashMap::with_capacity(total);
+    for row in visible {
+        by_session.entry(row.agent.session.as_str()).or_insert(row);
+    }
+    (total, by_session)
+}
+
 fn build_cards_rows<'a>(
     state: &'a PaletteState,
     entries: &'a [Entry],
@@ -293,13 +305,22 @@ fn build_cards_rows<'a>(
 ) -> Vec<ListRow<'a>> {
     let show_headers = viewport_h >= 6;
     if !show_headers {
+        let closed_by_session = if entries.iter().any(|entry| entry.closed_session.is_some()) {
+            visible_closed_index(state).1
+        } else {
+            HashMap::new()
+        };
         return entries
             .iter()
             .enumerate()
             .filter_map(|(entry_idx, entry)| {
                 if entry.rowless_group.is_some() {
                     Some(ListRow::RowlessGroup { entry_idx })
-                } else if let Some(row) = state.closed_entry_row(entry) {
+                } else if let Some(row) = entry
+                    .closed_session
+                    .as_deref()
+                    .and_then(|session| closed_by_session.get(session).copied())
+                {
                     Some(ListRow::Closed {
                         entry_idx,
                         row,
@@ -358,10 +379,19 @@ fn build_cards_rows<'a>(
     }
 
     if !state.query.trim().is_empty() {
+        let closed_by_session = if entries.iter().any(|entry| entry.closed_session.is_some()) {
+            visible_closed_index(state).1
+        } else {
+            HashMap::new()
+        };
         let mut rows = Vec::with_capacity(entries.len() + 1);
         let mut closed_rows = Vec::new();
         for (entry_idx, entry) in entries.iter().enumerate() {
-            if let Some(row) = state.closed_entry_row(entry) {
+            if let Some(row) = entry
+                .closed_session
+                .as_deref()
+                .and_then(|session| closed_by_session.get(session).copied())
+            {
                 closed_rows.push(ListRow::Closed {
                     entry_idx,
                     row,
@@ -502,16 +532,20 @@ fn build_cards_rows<'a>(
             });
         }
         ClosedState::Ready(_) => {
-            let total = state.visible_closed_rows().len();
+            let (total, closed_by_session) = visible_closed_index(state);
             let closed_rows: Vec<ListRow<'a>> = entries
                 .iter()
                 .enumerate()
                 .filter_map(|(entry_idx, entry)| {
-                    state.closed_entry_row(entry).map(|row| ListRow::Closed {
-                        entry_idx,
-                        row,
-                        highlight: entry.highlight.as_ref(),
-                    })
+                    entry
+                        .closed_session
+                        .as_deref()
+                        .and_then(|session| closed_by_session.get(session).copied())
+                        .map(|row| ListRow::Closed {
+                            entry_idx,
+                            row,
+                            highlight: entry.highlight.as_ref(),
+                        })
                 })
                 .collect();
             if total > 0 && !closed_rows.is_empty() {

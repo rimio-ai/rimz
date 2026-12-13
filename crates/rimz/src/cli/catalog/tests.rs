@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use clap::Command;
 
-use super::classify::{LeafClass, RunKind, TerminalAfter, admitted_paths, classify, excluded};
+use super::classify::{
+    LeafClass, RunKind, TerminalAfter, admitted_paths, classify, excluded, forwards_room_mux,
+};
 use super::{CatalogEntry, Domain, Variant, catalog, raw_cli_command};
 use crate::cli::complete::CompleterId;
 use crate::cli::help;
@@ -697,4 +699,55 @@ fn arg_domains_completers_negation_pairs_and_ordering() {
             }
         }
     }
+}
+
+#[test]
+fn forward_mux_excludes_only_saved_pin_and_setup_commands() {
+    let cat = catalog();
+    let opted_out: Vec<&'static [&'static str]> = admitted_paths()
+        .filter(|path| {
+            let owned: Vec<String> = path.iter().map(|segment| (*segment).to_owned()).collect();
+            !forwards_room_mux(&owned)
+        })
+        .inspect(|path| {
+            let entry = cat.lookup(path).unwrap_or_else(|| {
+                panic!("admitted command `{}` missing from catalog", path.join(" "))
+            });
+            assert!(
+                entry.aliases.is_empty(),
+                "non-forwarding command `{}` gained aliases that forwards_room_mux must match",
+                path.join(" ")
+            );
+        })
+        .collect();
+    assert_eq!(
+        opted_out,
+        vec![
+            &["remote", "add"][..],
+            &["remote", "update"][..],
+            &["setup"][..],
+        ]
+    );
+
+    assert!(!forwards_room_mux(&[
+        "remote".to_owned(),
+        "add".to_owned(),
+        "box1".to_owned(),
+        "me@host:sess".to_owned(),
+    ]));
+    assert!(!forwards_room_mux(&[
+        "remote".to_owned(),
+        "update".to_owned(),
+        "box1".to_owned(),
+        "me@host:other".to_owned(),
+    ]));
+    assert!(!forwards_room_mux(&[
+        "setup".to_owned(),
+        "--config-only".to_owned(),
+    ]));
+    assert!(forwards_room_mux(&["pane".to_owned(), "focus".to_owned()]));
+    assert!(forwards_room_mux(&[
+        "sidebar".to_owned(),
+        "snapshot".to_owned(),
+    ]));
 }

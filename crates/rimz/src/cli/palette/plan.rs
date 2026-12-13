@@ -376,6 +376,7 @@ impl RunningExplain {
     pub(super) fn spawn(
         program: &Path,
         workspace: &ResolvedWorkspace,
+        mux: rimz::ids::MuxName,
         target: &PlanTarget,
     ) -> Result<Self, String> {
         let cwd = if target.explain_cwd.is_dir() {
@@ -388,7 +389,7 @@ impl RunningExplain {
             .explain_json_argvs()
             .into_iter()
             .map(|argv| {
-                let mut command = super::child_command(program, workspace, &argv);
+                let mut command = super::child_command(program, workspace, mux, &argv);
                 command
                     .current_dir(cwd)
                     .env_remove("TMUX_PANE")

@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
  CLOSED                                                  3
  – @reviewer       claude  review palette seams PR      2h
 ▶– @round-brook    codex   probe tmux focus wait        5h ↓
- – closed 5h · branch main · reopens in background
+ – closed 5h · branch main · reopens and takes you there
  ⠋ reopening @round-brook…

@@ -704,6 +704,7 @@ fn popup_args(
 
 fn spawn_launch_in_frame(
     ctx: &Ctx,
+    mux: MuxName,
     state: &mut PaletteState,
     pending: PendingLaunch,
     record_last_launch: bool,
@@ -716,7 +717,13 @@ fn spawn_launch_in_frame(
             return None;
         }
     };
-    match RunningLaunch::spawn_plan(&program, &ctx.workspace, pending.plan, record_last_launch) {
+    match RunningLaunch::spawn_plan(
+        &program,
+        &ctx.workspace,
+        mux,
+        pending.plan,
+        record_last_launch,
+    ) {
         Ok(running) => Some(running),
         Err(outcome) => {
             state.finish_launch(outcome);
@@ -869,7 +876,11 @@ impl LoopDriver {
             preview_needed = render(frame, state, theme);
         })?;
         self.dirty = false;
-        self.first_frame_drawn = true;
+        if !self.first_frame_drawn {
+            self.first_frame_drawn = true;
+            #[cfg(feature = "testkit")]
+            record_palette_first_frame();
+        }
         Ok((true, preview_needed))
     }
 
@@ -882,6 +893,7 @@ impl LoopDriver {
     ) {
         if self.first_frame_drawn
             && state.mode() == Mode::Cards
+            && state.worktree_scope_query().is_none()
             && let Some(snapshot) = snapshot
         {
             self.mark_dirty(start(closed_loader, snapshot, state));
@@ -997,6 +1009,7 @@ fn run_terminal(
                 state.set_repeat_query(replay.query, replay.args.clone());
                 running_launch = spawn_launch_in_frame(
                     ctx,
+                    mux,
                     &mut state,
                     PendingLaunch::single(replay.args, replay.summary),
                     true,
@@ -1013,7 +1026,7 @@ fn run_terminal(
     loop {
         let now = Instant::now();
         driver.poll_launch_at(&mut running_launch, &last_launch, &mut state, Some(now));
-        driver.poll_continue_focus(now, &mut state, |action| run_child(ctx, action));
+        driver.poll_continue_focus(now, &mut state, |action| run_child(ctx, mux, action));
         if state.closed {
             return Ok(());
         }
@@ -1062,7 +1075,7 @@ fn run_terminal(
             RevalidationTick::Redraw => driver.mark_dirty(true),
             RevalidationTick::TimedOut(launch) => {
                 preview_worker.cancel_pending();
-                running_launch = spawn_launch_in_frame(ctx, &mut state, launch, true);
+                running_launch = spawn_launch_in_frame(ctx, mux, &mut state, launch, true);
                 driver.mark_dirty(true);
             }
         }
@@ -1071,7 +1084,7 @@ fn run_terminal(
         driver.mark_dirty(preview_changed);
         if let Some(launch) = checked_launch {
             preview_worker.cancel_pending();
-            running_launch = spawn_launch_in_frame(ctx, &mut state, launch, true);
+            running_launch = spawn_launch_in_frame(ctx, mux, &mut state, launch, true);
             driver.mark_dirty(true);
         }
         if !driver.defer_first_refresh && now >= driver.next_refresh {
@@ -1082,7 +1095,9 @@ fn run_terminal(
                 preview_worker.set_snapshot(Some(snapshot));
             }
             let after_refresh = Instant::now();
-            driver.poll_continue_focus(after_refresh, &mut state, |action| run_child(ctx, action));
+            driver.poll_continue_focus(after_refresh, &mut state, |action| {
+                run_child(ctx, mux, action)
+            });
             if state.closed {
                 return Ok(());
             }
@@ -1219,7 +1234,7 @@ fn run_terminal(
             }
             KeyOutcome::ResumeLaunch(pending) => {
                 preview_worker.cancel_pending();
-                running_launch = spawn_launch_in_frame(ctx, &mut state, *pending, false);
+                running_launch = spawn_launch_in_frame(ctx, mux, &mut state, *pending, false);
                 driver.mark_dirty(true);
             }
             KeyOutcome::OpenPlan => {
@@ -1227,7 +1242,9 @@ fn run_terminal(
                 if let Some(target) = state.open_plan_view(open_now) {
                     running_explain = None;
                     let spawned = match std::env::current_exe() {
-                        Ok(program) => RunningExplain::spawn(&program, &ctx.workspace, &target),
+                        Ok(program) => {
+                            RunningExplain::spawn(&program, &ctx.workspace, mux, &target)
+                        }
                         Err(error) => Err(error.to_string()),
                     };
                     match spawned {
@@ -1256,7 +1273,7 @@ fn run_terminal(
                             RevalidationDecision::Launch(launch) => {
                                 preview_worker.cancel_pending();
                                 running_launch =
-                                    spawn_launch_in_frame(ctx, &mut state, launch, true);
+                                    spawn_launch_in_frame(ctx, mux, &mut state, launch, true);
                                 driver.mark_dirty(true);
                             }
                             RevalidationDecision::Check(reqs) => {
@@ -1264,7 +1281,7 @@ fn run_terminal(
                                     && let Some(launch) = state.fail_revalidation_to_launch()
                                 {
                                     running_launch =
-                                        spawn_launch_in_frame(ctx, &mut state, launch, true);
+                                        spawn_launch_in_frame(ctx, mux, &mut state, launch, true);
                                 }
                                 driver.mark_dirty(true);
                             }
@@ -1273,7 +1290,7 @@ fn run_terminal(
                     }
                     Effect::Show => {
                         drop(guard.take());
-                        state.activate(|selected| run_child(ctx, selected));
+                        state.activate(|selected| run_child(ctx, mux, selected));
                         if let Some(notice) = &state.notice {
                             writeln!(super::render::err(), "{}", notice.text)?;
                         }
@@ -1283,7 +1300,7 @@ fn run_terminal(
                         }
                     }
                     Effect::Act => {
-                        state.activate(|selected| run_child(ctx, selected));
+                        state.activate(|selected| run_child(ctx, mux, selected));
                         if state.closed {
                             return Ok(());
                         }
@@ -1487,14 +1504,109 @@ fn launch_setup(
     }
 }
 
+fn has_mux_flag_before_passthrough(args: &[String]) -> bool {
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--mux" || arg.starts_with("--mux=") {
+            return true;
+        }
+    }
+    false
+}
+
+fn command_declares_local_mux(args: &[String]) -> bool {
+    let mut cmd = crate::cli::catalog::raw_cli_command();
+    let mut matched = false;
+    for token in args {
+        if token == "--" {
+            break;
+        }
+        if token.starts_with('-') {
+            continue;
+        }
+        let Some(sub) = cmd.get_subcommands().find(|sub| {
+            sub.get_name() == token || sub.get_all_aliases().any(|alias| alias == token)
+        }) else {
+            break;
+        };
+        cmd = sub;
+        matched = true;
+    }
+    matched
+        && cmd
+            .get_arguments()
+            .any(|arg| !arg.is_global_set() && arg.get_long() == Some("mux"))
+}
+
+fn strip_mux_flags_before_passthrough(args: &[String], keep_mux_flag: bool) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    let mut after_dd = false;
+    while let Some(arg) = iter.next() {
+        if after_dd {
+            out.push(arg.clone());
+            continue;
+        }
+        if arg == "--" {
+            after_dd = true;
+            out.push(arg.clone());
+            continue;
+        }
+        if !keep_mux_flag {
+            if arg == "--mux" {
+                let _ = iter.next();
+                continue;
+            }
+            if arg.starts_with("--mux=") {
+                continue;
+            }
+        }
+        if matches!(arg.as_str(), "--tmux" | "--zellij") {
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
+}
+
+#[cfg(feature = "testkit")]
+fn record_palette_first_frame() {
+    use std::io::Write;
+
+    if rimz::utils::env::var_os("RIMZ_TEST_PALETTE_MARK_FIRST_FRAME").is_none() {
+        return;
+    }
+    let Some(path) = rimz::utils::env::var_os("RIMZ_TEST_MACHINE_CONFIG_LOAD_LOG") else {
+        return;
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "first-frame");
+    }
+}
+
 pub(super) fn child_command(
     program: &Path,
     workspace: &ResolvedWorkspace,
+    mux: MuxName,
     args: &[String],
 ) -> Command {
     let mut command = Command::new(program);
+    if !crate::cli::catalog::classify::forwards_room_mux(args) {
+        command.args(args);
+    } else if has_mux_flag_before_passthrough(args) && command_declares_local_mux(args) {
+        let stripped = strip_mux_flags_before_passthrough(args, true);
+        command.args(&stripped);
+    } else {
+        let stripped = strip_mux_flags_before_passthrough(args, false);
+        command.args(["--mux", mux.as_str()]).args(&stripped);
+    }
     command
-        .args(args)
         .current_dir(&workspace.project_root)
         .env_remove(LAUNCH_ANSWERS_ENV)
         .envs(rimz::workspace::pin_env(
@@ -1628,10 +1740,10 @@ pub(super) fn read_captured_text(file: &mut std::fs::File) -> String {
     anstream::adapter::strip_str(&raw).to_string()
 }
 
-fn run_child(ctx: &Ctx, action: &Action) -> ChildOutcome {
+fn run_child(ctx: &Ctx, mux: MuxName, action: &Action) -> ChildOutcome {
     let outcome = (|| -> Result<_> {
         let program = std::env::current_exe()?;
-        let mut command = child_command(&program, &ctx.workspace, &action.args);
+        let mut command = child_command(&program, &ctx.workspace, mux, &action.args);
         let (status, stderr) = match action.effect {
             Effect::Show => (command.status()?, String::new()),
             Effect::Act => {

@@ -1576,7 +1576,7 @@ impl LiveTeamLane {
         let has_prompt = prompt.is_some_and(|text| !text.trim().is_empty());
         if has_prompt {
             match leader_role {
-                Some(leader) if self.leader_live => format!("{count} · prompt goes to {leader}"),
+                Some(leader) if self.leader_live => format!("{count} · prompt to {leader}"),
                 Some(leader) => format!("{count} · {leader} is closed"),
                 None => count,
             }

@@ -7,14 +7,14 @@ expression: buffer_text(&buffer)
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  ACTIONS for @reviewer · closed                           │ Reopen
 ▶  Reopen                forge.reviewer in palette-seams  │ Reopens @reviewer's saved session in a
-   Continue forge#palette-seams        2 of 3 seats live  │ background tab, focuses it, and closes
-   New agent here               palette-seams · worktree  │ the palette.
-   Show                          report in this terminal  │ ───────────────────────────────────────
-   Logs                                  last 40 entries  │   closed  2h ago
-                                                          │   team    forge · reviewer
+   Continue forge#palette-seams        2 of 3 seats live  │ new tab and takes you there.
+   New agent here               palette-seams · worktree  │ ───────────────────────────────────────
+   Show                          report in this terminal  │   closed  2h ago
+   Logs                                  last 40 entries  │   team    forge · reviewer
                                                           │   seats   coder     live
                                                           │           scout     live
                                                           │           reviewer  closed
+                                                          │
                                                           │
                                                           │
                                                           │

@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- – closed 2h · #palette-seams · reopens in background
+ – closed 2h · #palette-seams · reopens and takes you there
  $ rimz agents resume @rev-019a --bg    ⏎ reopen  ⇥ actions

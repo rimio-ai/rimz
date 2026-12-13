@@ -721,7 +721,7 @@ fn build_reopen_action(row: &ClosedRow) -> TargetAction {
             None => format!("{team}.{role}"),
         }
     } else {
-        "in a background tab".to_owned()
+        "in a new tab".to_owned()
     };
     let for_label = if mute.is_some() {
         None
@@ -752,9 +752,7 @@ fn build_reopen_action(row: &ClosedRow) -> TargetAction {
         None if let Some(clause) = row.solo_clause() => format!(
             "Reopens {display}'s saved session as a solo agent ({clause}) in a new tab and takes you there."
         ),
-        None => format!(
-            "Reopens {display}'s saved session in a background tab, focuses it, and closes the palette."
-        ),
+        None => format!("Reopens {display}'s saved session in a new tab and takes you there."),
     };
     TargetAction {
         kind: TargetActionKind::Reopen,
