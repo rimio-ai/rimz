@@ -1,7 +1,3 @@
-//! The sidebar's in-pane keymap: `[keys.sidebar]` maps key sequences to named
-//! in-pane actions over a default table, under both room styles. The renderer,
-//! its pending-prefix hint, and its help legend all read one resolved table.
-
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -10,8 +6,6 @@ use serde_json::Value;
 
 use super::{Modifier, TERMINAL_CONTROL_REFUSAL, graphic, is_terminal_control};
 
-/// One key of an in-pane chord. Case lives in the character, so Shift is never
-/// a modifier here; `Space` is the character `' '`.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum SidebarKey {
     Char(char),
@@ -56,7 +50,6 @@ impl SidebarKey {
     }
 }
 
-/// `[Ctrl+][Alt+]key`, as pressed in the sidebar pane.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SidebarChord {
     pub key: SidebarKey,
@@ -92,8 +85,6 @@ impl SidebarChord {
         if chord.ctrl && matches!(chord.key, SidebarKey::Char(key) if is_terminal_control(key)) {
             return Err(TERMINAL_CONTROL_REFUSAL.to_owned());
         }
-        // A terminal sends Ctrl with a letter as one control byte, which the
-        // pane reads back as the lowercase letter whatever Shift was.
         if let (true, SidebarKey::Char(key)) = (chord.ctrl, chord.key) {
             chord.key = SidebarKey::Char(key.to_ascii_lowercase());
         }
@@ -121,8 +112,6 @@ impl fmt::Display for SidebarChord {
     }
 }
 
-/// A named in-pane action. Where the room keymap has the same meaning, the
-/// name matches it (`card.slot.N`, `card.last`, `card.close`).
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum SidebarAction {
     MoveDown,
@@ -179,7 +168,6 @@ pub enum SidebarAction {
 
 use SidebarAction as A;
 
-/// Every action's config name and its short label for the hint and legend.
 const ACTIONS: &[(&str, SidebarAction, &str)] = &[
     ("move.down", A::MoveDown, "down"),
     ("move.up", A::MoveUp, "up"),
@@ -245,8 +233,6 @@ const ACTIONS: &[(&str, SidebarAction, &str)] = &[
     ("dashboard.next", A::DashboardNext, "next tab"),
 ];
 
-/// The shipped in-pane bindings: a sequence of space-separated chords and the
-/// action it runs. No sequence here is a prefix of another.
 const DEFAULTS: &[(&str, &str)] = &[
     ("j", "move.down"),
     ("Down", "move.down"),
@@ -330,26 +316,18 @@ impl SidebarAction {
             .expect("ACTIONS names every SidebarAction, pinned by tests")
     }
 
-    /// The short label the pending-prefix hint and the help legend show.
     pub fn label(self) -> &'static str {
         self.entry().2
     }
 }
 
-/// How a key sequence pressed so far meets the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SequenceMatch {
-    /// The sequence is bound to this action.
     Action(SidebarAction),
-    /// The sequence is a strict prefix of at least one bound sequence.
     Pending,
-    /// Nothing is bound to the sequence or starts with it.
     Unbound,
 }
 
-/// The resolved in-pane keymap: the defaults with `[keys.sidebar]` applied.
-/// No bound sequence is a prefix of another, so a full match never also
-/// waits for more keys.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct SidebarKeymap {
     bindings: Vec<(Vec<SidebarChord>, SidebarAction)>,
@@ -372,8 +350,6 @@ impl Default for SidebarKeymap {
 }
 
 impl SidebarKeymap {
-    /// Apply the raw `[keys.sidebar]` table over the defaults, recording each
-    /// ignored entry under its dotted path.
     pub(in crate::config) fn resolve(user: &Value, notices: &mut BTreeMap<String, String>) -> Self {
         let mut map = Self::default();
         let Some(entries) = user.as_object() else {
@@ -421,8 +397,6 @@ impl SidebarKeymap {
         map
     }
 
-    /// Resolve `[keys.sidebar]` entries given as sequence and action pairs, for
-    /// tests that rebind the table.
     #[cfg(test)]
     pub(crate) fn rebound(entries: &[(&str, &str)]) -> Self {
         let table = entries
@@ -435,7 +409,6 @@ impl SidebarKeymap {
         map
     }
 
-    /// How the keys pressed so far meet the table.
     pub fn lookup(&self, sequence: &[SidebarChord]) -> SequenceMatch {
         if let Some((_, action)) = self.bindings.iter().find(|(bound, _)| bound == sequence) {
             return SequenceMatch::Action(*action);
@@ -450,8 +423,6 @@ impl SidebarKeymap {
         SequenceMatch::Unbound
     }
 
-    /// The bindings that continue `prefix`, as the chords after it and their
-    /// action, in table order.
     pub fn continuations<'a>(
         &'a self,
         prefix: &'a [SidebarChord],
@@ -462,8 +433,6 @@ impl SidebarKeymap {
             .map(move |(bound, action)| (&bound[prefix.len()..], *action))
     }
 
-    /// Every sequence bound to `action`, in table order: defaults first, then
-    /// user entries.
     pub fn sequences(&self, action: SidebarAction) -> impl Iterator<Item = &[SidebarChord]> {
         self.bindings
             .iter()
@@ -472,7 +441,6 @@ impl SidebarKeymap {
     }
 }
 
-/// A sequence as `[keys.sidebar]` spells it: chords separated by spaces.
 struct Sequence<'a>(&'a [SidebarChord]);
 
 impl fmt::Display for Sequence<'_> {

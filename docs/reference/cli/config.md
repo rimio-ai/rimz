@@ -153,7 +153,7 @@ These keys follow the general rule, and `set` checks their format:
 | `harness.auto_redeem.level`, `harness.auto_redeem.<kind>.level` | `rescue` (default), `gain`, or `paced`; `paced` runs as `gain` for `claude`, and `harness.auto_redeem.claude.level = "paced"` warns; see [auto-redeem](../../guide/configuration.md#auto-redeem) |
 | `harness.auto_redeem.spend_order`, `harness.auto_redeem.<kind>.spend_order` | `credits_first` (default) or `resets_first`; paid credit before useful banked resets, or the reverse. Expiry rescue is independent of this order. |
 | `gc.tmp_floor_percent` | an integer from `0` to `100`; default `10` |
-| `keys.keymap` | `rimz` only |
+| `keys.keymap` | `rimz` (default), `tmux`, `zellij`, or `vim` |
 | `keys.prefix` | a modified chord such as `Alt+p`; a terminal key alias is refused |
 | `middleware.launch` | an ordered TOML list of non-empty file stems containing no `/` or `\`; default `[]` |
 
