@@ -6360,6 +6360,84 @@ fn repo_workflow_embedded_loader_refuses_symlinks_escaping_folder_and_allows_in_
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn repo_workflow_embedded_collision_fails_both_trees_when_either_side_fails_early() {
+    use std::os::unix::fs::symlink;
+
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base\ntools: [Read, Skill]\n---\nClaude base.\n",
+    );
+    write_test_file(
+        outside.path(),
+        "escaped.md",
+        "---\ndescription: Escaped\nharness: claude\n---\nEscaped.\n",
+    );
+    write_test_file(project.path(), ".rimz/workflows/ship/workflow.js", "");
+
+    let ship_agents = project.path().join(".rimz/workflows/ship/agents");
+    let ship_subagents = project.path().join(".rimz/workflows/ship/subagents");
+    std::fs::create_dir_all(&ship_agents).unwrap();
+    std::fs::create_dir_all(&ship_subagents).unwrap();
+
+    let escaped_agent = ship_agents.join("worker.md");
+    symlink(outside.path().join("escaped.md"), &escaped_agent).unwrap();
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/subagents/worker.md",
+        "---\ndescription: Valid subagent colliding with escaped agent\nharness: claude\n---\nSub.\n",
+    );
+
+    let escaped_subagent = ship_subagents.join("mirror.md");
+    write_test_file(
+        project.path(),
+        ".rimz/workflows/ship/agents/mirror.md",
+        "---\ndescription: Valid agent colliding with escaped subagent\nharness: claude\n---\nAgent.\n",
+    );
+    symlink(outside.path().join("escaped.md"), &escaped_subagent).unwrap();
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    for (key, source) in [
+        ("ship~worker", &escaped_agent),
+        ("ship~mirror", &escaped_subagent),
+    ] {
+        assert!(!launch.profiles.0.contains_key(key), "{key} agent loaded");
+        assert!(
+            !launch.subagent_profiles.0.contains_key(key),
+            "{key} subagent loaded"
+        );
+        for scope in [ProfileScope::Agents, ProfileScope::Subagents] {
+            let err = crate::harness::plan::resolve_launch(
+                &launch,
+                scope,
+                &CommandsConfig::default(),
+                Some(key),
+                &crate::config::Selection::new(&machine.tiers),
+                crate::harness::plan::EmbeddedAdmission::Workflow("ship"),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains(&source.display().to_string()) && err.contains("links outside"),
+                "{key} ({scope:?}): expected {} + links outside, got: {err}",
+                source.display()
+            );
+        }
+    }
+
+    let failures = launch.workflow_embedded_failures("ship");
+    assert_eq!(failures.len(), 2, "{failures:#?}");
+}
+
 fn write_test_file(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
     if let Some(parent) = path.parent() {

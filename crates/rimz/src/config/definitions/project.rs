@@ -929,6 +929,20 @@ pub(in crate::config) fn resolve_repo_workflows(
             }
         }
     }
+    let embedded_subagents: Vec<String> = subagents_ns
+        .definitions
+        .keys()
+        .filter(|name| super::super::split_embedded_profile(name).is_some())
+        .cloned()
+        .collect();
+    for name in embedded_subagents {
+        if agents_ns.failed.contains(&name) {
+            subagents_ns.failed.insert(name.clone());
+            if let Some(error) = agent_pre_errors.get(&name).cloned() {
+                subagent_pre_errors.entry(name).or_insert(error);
+            }
+        }
+    }
 
     let read_trait_text = |path: &Path| -> TextRead {
         if path.starts_with(input.project_root) {
