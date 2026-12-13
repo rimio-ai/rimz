@@ -681,7 +681,7 @@ where
     Ok(harness)
 }
 
-fn parse_off_or_duration(raw: &str) -> Option<Option<Duration>> {
+pub(super) fn parse_off_or_duration(raw: &str) -> Option<Option<Duration>> {
     if raw == "off" {
         return Some(None);
     }
@@ -696,7 +696,7 @@ fn parse_lifetime(raw: &str) -> Option<PromptCacheLifetime> {
         .map(|ttl| ttl.map_or(PromptCacheLifetime::Off, PromptCacheLifetime::For))
 }
 
-fn parse_nonzero_duration(raw: &str) -> Option<Duration> {
+pub(super) fn parse_nonzero_duration(raw: &str) -> Option<Duration> {
     parse_compact_duration(raw)
         .ok()
         .filter(|duration| !duration.is_zero())
