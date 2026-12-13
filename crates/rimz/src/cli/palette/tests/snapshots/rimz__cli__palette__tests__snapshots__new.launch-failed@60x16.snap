@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  ✗ launch failed: worktree `stage-file` has work in progres…
- $ rimz agents launch bra…-model neon -w stage-file  ⏎ retry
+ $ rimz agents launch b…odel neon -w stage-file  esc for j/k

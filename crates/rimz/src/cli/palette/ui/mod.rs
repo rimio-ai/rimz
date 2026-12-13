@@ -1239,22 +1239,25 @@ fn footer_hints(
                 vec![block_hint, hint("esc", "for j/k")]
             };
         }
-        let result_enter = if state.launch_failure().is_some() {
-            Some(hint("⏎", "retry"))
-        } else {
-            None
-        };
-        if let Some(enter) = result_enter {
+        if let Some(failure) = state.launch_failure() {
+            let allow_retry = !failure.is_work_in_progress_refusal();
             return if state.input_mode == InputMode::Navigating {
+                let mut hints = vec![hint("esc", "close")];
+                if allow_retry {
+                    hints.push(hint("⏎", "retry"));
+                    hints.push(hint("⇥", "options"));
+                }
+                hints.push(hint("/", "type"));
+                hints.push(hint("j k", "move"));
+                hints
+            } else if allow_retry {
                 vec![
-                    hint("esc", "close"),
-                    enter,
+                    hint("⏎", "retry"),
                     hint("⇥", "options"),
-                    hint("/", "type"),
-                    hint("j k", "move"),
+                    hint("esc", "for j/k"),
                 ]
             } else {
-                vec![enter, hint("⇥", "options"), hint("esc", "for j/k")]
+                vec![hint("esc", "for j/k")]
             };
         }
         if state
