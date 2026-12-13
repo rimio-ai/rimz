@@ -16,14 +16,8 @@ const DEFAULT_PROMPT_CACHE_MARGIN: Duration = Duration::from_secs(60);
 const DEFAULT_COMPACT_INSTRUCTION: &str = "Summarize the transcript inside <summary></summary> tags. Include relevant information in the summary such that this conversation will be continued by a new context window without needing to redo work or be reprovided with relevant constraints or context. Be sure to preserve: (1) any difficulties or problems that came up, and how they were handled or resolved; (2) any possibilities, options, or approaches that were raised, tried, or set aside, and why; (3) anything that was asked for, decided, agreed, ruled out, or established as a preference, constraint, or boundary — stated exactly; (4) exactly where things stand now — what has been covered, settled, or completed so far; (5) anything still open, unresolved, promised, or expected to happen next; (6) specific details that would be hard to reconstruct — names, numbers, dates, exact wording, links or references — kept exactly. Be complete on these even at the cost of length; keep everything else concise. Weight the two voices differently: keep what the user said, asked for, shared, or established carefully and close to their own words; your own explanations and reasoning can be condensed much further, to what they concluded or produced — as long as nothing in the six items above is dropped.";
 const TEAM_COMPACT_INSTRUCTION: &str = "Summarize the transcript inside <summary></summary> tags so a new context window continues without redoing work. This seat is a team member: on resume I reread the board, the stage files, and git, so point at them by path and section and copy nothing they hold. Keep only what this window alone knows: (1) facts, decisions, and drafts not yet filed, and the words of the user and teammates that shaped them, each tagged with the file and section it belongs in, so my first act on resume writes it there; (2) what is in flight: replies I wait on, messages I owe.";
 
-/// Default auto-compaction level on every enforced kind when `[harness] auto_compact` is unset.
 pub(crate) const AUTO_COMPACT_DEFAULT: u64 = 272_000;
 
-/// Explicit machine-level `[harness] auto_compact` setting.
-///
-/// Unset (`None` on [`HarnessConfig`]) resolves to 272k on every enforced kind, whether the
-/// provider or RimZ enforces it. `Off` disables the machine default, and `Tokens` pins it to the
-/// configured count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoCompactWindow {
     Off,
@@ -68,17 +62,12 @@ impl<'de> Deserialize<'de> for AutoCompactWindow {
     }
 }
 
-/// The seat an agent holds, which selects RimZ's built-in compaction brief.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompactSeat {
-    /// A standalone agent: its summary is its only memory.
     Solo,
-    /// A team member: the board, stage files, and git carry the run's memory.
     Team,
 }
 
-/// A local-calendar-day dollar cap stored as cents so machine config keeps
-/// exact equality while reusing the public budget grammar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DayCap {
     cents: u64,
@@ -159,8 +148,6 @@ pub enum DayCapParseError {
     TooLarge(String),
 }
 
-/// A per-turn dollar cap stored as cents so machine config keeps exact
-/// equality while reusing the public budget grammar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TurnCap {
     cents: u64,
@@ -241,13 +228,9 @@ pub enum TurnCapParseError {
 use super::FlipCompact;
 use crate::store::message::AutoCompact;
 
-/// The context size at which an idle seat is compacted before its prompt
-/// cache expires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdleCompact {
-    /// Leave the seat's context alone however large it grows.
     Off,
-    /// Compact once at least this many tokens occupy the context.
     Tokens(u64),
 }
 
@@ -277,8 +260,6 @@ impl FromStr for IdleCompact {
         if raw == "off" {
             return Ok(Self::Off);
         }
-        // `m` reads as a million there; refusing it keeps a legacy minute
-        // duration such as `59m` from loading as a floor no context reaches.
         if raw.ends_with(['m', 'M']) {
             return Err(IdleCompactParseError);
         }
@@ -303,13 +284,10 @@ impl<'de> Deserialize<'de> for IdleCompact {
     }
 }
 
-/// How long an idle agent's prompt cache is held warm after its last real turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeepWarm {
-    /// Let the cache expire on the provider's clock.
     #[default]
     Off,
-    /// Ping before each cache expiry until this long after the last real turn ended.
     For(Duration),
 }
 
@@ -370,8 +348,6 @@ impl<'de> Deserialize<'de> for KeepWarm {
     }
 }
 
-/// A declared keep-warm shorthand or block, retaining shorthand `off` so solo profiles can
-/// distinguish it from an explicit `while`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum KeepWarmPolicy {
@@ -379,7 +355,6 @@ pub enum KeepWarmPolicy {
     Block(KeepWarmFields),
 }
 
-/// Independent keep-warm fields; resolved output uses `None` for cancelled or unset fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KeepWarmFields {
@@ -457,24 +432,16 @@ impl<'de> Deserialize<'de> for KeepWarmPolicy {
     }
 }
 
-/// Harness behavior shared by immediate and parked message send paths.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct HarnessConfig {
-    /// Hold writes after counted pane input on Linux, or viewing-client input elsewhere.
-    /// `off` disables it.
     #[serde(
         deserialize_with = "deserialize_typing_hold",
         serialize_with = "serialize_off_or_duration"
     )]
     pub typing_hold: Option<Duration>,
-    /// Keep waiting agents' provider prompt caches warm.
     pub cache_keepalive: bool,
-    /// Enable the stall nudge suite: automated stall interrupts, silent-subagent
-    /// parent notices, and stalled-team nudges.
     pub stall_nudge: bool,
-    /// Stop keepalive pings that would start this long after the agent's last request of its own;
-    /// `None` (`off`) never stops them.
     #[serde(
         deserialize_with = "deserialize_cache_keepalive_max",
         serialize_with = "serialize_off_or_duration"
@@ -486,50 +453,29 @@ pub struct HarnessConfig {
         with = "prompt_cache_ttl_serde"
     )]
     prompt_cache_ttl: BTreeMap<String, LifetimeSetting>,
-    /// Default local-calendar-day cap for one room's whole agent fleet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<DayCap>,
-    /// Default per-turn dollar cap for every agent in the room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_budget: Option<TurnCap>,
-    /// Context ceiling for profiles whose chain and harness base set no `auto-compact`; unset
-    /// resolves to 272k on every enforced kind, a count pins it, and `off` disables the machine
-    /// default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<AutoCompactWindow>,
-    /// Remind a filling turn to compact itself, or compact before a message or
-    /// scheduled wait. The fallback line is 258,000 tokens; `off` disables it.
     #[serde(with = "smart_compact_serde")]
     pub smart_compact: Option<AutoCompact>,
-    /// Free text appended to compact commands whose adapters accept it.
-    /// Unset sends RimZ's brief for the agent's seat; a set value (an empty
-    /// string sends the bare command) replaces the brief for every seat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_instruction: Option<String>,
-    /// Compact an idle seat whose context holds at least this many tokens
-    /// before its resolved prompt cache expires; a profile or team role
-    /// overrides it, and `off` disables it.
     #[serde(default)]
     pub idle_compact: IdleCompact,
-    /// Compact a team member on hand-off: the role's `flip-compact` overrides this setting, then
-    /// unset falls back to 120k for a Plan owner or 180k otherwise; `off` disables compaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip_compact: Option<FlipCompact>,
-    /// Default idle keep-warm maximum; profiles, teams, and roles override it.
     #[serde(default)]
     pub keep_warm: KeepWarm,
-    /// The shortest lifetime admitted for any cache ping; `None` (`off`) removes the floor.
     #[serde(
         deserialize_with = "deserialize_keep_warm_min_ttl",
         serialize_with = "serialize_off_or_duration"
     )]
     pub keep_warm_min_ttl: Option<Duration>,
-    /// How long before a prompt cache expires cache pings and idle
-    /// compaction fire. Request anchoring excludes final generation, so this
-    /// covers the producer tick, helper spawn, and submission.
     #[serde(with = "prompt_cache_margin_serde")]
     pub prompt_cache_margin: Duration,
-    /// What RimZ spends at the limit, per provider.
     pub auto_redeem: super::AutoRedeemConfig,
 }
 
@@ -557,8 +503,6 @@ impl Default for HarnessConfig {
 }
 
 impl HarnessConfig {
-    /// The machine-level `auto_compact` default to carry onto non-harness-base profiles, or `None`
-    /// when `[harness] auto_compact = "off"`.
     pub const fn auto_compact_default(&self) -> Option<u64> {
         match self.auto_compact {
             None => Some(AUTO_COMPACT_DEFAULT),
@@ -567,8 +511,6 @@ impl HarnessConfig {
         }
     }
 
-    /// Read the smart-compaction default from the typed core file alone.
-    /// Missing or broken files use the full lenient load's defaults and stable-file guard.
     pub(crate) fn load_smart_compact_lenient() -> Option<AutoCompact> {
         Self::load_smart_compact_lenient_from(&super::MachineConfig::config_path())
     }
@@ -577,7 +519,6 @@ impl HarnessConfig {
         super::read_core_lenient(path).harness.smart_compact
     }
 
-    /// Settings, provider defaults, then the fallback, without live cache-write evidence.
     pub fn configured_lifetime(
         &self,
         kind: &crate::ids::AgentKind,
@@ -610,8 +551,6 @@ impl HarnessConfig {
         }
     }
 
-    /// The newest split cache write wins, even over `off` or `infinite`; unsplit writes use static
-    /// policy, where both `off` and `infinite` return `None`.
     pub fn prompt_cache_lifetime(&self, agent: &AgentState) -> Option<Duration> {
         match agent
             .context
@@ -627,7 +566,6 @@ impl HarnessConfig {
         }
     }
 
-    /// Every ping needs room for the margin and admission by the optional lifetime floor.
     pub fn ping_lifetime(&self, agent: &AgentState) -> Option<Duration> {
         self.prompt_cache_lifetime(agent).filter(|ttl| {
             *ttl > self.prompt_cache_margin
@@ -635,13 +573,11 @@ impl HarnessConfig {
         })
     }
 
-    /// When the agent's last request's cache goes cold, or `None` when it cannot be pinged.
     pub fn cache_cold_at(&self, agent: &AgentState) -> Option<jiff::Timestamp> {
         let ttl = self.ping_lifetime(agent)?;
         agent.last_request_at()?.checked_add(ttl).ok()
     }
 
-    /// The configured fallback lifetime, or `off` when unset.
     pub fn fallback_lifetime(&self) -> PromptCacheLifetime {
         match self.prompt_cache_ttl.get("fallback") {
             Some(LifetimeSetting::Plain(ttl)) => *ttl,
@@ -656,7 +592,6 @@ impl HarnessConfig {
         })
     }
 
-    /// Static lifetimes must leave room for the margin. Runtime writes may override them.
     fn check_prompt_cache_margin(&self) -> Result<(), String> {
         let margin = self.prompt_cache_margin;
         let shown = crate::utils::time::format_duration_compact;
@@ -698,7 +633,6 @@ impl HarnessConfig {
     }
 }
 
-/// The static policy layer that supplied a configured prompt-cache lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifetimeSource {
     Setting,
@@ -706,12 +640,9 @@ pub enum LifetimeSource {
     Fallback,
 }
 
-/// A prompt-cache lifetime resolved without live cache-write evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfiguredLifetime {
-    /// The resolved static lifetime (`off`, `infinite`, or a fixed span).
     pub ttl: PromptCacheLifetime,
-    /// The setting, provider default, or fallback that supplied the lifetime.
     pub source: LifetimeSource,
 }
 
@@ -721,8 +652,6 @@ enum LifetimeSetting {
     Split(BTreeMap<SignIn, PromptCacheLifetime>),
 }
 
-/// Deserializes `[harness]` and refuses a prompt-cache margin its TTLs or
-/// keepalive cap cannot fit, so the refusal reads like any other bad value.
 pub(super) fn deserialize_checked<'de, D>(deserializer: D) -> Result<HarnessConfig, D::Error>
 where
     D: Deserializer<'de>,
@@ -734,7 +663,6 @@ where
     Ok(harness)
 }
 
-/// `off`, or a non-zero duration.
 fn parse_off_or_duration(raw: &str) -> Option<Option<Duration>> {
     if raw == "off" {
         return Some(None);
@@ -742,7 +670,6 @@ fn parse_off_or_duration(raw: &str) -> Option<Option<Duration>> {
     parse_nonzero_duration(raw).map(Some)
 }
 
-/// `off`, `infinite`, or a non-zero duration.
 fn parse_lifetime(raw: &str) -> Option<PromptCacheLifetime> {
     if raw == "infinite" {
         return Some(PromptCacheLifetime::Infinite);
