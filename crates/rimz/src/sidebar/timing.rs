@@ -138,6 +138,9 @@ pub(super) const DIFF_STATS_TTL: Duration = Duration::from_secs(5);
 /// External edits and ref changes reach the display even without agent activity.
 pub(super) const DIFF_STATS_QUIET_TTL: Duration = Duration::from_secs(60);
 
+pub(super) const DIFF_STATS_STAMP_FLUSH_TTL: Duration =
+    Duration::from_secs(DIFF_STATS_RETIRED_TTL.as_secs() / 2);
+
 /// How long a focused worktree's edit-sensitive git facts stay cached:
 /// working-tree churn, dirty/untracked state, and live branch label. A viewed
 /// worktree gets a near-realtime edit tick while the rest of the fleet stays on
