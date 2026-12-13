@@ -82,10 +82,22 @@ impl TokenUsage {
     pub(super) fn total(&self) -> u64 {
         self.input_total().saturating_add(self.output.unwrap_or(0))
     }
+}
 
-    fn is_zero(&self) -> bool {
-        self.total() == 0
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WireContextState {
+    NoneYet,
+    Step {
+        call: crate::agents::context::reading::CallSplit,
+        observed_at: Option<Timestamp>,
+    },
+    Cleared {
+        observed_at: Option<Timestamp>,
+    },
+    Compacted {
+        tokens_after: Option<u64>,
+        observed_at: Option<Timestamp>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -105,42 +117,11 @@ pub(super) struct SubagentCompletion {
     pub(super) usage: Option<TokenUsage>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum UsageScope {
-    Turn,
-    #[default]
-    Session,
-    Other,
-}
-
-impl<'de> Deserialize<'de> for UsageScope {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Ok(
-            match Option::<String>::deserialize(deserializer)?.as_deref() {
-                Some("turn") => Self::Turn,
-                None | Some("session") => Self::Session,
-                Some(_) => Self::Other,
-            },
-        )
-    }
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct UsageRecord {
     pub(super) model: String,
     pub(super) usage: TokenUsage,
-    #[serde(rename = "usageScope", alias = "scope")]
-    scope: UsageScope,
-}
-
-impl UsageRecord {
-    fn is_turn_scoped(&self) -> bool {
-        self.scope == UsageScope::Turn
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -790,43 +771,39 @@ pub(super) fn usage_records(records: &[WireRecord]) -> Vec<(Option<f64>, UsageRe
         .collect()
 }
 
-pub(super) fn latest_context_tokens(records: &[WireRecord]) -> Option<u64> {
+pub(super) fn latest_context_state(records: &[WireRecord]) -> WireContextState {
     records
         .iter()
-        .fold(None, |latest, record| match &record.event {
-            WireEvent::AppendLoopEvent(LoopEvent::StepEnd {
-                usage: Some(usage), ..
-            }) if !usage.is_zero() => Some(usage.total()),
-            WireEvent::ContextClear => Some(0),
-            WireEvent::ApplyCompaction { tokens_after } => (*tokens_after).or(latest),
-            _ => latest,
+        .fold(WireContextState::NoneYet, |latest, record| {
+            match &record.event {
+                WireEvent::AppendLoopEvent(LoopEvent::StepEnd {
+                    usage: Some(usage), ..
+                }) => {
+                    match crate::agents::context::reading::CallSplit::new(
+                        usage.input_other,
+                        usage.input_cache_creation,
+                        usage.input_cache_read,
+                        usage.output,
+                    )
+                    .filter(|call| !call.is_zero_input())
+                    {
+                        Some(call) => WireContextState::Step {
+                            call,
+                            observed_at: record.timestamp(),
+                        },
+                        None => latest,
+                    }
+                }
+                WireEvent::ContextClear => WireContextState::Cleared {
+                    observed_at: record.timestamp(),
+                },
+                WireEvent::ApplyCompaction { tokens_after } => WireContextState::Compacted {
+                    tokens_after: *tokens_after,
+                    observed_at: record.timestamp(),
+                },
+                _ => latest,
+            }
         })
-}
-
-/// Whether a compaction or clear replaced the window after the latest counted
-/// step, so [`latest_context_tokens`] is a count no step usage describes.
-pub(super) fn context_replaced_since_step(records: &[WireRecord]) -> bool {
-    records
-        .iter()
-        .rev()
-        .find_map(|record| match &record.event {
-            WireEvent::AppendLoopEvent(LoopEvent::StepEnd {
-                usage: Some(usage), ..
-            }) if !usage.is_zero() => Some(false),
-            WireEvent::ContextClear
-            | WireEvent::ApplyCompaction {
-                tokens_after: Some(_),
-            } => Some(true),
-            _ => None,
-        })
-        .unwrap_or(false)
-}
-
-pub(super) fn latest_turn_usage(records: &[WireRecord]) -> Option<UsageRecord> {
-    records.iter().rev().find_map(|record| match &record.event {
-        WireEvent::Usage(usage) if usage.is_turn_scoped() => Some(usage.clone()),
-        _ => None,
-    })
 }
 
 pub(super) fn effective_attribution(records: &[WireRecord]) -> EffectiveAttribution {
