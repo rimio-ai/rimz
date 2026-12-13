@@ -6,6 +6,8 @@ A team cooperates through files in its checkout. The members write the content. 
 
 A team is staged when it declares `stages` or any role `owns` a stage (`config::Team::staged`). An unstaged team gets no archive, no memory listing, and no board. Every Markdown team definition (home, pack, and trusted repository) must declare a nonempty `stages:`, and its loader refuses one that does not (`crates/rimz/src/config/definitions/team.rs`), while `[agents.teams]` tables are retired from both machine and project `config.toml`, so only the built-in `peer` team (`crates/rimz/src/config/agents.rs::default_machine_teams`) can be unstaged.
 
+On an ordinary launch, `crates/rimz/src/harness/plan.rs::resolve_launch_inner` lets a configured command win first, then a trusted repository profile or team of that name (healthy or failed, with profiles `~`-qualified by `crates/rimz/src/config/agents.rs::qualify_profile_spec` and `crates/rimz/src/harness/spec.rs::qualify_cell` before `crates/rimz/src/config/effective.rs::LaunchAgents::block_failed_team_with_repo` runs) when repository definitions apply, and otherwise refuses a failed machine team file ahead of every other reading.
+
 ## Modules
 
 | Path under `crates/rimz/src/` | Owns |
