@@ -2114,6 +2114,7 @@ fn is_string_set_key(path: &[&str]) -> bool {
             | "tmp_floor_min",
         ]
         | ["remote", "paste_max"]
+        | ["throttle", "min-memory" | "min-disk"]
         | ["agents", "subagents", "timeout" | "grace" | "linger"]
         | ["agents", "hibernate", "unload_after"]
         | ["theme"]
