@@ -33,7 +33,7 @@ Once a program's captured samples land, its `docs/externals/agent-adapter/<kind>
     - `no working credential`: capturing requires an active credential or plan unavailable in the capture environment.
     - `no trigger`: the upstream surface exists, but no reliable capture trigger reproduced it at `tested_version`.
     - `reader gap`: upstream emits the data, but RimZ's adapter does not yet read or key that frame.
-    - `not captured`: the surface is reachable and supported, but no sample has been captured yet at `tested_version`.
+    - `not captured`: the surface is reachable and supported, but no checked-in sample at `tested_version` observes it.
 
 Every scenario with a checked-in sample for `<kind>` matches the catalog check scenario of at least one anchored row in the table, whether that row's `Scenario` cell carries the slug or `untested: <category>`. The unit test in [`support_catalog/tests.rs`](../../crates/rimz/src/agents/support_catalog/tests.rs) checks element ids, upstream-surface links, both directions of the `Scenario` cell against `report.json`, and checked-in sample coverage for every reference doc carrying the section, and `cargo xtask docs-links` checks that every same-doc `#anchor` resolves.
 
