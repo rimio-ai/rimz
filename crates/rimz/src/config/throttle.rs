@@ -12,8 +12,6 @@ const THROTTLE_UNITS: &[DurationUnit] = &[
 ];
 const WAIT_TIMEOUT_MAX: Duration = Duration::from_secs(9 * 60);
 
-/// Machine-only `[throttle]` in `config.toml`: open-agent caps, launch stagger,
-/// and resource protection. Values are validated at deserialize.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct ThrottleConfig {
