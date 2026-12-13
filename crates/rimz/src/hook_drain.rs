@@ -186,15 +186,19 @@ pub fn spawn_refresh_detached(
     crate::child_process::spawn_detached_reaped(
         crate::proc::rimz_exe(),
         |command| {
-            for name in HOOK_ENV_NAMES {
-                command.env_remove(name);
-            }
-            command.args(&spawn.args).envs(capture_env());
-            crate::child_process::restore_user_temp_env(command);
+            configure_refresh_command(command, &spawn.args);
             Ok(())
         },
         label,
     )
+}
+
+fn configure_refresh_command(command: &mut std::process::Command, args: &[String]) {
+    for name in HOOK_ENV_NAMES {
+        command.env_remove(name);
+    }
+    command.args(args).envs(capture_env());
+    crate::child_process::restore_user_temp_env(command);
 }
 
 pub fn with_frame_env<T>(
