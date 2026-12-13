@@ -9,7 +9,7 @@ use crate::agents::AgentState;
 use crate::agents::BudgetWindow;
 use crate::agents::context::{CacheWriteRetention, PromptCacheLifetime, SignIn};
 use crate::harness::budget::BudgetSpec;
-use crate::utils::time::{DurationUnit, parse_duration_units};
+use crate::utils::time::parse_compact_duration;
 
 const DEFAULT_PROMPT_CACHE_MARGIN: Duration = Duration::from_secs(60);
 
@@ -268,13 +268,6 @@ pub enum TurnCapParseError {
 
 use super::FlipCompact;
 use crate::store::message::AutoCompact;
-
-const DURATION_UNITS: &[DurationUnit] = &[
-    DurationUnit::Second,
-    DurationUnit::Minute,
-    DurationUnit::Hour,
-    DurationUnit::Day,
-];
 
 /// The context size at which an idle seat is compacted before its prompt
 /// cache expires.
@@ -783,7 +776,7 @@ fn parse_lifetime(raw: &str) -> Option<PromptCacheLifetime> {
 }
 
 fn parse_nonzero_duration(raw: &str) -> Option<Duration> {
-    parse_duration_units(raw, DURATION_UNITS)
+    parse_compact_duration(raw)
         .ok()
         .filter(|duration| !duration.is_zero())
 }
