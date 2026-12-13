@@ -123,8 +123,6 @@ pub struct ProducerRefreshState {
     auto_continue_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
     budget_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
     session_checks: HashMap<(AgentKind, AgentSessionId), Instant>,
-    /// Per-step spawn counts and wall times of the last `refresh_heavy_lanes`
-    /// pass, cleared and reused at the start of each pass.
     pass_steps: PassSteps,
     bookings: bookings::BookingsState,
 }
@@ -793,8 +791,6 @@ mod tests {
         let pass_capacity = refresh_state.pass_steps().capacity();
         assert!(pass_len > 0);
 
-        // Grow the recorder past what a pass allocates on its own, so a fresh buffer cannot
-        // match its capacity and an uncleared one cannot match the pass's step count.
         while refresh_state.pass_steps().capacity() == pass_capacity {
             refresh_state.pass_steps.step("sentinel", || ());
         }

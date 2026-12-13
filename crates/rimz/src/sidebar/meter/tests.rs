@@ -448,8 +448,6 @@ fn zero_spawn_slow_streak_tracks_worst_wall_and_short_streak_resets_both() {
     let mut meter = meter(TickLoop::CacheRefresh);
     let ms = Duration::from_millis;
 
-    // A short over-budget streak followed by an under-budget tick clears both
-    // kept passes while retaining their buffer capacity for later streaks.
     let _ = meter.finish_sample(
         sample(5_000, 0, 40),
         &pass_steps(&[("diff_stats", 40, ms(4_500)), ("accounts", 0, ms(400))]),
@@ -463,7 +461,6 @@ fn zero_spawn_slow_streak_tracks_worst_wall_and_short_streak_resets_both() {
     assert!(meter.worst_spawn_pass.steps.is_empty());
     assert!(meter.worst_wall_pass.steps.is_empty());
 
-    // Live case: zero spawns across the streak, wall grows to a later slow pass.
     let passes = [
         (
             sample(2_000, 0, 0),
@@ -502,16 +499,17 @@ fn zero_spawn_slow_streak_tracks_worst_wall_and_short_streak_resets_both() {
     );
 }
 
-#[test]
-fn only_the_cache_refresh_loop_keeps_a_breakdown_and_names_the_remainder() {
-    let ms = Duration::from_millis;
-    let named = pass_steps(&[
-        ("diff_stats", 30, ms(1_200)),
+fn named_pass_steps() -> PassSteps {
+    pass_steps(&[
+        ("diff_stats", 30, Duration::from_millis(1_200)),
         ("sub_ms", 0, Duration::from_micros(999)),
         ("zero", 0, Duration::ZERO),
-    ]);
+    ])
+}
 
-    // Remainder appears when total exceeds named steps, and sub-ms/zero steps are omitted.
+#[test]
+fn cache_refresh_breakdown_assigns_remainder_to_other_and_omits_sub_ms_and_zero_steps() {
+    let named = named_pass_steps();
     let (spawns, wall) = breakdowns(breach_event(
         TickLoop::CacheRefresh,
         sample(1_500, 0, 34),
@@ -519,8 +517,11 @@ fn only_the_cache_refresh_loop_keeps_a_breakdown_and_names_the_remainder() {
     ));
     assert_eq!(spawns, map(&[("diff_stats", 30), ("other", 4)]));
     assert_eq!(wall, map(&[("diff_stats", 1_200), ("other", 300)]));
+}
 
-    // Exact match omits `other` in both maps.
+#[test]
+fn cache_refresh_breakdown_omits_other_when_named_steps_match_totals() {
+    let named = named_pass_steps();
     let (spawns, wall) = breakdowns(breach_event(
         TickLoop::CacheRefresh,
         sample(1_200, 0, 30),
@@ -528,8 +529,10 @@ fn only_the_cache_refresh_loop_keeps_a_breakdown_and_names_the_remainder() {
     ));
     assert_eq!(spawns, map(&[("diff_stats", 30)]));
     assert_eq!(wall, map(&[("diff_stats", 1_200)]));
+}
 
-    // Per-step millisecond truncation joins `other`, and zero total wall leaves the map empty.
+#[test]
+fn cache_refresh_breakdown_assigns_sub_ms_truncation_to_other_and_keeps_zero_wall_empty() {
     let truncated = pass_steps(&[
         ("a", 0, Duration::from_micros(600)),
         ("b", 0, Duration::from_micros(600)),
@@ -541,7 +544,17 @@ fn only_the_cache_refresh_loop_keeps_a_breakdown_and_names_the_remainder() {
     ));
     assert_eq!(wall, map(&[("other", 1_002)]));
 
-    // A step name recorded twice in one pass sums in both maps.
+    let (_, zero_wall) = breakdowns(breach_event(
+        TickLoop::CacheRefresh,
+        sample(0, TICK_FOLD_BYTES_BUDGET + 1, 0),
+        &truncated,
+    ));
+    assert!(zero_wall.is_empty());
+}
+
+#[test]
+fn cache_refresh_breakdown_sums_repeated_step_names() {
+    let ms = Duration::from_millis;
     let repeated = pass_steps(&[("git", 1, ms(600)), ("git", 2, ms(700))]);
     let (spawns, wall) = breakdowns(breach_event(
         TickLoop::CacheRefresh,
@@ -550,15 +563,11 @@ fn only_the_cache_refresh_loop_keeps_a_breakdown_and_names_the_remainder() {
     ));
     assert_eq!(spawns, map(&[("git", 3)]));
     assert_eq!(wall, map(&[("git", 1_300)]));
+}
 
-    let (_, zero_wall) = breakdowns(breach_event(
-        TickLoop::CacheRefresh,
-        sample(0, TICK_FOLD_BYTES_BUDGET + 1, 0),
-        &truncated,
-    ));
-    assert!(zero_wall.is_empty());
-
-    // Fetch loop keeps neither map even if step data is passed.
+#[test]
+fn fetch_loop_omits_step_breakdowns_even_when_steps_are_passed() {
+    let named = named_pass_steps();
     let (fetch_spawns, fetch_wall) =
         breakdowns(breach_event(TickLoop::Fetch, sample(1_500, 0, 34), &named));
     assert!(fetch_spawns.is_empty());
