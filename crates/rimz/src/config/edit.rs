@@ -198,13 +198,11 @@ impl ConfigEditor {
                 .and_then(item_to_value)
                 .expect("successful config edit stores the key");
             let key = key.join(".");
-            let defaults = toml::Value::try_from(MachineConfig::default())
-                .map_err(|source| ConfigEditErr::Serialize { source })?;
-            let default = value_at(&defaults, &key);
+            let default = built_in_default(&key)?;
             let old = previous
                 .as_ref()
                 .and_then(as_toml_value)
-                .or_else(|| default.cloned());
+                .or_else(|| default.clone());
             let was = if old == as_toml_value(&value) {
                 "unchanged".to_owned()
             } else if let Some(previous) = previous {

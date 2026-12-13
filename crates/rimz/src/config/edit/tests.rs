@@ -7057,3 +7057,31 @@ fn built_in_default_reports_each_skipped_theme_section() {
         Some(toml::Value::Table(toml::Table::new()))
     );
 }
+
+#[test]
+fn set_receipt_reports_built_in_defaults_for_theme_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("agents-home"),
+    ));
+
+    assert_eq!(
+        editor.set("theme", "Catppuccin Mocha").unwrap(),
+        "set theme.scheme = \"Catppuccin Mocha\"  (was \"TokyoNight Night\", the default)"
+    );
+    assert_eq!(
+        editor
+            .set("theme.display.highlight_steps.band", "128")
+            .unwrap(),
+        "set theme.display.highlight_steps.band = 128  (was 5, the default)"
+    );
+    assert_eq!(
+        editor.set("theme.pets.enabled", "false").unwrap(),
+        "set theme.pets.enabled = false  (unchanged)"
+    );
+    assert_eq!(
+        editor.set("theme.selection_bg", "#2f3b63").unwrap(),
+        "set theme.selection_bg = \"#2f3b63\"  (was unset)"
+    );
+}
