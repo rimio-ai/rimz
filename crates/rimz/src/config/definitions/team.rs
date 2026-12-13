@@ -133,7 +133,7 @@ fn load_team_file(
         let mut profiles = Vec::new();
         let mut seat_errs = Vec::new();
         for (role, binding) in fm.roles.iter().zip(&team.roles) {
-            match seats.load(path, role, &seat_team, resolved_profiles) {
+            match seats.load(path, role, binding, &seat_team, resolved_profiles) {
                 Ok(profile) => profiles.push((binding.clone(), profile)),
                 Err(error) => seat_errs.push(error),
             }
@@ -788,11 +788,12 @@ impl SeatLoader<'_> {
         &self,
         path: &Path,
         role: &RoleFrontmatter,
+        binding: &RoleBinding,
         seat_team: &SeatTeam<'_>,
         resolved_profiles: &ProfilesConfig,
     ) -> Result<Profile, DefinitionErr> {
         let name = seat_team.name;
-        let handle = role.role.as_deref().unwrap_or(&role.profile);
+        let handle = binding.role.as_str();
         let resolved_key = if self.is_repo {
             crate::config::resolve_profile_name(
                 crate::config::ProfileReferrer::Repo,
@@ -857,11 +858,7 @@ impl SeatLoader<'_> {
             && let Some(listed) = fm.subagents.as_mut()
         {
             for entry in listed.iter_mut() {
-                let trimmed = entry.trim();
-                let (plus, bare) = match trimmed.strip_prefix('+') {
-                    Some(rest) => (true, rest.trim()),
-                    None => (false, trimmed),
-                };
+                let bare = frontmatter::added(entry);
                 let resolved = crate::config::resolve_profile_name(
                     crate::config::ProfileReferrer::Repo,
                     bare,
@@ -876,7 +873,7 @@ impl SeatLoader<'_> {
                     },
                 );
                 if resolved != bare {
-                    *entry = if plus {
+                    *entry = if frontmatter::is_plus(entry) {
                         format!("+{resolved}")
                     } else {
                         resolved.into_owned()
@@ -941,17 +938,12 @@ impl SeatLoader<'_> {
                 seat_traits.push(entry);
             }
         }
-        let seat_profile_name = if self.is_repo {
-            crate::config::repo_profile_key(&format!("{name}.{handle}"))
-        } else {
-            format!("{name}.{handle}")
-        };
         let seat_info = agent::SeatInfo {
             edits: agent::SeatEdits::for_seat(seat_team.team, handle, seat_team.reflects),
             team: name.to_owned(),
             role: handle.to_owned(),
             agent: resolved_key.clone(),
-            profile_name: seat_profile_name.clone(),
+            profile_name: binding.profile.clone(),
         };
         let ancestor_crafts: Vec<_> = original
             .append_system_prompt_files
@@ -975,7 +967,7 @@ impl SeatLoader<'_> {
         // builds share one path.
         let tree = Namespace {
             definitions: BTreeMap::from([(
-                seat_profile_name.clone(),
+                binding.profile.clone(),
                 Definition {
                     path: path.to_owned(),
                     pack: None,
@@ -1003,7 +995,7 @@ impl SeatLoader<'_> {
         }
         seat.agent_profiles
             .0
-            .remove(&seat_profile_name)
+            .remove(&binding.profile)
             .ok_or_else(|| {
                 DefinitionErr::new(path, format!("seat '{}' failed to resolve", role.profile))
             })
