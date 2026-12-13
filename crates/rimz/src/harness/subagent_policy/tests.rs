@@ -461,7 +461,7 @@ fn profile_without_own_subagents_falls_back_to_kind_base_unless_native_agent_too
         &crate::config::CommandsConfig::default(),
         &home.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
     let mut profiles = loaded.agent_profiles;
@@ -546,7 +546,7 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
         &crate::config::CommandsConfig::default(),
         &home.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
     let entries = |caller: Option<&str>| {
@@ -654,7 +654,7 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
         &crate::config::CommandsConfig::default(),
         &home.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.failed.contains_key("land~helper"));
 

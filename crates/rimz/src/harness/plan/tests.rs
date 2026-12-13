@@ -1249,7 +1249,7 @@ fn compaction_default_follows_the_engine_but_declared_values_warn() {
         &Default::default(),
         &root.path().join("config.toml"),
         &Default::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     for (name, kind, warnings, value) in [
@@ -5275,20 +5275,18 @@ fn finalized_launch_records_only_the_configured_enforced_auto_compact_count() {
         ),
     ];
     let actual = cases.map(|(kind, configured, raw, passthrough, _, _)| {
-        let configured = if configured == Some("off") {
+        let (auto_compact, auto_compact_default) = if configured == Some("off") {
             let harness: crate::config::HarnessConfig =
                 toml::from_str("auto_compact = 'off'").unwrap();
-            harness
-                .auto_compact_default()
-                .and_then(|default| default.resolve_for_kind(kind))
-                .map(|tokens| tokens.to_string())
+            (None, harness.auto_compact_default())
         } else {
-            configured.map(str::to_owned)
+            (configured.map(str::to_owned), None)
         };
         let profiles = crate::config::ProfilesConfig::from(std::collections::BTreeMap::from([(
             "compact".into(),
             Profile {
-                auto_compact: configured,
+                auto_compact,
+                auto_compact_default,
                 ..configured_profile(kind, None, None, None, None)
             },
         )]));

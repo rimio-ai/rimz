@@ -261,7 +261,7 @@ fn unknown_model_cannot_invent_a_family_from_a_tier_only_parent() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(
         loaded.errors.iter().any(
@@ -300,7 +300,7 @@ fn tier_frontmatter_refusals_explain_the_fix() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         let message = loaded
             .errors
@@ -334,7 +334,7 @@ fn tiers_skip_unrenderable_families_before_choosing_a_profile() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(
         loaded
@@ -352,7 +352,7 @@ fn tiers_skip_unrenderable_families_before_choosing_a_profile() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(!loaded.agent_profiles.0.contains_key("probe"));
     let message = loaded
@@ -390,7 +390,7 @@ fn listed_concrete_model_refuses_its_unbuildable_family_with_a_tier_hint() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(!loaded.agent_profiles.0.contains_key("exact"));
     let error = loaded
@@ -450,7 +450,7 @@ fn tier_key_and_concrete_model_choose_the_nearest_runtime() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         assert!(loaded.errors.is_empty(), "{child}: {:?}", loaded.errors);
         let profile = &loaded.agent_profiles.0["child"];
@@ -548,7 +548,7 @@ fn allowed_tools_refuse_malformed_rules_with_shape_and_rule() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         let error = loaded
             .errors
@@ -1216,7 +1216,7 @@ fn keep_warm_blocks_resolve_team_fields_and_yaml_off() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(
         loaded.errors.is_empty(),
@@ -1241,7 +1241,7 @@ fn keep_warm_blocks_resolve_team_fields_and_yaml_off() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         assert!(
             loaded.errors.is_empty(),
@@ -1290,7 +1290,7 @@ fn keep_warm_while_is_refused_on_standalone_definitions_in_both_namespaces() {
                 &CommandsConfig::default(),
                 &root.path().join("config.toml"),
                 &crate::config::tiers::TierConfig::default(),
-                Some(crate::config::AutoCompactDefault::BuiltIn),
+                Some(272_000),
             );
             let errors = loaded
                 .errors
@@ -1358,10 +1358,7 @@ fn team_seats_materialize_launch_settings_and_route_questions_to_leader() {
         let profile = &loaded.agent_profiles.0[&role.profile];
         assert_eq!(profile.agent, "claude");
         assert_eq!(profile.model.as_deref(), Some("opus"));
-        assert_eq!(
-            profile.auto_compact_default,
-            Some(crate::config::AutoCompactDefault::BuiltIn)
-        );
+        assert_eq!(profile.auto_compact_default, Some(272_000));
         assert_eq!(
             profile
                 .skills
@@ -1512,7 +1509,7 @@ fn a_profile_naming_rimz_wait_is_refused_with_its_two_replacements() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         assert_eq!(
             loaded
@@ -1540,7 +1537,7 @@ fn a_definition_naming_rimz_blackboard_is_refused_since_seats_are_served_the_boa
             &CommandsConfig::default(),
             &root.join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         )
         .errors
         .into_iter()
@@ -1684,7 +1681,7 @@ fn mcps_inherit_clear_override_on_roles_and_refuse_reserved_names() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         assert_eq!(
             loaded
@@ -1714,7 +1711,7 @@ fn mcps_inherit_clear_override_on_roles_and_refuse_reserved_names() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert_eq!(
         loaded
@@ -1800,7 +1797,7 @@ fn team_signal_wildcards_preserve_branch_scope_but_reject_self_wakes() {
                 &CommandsConfig::default(),
                 &root.path().join("config.toml"),
                 &crate::config::tiers::TierConfig::default(),
-                Some(crate::config::AutoCompactDefault::BuiltIn),
+                Some(272_000),
             );
             assert!(
                 loaded
@@ -2018,7 +2015,7 @@ fn invalid_teams_publish_neither_roster_nor_seats() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         assert!(loaded.teams.0.is_empty(), "{needle}");
         assert!(
@@ -2076,7 +2073,7 @@ fn malformed_signals_fail_before_the_team_can_be_published() {
                 &CommandsConfig::default(),
                 &root.path().join("config.toml"),
                 &crate::config::tiers::TierConfig::default(),
-                Some(crate::config::AutoCompactDefault::BuiltIn),
+                Some(272_000),
             )
             .errors
             .iter()
@@ -2089,7 +2086,7 @@ fn malformed_signals_fail_before_the_team_can_be_published() {
                 &CommandsConfig::default(),
                 &root.path().join("config.toml"),
                 &crate::config::tiers::TierConfig::default(),
-                Some(crate::config::AutoCompactDefault::BuiltIn),
+                Some(272_000),
             )
             .teams
             .0
@@ -2147,7 +2144,7 @@ fn unsupported_preset_fields_fail_at_the_definition() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     let expected = crate::agents::PresetErr::UnsupportedField {
         agent: "droid",
@@ -2174,7 +2171,7 @@ fn unsupported_preset_fields_fail_at_the_definition() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     let ds_err = ds_loaded
         .errors
@@ -2274,7 +2271,7 @@ fn unsupported_tuning_fields_load_for_launch_time_normalization() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     for kind in ["amp", "opencode"] {
@@ -2378,7 +2375,7 @@ fn duplicate_team_names_remove_all_seats_and_sources() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.teams.0.is_empty());
     assert!(loaded.sources.team("probe").is_none());
@@ -2420,7 +2417,7 @@ fn failed_teams_record_names_and_roles_and_name_each_bad_seat() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     let path = root.path().join("teams/probe.md");
     for name in ["renamed", "renamed.lead", "renamed.judge"] {
@@ -2440,7 +2437,7 @@ fn failed_teams_record_names_and_roles_and_name_each_bad_seat() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert_eq!(loaded.failed["probe"], BTreeSet::from([path]));
 }
@@ -2461,7 +2458,7 @@ fn team_roles_distinguish_failed_agents_from_unknown_agents() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     let errors: Vec<_> = loaded
         .errors
@@ -2498,7 +2495,7 @@ fn duplicate_agent_names_record_both_sources_in_one_namespace() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(!loaded.agent_profiles.0.contains_key("duplicate"));
     assert_eq!(
@@ -2695,7 +2692,7 @@ fn team_consensus_pieces_refuse_the_team_with_the_trait_wording() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         assert!(!loaded.teams.0.contains_key("probe"));
         assert_eq!(loaded.errors.len(), 1, "{:#?}", loaded.errors);
@@ -2751,7 +2748,7 @@ fn a_conflicting_consensus_piece_claim_refuses_the_team() {
         &CommandsConfig::default(),
         &home.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(!loaded.teams.0.contains_key("probe"));
     let conflict = loaded
@@ -2795,7 +2792,7 @@ fn load_checked(root: &Path) -> LoadedDefinitions {
         &CommandsConfig::default(),
         &root.join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     )
 }
 
@@ -2820,7 +2817,7 @@ fn clean(root: &Path) -> LoadedDefinitions {
         &CommandsConfig::default(),
         &root.join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "{:#?}", loaded.errors);
     loaded
@@ -2833,7 +2830,7 @@ fn error(root: &Path, needle: &str) {
         &CommandsConfig::default(),
         &root.join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(
         loaded
@@ -3057,15 +3054,23 @@ fn runtime_resolution_aliases_and_defaults() {
             mode,
             Some(effort.to_owned()),
         ));
+        assert_eq!(profile.auto_compact_default, Some(272_000));
         assert_eq!(
-            profile.auto_compact_default,
-            Some(crate::config::AutoCompactDefault::BuiltIn)
-        );
-        assert_eq!(
-            resolved
-                .auto_compact_default
-                .and_then(|default| default.resolve_for_kind(kind)),
-            Some(272_000)
+            crate::harness::spec::resolve_spec_with_selection(
+                Some(name),
+                &loaded.agent_profiles,
+                &loaded.agent_profiles,
+                &CommandsConfig::default(),
+                &crate::config::TeamsConfig::default(),
+                crate::config::Selection::default(),
+            )
+            .unwrap()
+            .agent_cells()
+            .next()
+            .unwrap()
+            .auto_compact
+            .as_deref(),
+            Some("272000")
         );
         assert!(profile.append_system_prompt_files.is_empty());
     }
@@ -3210,7 +3215,7 @@ fn failed_parents_exclude_dependents_and_keep_independent_profiles() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert_eq!(loaded.errors.len(), 2);
     assert!(loaded.errors.iter().any(|error| error.message
@@ -3289,7 +3294,7 @@ fn bracketed_model_infers_provider_and_tier_hint() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &tiers,
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert_eq!(failed.errors.len(), 1, "{:?}", failed.errors);
     let msg = &failed.errors[0].message;
@@ -3386,7 +3391,7 @@ fn frontmatter_rejects_bad_shapes_unknown_and_retired_keys() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         let path = root.path().join("agents/probe.md");
         let err = loaded
@@ -3409,7 +3414,7 @@ fn frontmatter_rejects_bad_shapes_unknown_and_retired_keys() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         let path = root.path().join("agents/probe.md");
         let err = loaded
@@ -3437,7 +3442,7 @@ fn frontmatter_rejects_bad_shapes_unknown_and_retired_keys() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         let path = root.path().join("agents/probe.md");
         let err = loaded
@@ -3484,7 +3489,7 @@ fn names_and_kind_bases_are_validated() {
                 &CommandsConfig::default(),
                 &root.path().join("config.toml"),
                 &crate::config::tiers::TierConfig::default(),
-                Some(crate::config::AutoCompactDefault::BuiltIn),
+                Some(272_000),
             )
             .errors
             .is_empty()
@@ -3508,7 +3513,7 @@ fn names_and_kind_bases_are_validated() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(
         loaded
@@ -3543,7 +3548,7 @@ fn names_and_kind_bases_are_validated() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert_eq!(
         loaded.failed["claude"],
@@ -4151,7 +4156,7 @@ fn agents_and_kind_bases_allow_loaded_subagents_and_reject_commands() {
         &commands,
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "{:#?}", loaded.errors);
     assert!(loaded.agent_profiles.0.contains_key("worker"));
@@ -4175,7 +4180,7 @@ fn agents_and_kind_bases_allow_loaded_subagents_and_reject_commands() {
         &commands,
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     let expected = format!(
         "allows unknown subagent profile(s) `vim`; add it as {}, or remove it from the \
@@ -4212,7 +4217,7 @@ fn an_agent_allowing_a_failed_subagent_fails_on_its_own_file() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(!loaded.agent_profiles.0.contains_key("planner"));
     assert!(loaded.errors.iter().any(|error| {
@@ -4283,8 +4288,6 @@ fn traits_deduplicate_and_preserve_unrelated_placeholders() {
 
 #[test]
 fn native_compaction_default_is_configurable_and_preserves_inheritance() {
-    use crate::config::AutoCompactDefault;
-
     let root = fixture();
     definition(root.path(), "agents/antigravity.md", "", "Agy base.");
     definition(root.path(), "agents/pi.md", "", "Pi base.");
@@ -4308,11 +4311,7 @@ fn native_compaction_default_is_configurable_and_preserves_inheritance() {
         "",
     );
     definition(root.path(), "agents/child.md", "extends: parent", "");
-    for default in [
-        Some(AutoCompactDefault::BuiltIn),
-        Some(AutoCompactDefault::Tokens(300_000)),
-        None,
-    ] {
+    for default in [Some(272_000), Some(300_000), None] {
         let loaded = load(
             root.path(),
             SkillCheck::Skip,
@@ -4325,29 +4324,27 @@ fn native_compaction_default_is_configurable_and_preserves_inheritance() {
         let mut actual = Vec::new();
         let mut expected = Vec::new();
         for kind in ["claude", "codex", "antigravity", "pi", "amp", "kiro"] {
-            let profile = &loaded.agent_profiles.0[&format!("{kind}-worker")];
+            let name = format!("{kind}-worker");
+            let profile = &loaded.agent_profiles.0[&name];
             assert_eq!(profile.auto_compact_default, default, "{kind}");
-            let resolved = crate::harness::spec::resolve_profile(
-                &format!("{kind}-worker"),
+            let cell = crate::harness::spec::resolve_spec_with_selection(
+                Some(&name),
                 &loaded.agent_profiles,
+                &loaded.agent_profiles,
+                &CommandsConfig::default(),
+                &crate::config::TeamsConfig::default(),
+                crate::config::Selection::default(),
             )
-            .unwrap();
+            .unwrap()
+            .agent_cells()
+            .next()
+            .unwrap()
+            .clone();
             let want = match (kind, default) {
-                ("claude" | "codex" | "antigravity" | "pi", Some(AutoCompactDefault::BuiltIn)) => {
-                    Some(272_000)
-                }
-                (
-                    "claude" | "codex" | "antigravity" | "pi",
-                    Some(AutoCompactDefault::Tokens(n)),
-                ) => Some(n),
+                ("claude" | "codex" | "antigravity" | "pi", Some(n)) => Some(n.to_string()),
                 _ => None,
             };
-            actual.push((
-                kind,
-                resolved
-                    .auto_compact_default
-                    .and_then(|d| d.resolve_for_kind(&resolved.kind)),
-            ));
+            actual.push((kind, cell.auto_compact));
             expected.push((kind, want));
         }
         assert_eq!(actual, expected, "{default:?}");
@@ -6091,7 +6088,7 @@ fn load_dropping_errors_at(root: &Path, expected: &Path) -> LoadedDefinitions {
         &CommandsConfig::default(),
         &root.join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     loaded.errors.retain(|error| error.path != expected);
     loaded
@@ -6328,7 +6325,7 @@ fn kind_base_fields_fill_what_each_chain_leaves_unset_per_namespace_and_kind() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert_eq!(
         loaded
@@ -6506,7 +6503,7 @@ fn plus_lists_refuse_a_mix_a_bare_plus_a_bad_name_and_nothing_below_a_required_l
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     let probe = &loaded.agent_profiles.0["probe"];
     assert_eq!(
@@ -8375,7 +8372,7 @@ fn precomputed_renders_preserve_models_for_multi_provider_and_native_kinds() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &tiers,
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
 
@@ -8570,7 +8567,7 @@ fn definitions_with_no_home_or_pack_base_run_on_the_built_in_one() {
             &CommandsConfig::default(),
             &root.path().join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         if !loaded.errors.is_empty() {
             actual.push((
@@ -8869,7 +8866,7 @@ fn a_broken_recorded_pack_leaves_no_kind_listed_as_on_the_built_in_base() {
         &CommandsConfig::default(),
         &home.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(!loaded.errors.is_empty());
     assert!(
@@ -9290,7 +9287,7 @@ fn claude_default_tool_preset_refuses_written_or_inherited() {
             &CommandsConfig::default(),
             &root.join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         );
         let mut errors: Vec<(String, String)> = loaded
             .errors
@@ -10029,7 +10026,7 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             &CommandsConfig::default(),
             &root.join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         )
     };
 
@@ -10725,7 +10722,7 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &claude_only_tiers,
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(
         loaded.errors.is_empty(),
@@ -10823,7 +10820,7 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &both_tiers,
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded_both.errors.is_empty(), "{:?}", loaded_both.errors);
     let tiered_both = &loaded_both.agent_profiles.0["codex_over_tier"];
@@ -11037,7 +11034,7 @@ fn env_key_accepts_strings_and_plain_decimal_ints_and_refuses_other_shapes() {
             &CommandsConfig::default(),
             &root.join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         )
     };
 
@@ -11562,7 +11559,7 @@ fn env_key_is_home_only_across_every_tree_while_inherited_home_env_loads() {
             &CommandsConfig::default(),
             &root.join("config.toml"),
             &crate::config::tiers::TierConfig::default(),
-            Some(crate::config::AutoCompactDefault::BuiltIn),
+            Some(272_000),
         )
     };
 
@@ -12133,7 +12130,7 @@ fn model_inherit_subagent_defers_plus_lists_until_build_and_validates_syntax() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let profile = &loaded.subagent_profiles.0["valid"];
@@ -12183,7 +12180,7 @@ fn model_inherit_subagent_defers_plus_lists_until_build_and_validates_syntax() {
         &CommandsConfig::default(),
         &root.path().join("config.toml"),
         &crate::config::tiers::TierConfig::default(),
-        Some(crate::config::AutoCompactDefault::BuiltIn),
+        Some(272_000),
     );
     let bad_path = root.path().join("subagents/bad.md");
     assert!(

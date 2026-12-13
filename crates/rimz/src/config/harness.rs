@@ -68,34 +68,6 @@ impl<'de> Deserialize<'de> for AutoCompactWindow {
     }
 }
 
-/// Machine-level `auto_compact` default carried onto non-harness-base profiles until the launch's
-/// final kind is known.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AutoCompactDefault {
-    /// `[harness] auto_compact` is unset: 272k.
-    BuiltIn,
-    /// `[harness] auto_compact` is explicitly pinned to a token count.
-    Tokens(u64),
-}
-
-impl AutoCompactDefault {
-    pub const fn from_setting(setting: Option<AutoCompactWindow>) -> Option<Self> {
-        match setting {
-            None => Some(Self::BuiltIn),
-            Some(AutoCompactWindow::Tokens(tokens)) => Some(Self::Tokens(tokens)),
-            Some(AutoCompactWindow::Off) => None,
-        }
-    }
-
-    pub fn resolve_for_kind(self, kind: &str) -> Option<u64> {
-        crate::agents::auto_compact_enforcer(crate::agents::find_definition(kind)?)?;
-        Some(match self {
-            Self::BuiltIn => AUTO_COMPACT_DEFAULT,
-            Self::Tokens(tokens) => tokens,
-        })
-    }
-}
-
 /// The seat an agent holds, which selects RimZ's built-in compaction brief.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompactSeat {
@@ -587,8 +559,12 @@ impl Default for HarnessConfig {
 impl HarnessConfig {
     /// The machine-level `auto_compact` default to carry onto non-harness-base profiles, or `None`
     /// when `[harness] auto_compact = "off"`.
-    pub const fn auto_compact_default(&self) -> Option<AutoCompactDefault> {
-        AutoCompactDefault::from_setting(self.auto_compact)
+    pub const fn auto_compact_default(&self) -> Option<u64> {
+        match self.auto_compact {
+            None => Some(AUTO_COMPACT_DEFAULT),
+            Some(AutoCompactWindow::Tokens(tokens)) => Some(tokens),
+            Some(AutoCompactWindow::Off) => None,
+        }
     }
 
     /// Read the smart-compaction default from the typed core file alone.

@@ -130,8 +130,8 @@ pub use glyphs::{GlyphRole, ThemeGlyphsConfig};
 use glyphs::{is_named_glyph_set, validate_glyph_source};
 use harness::IdleCompactParseError;
 pub use harness::{
-    AutoCompactDefault, AutoCompactWindow, CompactSeat, DayCap, HarnessConfig, IdleCompact,
-    KeepWarm, KeepWarmFields, KeepWarmPolicy, LifetimeSource,
+    AutoCompactWindow, CompactSeat, DayCap, HarnessConfig, IdleCompact, KeepWarm, KeepWarmFields,
+    KeepWarmPolicy, LifetimeSource,
 };
 pub(crate) use logo::{parse_logo_svg, read_logo_file};
 pub(crate) use loop_::WaitMeta;
