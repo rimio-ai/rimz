@@ -163,7 +163,7 @@ fn fast_bolt_stays_bold_and_still_for_every_resting_status() {
         assert!(rest.add_modifier.contains(Modifier::BOLD), "{status:?}");
         let fast_mode =
             crate::theme::Palette::resolve(&snapshot.theme, crate::config::ColorDepth::Indexed)
-                .fast_mode();
+                .fast_mode;
         let crate::theme::Tone::Indexed(index) = fast_mode else {
             panic!("indexed palette has indexed tones");
         };

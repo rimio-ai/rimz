@@ -791,23 +791,23 @@ impl PickerTheme {
     }
 
     fn body(&self) -> Style {
-        self.style(self.palette.body())
+        self.style(self.palette.body)
     }
 
     fn muted(&self) -> Style {
-        self.style(self.palette.muted())
+        self.style(self.palette.muted)
     }
 
     fn faint(&self) -> Style {
-        self.style(self.palette.faint())
+        self.style(self.palette.faint)
     }
 
     fn meta(&self) -> Style {
-        self.style(self.palette.meta())
+        self.style(self.palette.meta)
     }
 
     fn accent(&self) -> Style {
-        self.style(self.palette.accent())
+        self.style(self.palette.accent)
     }
 
     fn money(&self) -> Style {
@@ -819,11 +819,11 @@ impl PickerTheme {
     }
 
     fn alarm(&self) -> Style {
-        self.style(self.palette.alarm())
+        self.style(self.palette.alarm)
     }
 
     fn rule(&self) -> Style {
-        self.style(self.palette.rule())
+        self.style(self.palette.rule)
     }
 
     fn selected(&self) -> Style {
@@ -832,8 +832,8 @@ impl PickerTheme {
             style
         } else {
             style
-                .fg(tui_color(self.palette.selection()))
-                .bg(tui_color(self.palette.selection_bg()))
+                .fg(tui_color(self.palette.selection))
+                .bg(tui_color(self.palette.selection_bg))
         }
     }
 

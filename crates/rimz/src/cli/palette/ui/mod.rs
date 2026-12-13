@@ -60,17 +60,17 @@ impl PaletteTheme {
         if self.no_color {
             style
         } else {
-            style.bg(tui_color(self.palette.selection_bg()))
+            style.bg(tui_color(self.palette.selection_bg))
         }
     }
 
     pub(super) fn active_tab(&self) -> Style {
-        self.on_selection(self.fg(self.palette.selection()))
+        self.on_selection(self.fg(self.palette.selection))
             .add_modifier(Modifier::BOLD)
     }
 
     pub(super) fn body(&self) -> Style {
-        self.fg(self.palette.body())
+        self.fg(self.palette.body)
     }
 
     pub(super) fn title(&self) -> Style {
@@ -78,7 +78,7 @@ impl PaletteTheme {
     }
 
     pub(super) fn muted(&self) -> Style {
-        self.fg(self.palette.muted())
+        self.fg(self.palette.muted)
     }
 
     pub(super) fn header(&self) -> Style {
@@ -86,15 +86,15 @@ impl PaletteTheme {
     }
 
     pub(super) fn faint(&self) -> Style {
-        self.fg(self.palette.faint())
+        self.fg(self.palette.faint)
     }
 
     pub(super) fn rule(&self) -> Style {
-        self.fg(self.palette.rule())
+        self.fg(self.palette.rule)
     }
 
     pub(super) fn accent(&self) -> Style {
-        self.fg(self.palette.accent())
+        self.fg(self.palette.accent)
     }
 
     pub(super) fn nav_badge(&self) -> Style {
@@ -106,14 +106,14 @@ impl PaletteTheme {
     }
 
     pub(super) fn selection_primary(&self) -> Style {
-        self.on_selection(self.fg(self.palette.selection()))
+        self.on_selection(self.fg(self.palette.selection))
     }
 
     pub(super) fn match_style(&self, selected: bool) -> Style {
         let base = if self.no_color {
             Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
-            self.fg(self.palette.accent()).add_modifier(Modifier::BOLD)
+            self.fg(self.palette.accent).add_modifier(Modifier::BOLD)
         };
         if selected {
             self.on_selection(base)
@@ -133,7 +133,7 @@ impl PaletteTheme {
     }
 
     pub(super) fn warn(&self) -> Style {
-        self.fg(self.palette.warn())
+        self.fg(self.palette.warn)
     }
 
     pub(super) fn warn_header(&self) -> Style {
@@ -141,7 +141,7 @@ impl PaletteTheme {
     }
 
     pub(super) fn alarm(&self) -> Style {
-        self.fg(self.palette.alarm())
+        self.fg(self.palette.alarm)
     }
 
     pub(super) fn alarm_header(&self) -> Style {
