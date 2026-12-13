@@ -10423,3 +10423,36 @@ fn held_lsp_root_markers_rejects_any_non_checkout_relative_or_non_string_marker(
         );
     }
 }
+
+#[test]
+fn project_tasks_loads_machine_config_from_config_root() {
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    write_test_file(
+        config.path(),
+        "config.toml",
+        "[agents.commands]\nhelper = 'echo ok'\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/helper.md",
+        "---\ndescription: Held repo helper\nharness: claude\n---\nHeld.\n",
+    );
+    write_project_config(
+        &project,
+        "[tasks.check]\nkind = 'agent'\ntarget = 'helper'\ncron = '0 * * * *'\n",
+    );
+    crate::trust::grant_item_with_roots(
+        project.path(),
+        config.path(),
+        &ItemId::new(ItemKind::Task, "check"),
+    )
+    .unwrap();
+
+    let loaded = load_project_tasks(project.path(), config.path()).expect("project tasks");
+    assert!(
+        !loaded.held.contains_key("check"),
+        "machine [agents.commands] from config_root must shadow held repo agent target: {:?}",
+        loaded.held
+    );
+}

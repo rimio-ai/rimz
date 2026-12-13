@@ -1431,11 +1431,7 @@ fn resolve_launch_inner(
             return Err(crate::harness::spec::LayoutErr::Empty.into());
         };
         if include_repo {
-            launch.block_untrusted_reference(
-                crate::config::effective::ProfileScope::Agents,
-                Some(team_name),
-                commands,
-            )?;
+            launch.check_team_runnable(team_name, commands, None)?;
         }
         if !teams.0.contains_key(team_name) {
             launch.block_failed_team_with_repo(team_name, include_repo)?;
@@ -1455,12 +1451,14 @@ fn resolve_launch_inner(
         })
     };
     let spec_ref = qualified_spec.as_deref();
-    if include_repo {
-        launch.block_untrusted_reference(scope, spec_ref, commands)?;
-    } else if matches!(embedded, EmbeddedAdmission::Any)
-        && let Some(raw) = spec_ref
-    {
-        launch.block_held_recorded_profile(raw, scope)?;
+    if !team_only {
+        if include_repo {
+            launch.block_untrusted_reference(scope, spec_ref, commands)?;
+        } else if matches!(embedded, EmbeddedAdmission::Any)
+            && let Some(raw) = spec_ref
+        {
+            launch.block_held_recorded_profile(raw, scope)?;
+        }
     }
     if let Some(raw) = spec_ref.map(str::trim).filter(|raw| !raw.is_empty())
         && !commands.0.contains_key(raw)
@@ -1493,7 +1491,7 @@ fn resolve_launch_inner(
         }
         Err(mut err @ crate::harness::spec::LayoutErr::UnknownSpec(_))
         | Err(mut err @ crate::harness::spec::LayoutErr::UnknownCell(_)) => {
-            if include_repo {
+            if include_repo && !team_only {
                 launch.block_untrusted_reference(scope, spec, commands)?;
             }
             launch.block_failed_reference_with_repo(scope, spec_ref, include_repo)?;
