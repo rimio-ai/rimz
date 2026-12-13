@@ -27213,6 +27213,49 @@ fn commands_for_rows_share_actions_builder_and_dispatch_continue_runner() {
     );
 }
 
+#[test]
+fn late_team_seat_load_in_commands_preserves_selected_entry() {
+    let card = actions_test_card(
+        "c-team",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), "rimz-7552");
+    state.refresh(vec![card], true);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let before = state.entries();
+    assert_eq!(
+        before[state.selected].label, "agents show",
+        "before team load, index 1 must be agents show"
+    );
+
+    assert!(state.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ]))
+    ));
+    let after = state.entries();
+    assert_eq!(
+        after[state.selected].label, "agents show",
+        "late team seat load must keep agents show selected instead of moving onto Continue"
+    );
+}
+
 fn closed_test_now() -> Timestamp {
     "2026-12-09T14:00:00Z".parse().unwrap()
 }
