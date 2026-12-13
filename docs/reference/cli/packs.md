@@ -210,7 +210,7 @@ rimz packs reset crew:coder --type agents
 
 `reset --identical` removes only byte-identical home overrides. A definition compares as one file; a skill or workflow must have the same relative regular-file paths and bytes, including ancillary files. Empty directories do not affect equality; inner symlinks and other non-regular entries keep the skill or workflow. Differing overrides stay, each listed as `Kept <pack>:<name> (<type>); diff: rimz packs diff ...`, without the command when the name holds NUL, which no argument can carry. The installation record is unchanged, and repeating the command removes nothing more unless files have changed.
 
-With a bare pack, `--identical` is required. Optional `--type` limits the pass to one tree. A pack-wide pass keeps cross-tree and configured-command claims, linked-tree entries that resolve to shipped items, and overrides with read or comparison errors, each listed as `Kept <pack>:<name> (<type>): <reason>`. It continues with the other items, deciding shared home entries once. An item-specific reset still refuses unremovable paths and fails fast on errors. If a proven-identical entry cannot be removed, host skill-link cleanup still runs and completed receipts still print before the command exits 1 with `Pack reset incomplete`. Receipts use the reloaded inventory, so removing one shared home claim can expose a pack conflict rather than a loading item.
+With a bare pack, `--identical` is required. Optional `--type` limits the pass to one tree. A pack-wide pass keeps cross-tree and configured-command claims, linked-tree entries that resolve to shipped items, and overrides with read or comparison errors, each listed as `Kept <pack>:<name> (<type>): <reason>`, and continues with the other items. Both pack-wide and item-specific `reset --identical` decide shared home entries once and remove a shared entry only when every eligible item sharing it matches; an item-specific reset still refuses unremovable paths and fails fast on errors. If a proven-identical entry cannot be removed, host skill-link cleanup still runs and completed receipts still print before the command exits 1 with `Pack reset incomplete`. Receipts use the reloaded inventory, so removing one shared home claim can expose a pack conflict rather than a loading item.
 
 ```sh
 rimz packs reset crew --identical
@@ -218,7 +218,7 @@ rimz packs reset crew --type skills --identical
 rimz packs reset crew:coder --type agents --identical
 ```
 
-A successful Git or linked install prints ``<pack>: <N> identical overrides; remove with `rimz packs reset <pack> --identical`.`` (`override` when there is one) for each installed pack that has any. Installation never removes those files automatically. See [moving a home crew into a pack](../../guide/configuration.md#moving-a-home-crew-into-a-pack).
+A successful Git or linked install prints ``<pack>: <N> identical overrides; remove with `rimz packs reset <pack> --identical`.`` (`override` when there is one) for each installed pack that has any, counting removable home entries under the same shared-entry rule as `reset --identical`. Installation never removes those files automatically. See [moving a home crew into a pack](../../guide/configuration.md#moving-a-home-crew-into-a-pack).
 
 ## Remove a pack and clean up links
 

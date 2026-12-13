@@ -354,3 +354,99 @@ fn identical_cleanup_reloads_shared_name_claims_after_removing_the_home_file() {
         }
     }
 }
+
+#[test]
+fn identical_reset_and_count_require_every_same_tree_duplicate_to_match() {
+    let matching = "---\nname: coder\ndescription: Pack coder\nharness: pi\n---\nMatching.\n";
+    let differing = "---\nname: coder\ndescription: Pack coder\nharness: pi\n---\nDiffering.\n";
+
+    for (first, second) in [(matching, differing), (differing, matching)] {
+        let env = Env::new();
+        let source = source(&env);
+        fs::remove_file(source.join("crew/agents/coder.md")).unwrap();
+        write(source.join("crew/agents/a.md"), first);
+        write(source.join("crew/agents/b.md"), second);
+        let home_file = env.agents_home().join("agents/coder.md");
+        write(&home_file, matching);
+
+        let install = env
+            .rimz()
+            .args(["packs", "install"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(install.status.success(), "{install:?}");
+        let install_out = String::from_utf8(install.stdout).unwrap();
+        assert!(!install_out.contains("identical override"), "{install_out}");
+
+        let item_reset = env
+            .rimz()
+            .args([
+                "packs",
+                "reset",
+                "crew:coder",
+                "--type",
+                "agents",
+                "--identical",
+            ])
+            .output()
+            .unwrap();
+        assert!(item_reset.status.success(), "{item_reset:?}");
+        let item_reset_out = String::from_utf8(item_reset.stdout).unwrap();
+        assert!(!item_reset_out.contains("Removed"), "{item_reset_out}");
+        assert!(
+            item_reset_out.contains("Kept crew:coder (agents)"),
+            "{item_reset_out}"
+        );
+        assert!(home_file.exists());
+
+        let reset = env
+            .rimz()
+            .args(["packs", "reset", "crew", "--identical"])
+            .output()
+            .unwrap();
+        assert!(reset.status.success(), "{reset:?}");
+        let reset_out = String::from_utf8(reset.stdout).unwrap();
+        assert!(!reset_out.contains("Removed"), "{reset_out}");
+        assert!(
+            reset_out.contains("Kept crew:coder (agents)"),
+            "{reset_out}"
+        );
+        assert!(home_file.exists());
+    }
+
+    for reset_args in [
+        vec!["packs", "reset", "crew", "--identical"],
+        vec![
+            "packs",
+            "reset",
+            "crew:coder",
+            "--type",
+            "agents",
+            "--identical",
+        ],
+    ] {
+        let env = Env::new();
+        let source = source(&env);
+        fs::remove_file(source.join("crew/agents/coder.md")).unwrap();
+        write(source.join("crew/agents/a.md"), matching);
+        write(source.join("crew/agents/b.md"), matching);
+        let home_file = env.agents_home().join("agents/coder.md");
+        write(&home_file, matching);
+
+        env.rimz()
+            .args(["packs", "install"])
+            .arg(&source)
+            .assert()
+            .success()
+            .stdout(contains(
+                "crew: 1 identical override; remove with `rimz packs reset crew --identical`.",
+            ));
+        env.rimz()
+            .args(&reset_args)
+            .assert()
+            .success()
+            .stdout(contains("Removed "));
+        assert!(!home_file.exists());
+    }
+}
