@@ -1474,6 +1474,7 @@ struct ResolvedFields {
     place: Option<OwnedPlace>,
     placement: Option<Placement>,
     bg: bool,
+    existing: bool,
     name: Option<String>,
     prompt: Option<String>,
     extras: Vec<String>,
@@ -1525,6 +1526,7 @@ impl ResolvedFields {
             }),
             placement: slots.placement,
             bg: slots.bg,
+            existing: slots.existing,
             name: slots.name.map(str::to_owned),
             prompt: slots.prompt.map(str::to_owned),
             extras: slots.extras.to_vec(),
@@ -1709,6 +1711,7 @@ struct TeamResolvedFields {
     lane: Option<String>,
     place: Option<String>,
     bg: bool,
+    existing: bool,
     prompt: Option<String>,
     extras: Vec<String>,
 }
@@ -1719,6 +1722,7 @@ impl TeamResolvedFields {
             lane: slots.lane.map(str::to_owned),
             place: slots.place.map(str::to_owned),
             bg: slots.bg,
+            existing: slots.existing,
             prompt: slots.prompt.map(str::to_owned),
             extras: slots.extras.to_vec(),
         }
@@ -2785,11 +2789,15 @@ fn project_team_form_and_strip(
         default_place == DefaultPlace::Channel,
         false,
     );
-    let also_tokens: Vec<String> = also_extras.iter().map(|tok| quote_word(tok)).collect();
+    let mut also_tokens: Vec<String> = also_extras.iter().map(|tok| quote_word(tok)).collect();
+    if fields.existing {
+        also_tokens.push("--existing".to_owned());
+    }
     let also_flag_count = also_extras
         .iter()
         .filter(|tok| tok.starts_with('-'))
-        .count();
+        .count()
+        + usize::from(fields.existing);
 
     let mut rows = project_team_seat_rows(team, &input.setup.catalog, resolved_seats);
     rows.extend(project_team_account_rows(team, account));
@@ -3230,11 +3238,11 @@ pub(super) fn edit_touches_model_or_tier_flag(raw: &str, edit: std::ops::Range<u
     false
 }
 
-fn place_conflicts_with_extras(place: &Place, extras: &[String]) -> bool {
+fn place_conflicts_with_extras(place: &Place, existing: bool, extras: &[String]) -> bool {
     match place {
         Place::Root => false,
         Place::Tree(_) => has_extra_flag(extras, "--channel"),
-        Place::Cwd(_) => has_extra_flag(extras, "--existing"),
+        Place::Cwd(_) => existing || has_extra_flag(extras, "--existing"),
     }
 }
 
@@ -3729,7 +3737,7 @@ fn merge_with_row_and_opener(
     }
     if !omit_opener_place
         && slots.place.is_none()
-        && !place_conflicts_with_extras(opener_place, slots.extras)
+        && !place_conflicts_with_extras(opener_place, slots.existing, slots.extras)
         && let Some(place_flag) = place_flag_text(opener_place)
     {
         query = set_flag(&query, Slot::Place, Some(&place_flag));
@@ -4949,7 +4957,7 @@ fn project_form_and_strip(
     } else if has_channel_extra {
         DefaultPlace::Channel
     } else if (input.omit_opener_place && input.opener_place.place != Place::Root)
-        || place_conflicts_with_extras(&input.opener_place.place, &fields.extras)
+        || place_conflicts_with_extras(&input.opener_place.place, fields.existing, &fields.extras)
     {
         DefaultPlace::Root
     } else {
@@ -5036,6 +5044,9 @@ fn project_form_and_strip(
         account_in_form,
     );
     let mut also_tokens: Vec<String> = also_extras.iter().map(|tok| quote_word(tok)).collect();
+    if fields.existing {
+        also_tokens.push("--existing".to_owned());
+    }
     if !fields.passthrough.is_empty() {
         also_tokens.push("--".to_owned());
         also_tokens.extend(fields.passthrough.iter().map(|tok| quote_word(tok)));
@@ -5044,6 +5055,7 @@ fn project_form_and_strip(
         .iter()
         .filter(|tok| tok.starts_with('-'))
         .count()
+        + usize::from(fields.existing)
         + usize::from(!fields.passthrough.is_empty());
 
     let mut rows = vec![

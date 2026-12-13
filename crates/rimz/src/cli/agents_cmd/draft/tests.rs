@@ -846,10 +846,11 @@ mod render {
                 "brainstormer --prompt $'a\\\\b\\nc\\'d'",
                 "rimz agents launch brainstormer --prompt $'a\\\\b\\nc\\'d'",
             ),
-            // Unmodelled flags keep typed order and raw values (no lossy BudgetSpec re-spelling).
+            // Unmodelled flags keep typed order and raw values (no lossy BudgetSpec re-spelling);
+            // modelled `--existing` renders in its fixed slot before extras.
             (
                 "brainstormer --budget 5.123 --account work --existing",
-                "rimz agents launch brainstormer --budget 5.123 --account work --existing",
+                "rimz agents launch brainstormer --existing --budget 5.123 --account work",
             ),
             (
                 "brainstormer --existing --account work --budget 5.123",
@@ -2809,6 +2810,7 @@ mod slots_and_edit {
         place: Option<OwnedPlace>,
         placement: Option<Placement>,
         bg: bool,
+        existing: bool,
         name: Option<String>,
         prompt: Option<String>,
         extras: Vec<String>,
@@ -2833,6 +2835,7 @@ mod slots_and_edit {
                 }),
                 placement: slots.placement,
                 bg: slots.bg,
+                existing: slots.existing,
                 name: slots.name.map(str::to_owned),
                 prompt: slots.prompt.map(str::to_owned),
                 extras: slots.extras.to_vec(),
@@ -3000,12 +3003,12 @@ mod slots_and_edit {
             (
                 "brainstormer --budget 5.123 --account work --existing",
                 OwnedSlots {
+                    existing: true,
                     extras: vec![
                         "--budget".to_owned(),
                         "5.123".to_owned(),
                         "--account".to_owned(),
                         "work".to_owned(),
-                        "--existing".to_owned(),
                     ],
                     ..OwnedSlots::brainstormer()
                 },
@@ -3013,8 +3016,8 @@ mod slots_and_edit {
             (
                 "brainstormer --existing --account work --budget 5.123",
                 OwnedSlots {
+                    existing: true,
                     extras: vec![
-                        "--existing".to_owned(),
                         "--account".to_owned(),
                         "work".to_owned(),
                         "--budget".to_owned(),
@@ -3120,6 +3123,56 @@ mod slots_and_edit {
             })
             .collect();
         assert_eq!(actual, cases);
+    }
+
+    #[test]
+    fn existing_slot_parses_renders_canonically_edits_and_is_dropped_from_explain() {
+        let draft = parse_ready("brainstormer --budget 5.123 --account work --existing");
+        assert!(draft.slots().existing);
+        assert_eq!(
+            draft.slots().extras,
+            ["--budget", "5.123", "--account", "work"]
+        );
+        assert_eq!(
+            draft.command_line(),
+            "rimz agents launch brainstormer --existing --budget 5.123 --account work"
+        );
+        assert!(!draft.explain_argv().iter().any(|arg| arg == "--existing"));
+
+        let ordered = parse_ready("brainstormer -w feat --from-trunk --bg --existing --budget 5");
+        assert_eq!(
+            ordered.command_line(),
+            "rimz agents launch brainstormer -w feat --from-trunk --existing --bg --budget 5"
+        );
+
+        assert_eq!(
+            set_flag("brain -w feat", Slot::Existing, Some("--existing")),
+            "brain -w feat --existing"
+        );
+        assert_eq!(
+            set_flag("brain -w feat --existing --bg", Slot::Existing, None),
+            "brain -w feat --bg"
+        );
+        assert_eq!(
+            set_flag(
+                "brain -w feat --existing --existing",
+                Slot::Existing,
+                Some("--existing")
+            ),
+            "brain -w feat --existing"
+        );
+        assert_eq!(
+            set_flag("brain -w --existing 'fix auth'", Slot::Existing, None),
+            "brain --worktree= 'fix auth'"
+        );
+        assert_eq!(
+            set_flag(
+                "brain -w feat --existing -- --existing",
+                Slot::Existing,
+                None
+            ),
+            "brain -w feat -- --existing"
+        );
     }
 
     #[test]
@@ -4081,7 +4134,7 @@ mod slots_and_edit {
         },
         PropChunk {
             raw: "--existing",
-            slot: None,
+            slot: Some(Slot::Existing),
         },
         PropChunk {
             raw: "--description 'check #1'",
@@ -4127,6 +4180,8 @@ mod slots_and_edit {
             Just((Slot::Placement, Some("--new-pane"))),
             Just((Slot::Background, None)),
             Just((Slot::Background, Some("--bg"))),
+            Just((Slot::Existing, None)),
+            Just((Slot::Existing, Some("--existing"))),
             Just((Slot::Name, None)),
             Just((Slot::Name, Some("lead"))),
             Just((Slot::Name, Some("my agent"))),
@@ -4187,6 +4242,7 @@ mod slots_and_edit {
             (Slot::Placement, "--new-tab") => expected.placement = Some(Placement::NewTab),
             (Slot::Placement, "--new-pane") => expected.placement = Some(Placement::NewPane),
             (Slot::Background, "--bg") => expected.bg = true,
+            (Slot::Existing, "--existing") => expected.existing = true,
             (Slot::Name, v) => expected.name = Some(v.to_owned()),
             (Slot::Prompt, v) => expected.prompt = Some(v.to_owned()),
             other => panic!("unexpected (slot, value) in test generator: {other:?}"),
@@ -4207,7 +4263,7 @@ mod slots_and_edit {
             Slot::Place => assert_eq!(actual.place, expected.place),
             Slot::Placement => assert_eq!(actual.placement, expected.placement),
             Slot::Background => assert_eq!(actual.bg, expected.bg),
-            Slot::Existing => {}
+            Slot::Existing => assert_eq!(actual.existing, expected.existing),
             Slot::Name => assert_eq!(actual.name, expected.name),
             Slot::Prompt => assert_eq!(actual.prompt, expected.prompt),
         }
@@ -4501,7 +4557,7 @@ mod slots_and_edit {
             Slot::Place => slots.place = None,
             Slot::Placement => slots.placement = None,
             Slot::Background => slots.bg = false,
-            Slot::Existing => {}
+            Slot::Existing => slots.existing = false,
             Slot::Name => slots.name = None,
             Slot::Prompt => slots.prompt = None,
         }
@@ -4592,6 +4648,7 @@ mod slots_and_edit {
             1 => Just((Slot::Place, Some(""))),
             1 => Just((Slot::Placement, Some(""))),
             1 => Just((Slot::Background, Some(""))),
+            1 => Just((Slot::Existing, Some(""))),
         ]
     }
 
@@ -4638,7 +4695,12 @@ mod slots_and_edit {
                 let effective_value = value.filter(|raw| {
                     !matches!(
                         slot,
-                        Slot::Fast | Slot::Mode | Slot::Place | Slot::Placement | Slot::Background
+                        Slot::Fast
+                            | Slot::Mode
+                            | Slot::Place
+                            | Slot::Placement
+                            | Slot::Background
+                            | Slot::Existing
                     ) || !raw.trim().is_empty()
                 });
                 assert_slot_reads_back(after.slots(), slot, effective_value);
@@ -4727,6 +4789,7 @@ mod team_draft {
         lane: Option<String>,
         place: Option<String>,
         bg: bool,
+        existing: bool,
         prompt: Option<String>,
         extras: Vec<String>,
     }
@@ -4738,6 +4801,7 @@ mod team_draft {
                 lane: slots.lane.map(str::to_owned),
                 place: slots.place.map(str::to_owned),
                 bg: slots.bg,
+                existing: slots.existing,
                 prompt: slots.prompt.map(str::to_owned),
                 extras: slots.extras.to_vec(),
             }
@@ -5064,6 +5128,7 @@ mod team_draft {
                     team: "forge".to_owned(),
                     place: Some("palette-m".to_owned()),
                     bg: true,
+                    existing: true,
                     prompt: Some("fix auth".to_owned()),
                     extras: vec![
                         "--budget".to_owned(),
@@ -5075,7 +5140,6 @@ mod team_draft {
                         "--description".to_owned(),
                         "check #1".to_owned(),
                         "--report=true".to_owned(),
-                        "--existing".to_owned(),
                         "--new-tab".to_owned(),
                     ],
                     ..OwnedTeamSlots::default()
@@ -5086,6 +5150,7 @@ mod team_draft {
                     "forge",
                     "-w",
                     "palette-m",
+                    "--existing",
                     "--bg",
                     "--budget",
                     "5",
@@ -5096,11 +5161,10 @@ mod team_draft {
                     "--description",
                     "check #1",
                     "--report=true",
-                    "--existing",
                     "--new-tab",
                     "fix auth",
                 ],
-                "rimz teams launch forge -w palette-m --bg --budget 5 --isolation scoped --timeout 10m --description 'check #1' --report=true --existing --new-tab 'fix auth'",
+                "rimz teams launch forge -w palette-m --existing --bg --budget 5 --isolation scoped --timeout 10m --description 'check #1' --report=true --new-tab 'fix auth'",
             ),
             (
                 "forge -w",
@@ -5434,6 +5498,50 @@ mod team_draft {
             let edited = set_team_flag(query, slot, value);
             assert_eq!(edited, expected, "{label}: query={query:?} value={value:?}");
         }
+    }
+
+    #[test]
+    fn team_existing_slot_parses_renders_canonically_edits_and_is_dropped_from_explain() {
+        let draft = parse_team_ready("forge --bg -w palette-m --budget 5 --existing 'fix auth'");
+        assert!(draft.slots().existing);
+        assert_eq!(draft.slots().extras, ["--budget", "5"]);
+        assert_eq!(
+            draft.command_line(),
+            "rimz teams launch forge -w palette-m --existing --bg --budget 5 'fix auth'"
+        );
+        assert!(
+            !draft
+                .seat_explain_argv("alpha")
+                .iter()
+                .any(|arg| arg == "--existing")
+        );
+
+        let bare_w = parse_team_ready("forge -w --existing 'fix auth'");
+        assert_eq!(
+            bare_w.command_line(),
+            "rimz teams launch forge -w --existing 'fix auth'"
+        );
+
+        assert_eq!(
+            set_team_flag("forge -w feat", TeamSlot::Existing, Some("--existing")),
+            "forge -w feat --existing"
+        );
+        assert_eq!(
+            set_team_flag("forge -w feat --existing --bg", TeamSlot::Existing, None),
+            "forge -w feat --bg"
+        );
+        assert_eq!(
+            set_team_flag(
+                "forge -w feat --existing --existing",
+                TeamSlot::Existing,
+                Some("--existing")
+            ),
+            "forge -w feat --existing"
+        );
+        assert_eq!(
+            set_team_flag("forge -w --existing 'fix auth'", TeamSlot::Existing, None),
+            "forge --worktree= 'fix auth'"
+        );
     }
 
     #[test]

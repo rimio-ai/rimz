@@ -8,7 +8,9 @@ use std::cell::RefCell;
 use std::fmt::{self, Write as _};
 use std::path::Path;
 
-use clap::{ArgAction, CommandFactory, FromArgMatches};
+#[cfg(test)]
+use clap::CommandFactory;
+use clap::{ArgAction, FromArgMatches};
 
 use super::{AgentLaunchArgs, LaunchOverrideArgs, explain, launch_resolve};
 use crate::cli::{GlobalFlags, rewrite_passthrough_unknown_arg_tip_for_target};
@@ -31,6 +33,7 @@ const MODELED_ARG_IDS: &[&str] = &[
     "worktree",
     "from_trunk",
     "cwd",
+    "existing",
     "name",
     "new_tab",
     "new_pane",
@@ -38,7 +41,7 @@ const MODELED_ARG_IDS: &[&str] = &[
     "passthrough",
 ];
 
-const TEAM_MODELED_ARG_IDS: &[&str] = &["name", "prompt", "worktree", "bg"];
+const TEAM_MODELED_ARG_IDS: &[&str] = &["name", "prompt", "worktree", "existing", "bg"];
 
 /// Parsed, palette-runnable `rimz agents launch` command, preserving absent vs explicit
 /// flags and unmodelled launch flags in typed order.
@@ -100,8 +103,9 @@ pub(in crate::cli) struct DraftSlots<'a> {
 ///
 /// Value slots (`Model`, `Tier`, `Harness`, `Effort`, `Name`, `Prompt`) take the raw value string
 /// and [`set_flag`] quotes it with [`quote_word`] (using `--flag=value` for a leading hyphen).
-/// Flag slots (`Fast`, `Mode`, `Place`, `Placement`, `Background`) take the slot's flags as query
-/// text, written as given; callers quote any names or paths inside them with [`quote_word`].
+/// Flag slots (`Fast`, `Mode`, `Place`, `Placement`, `Background`, `Existing`) take the slot's
+/// flags as query text, written as given; callers quote any names or paths inside them with
+/// [`quote_word`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::cli) enum Slot {
     /// Tokens: `--model`. Raw value string (for example `"opus"`, `"opus[1m]"`).
@@ -124,7 +128,6 @@ pub(in crate::cli) enum Slot {
     Placement,
     /// Tokens: `--bg`. Query flag text (`"--bg"`).
     Background,
-    #[allow(dead_code)]
     Existing,
     /// Tokens: `-n` / `--name`. Raw agent name (for example `"lead"`); rendered as `-n` or
     /// `--name=…` for a leading hyphen.
@@ -146,6 +149,7 @@ impl Slot {
             "worktree" | "from_trunk" | "cwd" => Some(Self::Place),
             "new_tab" | "new_pane" => Some(Self::Placement),
             "bg" => Some(Self::Background),
+            "existing" => Some(Self::Existing),
             "name" => Some(Self::Name),
             "prompt" | "prompt_flag" => Some(Self::Prompt),
             _ => None,
@@ -451,20 +455,25 @@ impl LaunchDraft {
 
             let extras = extract_unmodelled_flags(cmd, &matches, MODELED_ARG_IDS);
 
-            let parsed = match DraftLaunchCli::from_arg_matches_mut(&mut matches) {
-                Ok(parsed) => parsed,
+            let global = match GlobalFlags::from_arg_matches(&matches) {
+                Ok(global) => global,
                 Err(err) => {
                     return classify_clap_error(err, cmd, tail, pending_flag).into_draft_parse();
                 }
             };
 
-            if let Some(flag) = parsed.global.first_set_flag() {
+            if let Some(flag) = global.first_set_flag() {
                 return DraftParse::Error(format!(
                     "{flag} cannot run from the palette; run it in a shell"
                 ));
             }
 
-            let args = parsed.launch;
+            let args = match AgentLaunchArgs::from_arg_matches_mut(&mut matches) {
+                Ok(args) => Box::new(args),
+                Err(err) => {
+                    return classify_clap_error(err, cmd, tail, pending_flag).into_draft_parse();
+                }
+            };
             if let Some(refusal) = popup_refusal(&args) {
                 return DraftParse::Error(refusal.to_owned());
             }
@@ -520,10 +529,10 @@ impl LaunchDraft {
 
     /// Canonical argv starting at `agents`, unquoted. The order is fixed so the same draft
     /// always reads the same: spec, `--model` or `--tier`, `--harness`, `--effort`, fast,
-    /// permission mode, where (`-w` then `--from-trunk`, or `--cwd`), `-n`, placement then
-    /// `--bg`, every other flag as typed, `--prompt` last among the flags so they stay readable
-    /// when the line is cut, then the `--` passthrough. A value starting with `-` takes the `=`
-    /// form so the grammar reads it back as a value.
+    /// permission mode, where (`-w` then `--from-trunk`, or `--cwd`), `--existing`, `-n`,
+    /// placement then `--bg`, every other flag as typed, `--prompt` last among the flags so they
+    /// stay readable when the line is cut, then the `--` passthrough. A value starting with `-`
+    /// takes the `=` form so the grammar reads it back as a value.
     pub(in crate::cli) fn argv(&self) -> Vec<String> {
         let slots = self.slots();
         let mut argv = vec![
@@ -583,6 +592,10 @@ impl LaunchDraft {
                 push_flag_value(&mut argv, "--cwd", &cwd.to_string_lossy(), false);
             }
             None => {}
+        }
+
+        if slots.existing {
+            argv.push("--existing".to_owned());
         }
 
         if let Some(name) = slots.name {
@@ -1120,22 +1133,21 @@ pub(in crate::cli) struct TeamDraftSlots<'a> {
     /// Positional prompt delivered to the team's configured leader, if set.
     pub(in crate::cli) prompt: Option<&'a str>,
     /// Unmodelled `rimz teams launch` flags (`--budget`, `--timeout`, `--isolation`, `--report`,
-    /// `--description`, `--existing`, `--channel`, `--new-tab`) in typed order.
+    /// `--description`, `--channel`, `--new-tab`) in typed order.
     pub(in crate::cli) extras: &'a [String],
 }
 
 /// One editable team-launch slot targeted by [`set_team_flag`].
 ///
 /// `Prompt` takes raw prompt text and [`set_team_flag`] quotes it with [`quote_word`].
-/// `Place` and `Background` take query flag text (`"-w"`, `"-w feat"`, or `"--bg"`), written as
-/// given, matching [`Slot`].
+/// `Place`, `Background`, and `Existing` take query flag text (`"-w"`, `"-w feat"`, `"--bg"`, or
+/// `"--existing"`), written as given, matching [`Slot`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::cli) enum TeamSlot {
     /// Tokens: `-w` / `--worktree` (and any `#lane` suffix on the team name). Query flag text.
     Place,
     /// Tokens: `--bg`. Query flag text (`"--bg"`).
     Background,
-    #[allow(dead_code)]
     Existing,
     /// Positional `PROMPT` delivered to the team's leader. Raw prompt text.
     Prompt,
@@ -1156,6 +1168,7 @@ impl TeamSlot {
         match id {
             "worktree" => Some(Self::Place),
             "bg" => Some(Self::Background),
+            "existing" => Some(Self::Existing),
             "prompt" => Some(Self::Prompt),
             _ => None,
         }
@@ -1283,6 +1296,7 @@ impl TeamDraft {
             argv.push(target.clone());
         }
         let bare_worktree_before_prompt = self.place.as_deref() == Some("")
+            && !self.existing
             && !self.bg
             && self.extras.is_empty()
             && !target_starts_with_hyphen
@@ -1303,6 +1317,9 @@ impl TeamDraft {
                 argv.push("-w".to_owned());
                 argv.push(name.to_owned());
             }
+        }
+        if self.existing {
+            argv.push("--existing".to_owned());
         }
         if self.bg {
             argv.push("--bg".to_owned());
@@ -1465,24 +1482,15 @@ fn overrides_with_cwd<'a>(
     Cow::Owned(resolved)
 }
 
-#[derive(Debug, clap::Parser)]
-#[command(
-    bin_name = "rimz agents launch",
-    no_binary_name = true,
-    color = clap::ColorChoice::Never,
-    group = clap::ArgGroup::new("launch-spec")
-        .required(true)
-        .args(["spec"])
-)]
-struct DraftLaunchCli {
-    #[command(flatten)]
-    launch: Box<AgentLaunchArgs>,
-    #[command(flatten)]
-    global: GlobalFlags,
-}
-
 fn build_draft_launch_command() -> clap::Command {
-    let mut cmd = <DraftLaunchCli as CommandFactory>::command();
+    let mut cmd = crate::cli::catalog::raw_cli_command()
+        .find_subcommand("agents")
+        .and_then(|agents| agents.find_subcommand("launch"))
+        .expect("Cli defines `agents launch`")
+        .clone()
+        .bin_name("rimz agents launch")
+        .no_binary_name(true)
+        .color(clap::ColorChoice::Never);
     cmd.build();
     cmd
 }
@@ -1495,9 +1503,7 @@ fn with_draft_launch_command<R>(f: impl FnOnce(&mut clap::Command) -> R) -> R {
 }
 
 fn build_draft_team_launch_command() -> clap::Command {
-    let mut cli = <crate::cli::Cli as CommandFactory>::command();
-    cli.build();
-    let mut cmd = cli
+    let mut cmd = crate::cli::catalog::raw_cli_command()
         .find_subcommand("teams")
         .and_then(|teams| teams.find_subcommand("launch"))
         .expect("Cli defines `teams launch`")
