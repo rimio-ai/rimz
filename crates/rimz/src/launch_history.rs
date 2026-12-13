@@ -627,7 +627,7 @@ fn is_valid_team_name(team: &str) -> bool {
     !team.is_empty() && team.trim() == team
 }
 
-fn advance_score(score: &mut f64, score_at: &mut Timestamp, now: Timestamp) {
+pub(crate) fn advance_score(score: &mut f64, score_at: &mut Timestamp, now: Timestamp) {
     if now < *score_at {
         *score += decayed_score(1.0, now, *score_at);
     } else {
@@ -644,7 +644,7 @@ fn ranking_stats_cmp(left: &CombinationStats, right: &CombinationStats) -> Order
         .then_with(|| right.count.cmp(&left.count))
 }
 
-fn decayed_score(score: f64, score_at: Timestamp, now: Timestamp) -> f64 {
+pub(crate) fn decayed_score(score: f64, score_at: Timestamp, now: Timestamp) -> f64 {
     let elapsed_secs = now.duration_since(score_at).as_secs_f64();
     if elapsed_secs <= 0.0 {
         score

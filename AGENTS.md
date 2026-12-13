@@ -92,6 +92,7 @@ Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHIT
 - `launcher/`: launch orchestration, checkouts, session swaps/molt, agent stops, joins, recipient-miss recovery, workflow host and waits, loop task firing.
 - `hook_drain`: per-workspace hook drainer, resident apply worker, and lifecycle frame processing.
 - `launch_history`: machine-wide launch history, frecency ranking, and pins.
+- `command_history`: machine-wide palette command history and frecency ranking.
 - `disk`: atomic publish, paths, JSONL append, locks/leases, usage measurement.
 - `address` (address grammar, pane binding, `agents list` selector), `workspace` (resolution, room identity pin), `web`, `worktree`, `forge` (PR state).
 - `transcript`, `pane` (identity and classification), `pixel_wire` (kitty placeholder encoding), `sock`, `ids`, `trust`, `wakeup` (sidebar wire).
