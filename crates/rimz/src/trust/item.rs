@@ -58,19 +58,31 @@ impl ItemKind {
         }
     }
 
-    pub const fn valid_kinds_display() -> &'static str {
-        "agent, subagent, team, trait, workflow, task, lsp, env, account"
+    pub fn valid_kinds_display() -> String {
+        Self::ALL
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    const fn contains_kind(slice: &[Self], target: Self) -> bool {
+        let mut i = 0;
+        while i < slice.len() {
+            if slice[i] as u8 == target as u8 {
+                return true;
+            }
+            i += 1;
+        }
+        false
     }
 
     pub const fn is_config_item(self) -> bool {
-        matches!(self, Self::Task | Self::Lsp | Self::Env | Self::Account)
+        Self::contains_kind(&Self::CONFIG_KINDS, self)
     }
 
     pub const fn is_definition_item(self) -> bool {
-        matches!(
-            self,
-            Self::Agent | Self::Subagent | Self::Team | Self::Trait
-        )
+        Self::contains_kind(&Self::DEFINITION_KINDS, self)
     }
 
     pub(super) const fn definition_namespace(self) -> Option<&'static str> {
@@ -96,18 +108,7 @@ impl ItemKind {
     }
 
     fn parse_kind(raw: &str) -> Option<Self> {
-        match raw {
-            "agent" => Some(Self::Agent),
-            "subagent" => Some(Self::Subagent),
-            "team" => Some(Self::Team),
-            "trait" => Some(Self::Trait),
-            "workflow" => Some(Self::Workflow),
-            "task" => Some(Self::Task),
-            "lsp" => Some(Self::Lsp),
-            "env" => Some(Self::Env),
-            "account" => Some(Self::Account),
-            _ => None,
-        }
+        Self::ALL.iter().copied().find(|kind| kind.as_str() == raw)
     }
 }
 
@@ -375,8 +376,7 @@ pub(super) fn sha256_prefixed(bytes: &[u8]) -> String {
 }
 
 pub(super) fn toml_to_canonical_json(value: &toml::Value) -> (String, Value) {
-    let mut json_value = toml_value_to_json(value);
-    json_value.sort_all_objects();
+    let json_value = toml_value_to_json(value);
     // Canonical serde_json::Value trees contain only JSON-valid scalars, arrays, and maps.
     let json = serde_json::to_string(&json_value).expect("canonical JSON value serializes");
     (json, json_value)

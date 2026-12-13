@@ -270,7 +270,11 @@ impl CachedParsedConfig {
             ItemKind::Account => &self.accounts,
             _ => return None,
         };
-        Some(slot.get_or_init(|| super::scan::extract_config_kind(&self.doc, config_path, kind)))
+        Some(
+            slot.get_or_init(|| {
+                super::scan::extract_config_kind_cached(&self.doc, config_path, kind)
+            }),
+        )
     }
 }
 
@@ -292,9 +296,9 @@ impl CachedConfigOutcome {
     }
 }
 
-struct CachedConfigEntry {
+struct StampedEntry<T> {
     stamp: TrustPathStamp,
-    outcome: Arc<CachedConfigOutcome>,
+    value: Arc<T>,
 }
 
 struct CachedWorkflowTree {
@@ -321,17 +325,12 @@ impl From<&ItemGrantRecord> for ItemGrantHeader {
     }
 }
 
-struct CachedRecordHeaderEntry {
-    stamp: TrustPathStamp,
-    header: Arc<ItemGrantHeader>,
-}
-
 #[derive(Default)]
 struct TrustCache {
     files: BoundedMap<CachedFileEntry>,
-    configs: BoundedMap<CachedConfigEntry>,
+    configs: BoundedMap<StampedEntry<CachedConfigOutcome>>,
     workflow_trees: BoundedMap<CachedWorkflowTree>,
-    record_headers: BoundedMap<CachedRecordHeaderEntry>,
+    record_headers: BoundedMap<StampedEntry<ItemGrantHeader>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -459,6 +458,35 @@ fn hash_file_streaming(
     ))
 }
 
+fn store_file_digest_if_stable(
+    path: &Path,
+    pre_stamp: Option<TrustFileStamp>,
+    now_before_open: SystemTime,
+    fstat_before: &std::fs::Metadata,
+    fstat_after: &std::fs::Metadata,
+    value: &CachedFileDigest,
+) {
+    let stable_stamp = pre_stamp.filter(|caller| {
+        fstat_before.file_type().is_file()
+            && fstat_after.file_type().is_file()
+            && TrustFileStamp::from_metadata(fstat_before) == Some(*caller)
+            && TrustFileStamp::from_metadata(fstat_after) == Some(*caller)
+            && caller.is_settled(now_before_open)
+    });
+    let mut guard = lock_cache();
+    if let Some(stamp) = stable_stamp {
+        guard.files.insert(
+            path.to_path_buf(),
+            CachedFileEntry {
+                stamp,
+                value: value.clone(),
+            },
+        );
+    } else {
+        guard.files.remove(path);
+    }
+}
+
 pub(super) fn read_file_digest_cached(
     path: &Path,
     metadata: &std::fs::Metadata,
@@ -494,25 +522,14 @@ pub(super) fn read_file_digest_cached(
     };
 
     if enabled {
-        let stable_stamp = caller_stamp.filter(|caller| {
-            fstat_before.file_type().is_file()
-                && fstat_after.file_type().is_file()
-                && TrustFileStamp::from_metadata(&fstat_before) == Some(*caller)
-                && TrustFileStamp::from_metadata(&fstat_after) == Some(*caller)
-                && caller.is_settled(now_before_open)
-        });
-        let mut guard = lock_cache();
-        if let Some(stamp) = stable_stamp {
-            guard.files.insert(
-                path.to_path_buf(),
-                CachedFileEntry {
-                    stamp,
-                    value: value.clone(),
-                },
-            );
-        } else {
-            guard.files.remove(path);
-        }
+        store_file_digest_if_stable(
+            path,
+            caller_stamp,
+            now_before_open,
+            &fstat_before,
+            &fstat_after,
+            &value,
+        );
     }
 
     Ok(value)
@@ -543,28 +560,105 @@ pub(super) fn read_file_with_text(
     };
 
     if enabled {
-        let stable_stamp = pre_stamp.filter(|caller| {
-            fstat_before.file_type().is_file()
-                && fstat_after.file_type().is_file()
-                && TrustFileStamp::from_metadata(&fstat_before) == Some(*caller)
-                && TrustFileStamp::from_metadata(&fstat_after) == Some(*caller)
-                && caller.is_settled(now_before_open)
-        });
-        let mut guard = lock_cache();
-        if let Some(stamp) = stable_stamp {
-            guard.files.insert(
-                path.to_path_buf(),
-                CachedFileEntry {
-                    stamp,
-                    value: value.clone(),
-                },
-            );
-        } else {
-            guard.files.remove(path);
-        }
+        store_file_digest_if_stable(
+            path,
+            pre_stamp,
+            now_before_open,
+            &fstat_before,
+            &fstat_after,
+            &value,
+        );
     }
 
     Ok((value, text))
+}
+
+fn read_stamped_cached<V, E>(
+    path: &Path,
+    map_of: impl Fn(&mut TrustCache) -> &mut BoundedMap<StampedEntry<V>>,
+    on_read: impl FnOnce(),
+    parse: impl FnOnce(&str) -> std::result::Result<V, E>,
+    map_io: impl FnOnce(std::io::Error) -> E,
+) -> std::result::Result<Option<Arc<V>>, E> {
+    let enabled = cache_enabled();
+    let now_before_open = SystemTime::now();
+    let stamp_before = if enabled {
+        match probe_path_stamp(path) {
+            PathProbe::NotFound => {
+                map_of(&mut lock_cache()).remove(path);
+                return Ok(None);
+            }
+            PathProbe::Stamped(stamp) => {
+                if let Some(value) = {
+                    let mut guard = lock_cache();
+                    map_of(&mut guard)
+                        .get(path)
+                        .filter(|entry| entry.stamp == stamp)
+                        .map(|entry| Arc::clone(&entry.value))
+                } {
+                    return Ok(Some(value));
+                }
+                Some(stamp)
+            }
+            PathProbe::Uncacheable => {
+                map_of(&mut lock_cache()).remove(path);
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => {
+            on_read();
+            text
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            if enabled {
+                map_of(&mut lock_cache()).remove(path);
+            }
+            return Ok(None);
+        }
+        Err(err) => {
+            if enabled {
+                map_of(&mut lock_cache()).remove(path);
+            }
+            return Err(map_io(err));
+        }
+    };
+
+    let value = match parse(&text) {
+        Ok(value) => Arc::new(value),
+        Err(err) => {
+            if enabled {
+                map_of(&mut lock_cache()).remove(path);
+            }
+            return Err(err);
+        }
+    };
+
+    if enabled {
+        let stable_stamp = stamp_before.filter(|before| {
+            matches!(probe_path_stamp(path), PathProbe::Stamped(after) if after == *before)
+                && before.is_settled(now_before_open)
+        });
+        let mut guard = lock_cache();
+        let map = map_of(&mut guard);
+        if let Some(stamp) = stable_stamp {
+            map.insert(
+                path.to_path_buf(),
+                StampedEntry {
+                    stamp,
+                    value: Arc::clone(&value),
+                },
+            );
+        } else {
+            map.remove(path);
+        }
+    }
+
+    Ok(Some(value))
 }
 
 fn parse_config_outcome(config_path: &Path, text: &str) -> CachedConfigOutcome {
@@ -586,78 +680,16 @@ fn parse_config_outcome(config_path: &Path, text: &str) -> CachedConfigOutcome {
 pub(super) fn read_config_cached(
     config_path: &Path,
 ) -> std::result::Result<Option<Arc<CachedConfigOutcome>>, std::io::Error> {
-    let enabled = cache_enabled();
-    let now_before_open = SystemTime::now();
-    let stamp_before = if enabled {
-        match probe_path_stamp(config_path) {
-            PathProbe::NotFound => {
-                lock_cache().configs.remove(config_path);
-                return Ok(None);
-            }
-            PathProbe::Stamped(stamp) => {
-                if let Some(outcome) = {
-                    let guard = lock_cache();
-                    guard
-                        .configs
-                        .get(config_path)
-                        .filter(|entry| entry.stamp == stamp)
-                        .map(|entry| Arc::clone(&entry.outcome))
-                } {
-                    return Ok(Some(outcome));
-                }
-                Some(stamp)
-            }
-            PathProbe::Uncacheable => {
-                lock_cache().configs.remove(config_path);
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    let text = match std::fs::read_to_string(config_path) {
-        Ok(text) => {
+    read_stamped_cached(
+        config_path,
+        |cache| &mut cache.configs,
+        || {
             #[cfg(any(test, feature = "testkit"))]
             super::testkit::count_repo_file_read();
-            text
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            if enabled {
-                lock_cache().configs.remove(config_path);
-            }
-            return Ok(None);
-        }
-        Err(err) => {
-            if enabled {
-                lock_cache().configs.remove(config_path);
-            }
-            return Err(err);
-        }
-    };
-
-    let outcome = Arc::new(parse_config_outcome(config_path, &text));
-
-    if enabled {
-        let stable_stamp = stamp_before.filter(|before| {
-            matches!(probe_path_stamp(config_path), PathProbe::Stamped(after) if after == *before)
-                && before.is_settled(now_before_open)
-        });
-        let mut guard = lock_cache();
-        if let Some(stamp) = stable_stamp {
-            guard.configs.insert(
-                config_path.to_path_buf(),
-                CachedConfigEntry {
-                    stamp,
-                    outcome: Arc::clone(&outcome),
-                },
-            );
-        } else {
-            guard.configs.remove(config_path);
-        }
-    }
-
-    Ok(Some(outcome))
+        },
+        |text| Ok(parse_config_outcome(config_path, text)),
+        std::convert::identity,
+    )
 }
 
 pub(super) fn workflow_tree_digest_cached(
@@ -698,93 +730,27 @@ pub(super) fn workflow_tree_digest_cached(
 }
 
 pub(super) fn read_item_record_header_cached(path: &Path) -> Result<Option<Arc<ItemGrantHeader>>> {
-    let enabled = cache_enabled();
-    let now_before_open = SystemTime::now();
-    let stamp_before = if enabled {
-        match probe_path_stamp(path) {
-            PathProbe::NotFound => {
-                lock_cache().record_headers.remove(path);
-                return Ok(None);
-            }
-            PathProbe::Stamped(stamp) => {
-                if let Some(header) = {
-                    let guard = lock_cache();
-                    guard
-                        .record_headers
-                        .get(path)
-                        .filter(|entry| entry.stamp == stamp)
-                        .map(|entry| Arc::clone(&entry.header))
-                } {
-                    return Ok(Some(header));
-                }
-                Some(stamp)
-            }
-            PathProbe::Uncacheable => {
-                lock_cache().record_headers.remove(path);
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => {
+    read_stamped_cached(
+        path,
+        |cache| &mut cache.record_headers,
+        || {
             #[cfg(any(test, feature = "testkit"))]
             super::testkit::count_record_read();
-            text
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            if enabled {
-                lock_cache().record_headers.remove(path);
-            }
-            return Ok(None);
-        }
-        Err(source) => {
-            if enabled {
-                lock_cache().record_headers.remove(path);
-            }
-            return Err(TrustErr::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-
-    let record = match toml::from_str::<ItemGrantRecord>(&text) {
-        Ok(record) => record,
-        Err(source) => {
-            if enabled {
-                lock_cache().record_headers.remove(path);
-            }
-            return Err(TrustErr::RecordParse {
-                path: path.to_path_buf(),
-                diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, &text, &source)),
-            });
-        }
-    };
-    let header = Arc::new(ItemGrantHeader::from(&record));
-
-    if enabled {
-        let stable_stamp = stamp_before.filter(|before| {
-            matches!(probe_path_stamp(path), PathProbe::Stamped(after) if after == *before)
-                && before.is_settled(now_before_open)
-        });
-        let mut guard = lock_cache();
-        if let Some(stamp) = stable_stamp {
-            guard.record_headers.insert(
-                path.to_path_buf(),
-                CachedRecordHeaderEntry {
-                    stamp,
-                    header: Arc::clone(&header),
-                },
-            );
-        } else {
-            guard.record_headers.remove(path);
-        }
-    }
-
-    Ok(Some(header))
+        },
+        |text| {
+            let record = toml::from_str::<ItemGrantRecord>(text).map_err(|source| {
+                TrustErr::RecordParse {
+                    path: path.to_path_buf(),
+                    diagnosis: Box::new(ConfigFileDiagnosis::from_toml_de(path, text, &source)),
+                }
+            })?;
+            Ok(ItemGrantHeader::from(&record))
+        },
+        |source| TrustErr::Io {
+            path: path.to_path_buf(),
+            source,
+        },
+    )
 }
 
 pub(super) fn invalidate_record(path: &Path) {
