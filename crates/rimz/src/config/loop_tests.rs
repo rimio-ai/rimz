@@ -39,12 +39,30 @@ fn shell_watch_previews_preserve_trailing_redirects() {
         let command = format!("cargo xtask test {} {clause}", "argument ".repeat(7));
         let spec = WatchSpec::Command(command.clone());
         let preview = spec.subject();
+        assert!(
+            preview.chars().count() <= 120,
+            "preview exceeded 120 chars ({}): {preview}",
+            preview.chars().count()
+        );
         assert!(preview.starts_with("cargo xtask test "), "{preview}");
         assert!(preview.ends_with(&clause), "{preview}");
         assert!(preview.contains('…'), "{preview}");
         assert!(preview.ends_with(&format!("… {clause}")), "{preview}");
         assert!(spec.headline().contains(&clause), "{}", spec.headline());
     }
+    let padded = format!("cargo test {} > /tmp/gate.log", " ".repeat(110));
+    let padded_preview = WatchSpec::Command(padded).subject();
+    assert_eq!(padded_preview, "cargo test > /tmp/gate.log");
+    assert!(padded_preview.chars().count() <= 120);
+    let long_clause = format!("> /{}", "a".repeat(130));
+    let long_command = format!("cargo test {long_clause}");
+    let long_preview = WatchSpec::Command(long_command).subject();
+    assert_eq!(long_preview, format!("ca… {long_clause}"));
+    assert!(long_preview.ends_with(&long_clause), "{long_preview}");
+    assert_eq!(
+        WatchSpec::Command(format!("     {long_clause}")).subject(),
+        long_clause
+    );
     for command in [
         format!("echo '{}'", "x".repeat(150)),
         format!("echo {} '>' {path}", "x".repeat(90)),
