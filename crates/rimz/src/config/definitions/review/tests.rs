@@ -363,9 +363,6 @@ fn a_new_kind_base_is_reported_once_for_both_launch_surfaces() {
     assert_eq!(review.profiles[0].widened, ["mode"]);
 }
 
-/// A `capabilities:` word lowers to tool bases, so a word gained widens `tools`; a RimZ
-/// capability rides the grant, which the review leaves alone, as a skills or mcps gain, and so
-/// does the `Skill` base a grant alone implies beside `skills: []`.
 #[test]
 fn a_capabilities_word_gained_widens_tools_and_a_rimz_capability_gained_does_not() {
     let read = ["Read", "Grep", "Glob", "LS", "Skill"];
@@ -499,7 +496,6 @@ fn review_of_staged_pack_lists_embedded_workflow_profiles() {
         .collect();
     assert_eq!(names, ["ship~helper", "ship~triager"]);
 
-    // A broken embedded definition folds into the workflow item's fate and pack problems.
     write(
         staged.path(),
         "workflows/ship/workflow.js",
@@ -564,8 +560,6 @@ fn widening_ranks_auto_approve_between_auto_and_yolo() {
     assert!(auto.widened_from(&auto_approve).is_empty());
     assert!(auto_approve.widened_from(&yolo).is_empty());
 
-    // On an unsupported kind (Codex, Droid), mode: auto-approve maps to Auto and does not widen
-    // Auto.
     for kind in ["codex", "droid"] {
         let mut kind_auto = profile(Some(Auto), None, None, &[]);
         kind_auto.agent = kind.into();
@@ -577,9 +571,6 @@ fn widening_ranks_auto_approve_between_auto_and_yolo() {
         assert!(g_aa.widened_from(&g_auto).is_empty(), "{kind}");
     }
 
-    // On Yolo-group kinds, EffectiveGrants tracks both transport (Yolo) and recorded mode
-    // (AutoApprove): Auto -> AutoApprove widens to Yolo transport, and AutoApprove -> Yolo widens
-    // the recorded child-ceiling grant.
     let group_actual: Vec<_> = ["opencode", "kiro", "deepseek", "omp"]
         .into_iter()
         .map(|kind| {
@@ -608,8 +599,6 @@ fn widening_ranks_auto_approve_between_auto_and_yolo() {
         .collect();
     assert_eq!(group_actual, group_expected);
 
-    // Pi maps Auto to Yolo while AutoApprove records AutoApprove with Yolo transport, so
-    // AutoApprove -> Yolo widens the recorded ceiling while Auto -> AutoApprove does not widen.
     let mut pi_auto = profile(Some(Auto), None, None, &[]);
     pi_auto.agent = "pi".into();
     let mut pi_aa = profile(Some(AutoApprove), None, None, &[]);

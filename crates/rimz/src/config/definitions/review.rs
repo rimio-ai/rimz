@@ -1,5 +1,3 @@
-//! Effective launch changes between committed and candidate definition loads.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -64,8 +62,6 @@ impl EffectiveGrants {
             recorded_mode,
             isolation: profile.isolation_default.unwrap_or(machine),
             tools: profile.tools.as_ref().map(|tools| {
-                // Beside `skills: []`, a grant's `Skill` reaches only RimZ's skills, which
-                // the review leaves alone as it does a skills or mcps gain.
                 let grant_skill_only = tools.rimz().is_some_and(|grant| !grant.is_empty())
                     && profile.skills.as_ref().is_some_and(Vec::is_empty);
                 tools
@@ -312,7 +308,6 @@ fn profiles(
                 normalize_prompt_paths(&mut resolved, packs);
                 ResolvedEntry::Single(Box::new(resolved))
             };
-            // Harness bases are the only names shared by the materialized launch namespaces.
             result
                 .entry(name.clone())
                 .and_modify(|(scope, _)| *scope = "agents/subagents")

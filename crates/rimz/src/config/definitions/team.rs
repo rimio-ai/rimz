@@ -1,5 +1,3 @@
-//! Team rosters, stage matrices, and fully materialized seat profiles.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -598,7 +596,6 @@ fn check_team_name(
     Ok(())
 }
 
-/// The team, and whether it lists the shipped `reflect` piece.
 fn roster(
     scope: LoadScope<'_>,
     path: &Path,
@@ -675,8 +672,6 @@ fn roster(
                 .as_deref()
                 .map(|value| flip_compact(path, value))
                 .transpose()?,
-            // A Markdown role's value rides its overlay into the seat's
-            // `<team>.<role>` profile, inheriting like `auto-compact`.
             idle_compact: None,
             smart_compact: None,
             keep_warm: role.keep_warm.clone(),
@@ -685,8 +680,6 @@ fn roster(
             mode: None,
             model: None,
             effort: None,
-            // The overlay carries it too; the binding keeps the role's own value, so it
-            // stays above a `--harness` pin.
             fast: role.fast,
             budget: None,
             auto_compact: None,
@@ -881,15 +874,12 @@ impl SeatLoader<'_> {
         fm.check_plus().map_err(|message| {
             DefinitionErr::new(path, format!("team '{name}' role '{handle}' {message}"))
         })?;
-        // Overlay onto the selected profile's already-resolved pre-base frontmatter so both-keys
-        // model clearing stays single-sourced in `Resolver::materialize`.
         fm.inherit(
             original
                 .definition
                 .as_ref()
                 .map_or(&definition.frontmatter, |source| source.frontmatter()),
         );
-        // A model the role writes routes by its id; only the chain's own stays.
         let kind = engine::seat_kind(&original.agent, fm.model.as_deref(), role.model.is_some());
         fm.harness = if role.tier.is_some() && !agents::runs_other_providers_models(kind) {
             None
@@ -958,9 +948,6 @@ impl SeatLoader<'_> {
             .map(|source| source.writers().clone())
             .unwrap_or_default();
         seat_writers.overlay_from(&role_overlay, &seat_info.profile_name, path);
-        // Resolve the overlaid leaf through the standalone checks/defaults with its
-        // already-rendered ancestor crafts in place, so the load-time seat and on-demand
-        // builds share one path.
         let tree = Namespace {
             definitions: BTreeMap::from([(
                 binding.profile.clone(),

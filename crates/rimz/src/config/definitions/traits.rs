@@ -1,6 +1,3 @@
-//! Trait fragments substituted into definition crafts, and the consensus
-//! pieces a team composes after its consensus.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -12,14 +9,9 @@ use super::{DefinitionErr, TextRead};
 
 pub(super) struct Pieces {
     pub sources: Vec<PromptSource>,
-    /// Whether `reflect` resolved to [`SHIPPED_REFLECT`], whose wording names a
-    /// `Reflect` stage and the `rimz-reflect` skill.
     pub shipped_reflect: bool,
 }
 
-/// Resolve the trait names a team lists in `consensus`, in order and each once.
-/// `reflect` with no home or pack claim is the piece RimZ ships. Errors are the
-/// whole refusal, naming team `name`.
 pub(super) fn consensus(
     home: &Path,
     claims: &BTreeMap<String, ClaimResolution>,
@@ -64,13 +56,11 @@ pub(super) fn consensus(
     Ok(pieces)
 }
 
-/// The file a trait name resolves to, or the refusal in the trait wording.
 fn claimed<'a>(
     home: &Path,
     paths: &'a BTreeMap<String, ClaimResolution>,
     name: &str,
 ) -> Result<&'a Path, String> {
-    // Trait names address one file in the trait tree, never an arbitrary path.
     if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\']) {
         return Err(format!("invalid trait name '{name}'"));
     }

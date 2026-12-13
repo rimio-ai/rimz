@@ -1,5 +1,3 @@
-//! Strict YAML frontmatter and the fields inherited along definition chains.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -66,22 +64,15 @@ pub(super) struct AgentFrontmatter {
     _agent: (),
 }
 
-/// Whether a list entry adds to the inherited list rather than replacing it.
 pub(super) fn is_plus(entry: &str) -> bool {
     entry.trim_start().starts_with('+')
 }
 
-/// An entry less the one `+` that marks it added.
 pub(super) fn added(entry: &str) -> &str {
     let entry = entry.trim();
     entry.strip_prefix('+').unwrap_or(entry).trim()
 }
 
-/// Fills `list` from `below` when unset. A `+` list adds its entries to `below`: the added
-/// entries with a `key` `below` already holds replace every entry of `below` with that key, in
-/// the place of the first, and the rest follow in written order. An added entry is matched only
-/// against `below`, and an exact repeat collapses. Over a `+` list the result is still `+`,
-/// pending the next list further down.
 fn merge_list(list: &mut Option<Vec<String>>, below: Option<&Vec<String>>, key: fn(&str) -> &str) {
     let Some(below) = below else { return };
     let Some(written) = list
@@ -132,12 +123,10 @@ fn merge_list(list: &mut Option<Vec<String>>, below: Option<&Vec<String>>, key: 
     *list = Some(merged);
 }
 
-/// A tool entry's base before `(`, in RimZ's spelling.
 pub(super) fn tool_key(entry: &str) -> &str {
     crate::agents::canonical_tool_name(entry.split('(').next().unwrap_or("").trim())
 }
 
-/// An `mcps` or `capabilities` entry's name before its load mark.
 pub(super) fn marked_name(entry: &str) -> &str {
     entry
         .rsplit_once(':')
@@ -145,8 +134,6 @@ pub(super) fn marked_name(entry: &str) -> &str {
         .trim()
 }
 
-/// Merges `parent` into `env` per key, keeping every key `env` already sets (including an empty
-/// string). An empty child map (`env: {}`) keeps all keys from `parent`.
 fn merge_env(
     env: &mut Option<BTreeMap<String, String>>,
     parent: Option<&BTreeMap<String, String>>,
@@ -158,7 +145,6 @@ fn merge_env(
     }
 }
 
-/// Fills each listed field `$to` leaves unset from `$from`.
 macro_rules! fill {
     ($to:ident, $from:ident; $($field:ident),* $(,)?) => { $(
         if $to.$field.is_none() {
@@ -194,11 +180,6 @@ impl AgentFrontmatter {
         merge_env(&mut self.env, parent.env.as_ref());
     }
 
-    /// Fills what a definition's chain leaves unset from its harness base, below the whole chain.
-    /// The base's description, traits, `env`, and launch tuning (effort, fast, code-mode,
-    /// auto-compact) stay its own: `env` and tuning fill at launch below written values and follow
-    /// the final kind. `delegates` skips the base's `subagents` for a chain that lists the `Agent`
-    /// tool.
     pub(super) fn inherit_base(&mut self, base: &Self, namespace: &str, delegates: bool) {
         let mut base = base.clone().for_namespace(namespace);
         if delegates {
@@ -222,9 +203,6 @@ impl AgentFrontmatter {
         self.merge_lists(&base);
     }
 
-    /// Fills each list key left unset from `below`, and adds a `+` list to the list below it.
-    /// `tools` and `capabilities` fill as one choice: a layer that writes either, `+` list
-    /// included, takes neither from below, except that its `+` list adds to its own key.
     fn merge_lists(&mut self, below: &Self) {
         if self.tools.is_none() && self.capabilities.is_none() {
             self.tools.clone_from(&below.tools);
@@ -259,9 +237,6 @@ impl AgentFrontmatter {
         ]
     }
 
-    /// Refuses a layer that writes both `capabilities:` and `tools:`, and a written list that
-    /// mixes `+` entries with plain ones, holds a bare `+` or an entry with two, or, in
-    /// `capabilities` or `mcps`, adds one name under two marks.
     pub(super) fn check_plus(&self) -> Result<(), String> {
         if self.tools.is_some() && self.capabilities.is_some() {
             return Err(
@@ -313,11 +288,6 @@ impl AgentFrontmatter {
         Ok(())
     }
 
-    /// Settles each `+` list nothing below added to, once the whole chain and the harness base are
-    /// in: `skills` and `mcps` stay absent, which already means everything, their names kept in
-    /// the [`AddedNames`] returned, and `tools`, `capabilities`, and `allowed-tools` have no
-    /// list to add to. A pending `subagents` list stays for `finish_profile`, which refuses it
-    /// where a plain list is refused before it reads it as absent.
     pub(super) fn settle_plus(&mut self, kind: &str) -> Result<AddedNames, String> {
         for (key, list) in self.lists() {
             if list.is_some_and(|list| list.iter().any(|entry| is_plus(entry)))
@@ -346,8 +316,6 @@ impl AgentFrontmatter {
         Ok(added_names)
     }
 
-    /// A harness base's or direct parent's fields less those `namespace` drops: a subagent takes no
-    /// `idle-compact`, `keep-warm`, or `subagents`, and a direct profile no `timeout`.
     pub(super) fn for_namespace(mut self, namespace: &str) -> Self {
         if namespace == "subagents" {
             self.idle_compact = None;
@@ -360,8 +328,6 @@ impl AgentFrontmatter {
     }
 }
 
-/// The entries of each `skills` and `mcps` `+` list [`AgentFrontmatter::settle_plus`] left
-/// absent, less their `+`, which still take every name check a plain list of that key takes.
 #[derive(Default)]
 pub(super) struct AddedNames {
     pub skills: Option<Vec<String>>,
@@ -470,9 +436,6 @@ fn retired_profile_agent_key(value: &str) -> &'static str {
     }
 }
 
-/// Consumes any JSON-representable YAML value for a retired key without raising a serde type
-/// mismatch (a mapping with a non-string key still fails as a plain serde error), returning
-/// `Some(trimmed)` only for a non-empty string.
 fn retired_optional_string<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
@@ -484,8 +447,6 @@ fn retired_optional_string<'de, D: Deserializer<'de>>(
         .map(str::to_owned))
 }
 
-/// Formats `value` for a suggested `key: <value>` YAML line, single-quoting whenever a bare
-/// scalar would not read back as the same string (such as `null`, `true`, or digits).
 fn yaml_scalar_value(value: &str) -> String {
     if !value.contains(['\n', '\r'])
         && serde_saphyr::from_str::<BTreeMap<String, serde_json::Value>>(&format!("k: {value}"))
@@ -559,8 +520,6 @@ fn list<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     blank_as_empty(deserializer).map(Some)
 }
 
-/// serde-saphyr refuses YAML null for a sequence, so a blank `key:` reads as
-/// an empty list here and reaches the definition's own check.
 fn blank_as_empty<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
@@ -583,8 +542,6 @@ fn off_or_count<'de, D: Deserializer<'de>>(deserializer: D) -> Option<String> {
     }
 }
 
-/// `off` or a token floor; YAML reads a bare `off` as `false`, so `false`
-/// means `off` and `true` names no floor.
 fn idle_compact<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<IdleCompact>, D::Error> {
@@ -672,24 +629,18 @@ fn ignore_env<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error
     Ok(())
 }
 
-/// Options shared by frontmatter YAML reads. `NonFiniteFloatPolicy::PassThrough` keeps `.inf`,
-/// `.nan`, and overflowing floats from aborting generic `IgnoredAny` / `has_key` reads so `env:`
-/// validation can report them with key name and quoting advice.
 fn parse_options() -> serde_saphyr::Options {
     serde_saphyr::options! {
         non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::PassThrough,
     }
 }
 
-/// Deserializes frontmatter YAML using the shared frontmatter options.
 pub(super) fn from_yaml<T: serde::de::DeserializeOwned>(
     yaml: &str,
 ) -> Result<T, serde_saphyr::Error> {
     serde_saphyr::from_str_with_options(yaml, parse_options())
 }
 
-/// Whether `key` can round-trip the space-separated `RIMZ_DEFINITION_ENV_KEYS` marker and an
-/// `env(1)` assignment: non-empty, no leading `-`, no `=`, no whitespace, and no NUL.
 fn is_valid_env_key(key: &str) -> bool {
     !key.is_empty()
         && !key.starts_with('-')
@@ -697,7 +648,6 @@ fn is_valid_env_key(key: &str) -> bool {
         && !key.chars().any(char::is_whitespace)
 }
 
-/// Whether `raw` is a plain decimal integer (`-?(0|[1-9][0-9]*)`).
 fn is_plain_decimal_int(raw: &str) -> bool {
     let digits = raw.strip_prefix('-').unwrap_or(raw);
     digits == "0"
@@ -708,8 +658,6 @@ fn is_plain_decimal_int(raw: &str) -> bool {
             && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Whether `raw` is an integer with leading zeros (`007`, `-007`, `+007`, `00`), which serde-saphyr
-/// parses through `f64` under default options.
 fn is_leading_zero_int(raw: &str) -> bool {
     let digits = raw
         .strip_prefix('+')
@@ -889,8 +837,6 @@ fn parse_env(
     validate_raw_env(path, yaml, doc.env)
 }
 
-/// Parses one raw YAML `env` value with the spelling and key checks a definition's `env:` gets,
-/// so values keep their written text.
 pub(super) fn parse_env_value(
     path: &Path,
     value: &str,
@@ -949,9 +895,6 @@ fn validate_raw_env(
                 _ => return Err(refuse(&key, "a non-plain integer")),
             },
             EnvScalar::Float => match span_slice(yaml, spanned.defined) {
-                // serde-saphyr's `deserialize_any` only tries `i64`/`u64` before falling through
-                // to `f64`, so out-of-range plain decimal integers arrive here while explicit
-                // `!!float 1` arrives with an in-range integer span and stays refused as a float.
                 Some(raw)
                     if is_plain_decimal_int(raw)
                         && raw.parse::<i64>().is_err()
@@ -974,7 +917,6 @@ fn validate_raw_env(
     Ok(env)
 }
 
-/// Post-parse hook for frontmatter types that validate spans against the raw YAML text.
 pub(super) trait Frontmatter: serde::de::DeserializeOwned {
     fn finish(
         &mut self,
@@ -1004,14 +946,10 @@ impl Frontmatter for AgentFrontmatter {
 
 impl Frontmatter for TeamFrontmatter {}
 
-/// Whether the frontmatter mapping declares `key`, even when its value is YAML null.
 pub(super) fn has_key(yaml: &str, key: &str) -> bool {
     from_yaml::<BTreeMap<String, IgnoredAny>>(yaml).is_ok_and(|keys| keys.contains_key(key))
 }
 
-/// Localizer that suppresses serde-saphyr's trailing location suffixes so [`yaml_error`] can
-/// place the file-offset location once before the message while keeping serde-saphyr's own
-/// control-character sanitization.
 struct BareMessage;
 
 impl serde_saphyr::Localizer for BareMessage {
@@ -1032,9 +970,6 @@ impl serde_saphyr::Localizer for BareMessage {
     }
 }
 
-/// Renders a serde-saphyr error as one line without its multi-line snippet. When `with_location`
-/// is true, shifts lines by one for the opening `---` line that [`split`] removes; generated YAML
-/// passes `false` so no nonexistent file line is reported.
 fn yaml_error(prefix: &str, error: &serde_saphyr::Error, with_location: bool) -> String {
     let formatter = serde_saphyr::DefaultMessageFormatter.with_localizer(&BareMessage);
     let detail = error.render_with_options(serde_saphyr::render_options! {
@@ -1054,19 +989,10 @@ fn yaml_error(prefix: &str, error: &serde_saphyr::Error, with_location: bool) ->
     }
 }
 
-/// Parses frontmatter YAML from a Markdown definition split by [`split`].
-///
-/// `serde-saphyr` runs with default scalar options: a `String` field takes any plain scalar
-/// (`true`, `on`, `1.5`) as text, and an untagged or `deserialize_any` read sees YAML 1.1 booleans
-/// (`yes`, `no`, `on`, `off`, `y`, `n`). A key that must refuse a non-string deserializes through
-/// an untagged enum or a `deserialize_any` visitor, as `token_count`, `idle_compact`, and `env`
-/// do.
 pub(super) fn parse<T: Frontmatter>(path: &Path, yaml: &str) -> Result<T, DefinitionErr> {
     parse_inner(path, yaml, true)
 }
 
-/// Parses generated YAML that never came through [`split`], omitting file line and column from
-/// serde-saphyr errors so a refusal never points into a file whose lines differ from `yaml`.
 pub(super) fn parse_generated<T: Frontmatter>(path: &Path, yaml: &str) -> Result<T, DefinitionErr> {
     parse_inner(path, yaml, false)
 }
@@ -1122,7 +1048,6 @@ fn parse_inner<T: Frontmatter>(
     Ok(parsed)
 }
 
-/// Removes hidden tombstone fields from an `expected one of ...` list in a serde-saphyr error.
 fn strip_hidden_expected_fields(detail: &str) -> String {
     const MARKER: &str = "expected one of ";
     let Some((head, list)) = detail.rsplit_once(MARKER) else {
