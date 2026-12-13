@@ -14,6 +14,7 @@ env:
   CARGO_TARGET_DIR: target/ci
   RUSTFLAGS: -D warnings
   RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: "0"
   SCCACHE_GHA_ENABLED: "on"
 
 jobs:
@@ -85,7 +86,6 @@ jobs:
     runs-on: [linux_amd64, debian-13]
     timeout-minutes: 30
     env:
-      CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "false"
     container:
       image: ${{ vars.RIMZ_CI_IMAGE }}
