@@ -2002,6 +2002,7 @@ enum LaunchSpawner {
     Workspace {
         program: PathBuf,
         workspace: ResolvedWorkspace,
+        mux: rimz::ids::MuxName,
     },
     #[cfg(test)]
     NoRespawn,
@@ -2012,7 +2013,11 @@ enum LaunchSpawner {
 impl LaunchSpawner {
     fn build(&mut self, args: &[String]) -> std::result::Result<Command, String> {
         match self {
-            Self::Workspace { program, workspace } => Ok(launch_command(program, workspace, args)),
+            Self::Workspace {
+                program,
+                workspace,
+                mux,
+            } => Ok(launch_command(program, workspace, *mux, args)),
             #[cfg(test)]
             Self::NoRespawn => Err("single command cannot respawn".to_owned()),
             #[cfg(test)]
@@ -2203,12 +2208,14 @@ impl RunningLaunch {
     pub(super) fn spawn_plan(
         program: &Path,
         workspace: &ResolvedWorkspace,
+        mux: rimz::ids::MuxName,
         plan: LaunchPlan,
         record_last_launch: bool,
     ) -> std::result::Result<Self, LaunchChildOutcome> {
         let spawner = LaunchSpawner::Workspace {
             program: program.to_path_buf(),
             workspace: workspace.clone(),
+            mux,
         };
         Self::start_plan(spawner, plan, record_last_launch)
     }
@@ -2542,9 +2549,10 @@ impl RunningLaunch {
 pub(super) fn launch_command(
     program: &Path,
     workspace: &ResolvedWorkspace,
+    mux: rimz::ids::MuxName,
     args: &[String],
 ) -> Command {
-    let mut command = child_command(program, workspace, args);
+    let mut command = child_command(program, workspace, mux, args);
     for key in rimz::mux::PANE_ENV_KEYS {
         command.env_remove(key);
     }

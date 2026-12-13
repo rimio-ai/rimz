@@ -13,8 +13,8 @@ expression: buffer_text(&buffer)
  ⏸︎ @kind-cloud     claude  usage limit; resets 14:…   6m  │   where   branch main
  ⑂ main ✓                                                 │   session closed-s…
  ⢿ @ux-palette-r4  claude  palette UX round 4             │ ───────────────────────────────────────
- ✓ @early-flare    claude  palette pop-up brief       1h  │ ⏎ reopens its saved session in a
- ○ @open-river     claude  stage the file split       2h  │ background tab, focuses it, and closes.
+ ✓ @early-flare    claude  palette pop-up brief       1h  │ ⏎ reopens its saved session in a new
+ ○ @open-river     claude  stage the file split       2h  │ tab and takes you there.
  ☾ @stable-module  claude  wakes when pr[target-pr…  49m  │
  ○ sh                                                     │
  ⑂ engine-dedup                                  1 above  │

@@ -1187,7 +1187,12 @@ fn launch_command_pins_workspace_marks_palette_origin_and_strips_pane_vars() {
         mux_hint: None,
     };
     let args = ["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
-    let command = launch_command(std::path::Path::new("/bin/rimz"), &workspace, &args);
+    let command = launch_command(
+        std::path::Path::new("/bin/rimz"),
+        &workspace,
+        rimz::ids::MuxName::Tmux,
+        &args,
+    );
     let envs = command
         .get_envs()
         .collect::<std::collections::BTreeMap<_, _>>();
@@ -1215,7 +1220,13 @@ fn launch_command_pins_workspace_marks_palette_origin_and_strips_pane_vars() {
     );
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
-        args.each_ref().map(std::ffi::OsStr::new)
+        vec![
+            std::ffi::OsStr::new("--mux"),
+            std::ffi::OsStr::new("tmux"),
+            std::ffi::OsStr::new("agents"),
+            std::ffi::OsStr::new("launch"),
+            std::ffi::OsStr::new("coder"),
+        ]
     );
 }
 
@@ -5259,7 +5270,12 @@ fn launch_command_strips_pane_vars_even_for_new_pane() {
     };
     let envs_of = |args: &[&str]| {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
-        let cmd = launch_command(std::path::Path::new("/bin/rimz"), &workspace, &owned);
+        let cmd = launch_command(
+            std::path::Path::new("/bin/rimz"),
+            &workspace,
+            rimz::ids::MuxName::Tmux,
+            &owned,
+        );
         cmd.get_envs()
             .map(|(k, v)| (k.to_os_string(), v.map(std::ffi::OsStr::to_os_string)))
             .collect::<std::collections::BTreeMap<_, _>>()
@@ -14287,6 +14303,7 @@ fn answer_channel_attaches_only_to_launch_child_and_not_non_launch_children() {
     let non_launch = child_command(
         std::path::Path::new("/bin/sh"),
         &workspace,
+        rimz::ids::MuxName::Tmux,
         &["-c".to_owned(), "true".to_owned()],
     );
     let non_launch_envs: Vec<_> = non_launch.get_envs().collect();
@@ -14300,16 +14317,25 @@ fn answer_channel_attaches_only_to_launch_child_and_not_non_launch_children() {
 
     let dir = tempfile::tempdir().unwrap();
     let seen_env = dir.path().join("seen_env");
+    let probe_script = dir.path().join("probe.sh");
+    std::fs::write(
+        &probe_script,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"${{RIMZ_LAUNCH_ANSWERS:-unset}}\" > {:?}\n",
+            seen_env
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&probe_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let mut non_launch_probe = child_command(
-        std::path::Path::new("/bin/sh"),
+        &probe_script,
         &workspace,
-        &[
-            "-c".to_owned(),
-            format!(
-                "printf '%s' \"${{RIMZ_LAUNCH_ANSWERS:-unset}}\" > {:?}",
-                seen_env
-            ),
-        ],
+        rimz::ids::MuxName::Tmux,
+        &["agents".to_owned(), "list".to_owned()],
     );
     non_launch_probe.current_dir(dir.path());
     let status = non_launch_probe.status().expect("run non-launch probe");
@@ -24057,11 +24083,11 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(
         where_note(&state, "palette-seams").0,
-        "live · prompt goes to coder"
+        "live · prompt to coder"
     );
     assert_eq!(
         where_note(&state, "palette-launch").0,
-        "2 of 3 live · prompt goes to coder"
+        "2 of 3 live · prompt to coder"
     );
     assert_eq!(
         where_note(&state, "leader-gone").0,
@@ -24074,7 +24100,7 @@ fn team_where_picker_and_form_label_live_lanes_by_enter_behaviour() {
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
     assert_eq!(
         where_note(&state, "palette-seams").0,
-        "live · prompt goes to coder"
+        "live · prompt to coder"
     );
     assert_eq!(
         where_note(&state, "leader-gone").0,
@@ -28880,6 +28906,7 @@ fn reopen_enter_yields_roster_argv_with_bg_no_fallback_and_strips_pane_env() {
     let cmd = crate::cli::palette::launch::launch_command(
         std::path::Path::new("/usr/bin/true"),
         &workspace,
+        rimz::ids::MuxName::Tmux,
         &args,
     );
     let envs: Vec<_> = cmd.get_envs().collect();
@@ -32403,5 +32430,537 @@ fn new_launch_failure_survives_unrelated_card_leaving() {
     assert!(
         frame.contains("LAUNCH FAILED"),
         "LAUNCH FAILED must stay visible after an unrelated card leaves:\n{frame}"
+    );
+}
+
+#[test]
+fn reopen_wording_says_new_tab_and_takes_you_there() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let solo = ClosedRowBuilder::new(
+        "8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f",
+        "@round-brook",
+        "codex",
+        ClosedClock::Ended(now - Duration::from_secs(5 * 3600)),
+    )
+    .description("probe tmux focus wait")
+    .branch("main")
+    .build();
+    let child = ClosedRowBuilder::new(
+        "0e2f1a8b-4c1f-9d2e-6a8f-1c2b3d4e5f6a",
+        "@explore-1",
+        "claude",
+        ClosedClock::Activity(now - Duration::from_secs(40 * 60)),
+    )
+    .description("map sidebar consumers")
+    .branch("main")
+    .parent("@level-kernel")
+    .build();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![solo.clone(), child]));
+
+    let details_prose = |rendered: &str| -> String {
+        rendered
+            .lines()
+            .filter_map(|line| line.split_once('│').map(|(_, rhs)| rhs.trim()))
+            .filter(|rhs| !rhs.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    let large = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        details_prose(&large)
+            .contains("⏎ reopens its saved session in a new tab and takes you there.")
+            && !large.contains("background"),
+        "Agents details must say new tab and takes you there:\n{large}"
+    );
+
+    let narrow = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        narrow.contains("– closed 5h · branch main · reopens and takes you there")
+            && !narrow.contains("reopens in background"),
+        "Agents 60x16 strip must say reopens and takes you there:\n{narrow}"
+    );
+
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    let actions = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        actions.contains("in a new tab")
+            && details_prose(&actions)
+                .contains("Reopens @round-brook's saved session in a new tab and takes you there.")
+            && !actions.contains("background"),
+        "ACTIONS Reopen must say new tab and takes you there:\n{actions}"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    state.set_query(">".to_owned());
+    let cmd_large =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        details_prose(&cmd_large)
+            .contains("reopens its saved session in a new tab and takes you there")
+            && !cmd_large.contains("background"),
+        "Commands then line must say new tab and takes you there:\n{cmd_large}"
+    );
+    let cmd_narrow =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        cmd_narrow.contains("reopens and takes you there") && !cmd_narrow.contains("background"),
+        "Commands strip must say reopens and takes you there:\n{cmd_narrow}"
+    );
+
+    state.set_query(String::new());
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let child_narrow =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        child_narrow.contains("reopens in its parent's zone"),
+        "launched-child reopen wording must stay unchanged:\n{child_narrow}"
+    );
+}
+
+#[test]
+fn child_command_and_launch_command_forward_mux_flag() {
+    let workspace = ResolvedWorkspace {
+        workspace_id: rimz::ids::WorkspaceId::from_project_root(std::path::Path::new("/project")),
+        project_root: PathBuf::from("/project"),
+        cwd_project_root: None,
+        root_class: rimz::workspace::RootClass::Repo,
+        worktree_root: PathBuf::from("/project"),
+        worktree_branch: None,
+        session_name: "room".to_owned(),
+        mux_hint: None,
+    };
+    let args = vec!["pane".to_owned(), "focus".to_owned(), "@a".to_owned()];
+    for (mux, expected) in [
+        (rimz::ids::MuxName::Tmux, "tmux"),
+        (rimz::ids::MuxName::Zellij, "zellij"),
+    ] {
+        let cmd = child_command(std::path::Path::new("/bin/rimz"), &workspace, mux, &args);
+        let argv: Vec<&str> = cmd
+            .get_args()
+            .map(|arg| arg.to_str().expect("utf8 arg"))
+            .collect();
+        assert_eq!(argv, vec!["--mux", expected, "pane", "focus", "@a"]);
+
+        let lcmd = launch_command(std::path::Path::new("/bin/rimz"), &workspace, mux, &args);
+        let largv: Vec<&str> = lcmd
+            .get_args()
+            .map(|arg| arg.to_str().expect("utf8 arg"))
+            .collect();
+        assert_eq!(largv, vec!["--mux", expected, "pane", "focus", "@a"]);
+    }
+
+    for explicit in [
+        vec![
+            "agents".to_owned(),
+            "launch".to_owned(),
+            "coder".to_owned(),
+            "--tmux".to_owned(),
+        ],
+        vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--mux".to_owned(),
+            "tmux".to_owned(),
+        ],
+        vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--mux=tmux".to_owned(),
+        ],
+    ] {
+        let explicit_cmd = child_command(
+            std::path::Path::new("/bin/rimz"),
+            &workspace,
+            rimz::ids::MuxName::Zellij,
+            &explicit,
+        );
+        let explicit_argv: Vec<&str> = explicit_cmd
+            .get_args()
+            .map(|arg| arg.to_str().expect("utf8 arg"))
+            .collect();
+        assert_eq!(explicit_argv[..2], ["--mux", "zellij"]);
+        assert!(
+            !explicit_argv[2..].iter().any(|arg| {
+                matches!(*arg, "--mux" | "--tmux" | "--zellij") || arg.starts_with("--mux=")
+            }),
+            "pinned mux must strip user backend flag before --: {explicit_argv:?}"
+        );
+    }
+
+    let after_sep = vec![
+        "agents".to_owned(),
+        "launch".to_owned(),
+        "coder".to_owned(),
+        "--".to_owned(),
+        "--mux".to_owned(),
+        "other".to_owned(),
+    ];
+    let after_sep_cmd = child_command(
+        std::path::Path::new("/bin/rimz"),
+        &workspace,
+        rimz::ids::MuxName::Zellij,
+        &after_sep,
+    );
+    let after_sep_argv: Vec<&str> = after_sep_cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf8 arg"))
+        .collect();
+    assert_eq!(
+        after_sep_argv,
+        vec![
+            "--mux", "zellij", "agents", "launch", "coder", "--", "--mux", "other"
+        ]
+    );
+
+    for no_forward in [
+        vec![
+            "remote".to_owned(),
+            "add".to_owned(),
+            "box1".to_owned(),
+            "me@host:sess".to_owned(),
+        ],
+        vec![
+            "remote".to_owned(),
+            "update".to_owned(),
+            "box1".to_owned(),
+            "me@host:other".to_owned(),
+        ],
+        vec!["setup".to_owned(), "--config-only".to_owned()],
+    ] {
+        for mux in [rimz::ids::MuxName::Tmux, rimz::ids::MuxName::Zellij] {
+            let cmd = child_command(
+                std::path::Path::new("/bin/rimz"),
+                &workspace,
+                mux,
+                &no_forward,
+            );
+            let argv: Vec<&str> = cmd
+                .get_args()
+                .map(|arg| arg.to_str().expect("utf8 arg"))
+                .collect();
+            let expected: Vec<&str> = no_forward.iter().map(String::as_str).collect();
+            assert_eq!(
+                argv, expected,
+                "commands that read --mux as a saved value or setup answer must not receive room --mux"
+            );
+        }
+    }
+
+    for local_mux in [
+        vec![
+            "sidebar".to_owned(),
+            "snapshot".to_owned(),
+            "--mux".to_owned(),
+            "tmux".to_owned(),
+        ],
+        vec![
+            "sidebar".to_owned(),
+            "frame".to_owned(),
+            "--mux=tmux".to_owned(),
+        ],
+    ] {
+        let cmd = child_command(
+            std::path::Path::new("/bin/rimz"),
+            &workspace,
+            rimz::ids::MuxName::Zellij,
+            &local_mux,
+        );
+        let argv: Vec<&str> = cmd
+            .get_args()
+            .map(|arg| arg.to_str().expect("utf8 arg"))
+            .collect();
+        let expected: Vec<&str> = local_mux.iter().map(String::as_str).collect();
+        assert_eq!(
+            argv, expected,
+            "command-level --mux must be preserved without prepending room --mux"
+        );
+    }
+
+    let snapshot_default = vec![
+        "sidebar".to_owned(),
+        "snapshot".to_owned(),
+        "--json".to_owned(),
+    ];
+    let snapshot_cmd = child_command(
+        std::path::Path::new("/bin/rimz"),
+        &workspace,
+        rimz::ids::MuxName::Zellij,
+        &snapshot_default,
+    );
+    let snapshot_argv: Vec<&str> = snapshot_cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf8 arg"))
+        .collect();
+    assert_eq!(
+        snapshot_argv,
+        vec!["--mux", "zellij", "sidebar", "snapshot", "--json"]
+    );
+}
+
+#[test]
+fn loop_driver_start_closed_skips_worktree_scope_and_pre_first_frame() {
+    use ratatui::backend::TestBackend;
+
+    let now = closed_test_now();
+    let mut state = seed_palette_state(SeedMode::Worktrees, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    let mut driver = LoopDriver::new(false, std::time::Instant::now());
+    let mut closed_loader = ClosedLoader::new();
+    let snapshot = Some(());
+    let mut starts = 0usize;
+
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |_, (), _| {
+            starts += 1;
+            true
+        },
+    );
+    assert_eq!(starts, 0, "must not start before first frame");
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+    let (drew, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(drew);
+
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |_, (), _| {
+            starts += 1;
+            true
+        },
+    );
+    assert_eq!(
+        starts, 0,
+        "worktree scope (#) must not start closed loader after first frame"
+    );
+
+    state.set_query(String::new());
+    driver.start_closed_if_ready(
+        &mut state,
+        &mut closed_loader,
+        snapshot.as_ref(),
+        |_, (), _| {
+            starts += 1;
+            true
+        },
+    );
+    assert_eq!(
+        starts, 1,
+        "clearing # back to Agents must allow closed loader to start"
+    );
+}
+
+#[test]
+fn card_actions_reselect_kind_preserves_selected_kind_and_clamps_on_target_changes() {
+    let team_card = actions_test_card(
+        "agent:forge-coder",
+        1,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/project/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut solo_card = team_card.clone();
+    solo_card.cohort = None;
+
+    let mut actions = CardActionsState::open(
+        ActionTarget::LiveCard(Box::new(solo_card.clone())),
+        InputMode::Typing,
+    );
+    let initial_show = (0..actions.row_count())
+        .find(|&idx| {
+            actions.selected = idx;
+            actions.selected_action().map(|action| action.kind) == Some(TargetActionKind::Show)
+        })
+        .expect("Show action must exist");
+    actions.selected = initial_show;
+    actions.update_target(ActionTarget::LiveCard(Box::new(team_card.clone())));
+    assert_eq!(
+        actions.selected_action().map(|action| action.kind),
+        Some(TargetActionKind::Show),
+        "inserting Continue must keep selection on Show"
+    );
+    assert_eq!(
+        actions.selected,
+        initial_show + 1,
+        "Show index must shift by one after Continue arrives"
+    );
+
+    assert!(actions.apply_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "reviewer".to_owned(),
+        ])),
+    ));
+    assert_eq!(
+        actions.selected_action().map(|action| action.kind),
+        Some(TargetActionKind::Show),
+        "apply_load must keep selection on Show"
+    );
+
+    let continue_idx = (0..actions.row_count())
+        .find(|&idx| {
+            actions.selected = idx;
+            actions.selected_action().map(|action| action.kind) == Some(TargetActionKind::Continue)
+        })
+        .expect("Continue action must exist");
+    actions.selected = continue_idx;
+
+    actions.update_target(ActionTarget::LiveCard(Box::new(solo_card)));
+    assert_ne!(
+        actions.selected_action().map(|action| action.kind),
+        Some(TargetActionKind::Continue)
+    );
+    assert!(actions.selected < actions.row_count());
+
+    actions.selected = actions.row_count() + 10;
+    let group = RoomRoster::from_cards(vec![team_card])
+        .groups
+        .pop()
+        .unwrap();
+    actions.update_target(ActionTarget::RowlessGroup(Box::new(group)));
+    assert_eq!(actions.row_count(), 1);
+    assert_eq!(actions.selected, 0);
+    assert_eq!(
+        actions.selected_action().map(|action| action.kind),
+        Some(TargetActionKind::NewAgentHere)
+    );
+}
+
+#[test]
+fn build_cards_rows_renders_many_closed_rows_and_skips_live_shadowed_sessions() {
+    use rimz::address::closed::{ClosedClock, Reopen};
+
+    let now = closed_test_now();
+    let live_solo = actions_test_card(
+        "sess-0000",
+        1,
+        "@live-solo",
+        "main",
+        CardPlace::RoomCheckout {
+            name: "main".to_owned(),
+            path: PathBuf::from("/project"),
+        },
+        None,
+    );
+    let mut live_seat = actions_test_card(
+        "live-seat-id",
+        2,
+        "@reviewer",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/project/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["reviewer".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    live_seat.role = Some("reviewer".to_owned());
+
+    let mut closed = Vec::with_capacity(200);
+    closed.push(
+        ClosedRowBuilder::new(
+            "sess-0000",
+            "@live-solo",
+            "codex",
+            ClosedClock::Ended(now - Duration::from_secs(60)),
+        )
+        .description("shadowed by live session id")
+        .build(),
+    );
+    closed.push(
+        ClosedRowBuilder::new(
+            "sess-seat-shadowed",
+            "@reviewer",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(120)),
+        )
+        .description("shadowed by live team seat")
+        .worktree("palette-seams")
+        .team_role("forge", "reviewer")
+        .reopen(Reopen::TeamSeat {
+            team: "forge".to_owned(),
+            role: "reviewer".to_owned(),
+            worktree: "palette-seams".to_owned(),
+        })
+        .build(),
+    );
+    for idx in 2..200 {
+        closed.push(
+            ClosedRowBuilder::new(
+                &format!("sess-{idx:04}"),
+                &format!("@closed-{idx:04}"),
+                "codex",
+                ClosedClock::Ended(now - Duration::from_secs(180 + idx as u64)),
+            )
+            .description("bulk closed agent")
+            .branch("main")
+            .build(),
+        );
+    }
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(
+        RoomRoster::from_cards(vec![live_solo, live_seat]),
+        true,
+        now,
+    );
+    state.set_closed_state(ClosedState::Ready(closed));
+
+    assert!(state.closed_by_session("sess-0000").is_none());
+    assert!(state.closed_by_session("sess-seat-shadowed").is_none());
+    assert!(state.closed_by_session("sess-0199").is_some());
+    assert_eq!(state.visible_closed_rows().len(), 198);
+
+    let empty_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        empty_frame.contains("CLOSED") && empty_frame.contains("10 of 198"),
+        "empty query must cap closed display to 10 of 198:\n{empty_frame}"
+    );
+
+    state.set_query("closed-0".to_owned());
+    let filtered_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        filtered_frame.contains("CLOSED") && filtered_frame.contains("198"),
+        "filtered query must include all 198 visible closed rows:\n{filtered_frame}"
+    );
+
+    let compact_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 10, false));
+    assert!(
+        compact_frame.contains("@closed-0002"),
+        "compact viewport without headers must still render closed rows:\n{compact_frame}"
     );
 }

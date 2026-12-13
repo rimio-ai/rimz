@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
  CLOSED                                                  3
  – @reviewer       claude  review palette seams PR      2h
 ▶– @round-brook    codex   probe tmux focus wait        5h ↓
- – closed 5h · branch main · reopens in background
+ – closed 5h · branch main · reopens and takes you there
  $ rimz agents resume @8c…c-9a1f-5d2e8c7b6a4f --bg  ⏎ reopen

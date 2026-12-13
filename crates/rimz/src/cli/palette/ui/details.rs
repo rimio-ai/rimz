@@ -1269,7 +1269,7 @@ fn render_closed_details(
         None => {
             cur.wrapped(
                 buf,
-                "⏎ reopens its saved session in a background tab, focuses it, and closes.",
+                "⏎ reopens its saved session in a new tab and takes you there.",
                 theme.body(),
                 None,
             );
@@ -1301,7 +1301,7 @@ fn closed_strip_text(row: &ClosedRow, now: Timestamp) -> String {
             } else if let Some(branch) = row.agent.branch.as_deref().filter(|s| !s.is_empty()) {
                 parts.push(format!("branch {branch}"));
             }
-            parts.push("reopens in background".to_owned());
+            parts.push("reopens and takes you there".to_owned());
             parts.join(" · ")
         }
     }
@@ -1445,7 +1445,7 @@ fn render_command_details(
         {
             "reopens in its parent's subagent zone, focuses it and closes"
         } else if pending.continue_plan().is_some_and(ContinuePlan::is_reopen) {
-            "reopens its saved session in a background tab, focuses it and closes"
+            "reopens its saved session in a new tab and takes you there"
         } else {
             "resumes closed seats in background tabs, focuses the first reopened pane and closes"
         }
@@ -2213,7 +2213,7 @@ fn strip_text(
                 {
                     "reopens in its parent's subagent zone"
                 } else if pending.continue_plan().is_some_and(ContinuePlan::is_reopen) {
-                    "reopens its saved session in a background tab"
+                    "reopens and takes you there"
                 } else {
                     "resumes closed seats in background tabs"
                 }

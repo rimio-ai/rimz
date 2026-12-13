@@ -1,7 +1,7 @@
 //! Published candidates, fuzzy ranking, and the palette's selection state.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -4368,19 +4368,48 @@ impl PaletteState {
         if !matches!(self.room_state, RoomState::Published) {
             return Vec::new();
         }
-        match &self.closed_state {
-            ClosedState::Ready(rows) => rows
-                .iter()
-                .filter(|row| self.live_card_for_closed_row(row).is_none())
-                .collect(),
-            ClosedState::NotLoaded | ClosedState::Loading | ClosedState::Failed(_) => Vec::new(),
+        let ClosedState::Ready(rows) = &self.closed_state else {
+            return Vec::new();
+        };
+        if rows.is_empty() {
+            return Vec::new();
         }
+        let live_ids: HashSet<&str> = self
+            .cards
+            .iter()
+            .filter(|card| card.pane.is_some())
+            .map(|card| card.id.as_str())
+            .collect();
+        let live_team_cards: Vec<&Candidate> = self
+            .cards
+            .iter()
+            .filter(|card| card.pane.is_some() && (card.cohort.is_some() || card.team.is_some()))
+            .collect();
+        rows.iter()
+            .filter(|row| {
+                if live_ids.contains(row.agent.session.as_str()) {
+                    return false;
+                }
+                match &row.agent.reopen {
+                    Reopen::TeamSeat {
+                        team,
+                        role,
+                        worktree,
+                    } => !live_team_cards
+                        .iter()
+                        .any(|card| card_matches_seat(card, team, role, worktree)),
+                    Reopen::Session { .. } => true,
+                }
+            })
+            .collect()
     }
 
     pub(super) fn closed_by_session(&self, session: &str) -> Option<&ClosedRow> {
-        self.visible_closed_rows()
-            .into_iter()
-            .find(|row| row.agent.session.as_str() == session)
+        if !matches!(self.room_state, RoomState::Published) {
+            return None;
+        }
+        self.closed_row_raw(session)
+            .filter(|row| self.live_card_for_closed_row(row).is_none())
     }
 
     pub(super) fn closed_entry_row(&self, entry: &Entry) -> Option<&ClosedRow> {
@@ -4416,7 +4445,15 @@ impl PaletteState {
     }
 
     pub(super) fn has_closed_rows(&self) -> bool {
-        !self.visible_closed_rows().is_empty()
+        if !matches!(self.room_state, RoomState::Published) {
+            return false;
+        }
+        match &self.closed_state {
+            ClosedState::Ready(rows) => rows
+                .iter()
+                .any(|row| self.live_card_for_closed_row(row).is_none()),
+            ClosedState::NotLoaded | ClosedState::Loading | ClosedState::Failed(_) => false,
+        }
     }
 
     pub(super) fn has_closed_section_visible(&self) -> bool {

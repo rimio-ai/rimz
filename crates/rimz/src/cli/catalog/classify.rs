@@ -44,6 +44,7 @@ struct AdmittedEntry {
     run: RunKind,
     flag_overrides: &'static [FlagOverride],
     danger: bool,
+    forward_mux: bool,
 }
 
 const fn admitted(
@@ -57,6 +58,14 @@ const fn admitted(
         run,
         flag_overrides,
         danger,
+        forward_mux: true,
+    }
+}
+
+impl AdmittedEntry {
+    const fn without_mux(mut self) -> Self {
+        self.forward_mux = false;
+        self
     }
 }
 
@@ -290,16 +299,16 @@ const ADMITTED: &[AdmittedEntry] = &[
     admitted(&["paths"], RunKind::Output, &[], false),
     admitted(&["ping"], RunKind::Output, &[], false),
     admitted(&["reload"], RunKind::Output, &[], false),
-    admitted(&["remote", "add"], TERM_RETURN, &[], false),
+    admitted(&["remote", "add"], TERM_RETURN, &[], false).without_mux(),
     admitted(&["remote", "list"], RunKind::Output, &[], false),
     admitted(&["remote", "ports"], RunKind::Output, &[], false),
     admitted(&["remote", "rename"], RunKind::Act, &[], false),
     admitted(&["remote", "rm"], RunKind::Act, &[], true),
     admitted(&["remote", "setup"], TERM_RETURN, &[], false),
-    admitted(&["remote", "update"], RunKind::Act, &[], false),
+    admitted(&["remote", "update"], RunKind::Act, &[], false).without_mux(),
     admitted(&["reset"], TERM_RETURN, &[], true),
     admitted(&["sessions"], TERM_CLOSE_ON_SUCCESS, &[], false),
-    admitted(&["setup"], TERM_RETURN, OVERRIDE_SETUP, true),
+    admitted(&["setup"], TERM_RETURN, OVERRIDE_SETUP, true).without_mux(),
     admitted(&["shell", "list"], RunKind::Output, &[], false),
     admitted(&["sidebar", "close"], RunKind::Act, &[], true),
     admitted(&["sidebar", "filter"], RunKind::Act, &[], false),
@@ -493,6 +502,23 @@ pub(crate) fn classify(path: &[&str]) -> Option<LeafClass> {
         .iter()
         .find(|entry| entry.path == path)
         .map(|entry| LeafClass::NotHere(entry.reason))
+}
+
+pub(crate) fn forwards_room_mux(args: &[String]) -> bool {
+    let mut best: Option<&AdmittedEntry> = None;
+    for entry in ADMITTED {
+        if args.len() >= entry.path.len()
+            && entry
+                .path
+                .iter()
+                .zip(args.iter())
+                .all(|(segment, arg)| *segment == arg.as_str())
+            && best.is_none_or(|prev| entry.path.len() > prev.path.len())
+        {
+            best = Some(entry);
+        }
+    }
+    best.is_none_or(|entry| entry.forward_mux)
 }
 
 pub(crate) fn excluded() -> &'static [ExcludedCommand] {

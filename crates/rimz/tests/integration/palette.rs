@@ -382,10 +382,10 @@ fn palette_resolves_the_named_room_before_opening_a_popup() {
 }
 
 #[track_caller]
-fn run_palette_pty_until_footer(
+fn run_palette_pty_until(
     label: &str,
     command: CommandBuilder,
-    expected_footer: &str,
+    ready: impl Fn(&str) -> bool,
     on_output: impl Fn(&[u8]),
 ) -> Vec<u8> {
     let pair = native_pty_system()
@@ -424,11 +424,7 @@ fn run_palette_pty_until_footer(
         );
         parser.process(&output);
         let screen = parser.screen().contents();
-        if screen
-            .lines()
-            .next_back()
-            .is_some_and(|line| line.contains(expected_footer))
-        {
+        if ready(&screen) {
             break;
         }
         if let Some(status) = child.try_wait().unwrap() {
@@ -438,7 +434,7 @@ fn run_palette_pty_until_footer(
         }
         assert!(
             Instant::now() < deadline,
-            "{label}: timed out waiting for first frame:\n{screen}"
+            "{label}: timed out waiting for frame:\n{screen}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -452,6 +448,26 @@ fn run_palette_pty_until_footer(
     drop(pair.master);
     let _ = reader_thread.join();
     Arc::try_unwrap(captured).unwrap().into_inner().unwrap()
+}
+
+#[track_caller]
+fn run_palette_pty_until_footer(
+    label: &str,
+    command: CommandBuilder,
+    expected_footer: &str,
+    on_output: impl Fn(&[u8]),
+) -> Vec<u8> {
+    run_palette_pty_until(
+        label,
+        command,
+        |screen| {
+            screen
+                .lines()
+                .next_back()
+                .is_some_and(|line| line.contains(expected_footer))
+        },
+        on_output,
+    )
 }
 
 #[test]
@@ -497,7 +513,8 @@ fn palette_draws_without_cursor_position_query() {
 fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
     let env = Env::new();
     env.record(&env.project_root);
-    let session = env.resolve_workspace(&env.project_root).session_name;
+    let workspace = env.resolve_workspace(&env.project_root);
+    let session = workspace.session_name;
     let rimz_home = env.rimz_home();
     std::fs::create_dir_all(rimz_home.join("agents")).unwrap();
     std::fs::write(rimz_home.join("config.toml"), "[mux]\ndefault = \"tmux\"\n").unwrap();
@@ -511,6 +528,41 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
         "---\ndescription: Sample agent\nharness: claude\n---\nPrompt.\n",
     )
     .unwrap();
+    let transcript = env.home_root.join("closed-sample.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"session\"}\n").unwrap();
+    let now = jiff::Timestamp::now();
+    let events_log = env.store().paths().events_log.clone();
+    let mut started = rimz::agents::AgentLifecycleObservation::new(
+        Some("sess-closed-sample".into()),
+        rimz::agents::LifecycleSignal::Registered,
+    );
+    started.agent_name = Some("closed-sample".to_owned());
+    started.worktree_path = Some(env.project_root.to_string_lossy().into_owned());
+    started.worktree_branch = Some("main".to_owned());
+    started.transcript_path = Some(transcript.to_string_lossy().into_owned());
+    started.launch.profile = Some("sample".to_owned());
+    let mut start_event = rimz::EventEnvelope::agent_lifecycle(
+        workspace.workspace_id.clone(),
+        &session,
+        "claude",
+        "rimz.agent-lifecycle",
+        &started,
+    );
+    start_event.timestamp = now - jiff::SignedDuration::from_secs(120);
+    rimz::store::event_log::append(&events_log, &start_event).unwrap();
+    let ended = rimz::agents::AgentLifecycleObservation::new(
+        Some("sess-closed-sample".into()),
+        rimz::agents::LifecycleSignal::Ended,
+    );
+    let mut end_event = rimz::EventEnvelope::agent_lifecycle(
+        workspace.workspace_id.clone(),
+        &session,
+        "claude",
+        "rimz.agent-lifecycle",
+        &ended,
+    );
+    end_event.timestamp = now - jiff::SignedDuration::from_secs(60);
+    rimz::store::event_log::append(&events_log, &end_event).unwrap();
 
     // Publish a real pane frame so `refresh` exercises `PublishedSnapshotReader` + `enrich_core`.
     let frame = rimz::sidebar::frame::assemble_frame(
@@ -532,7 +584,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
     let loads = env.home_root.join("machine-config-loads");
     let path_with_shim = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
 
-    let cases: [(&str, &std::path::Path, Vec<&str>, &str); 4] = [
+    let cases: [(&str, &std::path::Path, Vec<&str>, &str, bool); 4] = [
         (
             "cards-pinned",
             &env.home_root,
@@ -546,6 +598,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "tmux",
             ],
             "esc close",
+            true,
         ),
         (
             "commands-pinned",
@@ -560,6 +613,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "tmux",
             ],
             "$ rimz agents list",
+            false,
         ),
         (
             "worktrees-pinned",
@@ -574,16 +628,18 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "tmux",
             ],
             "esc close",
+            false,
         ),
         (
             "cards-autodetect-mux",
             &env.project_root,
             vec!["palette", "--mode", "cards"],
             "esc close",
+            true,
         ),
     ];
 
-    for (label, cwd, args, expected_footer) in cases {
+    for (label, cwd, args, expected_footer, expect_closed_after_first_frame) in cases {
         std::fs::write(&loads, "").unwrap();
         std::fs::write(&tput_trace, "").unwrap();
         let mut command = CommandBuilder::new(env.rimz_bin());
@@ -593,15 +649,47 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
         command.env("TERM", "xterm-256color");
         command.env_remove("COLORTERM");
         command.env("RIMZ_TEST_MACHINE_CONFIG_LOAD_LOG", &loads);
+        command.env("RIMZ_TEST_PALETTE_MARK_FIRST_FRAME", "1");
         command.env("RIMZ_TEST_TPUT_TRACE", &tput_trace);
         command.args(args);
-        run_palette_pty_until_footer(label, command, expected_footer, |_| {});
-
-        assert_eq!(
-            std::fs::read_to_string(&loads).unwrap(),
-            "",
-            "{label}: unexpected full machine-config load"
+        run_palette_pty_until(
+            label,
+            command,
+            |screen| {
+                let footer_ready = screen
+                    .lines()
+                    .next_back()
+                    .is_some_and(|line| line.contains(expected_footer));
+                if expect_closed_after_first_frame {
+                    screen.contains("CLOSED")
+                        && screen.contains("@sample")
+                        && screen.contains("⏎ reopen")
+                } else {
+                    footer_ready
+                }
+            },
+            |_| {},
         );
+
+        let load_log = std::fs::read_to_string(&loads).unwrap();
+        let entries: Vec<&str> = load_log.lines().collect();
+        if expect_closed_after_first_frame {
+            assert_eq!(
+                entries.first().copied(),
+                Some("first-frame"),
+                "{label}: full machine-config load ran before first frame: {entries:?}"
+            );
+            assert!(
+                entries[1..].contains(&"strict"),
+                "{label}: seeded profiled closed row must trigger post-first-frame config load: {entries:?}"
+            );
+        } else {
+            assert_eq!(
+                entries,
+                vec!["first-frame"],
+                "{label}: unexpected full machine-config load: {entries:?}"
+            );
+        }
         assert_eq!(
             std::fs::read_to_string(&tput_trace).unwrap(),
             "",

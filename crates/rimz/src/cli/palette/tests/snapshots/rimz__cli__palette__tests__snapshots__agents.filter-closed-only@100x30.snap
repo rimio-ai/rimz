@@ -14,8 +14,8 @@ expression: buffer_text(&buffer)
                                                           │   model   gpt-5.4 · medium
                                                           │   session 8c4f1a2d…
                                                           │ ───────────────────────────────────────
-                                                          │ ⏎ reopens its saved session in a
-                                                          │ background tab, focuses it, and closes.
+                                                          │ ⏎ reopens its saved session in a new
+                                                          │ tab and takes you there.
                                                           │
                                                           │
                                                           │
