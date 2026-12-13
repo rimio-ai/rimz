@@ -7,7 +7,7 @@ expression: buffer_text(&buffer)
  ACTIONS for @witty-lens
    Go to pane                                        #main
    New agent here                     main · room checkout
-   Show                            report in this terminal
+   Show                                         shown here
    Logs                                    last 40 entries
    Compact                                     context 17%
 ▶  Restart                         same session, same pane

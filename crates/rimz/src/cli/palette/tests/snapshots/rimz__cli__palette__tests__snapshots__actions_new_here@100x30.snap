@@ -9,7 +9,7 @@ expression: buffer_text(&buffer)
    Go to pane                             #palette-seams  │ Opens New with where set to
 ▶  New agent here               palette-seams · worktree  │ palette-seams, the worktree @coder
    Continue forge#palette-seams        1 of 3 seats live  │ works in. Nothing launches until you
-   Show                          report in this terminal  │ pick a profile and press ⏎.
+   Show                                       shown here  │ pick a profile and press ⏎.
    Logs                                  last 40 entries  │ ───────────────────────────────────────
    Compact                                                │   where   palette-seams  worktree
    Restart                       same session, same pane  │   team    forge#palette-seams

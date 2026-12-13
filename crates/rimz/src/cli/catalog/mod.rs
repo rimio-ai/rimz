@@ -111,8 +111,10 @@ impl Catalog {
     }
 }
 
+static RAW_CLI: OnceLock<Command> = OnceLock::new();
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
 pub(crate) fn raw_cli_command() -> &'static Command {
-    static RAW_CLI: OnceLock<Command> = OnceLock::new();
     RAW_CLI.get_or_init(|| {
         let mut cmd = Cli::command();
         cmd.build();
@@ -121,8 +123,12 @@ pub(crate) fn raw_cli_command() -> &'static Command {
 }
 
 pub(crate) fn catalog() -> &'static Catalog {
-    static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| build_catalog(raw_cli_command()))
+}
+
+#[cfg(test)]
+pub(crate) fn catalog_is_initialized() -> bool {
+    RAW_CLI.get().is_some() || CATALOG.get().is_some()
 }
 
 fn build_catalog(root: &Command) -> Catalog {

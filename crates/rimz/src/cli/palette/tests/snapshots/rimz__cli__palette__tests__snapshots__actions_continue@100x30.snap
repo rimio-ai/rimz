@@ -9,7 +9,7 @@ expression: buffer_text(&buffer)
    Go to pane                             #palette-seams  │ Resumes forge's closed seats in
    New agent here               palette-seams · worktree  │ palette-seams from their saved
 ▶  Continue forge#palette-seams        1 of 3 seats live  │ sessions, or starts a seat fresh when
-   Show                          report in this terminal  │ it has nothing to resume, each in its
+   Show                                       shown here  │ it has nothing to resume, each in its
    Logs                                  last 40 entries  │ own background tab. Live seats stay as
    Compact                                                │ they are. Sends no prompt.
    Restart                       same session, same pane  │ ───────────────────────────────────────

@@ -27042,7 +27042,7 @@ fn actions_verb_lists_and_order_per_row_kind_and_compact_gating() {
                 "New agent here".to_owned(),
                 "main · room checkout".to_owned()
             ),
-            ("Show".to_owned(), "report in this terminal".to_owned()),
+            ("Show".to_owned(), "shown here".to_owned()),
             ("Logs".to_owned(), "last 40 entries".to_owned()),
             ("Compact".to_owned(), "context 17%".to_owned()),
             ("Restart".to_owned(), "same session, same pane".to_owned()),
@@ -27328,7 +27328,7 @@ fn actions_verbs_exact_argv_effects_hints_and_stop_resumable_warning() {
             2,
             vec!["agents".into(), "show".into(), target.clone()],
             Effect::Show,
-            "⏎ print it",
+            "⏎ show output",
         ),
         (
             3,
@@ -27340,7 +27340,7 @@ fn actions_verbs_exact_argv_effects_hints_and_stop_resumable_warning() {
                 "40".into(),
             ],
             Effect::Show,
-            "⏎ print it",
+            "⏎ show output",
         ),
         (
             4,
@@ -33906,6 +33906,18 @@ fn commands_record_run_preserves_selection_across_history_reload() {
                     Some("cat:doctor"),
                     "recording a run must keep selection on cat:doctor after RECENT grows"
                 );
+                state.open_output_view_from_commands(vec!["doctor".to_owned()], true, false);
+                assert_eq!(
+                    state.output_view().map(|v| v.command_path.as_str()),
+                    Some("doctor"),
+                    "output view header must come from the selected doctor row"
+                );
+                state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+                assert_eq!(
+                    state.entries().get(state.selected).map(|e| e.id.as_str()),
+                    Some("cat:doctor"),
+                    "Esc from output view must land back on cat:doctor"
+                );
 
                 state.set_query(">worktree li".to_owned());
                 let wt_idx = state
@@ -35189,5 +35201,850 @@ fn commands_teams_launch_opens_new_on_same_named_team_over_profile() {
             Some(super::model::SelectedNewRow::Team(team)) if team.name == "forge"
         ),
         "Enter on teams launch catalog row must select team row over solo profile"
+    );
+}
+
+#[test]
+fn output_view_keys_scrolling_wrap_and_follow() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.set_query(">worktree list".to_owned());
+    state.open_output_view_from_commands(
+        vec!["worktree".to_owned(), "list".to_owned()],
+        true,
+        true,
+    );
+    let long_line = format!("prefix-{}", "x".repeat(120));
+    let mut lines: Vec<String> = (0..40).map(|i| format!("line-{i:02} body text")).collect();
+    lines[0] = long_line;
+    {
+        let view = state.output_view_mut().expect("output view open");
+        view.set_lines_for_test(lines, 0);
+        view.status = super::output::OutputStatus::Running {
+            elapsed: Duration::from_secs(5),
+            frame: 0,
+            canceling: false,
+        };
+    }
+
+    let wrapped_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        wrapped_frame.contains("following"),
+        "stream view must start following:\n{wrapped_frame}"
+    );
+    assert!(
+        wrapped_frame.contains("line-39 body text"),
+        "following view must keep the bottom line in view:\n{wrapped_frame}"
+    );
+
+    state.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 20);
+    assert!(
+        !state.output_view().expect("view").follow,
+        "scrolling up must stop following"
+    );
+    state.handle_key(KeyCode::Char('g'), KeyModifiers::NONE, 20);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 0);
+    let top_wrapped =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        top_wrapped.contains("\n↪"),
+        "wrapped long line must draw ↪ in column 0:\n{top_wrapped}"
+    );
+
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 20);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 1);
+    state.handle_key(KeyCode::Char(' '), KeyModifiers::NONE, 10);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 11);
+    state.handle_key(KeyCode::Char('b'), KeyModifiers::NONE, 10);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 1);
+    state.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL, 10);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 2);
+    state.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL, 10);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 1);
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 10);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 2);
+    state.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL, 10);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 1);
+
+    state.handle_key(KeyCode::Char('G'), KeyModifiers::SHIFT, 20);
+    assert!(
+        state.output_view().expect("view").follow,
+        "G must resume following"
+    );
+
+    state.handle_key(KeyCode::Home, KeyModifiers::NONE, 20);
+    assert!(!state.output_view().expect("view").follow);
+    assert_eq!(state.output_view().expect("view").scroll.offset, 0);
+
+    state.handle_key(KeyCode::Right, KeyModifiers::NONE, 20);
+    assert_eq!(
+        state.output_view().expect("view").horiz_scroll,
+        0,
+        "horizontal scroll is ignored while wrap is on"
+    );
+
+    state.handle_key(KeyCode::Char('w'), KeyModifiers::NONE, 20);
+    assert!(!state.output_view().expect("view").wrap);
+    let nowrap_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        nowrap_frame.contains("→"),
+        "cut line with wrap off must end in →:\n{nowrap_frame}"
+    );
+    assert!(
+        nowrap_frame.contains("← → scroll"),
+        "nowrap footer must advertise horizontal scroll:\n{nowrap_frame}"
+    );
+
+    state.handle_key(KeyCode::Right, KeyModifiers::NONE, 20);
+    assert_eq!(state.output_view().expect("view").horiz_scroll, 8);
+    state.handle_key(KeyCode::Char('l'), KeyModifiers::NONE, 20);
+    assert_eq!(state.output_view().expect("view").horiz_scroll, 16);
+    state.handle_key(KeyCode::Char('h'), KeyModifiers::NONE, 20);
+    assert_eq!(state.output_view().expect("view").horiz_scroll, 8);
+    state.handle_key(KeyCode::Left, KeyModifiers::NONE, 20);
+    assert_eq!(state.output_view().expect("view").horiz_scroll, 0);
+}
+
+#[test]
+fn output_view_find_smart_case_unwrapped_navigation_and_clear() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.open_output_view_from_commands(
+        vec!["worktree".to_owned(), "list".to_owned()],
+        true,
+        false,
+    );
+    let split_line = format!("{}engine-split-across-wrap", "a".repeat(95));
+    {
+        let view = state.output_view_mut().expect("output view");
+        view.set_lines_for_test(
+            vec![
+                "alpha row".to_owned(),
+                split_line,
+                "Engine uppercase row".to_owned(),
+                "omega row".to_owned(),
+            ],
+            0,
+        );
+        view.status = super::output::OutputStatus::Exited {
+            code: Some(0),
+            elapsed: Duration::from_millis(300),
+        };
+    }
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, false);
+
+    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 20);
+    assert!(state.output_view().expect("view").find_active);
+    for ch in "engine".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 20);
+    }
+    assert_eq!(
+        state.output_view().expect("view").matches.len(),
+        2,
+        "lowercase query must match both wrapped-split 'engine' and 'Engine' once each"
+    );
+    assert_eq!(state.output_view().expect("view").current_match, 0);
+    let find_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        find_frame.contains("find: engine█") && find_frame.contains("1/2"),
+        "find header must show query and 1/2:\n{find_frame}"
+    );
+    assert!(
+        find_frame.contains("⏎ next  esc clear"),
+        "find footer must show find hints:\n{find_frame}"
+    );
+
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 20);
+    assert!(
+        state.output_view().expect("view").find_active,
+        "Enter must keep find open"
+    );
+    assert_eq!(state.output_view().expect("view").current_match, 1);
+
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 20);
+    for ch in "Engine".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 20);
+    }
+    assert_eq!(
+        state.output_view().expect("view").matches.len(),
+        1,
+        "uppercase query must use smart case"
+    );
+
+    state.handle_key(KeyCode::Char('z'), KeyModifiers::NONE, 20);
+    assert!(state.output_view().expect("view").matches.is_empty());
+    let none_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        none_frame.contains("no match"),
+        "unmatched find must show 'no match':\n{none_frame}"
+    );
+
+    state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 20);
+    assert_eq!(state.output_view().expect("view").matches.len(), 1);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20);
+    assert!(
+        !state.output_view().expect("view").find_active,
+        "Esc must clear find and return to reading"
+    );
+    assert!(state.output_view().expect("view").matches.is_empty());
+
+    state.handle_key(KeyCode::Char('n'), KeyModifiers::NONE, 20);
+    assert_eq!(
+        state.output_view().expect("view").matches.len(),
+        1,
+        "n after find closes must reuse last find query"
+    );
+    state.handle_key(KeyCode::Char('N'), KeyModifiers::SHIFT, 20);
+    assert_eq!(state.output_view().expect("view").current_match, 0);
+}
+
+#[test]
+fn output_view_esc_ladder_rerun_tab_to_form_and_actions_origin() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.set_query(">worktree remove stage-file".to_owned());
+    state.open_output_view_from_commands(
+        vec![
+            "worktree".to_owned(),
+            "remove".to_owned(),
+            "stage-file".to_owned(),
+        ],
+        true,
+        false,
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 20),
+        KeyOutcome::Continue,
+        "Enter while running must be ignored"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::CancelOutput,
+        "first Esc while running must cancel and stay"
+    );
+    assert!(state.output_view().is_some());
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 20),
+        KeyOutcome::Close,
+        "Ctrl-c must close palette"
+    );
+
+    state.output_view_mut().expect("view").status = super::output::OutputStatus::Exited {
+        code: Some(1),
+        elapsed: Duration::from_millis(200),
+    };
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 20),
+        KeyOutcome::RerunOutput,
+        "Enter when exited must rerun"
+    );
+    let restarted = state.restart_output_view().expect("restart output");
+    assert_eq!(
+        restarted.0,
+        vec![
+            "worktree".to_owned(),
+            "remove".to_owned(),
+            "stage-file".to_owned()
+        ]
+    );
+    assert!(state.output_view().expect("view").status.is_running());
+
+    state.output_view_mut().expect("view").status = super::output::OutputStatus::Exited {
+        code: Some(1),
+        elapsed: Duration::from_millis(200),
+    };
+    let mut back_state = state.clone();
+    assert_eq!(
+        back_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 20),
+        KeyOutcome::Continue
+    );
+    assert!(
+        back_state.output_view().is_none(),
+        "Esc when stopped must return to list"
+    );
+    assert_eq!(back_state.query, ">worktree remove stage-file");
+
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 20),
+        KeyOutcome::Continue
+    );
+    assert!(state.output_view().is_none());
+    let field = state
+        .command_field()
+        .expect("Tab from output view must open command form");
+    assert_eq!(field.entry.path, &["worktree", "remove"]);
+    assert!(
+        field.base_args.contains(&"stage-file".to_owned()),
+        "form must keep previously entered values: {:?}",
+        field.base_args
+    );
+
+    let mut actions_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    actions_state.refresh(cards(), true);
+    actions_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(actions_state.card_actions().is_some());
+    actions_state.open_output_view_from_actions(vec![
+        "agents".to_owned(),
+        "show".to_owned(),
+        "@alpha".to_owned(),
+    ]);
+    assert!(actions_state.output_view().is_some());
+    assert!(!actions_state.output_view().expect("view").can_open_form());
+    actions_state.output_view_mut().expect("view").status = super::output::OutputStatus::Exited {
+        code: Some(0),
+        elapsed: Duration::from_millis(120),
+    };
+    actions_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(
+        actions_state.output_view().is_some(),
+        "Tab on ACTIONS output view must stay in output view"
+    );
+    actions_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(actions_state.output_view().is_none());
+    assert!(
+        actions_state.card_actions().is_some(),
+        "Esc from ACTIONS output view must return to ACTIONS"
+    );
+}
+
+#[test]
+fn output_view_status_lines_dropped_marker_and_empty_state() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.open_output_view_from_commands(
+        vec!["worktree".to_owned(), "list".to_owned()],
+        true,
+        false,
+    );
+
+    state.output_view_mut().expect("view").status = super::output::OutputStatus::Running {
+        elapsed: Duration::from_millis(80),
+        frame: 0,
+        canceling: false,
+    };
+    let fast_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        !fast_frame.contains("0s") && !fast_frame.contains("no output"),
+        "under 150ms running must show neither status nor no output:\n{fast_frame}"
+    );
+
+    state.output_view_mut().expect("view").status = super::output::OutputStatus::Exited {
+        code: Some(0),
+        elapsed: Duration::from_millis(300),
+    };
+    let empty_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        empty_frame.contains("no output") && empty_frame.contains("✓ exit 0 · 0.3s"),
+        "empty exited output must show 'no output' and exit status:\n{empty_frame}"
+    );
+
+    {
+        let view = state.output_view_mut().expect("view");
+        view.set_lines_for_test(vec!["line a".to_owned(), "line b".to_owned()], 1204);
+        view.status = super::output::OutputStatus::Exited {
+            code: Some(0),
+            elapsed: Duration::from_millis(300),
+        };
+    }
+    let trunc_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, false));
+    assert!(
+        trunc_frame.contains("… 1,204 earlier lines dropped"),
+        "dropped lines must render comma-formatted marker:\n{trunc_frame}"
+    );
+    assert!(
+        trunc_frame.contains("2 lines  ✓ exit 0 · 0.3s"),
+        "L frame must include line count and status:\n{trunc_frame}"
+    );
+
+    state.output_view_mut().expect("view").status = super::output::OutputStatus::Canceled {
+        elapsed: Duration::from_secs(44),
+    };
+    let canceled_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        canceled_frame.contains("■ canceled · 44s"),
+        "canceled status must render ■ canceled · 44s:\n{canceled_frame}"
+    );
+
+    state.output_view_mut().expect("view").status = super::output::OutputStatus::Killed {
+        elapsed: Duration::from_secs(49),
+    };
+    let killed_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        killed_frame.contains("■ killed · 49s"),
+        "killed status must render ■ killed · 49s:\n{killed_frame}"
+    );
+
+    state.fail_output_start("permission denied".to_owned());
+    let start_fail_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        start_fail_frame.contains("✗ could not start")
+            && start_fail_frame.contains("✗ could not start: permission denied"),
+        "start failure must show header status and alarm notice:\n{start_fail_frame}"
+    );
+}
+
+#[test]
+fn act_runner_progress_cancel_and_unified_failure_notice() {
+    assert_eq!(
+        super::output::format_act_failure_notice(
+            "agents compact",
+            Some(1),
+            "rimz: warning: stale\nerror: agent pane did not accept compact\n",
+        ),
+        "agent pane did not accept compact · exit 1"
+    );
+    assert_eq!(
+        super::output::format_act_failure_notice("agents restart", Some(2), ""),
+        "agents restart exited 2"
+    );
+    assert_eq!(
+        super::output::format_act_failure_notice("agents restart", None, ""),
+        "agents restart terminated by signal"
+    );
+
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.begin_act(
+        &[
+            "agents".to_owned(),
+            "restart".to_owned(),
+            "@witty-lens#main".to_owned(),
+        ],
+        "agents restart".to_owned(),
+    );
+
+    assert!(
+        !state.tick_act(Duration::from_millis(80), 1, false),
+        "act footer must stay hidden under 150ms"
+    );
+    assert!(!state.act_running().expect("act").is_visible());
+    assert!(state.tick_act(Duration::from_secs(3), 2, false));
+    assert!(state.act_running().expect("act").is_visible());
+
+    let running_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, false));
+    assert!(
+        running_frame.contains("agents restart @witty-lens#main · 3s")
+            && running_frame.contains("esc cancel"),
+        "act running footer must show command, elapsed, and esc cancel:\n{running_frame}"
+    );
+
+    assert_eq!(
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "navigation keys must be ignored while act runs"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::CancelAct,
+        "Esc while act runs must cancel"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Close
+    );
+
+    state.finish_act(super::output::ActOutcome::Failed {
+        notice: "agent pane did not accept compact · exit 1".to_owned(),
+    });
+    assert!(!state.closed);
+    assert!(!state.is_act_running());
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "agent pane did not accept compact · exit 1".to_owned(),
+        })
+    );
+
+    state.begin_act(
+        &["agents".to_owned(), "restart".to_owned()],
+        "agents restart".to_owned(),
+    );
+    state.finish_act(super::output::ActOutcome::Canceled {
+        command_path: "agents restart".to_owned(),
+        killed: false,
+    });
+    assert!(!state.closed);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "canceled agents restart".to_owned(),
+        })
+    );
+
+    state.begin_act(
+        &["pane".to_owned(), "focus".to_owned()],
+        "pane focus".to_owned(),
+    );
+    state.finish_act(super::output::ActOutcome::Success);
+    assert!(state.closed);
+}
+
+#[test]
+fn terminal_handoff_banner_formats_exit_zero_nonzero_and_spawn_error() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let ok = Ok(std::process::ExitStatus::from_raw(0));
+    let (pre, mid, suf, alarm) = super::output::format_handoff_banner("rimz setup", &ok);
+    assert_eq!(
+        format!("{pre}{mid}{suf}"),
+        "── rimz setup exited 0 · any key returns to the palette ──"
+    );
+    assert!(!alarm);
+
+    let fail = Ok(std::process::ExitStatus::from_raw(1 << 8));
+    let (pre, mid, suf, alarm) = super::output::format_handoff_banner("rimz setup", &fail);
+    assert_eq!(
+        format!("{pre}{mid}{suf}"),
+        "── rimz setup exited 1 · any key returns to the palette ──"
+    );
+    assert_eq!(mid, "exited 1");
+    assert!(alarm);
+
+    let err = Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        "binary missing",
+    ));
+    let (pre, mid, suf, alarm) = super::output::format_handoff_banner("rimz setup", &err);
+    assert!(format!("{pre}{mid}{suf}").contains("could not start: binary missing"));
+    assert!(alarm);
+}
+
+#[cfg(unix)]
+#[test]
+fn output_and_act_real_child_k4_cancel_and_k13_null_stdin() {
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        "trap 'exit 0' INT; printf 'ready\\n'; while :; do sleep 1; done",
+    ]);
+    let mut running = super::output::RunningOutput::spawn(cmd).expect("spawn loop");
+    let mut view = super::output::OutputViewState::starting(
+        super::output::OutputOrigin::Commands {
+            entry: None,
+            form_args: Vec::new(),
+        },
+        "events".to_owned(),
+        vec!["events".to_owned(), "--follow".to_owned()],
+        false,
+        true,
+    );
+    let ready_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < ready_deadline {
+        let (_, finished) = running.poll_into(&mut view);
+        assert!(!finished, "loop exited prematurely");
+        if view.lines.iter().any(|l| l == "ready") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        view.lines.iter().any(|l| l == "ready"),
+        "child did not emit ready line"
+    );
+
+    let cancel_started = Instant::now();
+    running.cancel();
+    let cancel_deadline = Instant::now() + Duration::from_secs(5);
+    let mut finished = false;
+    while Instant::now() < cancel_deadline {
+        let (_, done) = running.poll_into(&mut view);
+        if done {
+            finished = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(finished, "K4: child did not finish after SIGINT cancel");
+    assert!(
+        matches!(view.status, super::output::OutputStatus::Canceled { .. }),
+        "K4: SIGINT should yield Canceled, got {:?}",
+        view.status
+    );
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(2),
+        "K4: SIGINT should stop follow loop before 2s SIGTERM escalation"
+    );
+
+    let mut act_cmd = std::process::Command::new("/bin/sh");
+    act_cmd.args([
+        "-c",
+        "if read -r line; then printf 'unexpected:%s\\n' \"$line\"; exit 0; else printf 'error: consent needs a terminal\\n' >&2; exit 1; fi",
+    ]);
+    let act =
+        super::output::RunningAct::spawn(act_cmd, "worktree remove".to_owned()).expect("spawn act");
+    let act_deadline = Instant::now() + Duration::from_secs(5);
+    let mut outcome = None;
+    while Instant::now() < act_deadline {
+        if let super::output::ActPoll::Done(done) = act.poll() {
+            outcome = Some(done);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        outcome,
+        Some(super::output::ActOutcome::Failed {
+            notice: "consent needs a terminal · exit 1".to_owned(),
+        }),
+        "K13: act child with null stdin must get EOF and fail cleanly without hanging"
+    );
+}
+
+#[test]
+fn output_view_tab_ignored_while_running_and_allowed_after_exit() {
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_command_keymap(fixture_rimz_keymap(""));
+    state.with_command_history(Vec::new());
+    state.refresh(Vec::new(), true);
+    state.set_query(">agents logs".to_owned());
+    state.open_output_view_from_commands(
+        vec!["agents".to_owned(), "logs".to_owned(), "@coder".to_owned()],
+        true,
+        false,
+    );
+    assert!(state.output_view().expect("view").can_open_form());
+    assert!(state.output_view().expect("view").status.is_running());
+
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        state.output_view().is_some(),
+        "Tab while running must stay in output view and not open the form"
+    );
+    assert!(
+        state.command_field().is_none(),
+        "Tab while running must not open a command form field"
+    );
+
+    state.output_view_mut().expect("view").status = super::output::OutputStatus::Exited {
+        code: Some(1),
+        elapsed: Duration::from_millis(80),
+    };
+    assert_eq!(
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        state.output_view().is_none(),
+        "Tab after exit must close output view and open the form"
+    );
+    assert!(
+        state.command_field().is_some(),
+        "Tab after exit must open the command argument form"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn output_and_act_poll_flushes_deferred_lines_on_exit_race() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let out_gate = tmp.path().join("out.go");
+    let mut out_cmd = std::process::Command::new("/bin/sh");
+    out_cmd.args([
+        "-c",
+        "while [ ! -e \"$1\" ]; do sleep 0.005; done; printf 'final-line\\n'; exit 0",
+        "sh",
+        out_gate.to_str().expect("utf8 path"),
+    ]);
+    let mut running = super::output::RunningOutput::spawn(out_cmd).expect("spawn output child");
+    let mut view = super::output::OutputViewState::starting(
+        super::output::OutputOrigin::Commands {
+            entry: None,
+            form_args: Vec::new(),
+        },
+        "agents list".to_owned(),
+        vec!["agents".to_owned(), "list".to_owned()],
+        false,
+        false,
+    );
+    let (_, finished) = running.poll_into_with_hook(&mut view, |child| {
+        std::fs::write(&out_gate, b"go").expect("release output child");
+        let _ = child.wait();
+    });
+    assert!(finished, "output child must finish during poll");
+    assert!(
+        view.lines.iter().any(|line| line == "final-line"),
+        "deferred trailing output line must not be lost when exit races with poll lock; got {:?}",
+        view.lines
+    );
+
+    let act_gate = tmp.path().join("act.go");
+    let mut act_cmd = std::process::Command::new("/bin/sh");
+    act_cmd.args([
+        "-c",
+        "while [ ! -e \"$1\" ]; do sleep 0.005; done; printf 'error: final-reason\\n' >&2; exit 1",
+        "sh",
+        act_gate.to_str().expect("utf8 path"),
+    ]);
+    let act =
+        super::output::RunningAct::spawn(act_cmd, "worktree remove".to_owned()).expect("spawn act");
+    let poll = act.poll_with_hook(|child| {
+        std::fs::write(&act_gate, b"go").expect("release act child");
+        let _ = child.wait();
+    });
+    assert_eq!(
+        poll,
+        super::output::ActPoll::Done(super::output::ActOutcome::Failed {
+            notice: "final-reason · exit 1".to_owned(),
+        }),
+        "deferred failure stderr must not be lost when exit races with poll lock"
+    );
+}
+
+#[test]
+fn output_command_path_for_args_does_not_initialize_catalog() {
+    assert!(
+        !crate::cli::catalog::catalog_is_initialized(),
+        "test process should start with uninitialized catalog"
+    );
+    let path = super::output::command_path_for_args(&[
+        "agents".to_owned(),
+        "show".to_owned(),
+        "@coder".to_owned(),
+    ]);
+    assert_eq!(path, "agents show");
+    assert_eq!(
+        super::output::command_path_for_args(&[
+            "web".to_owned(),
+            "token".to_owned(),
+            "create".to_owned(),
+        ]),
+        "web token create"
+    );
+    assert!(
+        !crate::cli::catalog::catalog_is_initialized(),
+        "command_path_for_args must resolve known CLI paths from a static table without building clap"
+    );
+}
+
+#[test]
+fn actions_routing_restart_show_logs_and_reopen_continue_off_act_runner() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(cards(), true);
+    state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10);
+    assert!(state.card_actions().is_some());
+
+    let mut show_state = state.clone();
+    for _ in 0..2 {
+        show_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    let show_action = show_state.selected_action().expect("Show action");
+    assert_eq!(show_action.effect, Effect::Show);
+    assert_eq!(show_action.args[..2], ["agents", "show"]);
+    show_state.open_output_view_from_actions(show_action.args.clone());
+    assert!(show_state.output_view().is_some());
+    assert!(!show_state.output_view().expect("view").can_open_form());
+    assert_eq!(
+        show_state.handle_key(KeyCode::Tab, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(show_state.output_view().is_some());
+    show_state.output_view_mut().expect("view").status = super::output::OutputStatus::Exited {
+        code: Some(0),
+        elapsed: Duration::from_millis(120),
+    };
+    assert_eq!(
+        show_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(show_state.output_view().is_none());
+    assert!(
+        show_state.card_actions().is_some(),
+        "Esc from ACTIONS Show output view must return to ACTIONS"
+    );
+
+    let mut logs_state = state.clone();
+    for _ in 0..3 {
+        logs_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    let logs_action = logs_state.selected_action().expect("Logs action");
+    assert_eq!(logs_action.effect, Effect::Show);
+    assert_eq!(logs_action.args[..2], ["agents", "logs"]);
+    logs_state.open_output_view_from_actions(logs_action.args.clone());
+    assert!(logs_state.output_view().is_some());
+
+    let mut restart_state = state.clone();
+    for _ in 0..5 {
+        restart_state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    let restart_action = restart_state.selected_action().expect("Restart action");
+    assert_eq!(restart_action.effect, Effect::Act);
+    assert_eq!(restart_action.args[..2], ["agents", "restart"]);
+    restart_state.begin_act(&restart_action.args, "agents restart".to_owned());
+    assert!(restart_state.is_act_running());
+    assert_eq!(
+        restart_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::CancelAct
+    );
+    restart_state.finish_act(super::output::ActOutcome::Failed {
+        notice: super::output::format_act_failure_notice(
+            "agents restart",
+            Some(1),
+            "error: restart refused: provider exited\nmore detail",
+        ),
+    });
+    assert!(!restart_state.closed);
+    assert!(restart_state.card_actions().is_some());
+    assert_eq!(
+        restart_state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "restart refused: provider exited · exit 1".to_owned(),
+        })
+    );
+
+    let mut reopen_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    reopen_state.refresh(cards(), true);
+    let closed_row = ClosedRowBuilder::new(
+        "sess-reopen-1",
+        "@quiet-fern",
+        "claude",
+        ClosedClock::Ended(now - Duration::from_secs(120)),
+    )
+    .worktree("main")
+    .build();
+    reopen_state.set_closed_state(ClosedState::Ready(vec![closed_row]));
+    let closed_idx = reopen_state
+        .entries()
+        .iter()
+        .position(|entry| entry.label == "@quiet-fern")
+        .expect("closed row");
+    reopen_state.selected = closed_idx;
+    let outcome = reopen_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let KeyOutcome::ResumeLaunch(pending) = outcome else {
+        panic!("Reopen must dispatch through ResumeLaunch, not act runner: {outcome:?}");
+    };
+    reopen_state.begin_launch(pending.summary);
+    assert!(reopen_state.act_running().is_none());
+    assert!(reopen_state.launching_status().is_some());
+    assert_eq!(
+        reopen_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "Esc must not cancel a Reopen launch"
     );
 }

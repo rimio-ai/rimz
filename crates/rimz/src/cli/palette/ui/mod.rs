@@ -211,6 +211,22 @@ impl PaletteTheme {
     pub(super) fn alarm_header(&self) -> Style {
         self.alarm().add_modifier(Modifier::BOLD)
     }
+
+    pub(super) fn cli_muted(&self) -> anstyle::Style {
+        if self.no_color {
+            anstyle::Style::new()
+        } else {
+            crate::cli::render::palette::muted()
+        }
+    }
+
+    pub(super) fn cli_alarm(&self) -> anstyle::Style {
+        if self.no_color {
+            anstyle::Style::new()
+        } else {
+            crate::cli::render::palette::alarm()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -298,6 +314,13 @@ pub(super) fn body_height(area: Rect) -> usize {
         .max(1)
 }
 
+pub(super) fn body_width(area: Rect) -> usize {
+    FrameLayout::compute_with_takeover(area, true)
+        .map(|layout| usize::from(layout.list_area.width).saturating_sub(2))
+        .unwrap_or(78)
+        .max(20)
+}
+
 pub(super) struct FrameView<'a> {
     pub(super) entries: &'a [Entry],
     pub(super) new_draft: Option<&'a NewDraftView>,
@@ -359,7 +382,9 @@ pub(super) fn render(
         );
     }
 
-    if let Some(plan) = state.plan_view_mut() {
+    if let Some(output) = state.output_view_mut() {
+        super::output::render_output_view(buf, layout.list_area, output, theme);
+    } else if let Some(plan) = state.plan_view_mut() {
         super::plan::render_plan_view(buf, layout.list_area, plan, theme);
     } else if let Some(ask) = state.launch_ask_mut() {
         list::render_launch_ask(buf, layout.list_area, ask, theme);
@@ -533,6 +558,10 @@ fn render_input(
     theme: &PaletteTheme,
 ) {
     let y = area.y + 1;
+    if let Some(output) = state.output_view() {
+        super::output::render_output_input(buf, Rect::new(area.x, y, area.width, 1), output, theme);
+        return;
+    }
     if let Some(actions) = state.card_actions() {
         let count_text = actions.row_count().to_string();
         let count_w = UnicodeWidthStr::width(count_text.as_str());
@@ -838,7 +867,7 @@ fn render_input(
     }
 }
 
-fn put_scrolled_text(
+pub(super) fn put_scrolled_text(
     buf: &mut Buffer,
     x: u16,
     y: u16,
@@ -1006,6 +1035,12 @@ fn render_footer(
     }
     if let Some(checking) = state.checking_status() {
         render_checking_footer(buf, x, y, width, &checking, theme);
+        return;
+    }
+    if let Some(act) = state.act_running()
+        && act.is_visible()
+    {
+        super::output::render_act_footer(buf, x, y, width, act, theme);
         return;
     }
     let footer = state.footer_display_with_draft(view.entries, view.new_draft, view.command_parsed);
@@ -1195,6 +1230,52 @@ fn footer_hints(
         } else {
             vec![hint("esc", "back"), hint("↑↓", "move")]
         };
+    }
+    if let Some(output) = state.output_view() {
+        if output.find_active {
+            return vec![hint("⏎", "next"), hint("esc", "clear")];
+        }
+        if output.status.is_running() {
+            if output.wrap {
+                return vec![hint("esc", "cancel"), hint("/", "find")];
+            }
+            return vec![
+                hint("esc", "cancel"),
+                hint("← →", "scroll"),
+                hint("w", "wrap"),
+            ];
+        }
+        if output.status.is_failed() && output.can_open_form() {
+            if output.wrap {
+                return vec![
+                    hint("⏎", "rerun"),
+                    hint("⇥", "arguments"),
+                    hint("esc", "back"),
+                ];
+            }
+            return vec![
+                hint("⏎", "rerun"),
+                hint("⇥", "arguments"),
+                hint("w", "wrap"),
+                hint("← →", "scroll"),
+                hint("esc", "back"),
+            ];
+        }
+        if output.wrap {
+            return vec![
+                hint("⏎", "rerun"),
+                hint("/", "find"),
+                hint("w", "no wrap"),
+                hint("esc", "back"),
+            ];
+        }
+        return vec![
+            hint("⏎", "rerun"),
+            hint("/", "find"),
+            hint("w", "wrap"),
+            hint("← →", "scroll"),
+            hint("esc", "back"),
+        ];
     }
     if let Some(actions) = state.card_actions() {
         return match actions.selected_footer_hint() {

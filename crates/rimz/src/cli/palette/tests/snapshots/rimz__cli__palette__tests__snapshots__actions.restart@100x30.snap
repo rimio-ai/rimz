@@ -8,7 +8,7 @@ expression: buffer_text(&buffer)
  ACTIONS for @witty-lens                                  │ Restart
    Go to pane                                      #main  │ Replaces @witty-lens's process in its
    New agent here                   main · room checkout  │ pane and resumes the same provider
-   Show                          report in this terminal  │ session when it can, else starts fresh.
+   Show                                       shown here  │ session when it can, else starts fresh.
    Logs                                  last 40 entries  │ ───────────────────────────────────────
    Compact                                   context 17%  │   status  ! failed 9m ago
 ▶  Restart                       same session, same pane  │           API Error: 529 overloaded
