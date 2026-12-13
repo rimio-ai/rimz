@@ -449,7 +449,6 @@ impl DefinitionSourceInner {
             variant,
             false,
             check_model_family,
-            self.context.subagents.as_deref(),
             fm,
             &self.writers.lists,
             self.crafts.clone(),
@@ -481,41 +480,7 @@ struct Resolved {
 pub(super) fn empty_profile(kind: &str) -> Profile {
     Profile {
         agent: kind.to_owned(),
-        variant: None,
-        definition: None,
-        kind_defaults: false,
-        kind_base: false,
-        built_in_base: false,
-        base_native_wins: Vec::new(),
-        tools: None,
-        model_tier: None,
-        tier_stamp: None,
-        isolation: None,
-        empty_dir: None,
-        skills: None,
-        seat_consensus_skill: false,
-        mcps: None,
-        allowed_tools: None,
-        description: None,
-        subagents: None,
-        model_reminder: None,
-        keep_warm: None,
-        headroom: None,
-        idle_compact: None,
-        smart_compact: None,
-        mode: None,
-        model: None,
-        inherit_model: false,
-        effort: None,
-        fast: None,
-        code_mode: None,
-        budget: None,
-        timeout: None,
-        auto_compact: None,
-        auto_compact_default: None,
-        system_prompt_file: None,
-        append_system_prompt_files: Vec::new(),
-        env: BTreeMap::new(),
+        ..Profile::default()
     }
 }
 
@@ -864,10 +829,7 @@ impl SeatEdits {
         if !self.leader
             && let Some(tools) = &mut fm.tools
         {
-            tools.retain(|tool| {
-                agents::canonical_tool_name(tool.split('(').next().unwrap_or("").trim())
-                    != "AskUserQuestion"
-            });
+            tools.retain(|tool| frontmatter::tool_key(tool) != "AskUserQuestion");
         }
         let had_skills = fm.skills.as_ref().is_some_and(|skills| !skills.is_empty());
         let mut edits = SeatSkillEdits::default();
@@ -1302,21 +1264,10 @@ impl Resolver<'_> {
             .as_deref()
             .filter(|effort| super::super::tiers::relative_effort(effort))
         {
-            let source = if definition.frontmatter.effort.is_some() {
-                String::new()
-            } else {
-                parent_name.as_deref().map_or_else(String::new, |parent| {
-                    let source = self.effort_source(parent);
-                    format!(
-                        " (inherited from '{}')",
-                        crate::config::public_profile_name(&source)
-                    )
-                })
-            };
             return Err(DefinitionErr::new(
                 path,
                 format!(
-                    "effort {shift}{source} is relative; set an absolute effort or omit it for the chosen model's default"
+                    "effort {shift} is relative; set an absolute effort or omit it for the chosen model's default"
                 ),
             ));
         }
@@ -1439,41 +1390,6 @@ impl Resolver<'_> {
         })
     }
 
-    /// The definition along `name`'s `extends` chain whose own frontmatter sets `effort:`.
-    fn effort_source(&self, name: &str) -> String {
-        let mut current = name.to_owned();
-        let mut tree = self.tree;
-        loop {
-            let definition = match tree.definitions.get(&current) {
-                Some(definition) => definition,
-                None if self.namespace == "subagents"
-                    && std::ptr::eq(tree, self.tree)
-                    && self.foreign.definitions.contains_key(&current) =>
-                {
-                    tree = self.foreign;
-                    &self.foreign.definitions[&current]
-                }
-                None => return current,
-            };
-            let own = &definition.frontmatter;
-            match own.extends.as_deref() {
-                Some(raw_parent) if own.effort.is_none() => {
-                    let parent = self.resolve_parent_key(&current, raw_parent);
-                    if tree.definitions.contains_key(&parent)
-                        || (self.namespace == "subagents"
-                            && std::ptr::eq(tree, self.tree)
-                            && self.foreign.definitions.contains_key(&parent))
-                    {
-                        current = parent;
-                    } else {
-                        return current;
-                    }
-                }
-                _ => return current,
-            }
-        }
-    }
-
     /// The harness base `name` as its row in this resolver's namespace: validated as a profile of
     /// its kind, less the fields the namespace refuses, its rendered body the system prompt.
     pub(super) fn kind_base(&self, name: &str, built_in: bool) -> Result<Profile, DefinitionErr> {
@@ -1509,7 +1425,6 @@ impl Resolver<'_> {
             None,
             true,
             true,
-            self.scope.context.subagents.as_deref(),
             fm,
             &writers,
             Vec::new(),
@@ -1552,7 +1467,6 @@ fn finish_profile(
     variant: Option<&'static agents::Variant>,
     kind_base: bool,
     check_model_family: bool,
-    subagents: Option<&SubagentCheck>,
     mut fm: AgentFrontmatter,
     writers: &ListWriters,
     crafts: Vec<PromptSource>,
@@ -1781,6 +1695,7 @@ fn finish_profile(
             profile.base_native_wins = wins;
         }
         if let Some(listed) = fm.subagents.as_ref() {
+            let subagents = context.subagents.as_deref();
             profile.subagents = subagent_list(path, listed, profile.kind_base, subagents)?;
         }
         let scoped = match shared.skills.check.as_ref() {
@@ -1963,15 +1878,6 @@ fn finish_profile(
                 ),
             ));
         }
-    }
-    if !takes_system_prompt && profile.system_prompt_file.is_some() {
-        return Err(DefinitionErr::new(
-            path,
-            format!(
-                "runs on {kind}, which takes no system prompt, so `system-prompt-file` cannot be \
-                 delivered; remove it or run on a kind that takes a system prompt"
-            ),
-        ));
     }
     if !takes_system_prompt && !profile.append_system_prompt_files.is_empty() {
         let message = if profile
@@ -2171,7 +2077,7 @@ fn mcp_names(path: &Path, listed: &[String]) -> Result<Vec<crate::config::McpNam
     Ok(names)
 }
 
-pub(super) fn auto_compact(path: &Path, value: &str) -> Result<String, DefinitionErr> {
+fn auto_compact(path: &Path, value: &str) -> Result<String, DefinitionErr> {
     let text = value.trim();
     if crate::store::message::AutoCompact::parse_native_window(text).is_err() {
         return Err(DefinitionErr::new(
@@ -2332,7 +2238,7 @@ fn lower_capabilities(
 /// `scoped`, finds it from the check's `cwd`. The winning `SKILL.md` carries the marker check;
 /// an unreadable copy fails rather than letting a shadowed copy speak for it. With no `cwd`, a
 /// name no root holds is left for the launch's own checkout to decide.
-pub(super) fn skill_policy(
+fn skill_policy(
     path: &Path,
     kind: &str,
     listed: Option<&[String]>,
