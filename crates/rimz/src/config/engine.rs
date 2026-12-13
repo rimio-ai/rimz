@@ -1151,12 +1151,18 @@ fn session_tier(
     kind: &str,
     unavailable: &mut dyn FnMut(&str, &str) -> Option<TierSkipReason>,
 ) -> Result<TierStamp, EngineErr> {
-    let runs_any = agents::runs_other_providers_models(kind);
+    let runtime = agents::resolve_harness(kind).ok();
+    let accepts = |family: Option<&str>, model: &str| {
+        runtime.map_or_else(
+            || family == Some(kind) || agents::keeps_model(kind, model),
+            |rt| rt.runs_tier_model(model),
+        )
+    };
     let mut skipped = Vec::new();
     let mut first = None;
     let model = tiers
         .entries(tier)
-        .filter(|(row, family, _)| *row == tier && (runs_any || *family == Some(kind)))
+        .filter(|(row, family, model)| *row == tier && accepts(*family, model))
         .find_map(|(_, _, model)| {
             first.get_or_insert_with(|| model.to_owned());
             if tiers.routing == Routing::Fallback
@@ -1177,7 +1183,7 @@ fn session_tier(
         .ok_or_else(|| {
             let working = tiers
                 .entries(ModelTier::Intern)
-                .filter_map(|(tier, family, _)| (runs_any || family == Some(kind)).then_some(tier))
+                .filter_map(|(tier, family, model)| accepts(family, model).then_some(tier))
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .map(|tier| tier.to_string())
