@@ -117,6 +117,8 @@ A test in a module you never edited can pin the old behaviour, and only the full
 
 `cargo xtask atlas conform --ratchet` is the surface-budget and dependency check. The pre-commit hook runs it, and `check` and `lint` do not see it ([what it is](./gates.md#the-conform-ratchet)). [atlas.md](./atlas.md#conform--keep-the-target) is the reference for `conform` and the `refactor-target.toml` schema.
 
+A feature branch runs `cargo xtask atlas conform --ratchet` and takes any raise from the block it prints. Bare `--tighten` lowers every ceiling in the file to the measured tree and drops every unused admission, including in modules the branch never touched, so a branch runs it only as `--tighten --only <path>` for a module it shrank.
+
 ### Admit a new item
 
 A new `pub` or `pub(crate)` item, widened visibility, module, or cross-module import can fail the ratchet until `refactor-target.toml` admits it.
