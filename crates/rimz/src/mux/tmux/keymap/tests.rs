@@ -725,3 +725,117 @@ fn copy_key_marker_unbinds_on_next_apply_and_native_leaves_copy_tables_untouched
         Some(words(&["set-option", "-su", "@rimz_copy_keys"]).as_slice())
     );
 }
+
+fn strip_tmux_room_flags(args: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if matches!(arg, "--from-pane" | "--session-name" | "--client") {
+            index += 2;
+            continue;
+        }
+        out.push(arg);
+        index += 1;
+    }
+    out
+}
+
+fn tmux_rimz_argv(command: &[String]) -> Vec<String> {
+    assert_eq!(command.len(), 3, "expected run-shell -b <cmd>: {command:?}");
+    assert_eq!(&command[..2], ["run-shell", "-b"]);
+    let words = parsed(&command[2]);
+    assert_eq!(
+        &words[..3],
+        ["/bin/rimz", "--mux", "tmux"],
+        "expected rimz tmux wrapper: {words:?}"
+    );
+    strip_tmux_room_flags(&words[3..])
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn registry_runs_match_tmux_compile() {
+    use crate::config::keys::registry::{self, ActionRuns};
+
+    for info in registry::actions() {
+        let name = KeyActionName::parse(info.id)
+            .unwrap_or_else(|| panic!("registry id not in KeyActionName: {}", info.id));
+        let compiled = action_command(
+            &KeyAction::Named(name),
+            Path::new("/bin/rimz"),
+            Some(KeyChord::Ctrl('b')),
+        );
+        match &info.runs {
+            ActionRuns::Rimz(expected) => {
+                assert_eq!(
+                    tmux_rimz_argv(&compiled),
+                    *expected,
+                    "{} rimz argv drifted from tmux compile",
+                    info.id
+                );
+            }
+            ActionRuns::PaletteTab(mode) => {
+                assert_eq!(
+                    tmux_rimz_argv(&compiled),
+                    mode.command(),
+                    "{} palette argv drifted from tmux compile",
+                    info.id
+                );
+            }
+            ActionRuns::KeysHelp => {
+                assert_eq!(compiled[0], "display-popup", "{}", info.id);
+                let popup_words = parsed(compiled.last().unwrap());
+                assert_eq!(
+                    &popup_words[..3],
+                    ["/bin/rimz", "--mux", "tmux"],
+                    "{}",
+                    info.id
+                );
+                assert_eq!(&popup_words[3..], ["keys", "--wait"], "{}", info.id);
+            }
+            ActionRuns::Mode(mode) => {
+                assert_eq!(
+                    compiled,
+                    words(&["switch-client", "-T", table(*mode)]),
+                    "{}",
+                    info.id
+                );
+            }
+            ActionRuns::Mux { on_sidebar: None } => {
+                assert!(
+                    !matches!(
+                        compiled[0].as_str(),
+                        "run-shell" | "display-popup" | "switch-client"
+                    ),
+                    "{} expected mux-native compile, got {compiled:?}",
+                    info.id
+                );
+                if compiled[0] == "if-shell" {
+                    assert_eq!(
+                        compiled[3], "",
+                        "{} unexpected on-sidebar action in {compiled:?}",
+                        info.id
+                    );
+                }
+            }
+            ActionRuns::Mux {
+                on_sidebar: Some(expected),
+            } => {
+                assert_eq!(compiled[0], "if-shell", "{}", info.id);
+                let on_sidebar = parsed(&compiled[3]);
+                assert_eq!(
+                    tmux_rimz_argv(&on_sidebar),
+                    *expected,
+                    "{} on_sidebar argv drifted from tmux compile",
+                    info.id
+                );
+                let normal_branch = parsed(&compiled[4]);
+                assert_ne!(normal_branch[0], "run-shell", "{}", info.id);
+            }
+            ActionRuns::Custom(_) => panic!("static registry must not hold Custom: {}", info.id),
+        }
+    }
+}
