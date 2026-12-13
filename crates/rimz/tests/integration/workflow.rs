@@ -3567,8 +3567,6 @@ fn repo_workflow_embedded_escaping_symlink_refused_at_validate_and_load_after_ta
     let grant = command(&env, &["trust", "grant"]);
     assert!(grant.status.success(), "{}", text(&grant));
 
-    // Edit the outside target after the grant: trust stays `trusted`, and load / validate / explain
-    // must refuse the row naming the link rather than reading unhashed bytes.
     fs::write(
         &outside_file,
         "---\ndescription: Outside v2 edited\nharness: claude\n---\nOutside v2.\n",
@@ -3577,7 +3575,14 @@ fn repo_workflow_embedded_escaping_symlink_refused_at_validate_and_load_after_ta
     let status = command(&env, &["trust", "status", "--json"]);
     assert!(status.status.success(), "{}", text(&status));
     let status_json: Value = serde_json::from_slice(&status.stdout).unwrap();
-    assert_eq!(status_json["state"], "trusted", "{status_json:#}");
+    assert_eq!(
+        status_json["items"][0]["id"], "workflow:ship",
+        "{status_json:#}"
+    );
+    assert_eq!(
+        status_json["items"][0]["state"], "granted",
+        "{status_json:#}"
+    );
 
     let val = command(&env, &["workflow", "validate", "ship"]);
     let val_out = text(&val);
