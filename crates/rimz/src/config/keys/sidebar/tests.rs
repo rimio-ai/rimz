@@ -106,7 +106,20 @@ fn chords_share_the_room_aliases_and_keep_case() {
             "{raw}"
         );
     }
-    for raw in ["ctrl", "ctrl+", "super+x", "ctrl+shift+x", "notakey", "é"] {
+    for raw in [
+        "ctrl",
+        "ctrl+",
+        "super+x",
+        "ctrl+shift+x",
+        "notakey",
+        "é",
+        "Ctrl+Ctrl+x",
+        "Alt+Alt+x",
+        "Alt+Ctrl+x",
+        "M-C-x",
+        "Ctrl+Alt+Ctrl+x",
+        "Ctrl+Alt+Alt+x",
+    ] {
         assert!(SidebarChord::parse(raw).is_err(), "{raw}");
     }
     for raw in ["Ctrl+i", "Ctrl+m", "Ctrl+[", "Ctrl+h", "c-I"] {
