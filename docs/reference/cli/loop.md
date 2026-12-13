@@ -282,8 +282,9 @@ A project task replaces any same-named machine or instance task. While a project
 | State before | Result |
 | --- | --- |
 | Adding a new task, or editing/renaming/removing an already-`granted` task | Pins, moves, or removes only that `task:<name>` record. `add` prints `trust: granted — task enabled and ready to fire` when runnable, or names the held repository item blocking it when its target reaches one; `remove` and `rename` print `trust: kept`. |
-| Editing or renaming an already-held task, stdin a terminal | Shows that task's privilege and diff and asks `grant trust now?`. Accepting grants `task:<name>` alone. |
-| Editing or renaming an already-held task, no terminal, or declined | ``trust: held — task:<name> stays inert until you run `rimz trust grant task:<name>` (review with `rimz trust`)``. |
+| Renaming an already-held task onto a name whose `task:<name>` grant record matches the renamed row | Removes the old name's record and prints `trust: granted`. |
+| Editing an already-held task, or renaming one onto a name with no matching grant, stdin a terminal | Shows that task's privilege and diff and asks `grant trust now?`. Accepting grants `task:<name>` alone. |
+| Editing an already-held task, or renaming one onto a name with no matching grant, no terminal, or declined | ``trust: held — task:<name> stays inert until you run `rimz trust grant task:<name>` (review with `rimz trust`)``. |
 
 ## Signals
 
