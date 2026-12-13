@@ -1025,10 +1025,18 @@ fn uncomment_template_default(text: &str, doc_key: &[String]) -> Option<String> 
     Some(format!("{}{indent}{uncommented}{rest}", &text[..start]))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MultilineState {
+    None,
+    Basic,
+    Literal,
+}
+
 fn commented_default_line<'t>(text: &'t str, doc_key: &[String]) -> Option<(usize, &'t str)> {
     let (leaf, parents) = doc_key.split_last()?;
     let mut section = Vec::new();
     let mut inside_commented_table = false;
+    let mut multiline = MultilineState::None;
     let mut start = 0;
 
     for line in text.split_inclusive('\n') {
@@ -1037,6 +1045,11 @@ fn commented_default_line<'t>(text: &'t str, doc_key: &[String]) -> Option<(usiz
         let content = line
             .strip_suffix('\n')
             .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
+        let starts_in_multiline = multiline != MultilineState::None;
+        multiline = advance_toml_multiline_state(multiline, content);
+        if starts_in_multiline {
+            continue;
+        }
         let trimmed = content.trim_start();
         let uncommented = uncomment_line(trimmed);
 
@@ -1060,6 +1073,77 @@ fn commented_default_line<'t>(text: &'t str, doc_key: &[String]) -> Option<(usiz
         }
     }
     None
+}
+
+fn advance_toml_multiline_state(mut state: MultilineState, line: &str) -> MultilineState {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match state {
+            MultilineState::None => match bytes[i] {
+                b'#' => break,
+                b'"' if bytes[i..].starts_with(b"\"\"\"") => {
+                    state = MultilineState::Basic;
+                    i += 3;
+                }
+                b'\'' if bytes[i..].starts_with(b"'''") => {
+                    state = MultilineState::Literal;
+                    i += 3;
+                }
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        match bytes[i] {
+                            b'\\' => i = (i + 2).min(bytes.len()),
+                            b'"' => {
+                                i += 1;
+                                break;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                }
+                b'\'' => {
+                    i += 1;
+                    while i < bytes.len() {
+                        let byte = bytes[i];
+                        i += 1;
+                        if byte == b'\'' {
+                            break;
+                        }
+                    }
+                }
+                _ => i += 1,
+            },
+            MultilineState::Basic => match bytes[i] {
+                b'\\' => i = (i + 2).min(bytes.len()),
+                b'"' => {
+                    let run = bytes[i..].iter().take_while(|&&b| b == b'"').count();
+                    if run >= 3 {
+                        i += run.min(5);
+                        state = MultilineState::None;
+                    } else {
+                        i += run;
+                    }
+                }
+                _ => i += 1,
+            },
+            MultilineState::Literal => {
+                if bytes[i] == b'\'' {
+                    let run = bytes[i..].iter().take_while(|&&b| b == b'\'').count();
+                    if run >= 3 {
+                        i += run.min(5);
+                        state = MultilineState::None;
+                    } else {
+                        i += run;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    state
 }
 
 fn uncomment_line(trimmed: &str) -> Option<&str> {
