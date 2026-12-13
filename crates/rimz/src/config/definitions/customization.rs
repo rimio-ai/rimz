@@ -640,18 +640,14 @@ fn preserve_string_field_text(
     raw: &str,
     parsed: serde_json::Value,
 ) -> serde_json::Value {
-    if matches!(
-        field,
-        "harness" | "description" | "model" | "tier" | "effort" | "headroom"
-    ) && is_non_null_scalar(&parsed)
+    if frontmatter::AGENT_STRING_FIELDS.contains(&field)
+        && is_non_null_scalar(&parsed)
         && let Ok(text) = frontmatter::from_yaml::<String>(raw)
     {
         return serde_json::Value::String(text);
     }
-    if matches!(
-        field,
-        "traits" | "tools" | "capabilities" | "allowed-tools" | "subagents" | "skills" | "mcps"
-    ) && let serde_json::Value::Array(items) = &parsed
+    if frontmatter::AGENT_LIST_FIELDS.contains(&field)
+        && let serde_json::Value::Array(items) = &parsed
         && items.iter().all(is_non_null_scalar)
         && let Ok(values) = frontmatter::from_yaml::<Vec<String>>(raw)
     {
