@@ -172,8 +172,8 @@ pub(super) fn resolve_key(
         pending.clear();
         let chord_mods = mods & (KeyModifiers::CONTROL | KeyModifiers::ALT);
         return match (code, chord_mods) {
-            (KeyCode::Char('n'), KeyModifiers::CONTROL) => KeyAction::Down,
-            (KeyCode::Char('p'), KeyModifiers::CONTROL) => KeyAction::Up,
+            (KeyCode::Char('n' | 'N'), KeyModifiers::CONTROL) => KeyAction::Down,
+            (KeyCode::Char('p' | 'P'), KeyModifiers::CONTROL) => KeyAction::Up,
             (KeyCode::Up, KeyModifiers::NONE) => KeyAction::Up,
             (KeyCode::Down, KeyModifiers::NONE) => KeyAction::Down,
             (KeyCode::Enter, KeyModifiers::NONE) => KeyAction::Enter,
@@ -215,8 +215,9 @@ pub(super) fn resolve_one(
 /// The table chord a press spells. Case lives in the character, so Shift is
 /// dropped; keys the table cannot name have no chord.
 fn chord(code: KeyCode, mods: KeyModifiers) -> Option<SidebarChord> {
+    let ctrl = mods.contains(KeyModifiers::CONTROL);
     let key = match code {
-        KeyCode::Char(c) => SidebarKey::Char(c),
+        KeyCode::Char(c) => SidebarKey::Char(if ctrl { c.to_ascii_lowercase() } else { c }),
         KeyCode::Up => SidebarKey::Up,
         KeyCode::Down => SidebarKey::Down,
         KeyCode::Left => SidebarKey::Left,
@@ -233,7 +234,7 @@ fn chord(code: KeyCode, mods: KeyModifiers) -> Option<SidebarChord> {
     };
     Some(SidebarChord {
         key,
-        ctrl: mods.contains(KeyModifiers::CONTROL),
+        ctrl,
         alt: mods.contains(KeyModifiers::ALT),
     })
 }
