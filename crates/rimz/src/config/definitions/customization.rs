@@ -33,11 +33,8 @@ pub enum OverrideErr {
     },
     #[error("this item supports only a copy; run `{command}`")]
     CopyOnly { command: String },
-    #[error(
-        "`--set` needs an inheriting override, and this item supports only a copy; \
-         run `{command}` without `--set`"
-    )]
-    SetOnCopy { command: String },
+    #[error("{}", set_on_copy_message(command, *copy_only))]
+    SetOnCopy { command: String, copy_only: bool },
     #[error("two targets write {path}; customize each item once")]
     SameDestination { path: PathBuf },
     #[error("--set {field}={value}: {reason}")]
@@ -59,6 +56,20 @@ pub enum OverrideErr {
     ShippedItem { path: PathBuf, shipped: PathBuf },
     #[error("refusing symlink or non-regular entry: {path}")]
     NotRegular { path: PathBuf },
+}
+
+fn set_on_copy_message(command: &str, copy_only: bool) -> String {
+    if copy_only {
+        format!(
+            "`--set` needs an inheriting override, and this item supports only a copy; \
+             run `{command} --copy` without `--set`"
+        )
+    } else {
+        format!(
+            "`--set` needs an inheriting override and cannot be used with `--copy`; \
+             run `{command}` without `--copy`, or `{command} --copy` without `--set`"
+        )
+    }
 }
 
 pub struct PackOverride<'a> {
@@ -142,7 +153,8 @@ impl<'a> PackOverride<'a> {
         }
         if !fields.is_empty() && (copy || self.copy_only()) {
             return Err(OverrideErr::SetOnCopy {
-                command: format!("{} --copy", self.command("customize")),
+                command: self.command("customize"),
+                copy_only: self.copy_only(),
             });
         }
         if !copy && self.copy_only() {
