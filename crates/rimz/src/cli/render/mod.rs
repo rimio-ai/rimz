@@ -1272,8 +1272,25 @@ pub(crate) fn window_cells<'a>(
 }
 
 pub(crate) fn terminal_columns(fallback: usize) -> usize {
-    terminal_size::terminal_size()
-        .map(|(terminal_size::Width(width), _)| usize::from(width))
+    let probed =
+        terminal_size::terminal_size().map(|(terminal_size::Width(width), _)| usize::from(width));
+    let columns = std::env::var_os("COLUMNS");
+    terminal_columns_from(probed, columns.as_deref(), fallback)
+}
+
+fn terminal_columns_from(
+    probed: Option<usize>,
+    columns_env: Option<&std::ffi::OsStr>,
+    fallback: usize,
+) -> usize {
+    probed
+        .filter(|&width| width > 0)
+        .or_else(|| {
+            columns_env
+                .and_then(|value| value.to_str())
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .filter(|&width| width > 0)
+        })
         .unwrap_or(fallback)
 }
 
