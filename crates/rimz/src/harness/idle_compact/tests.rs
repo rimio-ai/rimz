@@ -23,7 +23,7 @@ fn agent(status: AgentStatus, activity: i64, tokens: u64) -> AgentState {
     agent.team = Some("probe".to_owned());
     agent.turn_started_at = Some(ts(activity));
     agent.turn_ended_at = Some(ts(activity));
-    agent.usage.total_tokens = Some(tokens);
+    agent.usage.set_tokens(tokens);
     agent.worktree_path = Some("/repo/worktree".to_owned());
     agent.worktree_branch = Some("feat/cache".to_owned());
     agent

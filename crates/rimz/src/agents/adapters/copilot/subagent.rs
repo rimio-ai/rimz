@@ -212,7 +212,7 @@ mod tests {
             .find(|child| child.child_agent_id == "toolu_alpha")
             .unwrap();
         assert_eq!(child.usage.run_total_tokens, Some(22_116));
-        assert_eq!(child.usage.total_tokens, None);
+        assert_eq!(child.usage.reading(), None);
 
         assert_eq!(
             correlate(&path, "parent-session", "toolu_alpha"),

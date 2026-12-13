@@ -8,15 +8,15 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
     let parent = agent("claude", "sess-root", AgentStatus::Running, 100);
     let mut child = child_state("sess-root", "child-1", AgentStatus::Running, 5);
     child.model = None;
-    child.usage.output_tokens = Some(9);
+    child.usage = serde_json::from_value(serde_json::json!({"output_tokens": 9})).unwrap();
     let mut stopped = child_state("sess-root", "stopped-1", AgentStatus::Success, 5);
-    stopped.usage.fresh_input_tokens = Some(50_000);
+    stopped.usage.set_call_split(Some(50_000), None, None, None);
     let mut fork = child_state("sess-root", "fork-1", AgentStatus::Running, 5);
     fork.task = None;
     let mut typed = child_state("sess-root", "typed-1", AgentStatus::Running, 5);
     typed.task = Some("review".to_owned());
     typed.model = Some("lifecycle-model".to_owned());
-    typed.usage.fresh_input_tokens = Some(42);
+    typed.usage.set_call_split(Some(42), None, None, None);
     let started = ago(100);
 
     let snapshot = room(vec![parent, child, fork, typed, stopped]);
@@ -24,11 +24,16 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
         record(
             "child-1",
             SubagentContext {
-                usage: Some(crate::agents::AgentUsageSummary {
-                    context_window: Some(200_000),
-                    context_capacity: Some(400_000),
-                    fresh_input_tokens: Some(12_400),
-                    ..Default::default()
+                usage: Some({
+                    let mut usage = crate::agents::AgentUsageSummary::from_call_split(
+                        Some(12_400),
+                        None,
+                        None,
+                        None,
+                    )
+                    .with_context_window(Some(200_000));
+                    usage.context_capacity = Some(400_000);
+                    usage
                 }),
                 agent_type: None,
                 model: Some("child-model".to_owned()),
@@ -68,10 +73,12 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
         record(
             "stopped-1",
             SubagentContext {
-                usage: Some(crate::agents::AgentUsageSummary {
-                    fresh_input_tokens: Some(12_400),
-                    ..Default::default()
-                }),
+                usage: Some(crate::agents::AgentUsageSummary::from_call_split(
+                    Some(12_400),
+                    None,
+                    None,
+                    None,
+                )),
                 agent_type: None,
                 model: None,
                 effort: None,
@@ -109,8 +116,11 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
         sub_agent_from_state(child, epoch(), false, 1_800).tokens,
         Some(crate::store::snapshot::SubAgentTokens::Window(12_400))
     );
-    assert_eq!(child.usage.output_tokens, None);
-    assert_eq!(child.usage.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(
+        child.usage.reading_call().and_then(|c| c.raw_output()),
+        None
+    );
+    assert_eq!(child.usage.reading_shape(), Some(ReadingShapeMarker::Call));
     assert_eq!(child.usage.context_window, Some(200_000));
     assert_eq!(child.usage.context_capacity, Some(400_000));
     assert_eq!(child.subagent_cost_usd, Some(0.42));

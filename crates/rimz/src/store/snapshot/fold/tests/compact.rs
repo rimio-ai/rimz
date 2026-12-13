@@ -816,8 +816,9 @@ fn echo_closing_an_open_bracket_at_rest_sets_prompt_marker_without_counting_or_r
             Some("sess-a".into()),
             LifecycleSignal::TurnStarted { turn_id: None },
         );
-        turn_start.usage.fresh_input_tokens = Some(5_000);
-        turn_start.usage.cache_read_input_tokens = Some(80_000);
+        turn_start
+            .usage
+            .set_call_split(Some(5_000), None, Some(80_000), None);
         turn_start.usage.context_window = Some(200_000);
         event_log::append(
             &paths.events_log,

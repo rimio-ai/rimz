@@ -288,7 +288,7 @@ fn none_is_an_ordinary_value_and_comparisons_skip_it() {
     let mut limited = agent("limited", "%1");
     rate_limited(&mut limited);
     let mut filled = agent("filled", "%2");
-    filled.usage.context_pct = Some(80);
+    filled.usage.set_percent(80);
     let plain = agent("plain", "%3");
     let snapshot = snapshot(
         vec![limited, filled, plain],
@@ -963,7 +963,7 @@ fn repo_profile_strips_internal_prefix_in_selector_and_json() {
 fn selector_ctx_floors_ratio_and_keeps_windowless_percentage_without_tokens() {
     let mut floored = agent("floored", "%1");
     floored.usage.context_window = Some(100_000);
-    floored.usage.fresh_input_tokens = Some(19_900);
+    floored.usage.set_call_split(Some(19_900), None, None, None);
 
     let mut pct_only = agent("pct-only", "%2");
     let mut ctx = crate::agents::AgentContext::new("grok", now());

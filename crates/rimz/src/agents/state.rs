@@ -4057,9 +4057,7 @@ impl AgentState {
             match retired.filter_reading(reading) {
                 None => usage.clear_reading(),
                 Some(filtered) if filtered != reading => {
-                    let legacy_pct = usage.context_pct;
-                    let legacy_total = usage.total_tokens;
-                    usage.write_reading_with_legacy(filtered, legacy_total, legacy_pct);
+                    usage.write_reading(filtered);
                 }
                 Some(_) => {}
             }
@@ -4110,7 +4108,7 @@ fn strip_sidecar_tokens(
             if Some(filtered_reading) != decoded.reading {
                 tokens.write_reading(filtered_reading);
             } else if decoded.unpaired_call.is_some() && filtered.unpaired_call.is_none() {
-                tokens.current_usage = None;
+                tokens.clear_unpaired_call();
             }
         }
     }

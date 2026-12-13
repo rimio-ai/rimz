@@ -718,12 +718,13 @@ fn full_entry_has_a_stable_projection() {
     state.model = Some("gpt-5".to_owned());
     state.effort = Some("high".to_owned());
     state.description = Some("ship\nrefresh".to_owned());
-    state.usage.total_tokens = Some(54_210);
-    state.usage.fresh_input_tokens = Some(4_180);
-    state.usage.cache_read_input_tokens = Some(47_600);
-    state.usage.cache_write_input_tokens = Some(1_920);
-    state.usage.output_tokens = Some(510);
-    state.usage.context_pct = Some(31);
+    rimz::testkit::set_usage_call(
+        &mut state.usage,
+        Some(4_180),
+        Some(1_920),
+        Some(47_600),
+        Some(510),
+    );
     state.usage.context_window = Some(272_000);
     state.compaction_count = 2;
     state.tool_calls.insert("Bash".to_owned(), 12);
@@ -870,8 +871,7 @@ fn sparse_entry_keeps_unknown_and_zero_keys() {
 fn lifetime_effort_overrides_live_stats_as_one_unit() {
     let now = Timestamp::from_second(2_000).unwrap();
     let mut state = agent("effort");
-    state.usage.total_tokens = Some(999);
-    state.usage.fresh_input_tokens = Some(999);
+    rimz::testkit::set_usage_call(&mut state.usage, Some(999), None, None, None);
     state.budget = Some("$1.00".to_owned());
     let peers = [&state];
     let entry = build_entry(
@@ -1069,4 +1069,36 @@ fn repo_profile_strips_internal_prefix_in_list_json() {
     );
     let json = serde_json::to_value(AgentListJson::new(&report).unwrap()).unwrap();
     assert_eq!(json["agents"][0]["profile"], "reviewer", "{json}");
+}
+
+#[test]
+fn build_entry_reads_stats_from_marked_call_reading_without_legacy_total_tokens() {
+    let now = Timestamp::from_second(2_000).unwrap();
+    let mut state = agent("marked-call");
+    state.usage = serde_json::from_value(serde_json::json!({
+        "reading_shape": "call",
+        "context_window": 200_000,
+        "fresh_input_tokens": 1_000,
+        "cache_write_input_tokens": 200,
+        "cache_read_input_tokens": 3_000,
+        "output_tokens": 500,
+    }))
+    .unwrap();
+    let entry = build_entry(
+        &Default::default(),
+        &state,
+        None,
+        None,
+        "@marked-call".into(),
+        None,
+        now,
+        ReportOverrides::default(),
+    );
+    assert_eq!(entry.stats.total_tokens, Some(4_700));
+    assert_eq!(entry.stats.fresh_input_tokens, Some(1_000));
+    assert_eq!(entry.stats.cache_write_tokens, Some(200));
+    assert_eq!(entry.stats.cache_read_tokens, Some(3_000));
+    assert_eq!(entry.stats.output_tokens, Some(500));
+    assert_eq!(entry.context.used_tokens, Some(4_200));
+    assert_eq!(entry.context.fill_pct, Some(2));
 }

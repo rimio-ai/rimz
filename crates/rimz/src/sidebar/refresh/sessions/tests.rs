@@ -368,9 +368,8 @@ fn transcript_backstop_is_stat_gated() {
     assert_eq!(first_tokens.context_window_size, Some(100));
     assert_eq!(
         first_tokens
-            .current_usage
-            .as_ref()
-            .and_then(|usage| usage.input_tokens),
+            .reading_call()
+            .and_then(|call| call.raw_fresh_input()),
         Some(50)
     );
     let observed_at = first.context.observed_at;
@@ -421,8 +420,8 @@ fn transcript_backstop_is_stat_gated() {
             .context
             .tokens
             .as_ref()
-            .and_then(|t| t.current_usage.as_ref())
-            .and_then(|usage| usage.input_tokens),
+            .and_then(|t| t.reading_call())
+            .and_then(|call| call.raw_fresh_input()),
         Some(80)
     );
     assert_ne!(third.transcript_stat, stat);
@@ -494,8 +493,8 @@ fn forced_refresh_bypasses_stat_gate() {
             .context
             .tokens
             .as_ref()
-            .and_then(|tokens| tokens.current_usage.as_ref())
-            .and_then(|usage| usage.input_tokens),
+            .and_then(|tokens| tokens.reading_call())
+            .and_then(|call| call.raw_fresh_input()),
         Some(50)
     );
 }

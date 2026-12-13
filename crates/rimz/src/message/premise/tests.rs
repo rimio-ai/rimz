@@ -288,8 +288,7 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
     use crate::agents::account::{AccountsCache, ProviderRecord, RecordedLogin};
     use crate::agents::context::record::AgentContextRecord;
     use crate::agents::{
-        AgentAccount, AgentContext, AgentCurrentUsage, AgentLifecycleObservation, AgentTokenUsage,
-        LifecycleSignal,
+        AgentAccount, AgentContext, AgentLifecycleObservation, AgentTokenUsage, LifecycleSignal,
     };
     use crate::ids::{AgentKind, LoginKey};
     use crate::store::event::EventEnvelope;
@@ -365,14 +364,10 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
             .unwrap();
         }
         let mut context = AgentContext::new(kind, now);
-        context.tokens = Some(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: Some(150_000),
-                ..Default::default()
-            }),
-            ..Default::default()
-        });
+        context.tokens = Some(
+            AgentTokenUsage::from_call_split(Some(150_000), None, None, None)
+                .with_context_window(Some(200_000)),
+        );
         let record = AgentContextRecord::new(kind, "sess", context);
         crate::store::agent_context::write_record(store.runtime_paths(), &record).unwrap();
         if let Some(metered) = metered {
@@ -495,8 +490,8 @@ fn head_check_hand_off_judges_warmth_from_the_heartbeat_and_sign_in() {
 fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() {
     use crate::agents::context::record::AgentContextRecord;
     use crate::agents::{
-        AgentContext, AgentCurrentUsage, AgentLifecycleObservation, AgentTokenUsage, BudgetWindow,
-        LifecycleSignal, TurnSettle, TurnSettleOutcome,
+        AgentContext, AgentLifecycleObservation, AgentTokenUsage, BudgetWindow, LifecycleSignal,
+        TurnSettle, TurnSettleOutcome,
     };
     use crate::harness::budget::{
         BudgetLedger, BudgetParkStamp, BudgetSpec, project_parks, write_ledger,
@@ -543,14 +538,10 @@ fn head_check_hand_off_withdraws_cold_compaction_on_budget_parked_running_row() 
     append(LifecycleSignal::TurnStarted { turn_id: None }, turn_start);
 
     let mut context = AgentContext::new("claude", now);
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(150_000),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    context.tokens = Some(
+        AgentTokenUsage::from_call_split(Some(150_000), None, None, None)
+            .with_context_window(Some(200_000)),
+    );
     context.settle = Some(TurnSettle {
         outcome: TurnSettleOutcome::Interrupted,
         at: settle_at,

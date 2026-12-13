@@ -544,7 +544,7 @@ fn is_false(value: &bool) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentUsageSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_pct: Option<u8>,
+    context_pct: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     /// The model's published total, read beside `context_window`.
@@ -552,27 +552,27 @@ pub struct AgentUsageSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_capacity: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_tokens: Option<u64>,
+    total_tokens: Option<u64>,
     /// The child's whole-run total as reported by the provider, never a
     /// per-call or window figure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_total_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_input_tokens: Option<u64>,
+    cache_write_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fresh_input_tokens: Option<u64>,
+    fresh_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
+    output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading_shape: Option<ReadingShapeMarker>,
+    reading_shape: Option<ReadingShapeMarker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_pct_exact: Option<f64>,
+    context_pct_exact: Option<f64>,
     #[serde(default, skip_serializing_if = "is_false")]
-    pub reading_is_estimate: bool,
+    reading_is_estimate: bool,
     #[serde(default, skip_serializing_if = "is_false")]
-    pub reading_cleared: bool,
+    reading_cleared: bool,
 }
 
 impl AgentUsageSummary {
@@ -593,12 +593,103 @@ impl AgentUsageSummary {
         self.reading_cleared
     }
 
-    pub(in crate::agents) fn with_context_window(mut self, window: Option<u64>) -> Self {
+    pub(crate) const fn has_marked_reading(&self) -> bool {
+        self.reading_shape.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn reading_shape(&self) -> Option<ReadingShapeMarker> {
+        self.reading_shape
+    }
+
+    pub(crate) fn with_context_window(mut self, window: Option<u64>) -> Self {
         self.context_window = window;
         self
     }
 
-    pub(in crate::agents) fn raw_call_split(&self) -> Option<CallSplit> {
+    pub(crate) fn with_run_total_tokens(mut self, total: Option<u64>) -> Self {
+        self.run_total_tokens = total;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_call_split(
+        fresh: Option<u64>,
+        cache_write: Option<u64>,
+        cache_read: Option<u64>,
+        output: Option<u64>,
+    ) -> Self {
+        let mut usage = Self::default();
+        usage.set_call_split(fresh, cache_write, cache_read, output);
+        usage
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_tokens(tokens: u64) -> Self {
+        let mut usage = Self::default();
+        usage.set_tokens(tokens);
+        usage
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_percent(percent: u8) -> Self {
+        let mut usage = Self::default();
+        usage.set_percent(percent);
+        usage
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_call_split(
+        &mut self,
+        fresh: Option<u64>,
+        cache_write: Option<u64>,
+        cache_read: Option<u64>,
+        output: Option<u64>,
+    ) {
+        let call = CallSplit::new(fresh, cache_write, cache_read, output)
+            .expect("test call split must include an input bucket");
+        self.write_reading(ContextReading::from_call(call, jiff::Timestamp::UNIX_EPOCH));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_tokens(&mut self, tokens: u64) {
+        self.write_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(tokens),
+            OccupancyMeasure::CallInput,
+            jiff::Timestamp::UNIX_EPOCH,
+        ));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_percent(&mut self, percent: u8) {
+        self.write_reading(ContextReading::occupancy_only(
+            Occupancy::percent_u8(percent),
+            OccupancyMeasure::ProviderFigure,
+            jiff::Timestamp::UNIX_EPOCH,
+        ));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading_tokens(&self) -> Option<u64> {
+        self.reading().and_then(ContextReading::occupancy_tokens)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading_percent(&self) -> Option<u8> {
+        self.reading().and_then(|reading| {
+            reading
+                .occupancy_percent()
+                .or_else(|| reading.companion_percent())
+                .map(round_percent)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading_call(&self) -> Option<CallSplit> {
+        self.reading().and_then(ContextReading::call)
+    }
+
+    fn raw_call_split(&self) -> Option<CallSplit> {
         CallSplit::new(
             self.fresh_input_tokens,
             self.cache_write_input_tokens,
@@ -692,30 +783,20 @@ impl AgentUsageSummary {
     }
 
     pub(crate) fn write_reading(&mut self, reading: ContextReading) {
-        self.write_reading_with_legacy(reading, None, None);
-    }
-
-    pub(crate) fn write_reading_with_legacy(
-        &mut self,
-        reading: ContextReading,
-        legacy_total_tokens: Option<u64>,
-        legacy_context_pct: Option<u8>,
-    ) {
         self.clear_reading();
         self.reading_shape = Some(reading.shape_marker());
         self.reading_is_estimate = reading.is_estimate();
         match reading.body() {
             ReadingBody::Call(call) => {
                 self.write_call_fields(call);
-                self.total_tokens = legacy_total_tokens;
-                self.context_pct = legacy_context_pct;
+                self.total_tokens = Some(call.input_tokens());
             }
             ReadingBody::ProviderAndCall { occupancy, call } => {
                 self.write_call_fields(call);
-                self.write_occupancy_fields(occupancy, legacy_context_pct);
+                self.write_occupancy_fields(occupancy);
             }
             ReadingBody::OccupancyOnly { occupancy, .. } => {
-                self.write_occupancy_fields(occupancy, legacy_context_pct);
+                self.write_occupancy_fields(occupancy);
             }
         }
         if let Some(percent) = reading.companion_percent() {
@@ -731,10 +812,9 @@ impl AgentUsageSummary {
         self.output_tokens = call.raw_output();
     }
 
-    fn write_occupancy_fields(&mut self, occupancy: Occupancy, legacy_context_pct: Option<u8>) {
+    fn write_occupancy_fields(&mut self, occupancy: Occupancy) {
         if let Some(tokens) = occupancy.as_tokens() {
             self.total_tokens = Some(tokens);
-            self.context_pct = legacy_context_pct;
         } else if let Some(percent) = occupancy.as_percent() {
             self.context_pct_exact = Some(percent);
             self.context_pct = occupancy.rounded_percent();

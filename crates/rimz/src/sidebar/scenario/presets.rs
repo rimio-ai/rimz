@@ -2276,6 +2276,22 @@ fn agent_row(spec: AgentRowSpec<'_>, now: jiff::Timestamp) -> SidebarRow {
         let output = tokens / 8;
         (cache_read, cache_write, fresh_input, output)
     });
+    let mut usage = split
+        .and_then(|(cache_read, cache_write, fresh_input, output)| {
+            crate::agents::context::reading::CallSplit::new(
+                Some(fresh_input),
+                Some(cache_write),
+                Some(cache_read),
+                Some(output),
+            )
+        })
+        .map(|call| {
+            crate::agents::AgentUsageSummary::from_reading(
+                crate::agents::context::reading::ContextReading::from_call(call, now),
+            )
+        })
+        .unwrap_or_default();
+    usage.context_window = context_window;
     let mut card = AgentCard {
         status: spec.status,
         phase: spec.phase,
@@ -2287,18 +2303,7 @@ fn agent_row(spec: AgentRowSpec<'_>, now: jiff::Timestamp) -> SidebarRow {
         launch_group: spec.launch_group,
         launch_ordinal: spec.launch_ordinal,
 
-        usage: crate::agents::AgentUsageSummary {
-            context_pct,
-            context_window,
-            context_capacity: None,
-            total_tokens,
-            run_total_tokens: None,
-            cache_read_input_tokens: split.map(|tokens| tokens.0),
-            cache_write_input_tokens: split.map(|tokens| tokens.1),
-            fresh_input_tokens: split.map(|tokens| tokens.2),
-            output_tokens: split.map(|tokens| tokens.3),
-            ..crate::agents::AgentUsageSummary::default()
-        },
+        usage,
         context_severity: context_pct.map(|pct| {
             crate::agents::ContextSeverity::classify(
                 pct,
@@ -2866,21 +2871,54 @@ pub(super) fn apply_verb(row: &mut SidebarRow, verb: &Verb, now: jiff::Timestamp
     if let Verb::Set(field) = verb {
         match field {
             Field::Context(pct) => {
-                card.usage.context_pct = Some(*pct);
-                let window = card
+                let existing_tokens = card
                     .usage
-                    .total_tokens
+                    .reading()
+                    .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens);
+                let window = existing_tokens
                     .filter(|&tokens| tokens > 0 && *pct > 0)
-                    .map(|tokens| tokens.saturating_mul(100) / u64::from(*pct))
+                    .map(|tokens| ((tokens as f64) * 100.0 / f64::from(*pct)).round() as u64)
                     .unwrap_or_else(|| context_window_for_kind(&kind));
                 card.usage.context_window = Some(window);
+                if existing_tokens
+                    .filter(|&tokens| tokens > 0 && *pct > 0)
+                    .is_none()
+                    && let Some(occupancy) =
+                        crate::agents::context::reading::Occupancy::percent(f64::from(*pct))
+                {
+                    card.usage.write_reading(
+                        crate::agents::context::reading::ContextReading::occupancy_only(
+                            occupancy,
+                            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                            now,
+                        ),
+                    );
+                }
                 card.context_severity = Some(crate::agents::ContextSeverity::classify(
                     *pct,
-                    card.usage.total_tokens,
+                    existing_tokens,
                     &Default::default(),
                 ));
             }
-            Field::Tokens(tokens) => card.usage.total_tokens = Some(*tokens),
+            Field::Tokens(tokens) => {
+                if let Some(pct) = card
+                    .usage
+                    .reading()
+                    .and_then(crate::agents::context::reading::ContextReading::occupancy_percent)
+                    .filter(|pct| *pct > 0.0)
+                    && *tokens > 0
+                {
+                    card.usage.context_window =
+                        Some(((*tokens as f64) * 100.0 / pct).round() as u64);
+                }
+                card.usage.write_reading(
+                    crate::agents::context::reading::ContextReading::occupancy_only(
+                        crate::agents::context::reading::Occupancy::tokens(*tokens),
+                        crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                        now,
+                    ),
+                );
+            }
             Field::Model(model) => card.model = Some(model.clone()),
             Field::Cost(usd) => {
                 let context = card
@@ -2978,7 +3016,11 @@ pub(super) fn scenario_child(row: &SidebarRow, now: jiff::Timestamp) -> SidebarS
             task: card.task.as_deref(),
             model: card.model.as_deref(),
             description: card.description.as_deref(),
-            tokens: card.usage.total_tokens.map(SubAgentTokens::Total),
+            tokens: card
+                .usage
+                .reading()
+                .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens)
+                .map(SubAgentTokens::Total),
             context_window: card.usage.context_window,
             cost_usd: card
                 .context

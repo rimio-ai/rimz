@@ -72,10 +72,9 @@ fn simulated_rollout_event_merges_fresh_tokens_into_the_sidecar() {
     // baked percentage; the gauge derives 50% (500 of 1000) downstream.
     assert_eq!(tokens.context_window_size, Some(1000));
     assert_eq!(
-        tokens
-            .current_usage
-            .as_ref()
-            .and_then(|usage| usage.input_tokens),
+        rimz::testkit::token_reading(tokens)
+            .and_then(|reading| reading.call())
+            .and_then(|call| call.raw_fresh_input()),
         Some(200)
     );
     assert!(

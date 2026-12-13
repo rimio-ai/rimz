@@ -295,7 +295,7 @@ fn running_seat(
     let mut seat = crate::testkit::agent_state(kind, id, now);
     seat.status = AgentStatus::Running;
     seat.turn_started_at = Some(now);
-    seat.usage.total_tokens = Some(tokens);
+    seat.usage.set_tokens(tokens);
     seat.profile = profile.map(str::to_owned);
     seat.team = team.map(str::to_owned);
     seat.role = role.map(str::to_owned);

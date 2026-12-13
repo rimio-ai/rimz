@@ -42,7 +42,7 @@ fn wired_unprompted_codex_panes_render_idle_agent_rows() {
             "{label}"
         );
         assert_eq!(
-            rows[0].as_agent().unwrap().usage.context_pct,
+            rows[0].as_agent().unwrap().usage.reading(),
             None,
             "unprompted context stays unknown: {label}"
         );

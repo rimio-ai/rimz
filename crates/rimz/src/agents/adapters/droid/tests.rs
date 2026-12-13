@@ -292,11 +292,8 @@ fn final_answer_and_identity_are_version_gated_and_bounded() {
         Some("custom:DeepSeek-V4-Pro-0")
     );
     assert_eq!(observation.launch.effort.as_deref(), Some("medium"));
-    assert_eq!(observation.usage.context_pct, None);
     assert_eq!(observation.usage.context_window, None);
-    assert_eq!(observation.usage.total_tokens, None);
-    assert_eq!(observation.usage.fresh_input_tokens, None);
-    assert_eq!(observation.usage.output_tokens, None);
+    assert_eq!(observation.usage.reading(), None);
     assert_eq!(
         decoded.final_message().map(str::to_owned),
         Some("pong\nsecond block".to_owned())
@@ -869,7 +866,7 @@ fn local_refresh_drops_stale_last_call_across_compaction_state_and_recovers() {
     let first = refresh_from_record(&record).expect("initial refresh");
     record.apply_local_refresh(DroidAdapter.spec(), first, t1);
     let tokens = record.context.tokens.as_ref().unwrap();
-    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(tokens.reading_shape(), Some(ReadingShapeMarker::Call));
     assert_eq!(
         tokens.decode_reading(t1).reading,
         Some(ContextReading::from_call(
@@ -905,7 +902,7 @@ fn local_refresh_drops_stale_last_call_across_compaction_state_and_recovers() {
     let recovered = refresh_from_record(&record).expect("post-compaction assistant restores call");
     record.apply_local_refresh(DroidAdapter.spec(), recovered, t3);
     let tokens = record.context.tokens.as_ref().unwrap();
-    assert_eq!(tokens.reading_shape, Some(ReadingShapeMarker::Call));
+    assert_eq!(tokens.reading_shape(), Some(ReadingShapeMarker::Call));
     assert_eq!(
         tokens.decode_reading(t3).reading,
         Some(ContextReading::from_call(

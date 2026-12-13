@@ -672,7 +672,7 @@ fn discovery_validates_layout_and_folds_ordered_records() {
         local_state(observation)
             .usage
             .as_ref()
-            .and_then(|usage| usage.context_pct),
+            .and_then(|usage| usage.reading_percent()),
         Some(13)
     );
     assert_eq!(
@@ -1373,7 +1373,7 @@ fn local_discovery_preserves_fractional_percentage_through_live_overlay() {
     let agent = &snapshot.agents[0];
     let reading = agent.usage.reading().expect("kiro reading");
     assert_eq!(reading.occupancy_percent(), Some(12.6));
-    assert_eq!(agent.usage.context_pct, Some(13));
+    assert_eq!(agent.usage.reading_percent(), Some(13));
     assert_eq!(
         agent.context_fill().and_then(|fill| fill.exact_percent()),
         Some(12.6)

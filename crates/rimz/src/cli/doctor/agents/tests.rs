@@ -14,9 +14,10 @@ fn compaction_agent(window: u64, count: u64, max_window: Option<u64>) -> rimz::a
             usable_percent: Some(95),
             own_compact_limit: None,
         }),
-        tokens: Some(rimz::agents::AgentTokenUsage {
-            context_window_size: Some(window),
-            ..Default::default()
+        tokens: Some({
+            let mut tokens = rimz::agents::AgentTokenUsage::default();
+            tokens.context_window_size = Some(window);
+            tokens
         }),
         ..Default::default()
     });
@@ -372,9 +373,10 @@ fn compaction_lowered_keeps_live_healthy_rows_and_uses_the_latest_sidecar() {
             usable_percent: Some(95),
             own_compact_limit: None,
         }),
-        tokens: Some(rimz::agents::AgentTokenUsage {
-            context_window_size: Some(258_400),
-            ..Default::default()
+        tokens: Some({
+            let mut tokens = rimz::agents::AgentTokenUsage::default();
+            tokens.context_window_size = Some(258_400);
+            tokens
         }),
         ..Default::default()
     });

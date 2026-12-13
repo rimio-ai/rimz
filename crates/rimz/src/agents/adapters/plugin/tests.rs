@@ -951,7 +951,7 @@ fn plugin_auto_approve_joins_yolo_group_only_when_yolo_argv_is_declared() {
 fn plugin_tokens_with_provider_percent_and_no_window_drive_gauge_and_thresholds() {
     use std::sync::Arc;
 
-    use crate::agents::context::reading::{ContextFill, ReadingChannel, normalize_usage_with_shim};
+    use crate::agents::context::reading::ContextFill;
     use crate::agents::context::record::AgentContextRecord;
     use crate::agents::{AgentState, AgentStatus};
     use crate::config::ContextMeterScale;
@@ -969,13 +969,12 @@ fn plugin_tokens_with_provider_percent_and_no_window_drive_gauge_and_thresholds(
         "total_tokens": 70_000,
         "context_pct": 70
     });
-    let mut obs = plugin
+    let obs = plugin
         .decode_hook("turn_end", &durable_payload, &BTreeMap::new())
         .unwrap()
         .lifecycle()
         .cloned()
         .unwrap();
-    normalize_usage_with_shim("testbot", ReadingChannel::Lifecycle, &mut obs.usage);
     let mut agent = AgentState::stub("testbot", "root", AgentStatus::Idle);
     agent.usage = obs.usage.merge(None, None);
 
@@ -1026,17 +1025,12 @@ fn plugin_tokens_with_provider_percent_and_no_window_drive_gauge_and_thresholds(
         "context_pct": 70,
         "context_window": 200_000
     });
-    let mut with_window_obs = plugin
+    let with_window_obs = plugin
         .decode_hook("turn_end", &with_window_payload, &BTreeMap::new())
         .unwrap()
         .lifecycle()
         .cloned()
         .unwrap();
-    normalize_usage_with_shim(
-        "testbot",
-        ReadingChannel::Lifecycle,
-        &mut with_window_obs.usage,
-    );
     let mut windowed_agent = AgentState::stub("testbot", "root", AgentStatus::Idle);
     windowed_agent.usage = with_window_obs.usage.merge(None, None);
     let windowed_fill = windowed_agent.context_fill().expect("windowed plugin fill");
@@ -1100,7 +1094,7 @@ fn plugin_tokens_with_provider_percent_and_no_window_drive_gauge_and_thresholds(
 
 #[test]
 fn minimal_plugin_without_context_claim_keeps_turn_end_gauge_and_thresholds() {
-    use crate::agents::context::reading::{ContextFill, ReadingChannel, normalize_usage_with_shim};
+    use crate::agents::context::reading::ContextFill;
     use crate::agents::registry::overlay_standard_test_plugins;
     use crate::agents::{AgentState, AgentStatus};
     use crate::store::message::AutoCompact;
@@ -1117,13 +1111,12 @@ fn minimal_plugin_without_context_claim_keeps_turn_end_gauge_and_thresholds() {
         "total_tokens": 70_000,
         "context_window": 100_000
     });
-    let mut obs = plugin
+    let obs = plugin
         .decode_hook("turn_end", &payload, &BTreeMap::new())
         .expect("minimalbot turn_end decodes")
         .lifecycle()
         .cloned()
         .expect("lifecycle observation");
-    normalize_usage_with_shim("minimalbot", ReadingChannel::Lifecycle, &mut obs.usage);
 
     let mut state = AgentState::stub("minimalbot", "root", AgentStatus::Idle);
     state.usage = obs.usage;
@@ -1308,8 +1301,12 @@ fn plugin_context_and_hook_paths_produce_identical_marked_readings() {
             .usage
             .clone();
 
-        assert_eq!(ctx_tokens.reading_shape, expected_shape, "{label} sidecar");
-        assert_eq!(hook_usage.reading_shape, expected_shape, "{label} hook");
+        assert_eq!(
+            ctx_tokens.reading_shape(),
+            expected_shape,
+            "{label} sidecar"
+        );
+        assert_eq!(hook_usage.reading_shape(), expected_shape, "{label} hook");
         assert_eq!(ctx_tokens.context_window_size, expected_window, "{label}");
         assert_eq!(hook_usage.context_window, expected_window, "{label}");
 
@@ -1376,16 +1373,16 @@ fn plugin_nested_tokens_strips_smuggled_internal_reading_keys() {
         .expect("context event with nested tokens");
     let tokens = obs.context.tokens.as_ref().expect("normalized tokens");
     assert_eq!(
-        tokens.reading_shape,
+        tokens.reading_shape(),
         Some(ReadingShapeMarker::ProviderAndCall)
     );
-    assert!(!tokens.reading_is_estimate);
-    assert_eq!(tokens.reading_observed_at, Some(obs.context.observed_at));
     assert_eq!(tokens.context_window_size, Some(200_000));
     let reading = tokens
         .decode_reading(obs.context.observed_at)
         .reading
         .expect("normalized reading");
+    assert!(!reading.is_estimate());
+    assert_eq!(reading.observed_at(), obs.context.observed_at);
     assert_eq!(reading.occupancy_tokens(), Some(70_000));
     assert_eq!(reading.companion_percent(), None);
     assert_eq!(

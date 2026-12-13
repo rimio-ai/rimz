@@ -1215,10 +1215,7 @@ fn idle_planner(env: &Env) {
         run_success(env.rimz().args(["config", "set", key, value]), key);
     }
     let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
-    context.tokens = Some(rimz::agents::AgentTokenUsage {
-        current_context_tokens: Some(50_000),
-        ..Default::default()
-    });
+    context.tokens = Some(rimz::testkit::context_tokens_occupancy(50_000));
     rimz::store::agent_context::write_record(
         &env.runtime_paths(),
         &rimz::agents::context::record::AgentContextRecord::new("claude", "sess-old", context),

@@ -19242,7 +19242,7 @@ fn codex_compact_first_rebinds_queued_prompts_to_the_compaction_continuation() {
         },
         |observation| {
             observation.pane_id = Some(pane.clone());
-            observation.usage.total_tokens = Some(120_000);
+            rimz::testkit::set_usage_tokens(&mut observation.usage, 120_000);
         },
     );
     let store = env.store();
@@ -19302,7 +19302,7 @@ fn codex_compact_first_rebinds_queued_prompts_to_the_compaction_continuation() {
     );
     observation.compacted_from = Some(agent.agent_id.clone());
     observation.pane_id = Some(pane);
-    observation.usage.total_tokens = Some(20_000);
+    rimz::testkit::set_usage_tokens(&mut observation.usage, 20_000);
     store
         .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
             session_name: "rimz-test",
@@ -20511,10 +20511,7 @@ impl LiveAgentFixture {
 
 fn seed_context_fill(env: &Env, agent_id: &str, used_pct: u8) {
     let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
-    context.tokens = Some(rimz::agents::AgentTokenUsage {
-        used_percentage: Some(used_pct),
-        ..Default::default()
-    });
+    context.tokens = Some(rimz::testkit::context_tokens_percent(used_pct));
     let record =
         rimz::agents::context::record::AgentContextRecord::new("claude", agent_id, context);
     rimz::store::agent_context::write_record(&env.runtime_paths(), &record)
@@ -20523,14 +20520,7 @@ fn seed_context_fill(env: &Env, agent_id: &str, used_pct: u8) {
 
 fn seed_context_tokens(env: &Env, agent_id: &str, used: u64, window: u64) {
     let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
-    context.tokens = Some(rimz::agents::AgentTokenUsage {
-        context_window_size: Some(window),
-        current_usage: Some(rimz::agents::AgentCurrentUsage {
-            input_tokens: Some(used),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    context.tokens = Some(rimz::testkit::context_tokens_call(Some(window), used));
     let record =
         rimz::agents::context::record::AgentContextRecord::new("claude", agent_id, context);
     rimz::store::agent_context::write_record(&env.runtime_paths(), &record)

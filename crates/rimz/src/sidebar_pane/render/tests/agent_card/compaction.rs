@@ -19,18 +19,11 @@ fn compaction_snapshot() -> SidebarSnapshot {
         ..Default::default()
     }));
     state.usage.context_window = Some(1_000_000);
-    state.usage.context_pct = Some(28);
-    state.usage.total_tokens = Some(279_000);
-    state.usage.cache_read_input_tokens = Some(200_000);
-    state.usage.cache_write_input_tokens = Some(60_000);
-    state.usage.fresh_input_tokens = Some(19_000);
+    state
+        .usage
+        .set_call_split(Some(19_000), Some(60_000), Some(200_000), None);
     state.context = Some(AgentContext {
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(1_000_000),
-            current_context_tokens: Some(279_000),
-            used_percentage: Some(28),
-            ..Default::default()
-        }),
+        tokens: Some(AgentTokenUsage::from_tokens(279_000).with_context_window(Some(1_000_000))),
         ..Default::default()
     });
     snapshot_with(vec![state])
@@ -132,10 +125,8 @@ fn codex_identity_shows_compaction_only_after_a_reported_window() {
                 usable_percent: Some(95),
                 own_compact_limit: None,
             }),
-            tokens: window.map(|window| AgentTokenUsage {
-                context_window_size: Some(window),
-                ..Default::default()
-            }),
+            tokens: window
+                .map(|window| AgentTokenUsage::default().with_context_window(Some(window))),
             ..Default::default()
         });
         let snapshot = snapshot_with(vec![state]);
@@ -193,7 +184,7 @@ fn codex_compaction_frame(
     let card = row.as_agent_mut().unwrap();
     card.auto_compact = count;
     card.model = Some("gpt-6.1-sol".into());
-    card.usage.total_tokens = Some(100_000);
+    card.usage.set_tokens(100_000);
     card.context = Some(AgentContext {
         model_id: Some("gpt-6.1-sol".into()),
         model_context_limits: Some(crate::agents::context::ModelContextLimits {
@@ -202,11 +193,7 @@ fn codex_compaction_frame(
             usable_percent: Some(95),
             own_compact_limit: own,
         }),
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(window),
-            current_context_tokens: Some(100_000),
-            ..Default::default()
-        }),
+        tokens: Some(AgentTokenUsage::from_tokens(100_000).with_context_window(Some(window))),
         ..Default::default()
     });
     let theme = Theme::fixed_for_theme(false, &snapshot.theme);
@@ -244,9 +231,7 @@ fn compaction_wall_and_label_render_across_meter_states_and_glyph_sets() {
             let card = row.as_agent_mut().unwrap();
             match state {
                 "flat" => {
-                    card.usage.cache_read_input_tokens = None;
-                    card.usage.cache_write_input_tokens = None;
-                    card.usage.fresh_input_tokens = None;
+                    card.usage.set_tokens(279_000);
                 }
                 "expired" => {
                     card.cache = Some(CacheClock {
@@ -262,29 +247,23 @@ fn compaction_wall_and_label_render_across_meter_states_and_glyph_sets() {
                 "estimate" => {
                     card.compacted_unmeasured = true;
                     card.context = None;
-                    card.usage.cache_read_input_tokens = None;
-                    card.usage.cache_write_input_tokens = None;
-                    card.usage.fresh_input_tokens = None;
+                    card.usage.set_tokens(279_000);
                 }
                 "empty" => {
                     card.compacted_unmeasured = true;
                     card.context = None;
-                    card.usage.context_pct = None;
-                    card.usage.total_tokens = None;
-                    card.usage.cache_read_input_tokens = None;
-                    card.usage.cache_write_input_tokens = None;
-                    card.usage.fresh_input_tokens = None;
+                    card.usage.clear_reading();
                 }
                 "idle" => card.status = AgentStatus::Idle,
                 "full" => {
-                    card.usage.total_tokens = Some(400_000);
+                    card.usage.set_tokens(400_000);
                     card.context
                         .as_mut()
                         .unwrap()
                         .tokens
                         .as_mut()
                         .unwrap()
-                        .current_context_tokens = Some(400_000);
+                        .set_tokens(400_000);
                 }
                 _ => {}
             }
@@ -439,16 +418,13 @@ fn compaction_pixel_meters_keep_the_wall_including_an_empty_compaction() {
         snapshot.theme.display.context_meter.log_scale = false;
         let row = snapshot.rows_mut().next().unwrap();
         let card = row.as_agent_mut().unwrap();
-        card.usage.cache_read_input_tokens = None;
-        card.usage.cache_write_input_tokens = None;
-        card.usage.fresh_input_tokens = None;
+        card.usage.set_tokens(279_000);
         if matches!(state, "estimate" | "empty") {
             card.compacted_unmeasured = true;
             card.context = None;
         }
         if state == "empty" {
-            card.usage.context_pct = None;
-            card.usage.total_tokens = None;
+            card.usage.clear_reading();
         }
         if state == "expired" {
             card.cache = Some(CacheClock {

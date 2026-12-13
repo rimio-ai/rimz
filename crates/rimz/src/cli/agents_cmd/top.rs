@@ -166,6 +166,7 @@ fn sample_snapshot(
         let live_pane_pid = in_room.get(&agent.agent_id).copied().flatten();
         let metrics =
             metrics_root_pid(live_pane_pid, agent.pane.as_ref()).and_then(rimz::proc::tree_totals);
+        let fill = agent.context_fill();
         rows.insert(
             agent.agent_id.to_string(),
             AgentSample {
@@ -180,10 +181,11 @@ fn sample_snapshot(
                     snapshot.now,
                 )
                 .0,
-                context_pct: agent
-                    .context_fill()
+                context_pct: fill
                     .and_then(rimz::agents::context::reading::ContextFill::display_percent),
-                tokens: agent.usage.total_tokens.unwrap_or(0),
+                tokens: fill
+                    .and_then(rimz::agents::context::reading::ContextFill::tokens)
+                    .unwrap_or(0),
                 age: render::age_short(agent_idle_since(agent, row), now),
                 metrics,
                 parent_id: agent.parent_agent_id.as_ref().map(ToString::to_string),
@@ -873,5 +875,55 @@ mod tests {
 
         assert_eq!(metrics_root_pid(Some(22), Some(&stamped)), Some(22));
         assert_eq!(metrics_root_pid(None, Some(&stamped)), Some(11));
+    }
+
+    #[test]
+    fn sample_snapshot_reads_tokens_from_context_fill_on_marked_call_reading() {
+        let now = jiff::Timestamp::from_second(2_000).unwrap();
+        let mut state = rimz::testkit::agent_state("codex", "marked-top", now);
+        state.usage = serde_json::from_value(serde_json::json!({
+            "reading_shape": "call",
+            "context_window": 200_000,
+            "fresh_input_tokens": 1_000,
+            "cache_write_input_tokens": 200,
+            "cache_read_input_tokens": 3_000,
+            "output_tokens": 500,
+        }))
+        .unwrap();
+        let mut snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+            rimz::WorkspaceId::from_project_root(std::path::Path::new("/project")),
+            vec![state],
+            now,
+        );
+        snapshot.agent_panes = std::sync::Arc::new(vec![rimz::store::snapshot::PaneAgent {
+            checkout: None,
+            kind: rimz::ids::AgentKind::new_unchecked("codex"),
+            kind_ordinal: Some(1),
+            name: None,
+            name_explicit: false,
+            profile: None,
+            role: None,
+            channel: None,
+            root_lane: false,
+            lane: None,
+            agent_id: Some("marked-top".into()),
+            pane_id: rimz::PaneId::from_parts(rimz::MuxName::Tmux, "%1"),
+            pane_pid: None,
+            worktree_path: None,
+            worktree_branch: None,
+        }]);
+        let reader = address::AddressContext {
+            channel: None,
+            origin: address::ChannelOrigin::Root,
+        };
+        let sample = sample_snapshot(
+            &snapshot,
+            None,
+            &reader,
+            &rimz::agents::ParkDemotion::default(),
+        );
+        let row = sample.rows.get("marked-top").expect("sampled row");
+        assert_eq!(row.tokens, 4_200);
+        assert_eq!(row.context_pct, Some(2));
     }
 }

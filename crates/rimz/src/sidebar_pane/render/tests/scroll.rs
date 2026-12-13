@@ -454,7 +454,7 @@ fn assert_cache_notice_anchor(
     let row = snapshot.rows_mut().find(|row| row.id == "codex-0").unwrap();
     row.last_activity = fixed_now() - Duration::from_secs(1801);
     let card = row.as_agent_mut().unwrap();
-    card.usage.context_pct = Some(1);
+    card.usage.set_percent(1);
     card.cache = expired_cache.then_some(crate::store::snapshot::CacheClock {
         ceiling_secs: 1800,
         last_request_at: Some(fixed_now() - Duration::from_secs(1801)),
@@ -1412,7 +1412,9 @@ fn render_scroll_pins_tall_expanded_card_top() {
         child.subagent_description = Some(format!("survey area {i}"));
         child.subagent_started_at = Some(now - Duration::from_secs(240 - i * 30));
         child.last_activity = now;
-        child.usage.fresh_input_tokens = Some(1_000 * (i + 1));
+        child
+            .usage
+            .set_call_split(Some(1_000 * (i + 1)), None, None, None);
         agents.push(child);
     }
     let snapshot = snapshot_with(agents);

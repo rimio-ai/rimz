@@ -306,10 +306,9 @@ fn call_split_projects_only_with_known_input_sides() {
     // scales — stands in for the severity axis's absolute-token read when no
     // rich blob exists.
     let mut codex = agent("codex", "sess-1", AgentStatus::Running, 1_000).worktree("/repo/main");
-    codex.usage.cache_read_input_tokens = Some(120_000);
-    codex.usage.cache_write_input_tokens = Some(10_000);
-    codex.usage.fresh_input_tokens = Some(9_200);
-    codex.usage.output_tokens = Some(800);
+    codex
+        .usage
+        .set_call_split(Some(9_200), Some(10_000), Some(120_000), Some(800));
     let snapshot = room_with_agent_panes(vec![codex]);
 
     let projected = row(&snapshot, "sess-1");
@@ -327,8 +326,11 @@ fn call_split_projects_only_with_known_input_sides() {
     );
 
     let mut codex = agent("codex", "sess-1", AgentStatus::Running, 1_000).worktree("/repo/main");
-    codex.usage.total_tokens = Some(5_000);
-    codex.usage.output_tokens = Some(99);
+    codex.usage = serde_json::from_value(serde_json::json!({
+        "total_tokens": 5_000,
+        "output_tokens": 99
+    }))
+    .unwrap();
     let snapshot = room_with_agent_panes(vec![codex]);
 
     let projected = row(&snapshot, "sess-1");
@@ -340,7 +342,7 @@ fn call_split_projects_only_with_known_input_sides() {
 
     let mut output_only =
         agent("codex", "sess-3", AgentStatus::Running, 1_000).worktree("/repo/main");
-    output_only.usage.output_tokens = Some(99);
+    output_only.usage = serde_json::from_value(serde_json::json!({"output_tokens": 99})).unwrap();
     let snapshot = room_with_agent_panes(vec![output_only]);
 
     let projected = row(&snapshot, "sess-3");
@@ -349,8 +351,11 @@ fn call_split_projects_only_with_known_input_sides() {
 
     let mut cached_only =
         agent("codex", "sess-2", AgentStatus::Running, 1_000).worktree("/repo/main");
-    cached_only.usage.total_tokens = Some(5_000);
-    cached_only.usage.cache_read_input_tokens = Some(99);
+    cached_only.usage = serde_json::from_value(serde_json::json!({
+        "total_tokens": 5_000,
+        "cache_read_input_tokens": 99
+    }))
+    .unwrap();
     let snapshot = room_with_agent_panes(vec![cached_only]);
 
     let projected = row(&snapshot, "sess-2");

@@ -379,7 +379,7 @@ fn filtered_team_cards_render_and_open_as_unfiltered() {
             );
             member.team = Some("crew".to_owned());
             member.model = Some("opus".to_owned());
-            member.usage.context_pct = Some(38);
+            member.usage.set_percent(38);
             member
         })
         .collect::<Vec<_>>();
@@ -490,7 +490,7 @@ fn no_selection_opens_no_card_and_draws_no_lane() {
         member.team = Some("forge".to_owned());
         member.role = Some(handle.to_owned());
         member.model = Some("opus".to_owned());
-        member.usage.context_pct = Some(38);
+        member.usage.set_percent(38);
         member
     });
     let mut snapshot = snapshot_with(members.into());

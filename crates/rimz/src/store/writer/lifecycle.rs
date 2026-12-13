@@ -2,10 +2,7 @@
 
 use std::time::Duration;
 
-use crate::agents::context::reading::{
-    DecodedReading, ReadingChannel, RetiredReading, normalize_child_usage_with_shim,
-    normalize_usage_with_shim,
-};
+use crate::agents::context::reading::{DecodedReading, RetiredReading};
 use crate::agents::lifecycle::{
     self, LifecycleEvent, LifecycleSignal, Transition, TransitionKind, TurnPhase,
 };
@@ -519,25 +516,6 @@ fn stage_lifecycle_events(
     };
     let primary_event_id = if append_primary {
         let mut observation = event::observation_for_event(intent.observation);
-        let is_child = observation.parent_agent_id.is_some()
-            || row.is_some_and(|state| state.parent_agent_id.is_some())
-            || matches!(
-                observation.signal,
-                LifecycleSignal::SubagentStarted | LifecycleSignal::SubagentStopped { .. }
-            );
-        if is_child {
-            normalize_child_usage_with_shim(
-                intent.agent_kind.as_str(),
-                ReadingChannel::Lifecycle,
-                &mut observation.usage,
-            );
-        } else {
-            normalize_usage_with_shim(
-                intent.agent_kind.as_str(),
-                ReadingChannel::Lifecycle,
-                &mut observation.usage,
-            );
-        }
         if !stale {
             stamp_compaction_evidence(
                 &intent.agent_kind,
@@ -817,11 +795,6 @@ fn derive_lifecycle_events(
             observation.task = child.role.clone().or_else(|| child.prompt.clone());
             observation.prompt = crate::agents::SanitizedPrompt::new(child.prompt.as_deref());
             observation.usage = child.usage.clone();
-            normalize_child_usage_with_shim(
-                intent.agent_kind.as_str(),
-                ReadingChannel::Lifecycle,
-                &mut observation.usage,
-            );
             observation.pane_id = parent_pane.clone();
             #[cfg(test)]
             let staged_before = staged.len();
@@ -1054,11 +1027,6 @@ fn append_adoption(
         return;
     }
     observation.signal = signal;
-    normalize_child_usage_with_shim(
-        intent.agent_kind.as_str(),
-        ReadingChannel::Lifecycle,
-        &mut observation.usage,
-    );
     let parent = agents.find(&intent.agent_kind, parent_id);
     observation.launch.login = parent.map_or_else(|| login.cloned(), |parent| parent.login.clone());
     // A native child the adoption creates or adopts belongs to its parent's lane.

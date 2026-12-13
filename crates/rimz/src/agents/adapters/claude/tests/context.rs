@@ -33,10 +33,11 @@ fn transcript_tail_reaches_usage_beyond_64_kib_for_both_compaction_hooks() {
             .and_then(ContextReading::occupancy_tokens),
         Some(100_000)
     );
-    assert_eq!(readings[0].fresh_input_tokens, Some(100_000));
-    assert_eq!(readings[0].cache_read_input_tokens, Some(0));
-    assert_eq!(readings[0].cache_write_input_tokens, Some(0));
-    assert_eq!(readings[0].output_tokens, Some(500));
+    let call = readings[0].reading_call().unwrap();
+    assert_eq!(call.raw_fresh_input(), Some(100_000));
+    assert_eq!(call.raw_cache_read(), Some(0));
+    assert_eq!(call.raw_cache_write(), Some(0));
+    assert_eq!(call.raw_output(), Some(500));
     assert_eq!(readings[0], readings[1]);
 }
 
@@ -108,10 +109,11 @@ fn transcript_tail_drives_context_window_and_tokens() {
     );
     assert_eq!(obs.usage.context_window, None);
     assert_eq!(obs.launch.model.as_deref(), Some("claude-opus-4-7"));
-    assert_eq!(obs.usage.fresh_input_tokens, Some(100_000));
-    assert_eq!(obs.usage.cache_read_input_tokens, Some(0));
-    assert_eq!(obs.usage.cache_write_input_tokens, Some(0));
-    assert_eq!(obs.usage.output_tokens, Some(500));
+    let call = obs.usage.reading_call().unwrap();
+    assert_eq!(call.raw_fresh_input(), Some(100_000));
+    assert_eq!(call.raw_cache_read(), Some(0));
+    assert_eq!(call.raw_cache_write(), Some(0));
+    assert_eq!(call.raw_output(), Some(500));
 
     // The 1M beta is signalled by a `[1m]` marker that rides only the hook
     // payload's model field — the transcript writes the bare id. The adapter
@@ -565,14 +567,11 @@ fn transcript_usage_absent_reports_zero_or_unknown() {
         "SessionStart",
         &json!({ "session_id": "sess-1", "transcript_path": fresh.to_str().unwrap() }),
     );
-    assert_eq!(obs.usage.total_tokens, Some(0));
+    assert_eq!(obs.usage.reading_tokens(), Some(0));
     assert_eq!(obs.usage.context_window, None);
     // The zero is a gauge baseline for the total only. Claiming four confident
     // zeroes for the split would be asserting a fact no record carries.
-    assert_eq!(obs.usage.fresh_input_tokens, None);
-    assert_eq!(obs.usage.cache_read_input_tokens, None);
-    assert_eq!(obs.usage.cache_write_input_tokens, None);
-    assert_eq!(obs.usage.output_tokens, None);
+    assert_eq!(obs.usage.reading_call(), None);
 
     // No readable transcript means unknown (None), not a false 0%.
     let obs = hook_lifecycle(
@@ -580,7 +579,7 @@ fn transcript_usage_absent_reports_zero_or_unknown() {
         "SessionStart",
         &json!({ "session_id": "sess-1", "transcript_path": "/nonexistent/session.jsonl" }),
     );
-    assert_eq!(obs.usage.total_tokens, None);
+    assert_eq!(obs.usage.reading(), None);
     assert_eq!(obs.usage.context_window, None);
 
     // Transcript reads are keyed by the agent's own session identity: a path
@@ -597,7 +596,7 @@ fn transcript_usage_absent_reports_zero_or_unknown() {
         "SessionStart",
         &json!({ "transcript_path": usage.to_str().unwrap() }),
     );
-    assert_eq!(obs.usage.total_tokens, None);
+    assert_eq!(obs.usage.reading(), None);
     assert_eq!(obs.usage.context_window, None);
 }
 
@@ -621,10 +620,8 @@ fn compact_boundary_supplies_the_post_compaction_total() {
 
     // The usage record before the boundary was measured before the compaction.
     let compacted = usage_of(&[USAGE, BOUNDARY]);
-    assert_eq!(compacted.total_tokens, Some(5_717));
-    assert_eq!(compacted.fresh_input_tokens, None);
-    assert_eq!(compacted.cache_read_input_tokens, None);
-    assert_eq!(compacted.output_tokens, None);
+    assert_eq!(compacted.reading_tokens(), Some(5_717));
+    assert_eq!(compacted.reading_call(), None);
 
     let next_call = usage_of(&[BOUNDARY, USAGE]);
     assert_eq!(
@@ -633,11 +630,13 @@ fn compact_boundary_supplies_the_post_compaction_total() {
             .and_then(ContextReading::occupancy_tokens),
         Some(85_000)
     );
-    assert_eq!(next_call.fresh_input_tokens, Some(5_000));
+    assert_eq!(
+        next_call.reading_call().and_then(|c| c.raw_fresh_input()),
+        Some(5_000)
+    );
 
     let unsized_boundary = usage_of(&[USAGE, BARE_BOUNDARY]);
-    assert_eq!(unsized_boundary.total_tokens, None);
-    assert_eq!(unsized_boundary.fresh_input_tokens, None);
+    assert_eq!(unsized_boundary.reading(), None);
 }
 
 #[test]
@@ -671,12 +670,13 @@ fn subagent_usage_comes_from_the_child_transcript_not_the_parents() {
             "agent_transcript_path": child.to_str().unwrap(),
         }),
     );
-    // The child transcript's total spans one request, so a child carries the
-    // split and no total.
-    assert_eq!(obs.usage.total_tokens, None);
-    assert_eq!(obs.usage.fresh_input_tokens, Some(10));
-    assert_eq!(obs.usage.cache_read_input_tokens, Some(40));
-    assert_eq!(obs.usage.output_tokens, Some(7));
+    // The child transcript's call spans one request, so a child carries the
+    // call split and no cumulative run total.
+    assert_eq!(obs.usage.run_total_tokens, None);
+    let call = obs.usage.reading_call().unwrap();
+    assert_eq!(call.raw_fresh_input(), Some(10));
+    assert_eq!(call.raw_cache_read(), Some(40));
+    assert_eq!(call.raw_output(), Some(7));
     assert_eq!(obs.launch.model.as_deref(), Some("claude-haiku-4-5"));
 }
 
@@ -701,8 +701,7 @@ fn subagent_without_its_own_transcript_reports_unknown_usage() {
             "transcript_path": parent.to_str().unwrap(),
         }),
     );
-    assert_eq!(obs.usage.total_tokens, None);
-    assert_eq!(obs.usage.fresh_input_tokens, None);
+    assert_eq!(obs.usage.reading(), None);
     assert_eq!(obs.launch.model.as_deref(), None);
 }
 
@@ -726,10 +725,11 @@ fn transcript_tail_splits_a_cache_heavy_turn() {
         "Stop",
         &json!({ "session_id": "sess-1", "transcript_path": warm.to_str().unwrap() }),
     );
-    assert_eq!(obs.usage.fresh_input_tokens, Some(2));
-    assert_eq!(obs.usage.cache_read_input_tokens, Some(226_584));
-    assert_eq!(obs.usage.cache_write_input_tokens, Some(7_853));
-    assert_eq!(obs.usage.output_tokens, Some(491));
+    let call = obs.usage.reading_call().unwrap();
+    assert_eq!(call.raw_fresh_input(), Some(2));
+    assert_eq!(call.raw_cache_read(), Some(226_584));
+    assert_eq!(call.raw_cache_write(), Some(7_853));
+    assert_eq!(call.raw_output(), Some(491));
     assert_eq!(
         obs.usage
             .reading()
@@ -822,15 +822,13 @@ fn transcript_usage_filters_sidechains_saturates_sums_and_reads_child_sidechain(
         "SubagentStop",
         &json!({"session_id": "p", "agent_id": "c1", "agent_type": "Explore", "agent_transcript_path": child.to_str().unwrap()}),
     );
+    let call = obs.usage.reading_call().unwrap();
     assert_eq!(
-        (
-            obs.usage.fresh_input_tokens,
-            obs.usage.cache_read_input_tokens
-        ),
+        (call.raw_fresh_input(), call.raw_cache_read()),
         (Some(11), Some(44))
     );
     assert_eq!(
-        (obs.usage.output_tokens, obs.launch.model.as_deref()),
+        (call.raw_output(), obs.launch.model.as_deref()),
         (Some(7), Some("claude-haiku-4-5"))
     );
 }

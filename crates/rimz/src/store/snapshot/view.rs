@@ -16,7 +16,6 @@ use super::panes::SidebarOwnView;
 use super::row::{PaneAgent, SidebarRow};
 use crate::agents::AgentState;
 use crate::agents::SpendTally;
-use crate::agents::context::reading::{ReadingChannel, normalize_child_usage_with_shim};
 use crate::agents::context::record::AgentContextRecord;
 use crate::ids::{AgentKind, AgentSessionId, PaneId, WorkspaceId};
 #[cfg(test)]
@@ -810,14 +809,7 @@ impl SidebarSnapshot {
                 agent.subagent_description = context.description;
                 agent.subagent_cost_usd = context.cost_usd;
                 agent.subagent_started_at = context.started_at;
-                if let Some(mut usage) = context.usage {
-                    if usage.reading_shape.is_none() && !usage.is_reading_cleared() {
-                        normalize_child_usage_with_shim(
-                            agent.kind.as_str(),
-                            ReadingChannel::Mod,
-                            &mut usage,
-                        );
-                    }
+                if let Some(usage) = context.usage {
                     agent.usage = agent.usage.merge(Some(&usage), None);
                 }
             }

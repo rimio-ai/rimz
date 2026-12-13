@@ -352,7 +352,7 @@ fn zellij_pixel_snapshot(ws: &WorkspaceId, pets_enabled: bool) -> SidebarSnapsho
     )[0]
     .as_agent_mut()
     .unwrap();
-    card.usage.context_pct = Some(55);
+    card.usage.set_percent(55);
     card.usage.context_window = Some(200_000);
     snapshot
 }

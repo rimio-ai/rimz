@@ -259,7 +259,7 @@ fn inactive_group_collapses_unread_success_until_revealed() {
         .as_agent_mut()
         .expect("agent row")
         .usage
-        .total_tokens = Some(1_000);
+        .set_tokens(1_000);
     group.cohort_effort = Some(crate::store::snapshot::SidebarCohortEffort {
         tokens: crate::agents::spending::EffortTokens {
             input: 1_000,
@@ -899,19 +899,17 @@ fn inactive_receipt_pins_cost_then_tokens_and_muted_activity_age() {
     first.last_activity = fixed_now() - Duration::from_secs(20 * 60);
     let first_agent = first.as_agent_mut().expect("agent row");
     first_agent.registered_at = Some(fixed_now() - Duration::from_secs(152 * 60));
-    first_agent.usage.total_tokens = Some(700_000);
-    first_agent.usage.fresh_input_tokens = Some(200_000);
-    first_agent.usage.output_tokens = Some(100_000);
-    first_agent.usage.cache_read_input_tokens = Some(400_000);
+    first_agent
+        .usage
+        .set_call_split(Some(200_000), None, Some(400_000), Some(100_000));
 
     let mut second = agent_row_with_cost("coder", 0.58);
     second.last_activity = fixed_now() - Duration::from_secs(130 * 60);
     let second_agent = second.as_agent_mut().expect("agent row");
     second_agent.registered_at = Some(fixed_now() - Duration::from_secs(145 * 60));
-    second_agent.usage.total_tokens = Some(500_000);
-    second_agent.usage.fresh_input_tokens = Some(100_000);
-    second_agent.usage.output_tokens = Some(80_000);
-    second_agent.usage.cache_read_input_tokens = Some(300_000);
+    second_agent
+        .usage
+        .set_call_split(Some(100_000), None, Some(300_000), Some(80_000));
 
     let mut shell = process_row("shell");
     shell.last_activity = fixed_now();
@@ -1019,10 +1017,9 @@ fn inactive_totals_degrade_tokens_before_the_right_pin() {
     row.last_activity = fixed_now() - Duration::from_secs(2 * 60 * 60);
     let agent = row.as_agent_mut().expect("agent row");
     agent.registered_at = Some(fixed_now() - Duration::from_secs(152 * 60));
-    agent.usage.total_tokens = Some(1_200_000);
-    agent.usage.fresh_input_tokens = Some(300_000);
-    agent.usage.output_tokens = Some(180_000);
-    agent.usage.cache_read_input_tokens = Some(700_000);
+    agent
+        .usage
+        .set_call_split(Some(300_000), None, Some(700_000), Some(180_000));
     let mut witness = agent_row("coder", AgentStatus::Success);
     witness.last_activity = row.last_activity;
     let mut finished = group(vec![row, witness]);

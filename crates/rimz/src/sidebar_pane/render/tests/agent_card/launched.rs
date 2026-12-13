@@ -106,7 +106,7 @@ fn lead_snapshot(launched: Vec<SidebarLaunched>) -> SidebarSnapshot {
     );
     lead.prompt = Some("split the store".to_owned());
     lead.model = Some("opus".to_owned());
-    lead.usage.context_pct = Some(1);
+    lead.usage.set_percent(1);
     lead.usage.context_window = Some(200_000);
     let mut snapshot = snapshot_with(vec![lead]);
     let row = snapshot.rows_mut().next().unwrap();

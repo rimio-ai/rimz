@@ -236,8 +236,7 @@ fn context_cards_use_published_capacity_but_keep_usable_window_fill() {
         let mut state = rimz::testkit::agent_state(kind, "capacity", jiff::Timestamp::UNIX_EPOCH);
         state.usage.context_window = Some(window);
         state.usage.context_capacity = (kind == "opencode").then_some(capacity);
-        state.usage.total_tokens = Some(used);
-        state.usage.fresh_input_tokens = Some(used);
+        rimz::testkit::set_usage_call(&mut state.usage, Some(used), None, None, None);
         if kind == "codex" {
             state.context = Some(rimz::agents::AgentContext {
                 model_id: Some("gpt-6.1-sol".into()),

@@ -552,7 +552,7 @@ fn child_tokens(child: &AgentState) -> Option<SubAgentTokens> {
                     || child
                         .joined_context_reading()
                         .is_some_and(JoinedContextReading::is_sidecar)
-                    || child.usage.reading_shape.is_some())
+                    || child.usage.has_marked_reading())
         })
         .and_then(ContextFill::tokens)
         .filter(|tokens| *tokens > 0)

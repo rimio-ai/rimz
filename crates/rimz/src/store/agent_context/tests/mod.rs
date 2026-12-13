@@ -274,11 +274,8 @@ fn a_new_window_in_a_populated_sidecar_keeps_capture_time() {
 fn old_context_record_without_current_scalar_still_decodes() {
     let now = Timestamp::now();
     let mut record = AgentContextRecord::new("qwen", "sess-1", ctx(now));
-    record.context.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        current_context_tokens: Some(42),
-        ..Default::default()
-    });
+    record.context.tokens =
+        Some(crate::agents::AgentTokenUsage::from_tokens(42).with_context_window(Some(1_000_000)));
     let mut value = serde_json::to_value(record).unwrap();
     value
         .pointer_mut("/context/tokens")
@@ -287,7 +284,7 @@ fn old_context_record_without_current_scalar_still_decodes() {
         .remove("current_context_tokens");
 
     let decoded: AgentContextRecord = serde_json::from_value(value).unwrap();
-    assert_eq!(decoded.context.tokens.unwrap().current_context_tokens, None);
+    assert_eq!(decoded.context.tokens.unwrap().reading_tokens(), None);
 }
 
 #[test]
@@ -358,29 +355,27 @@ fn session_usage_survives_whole_context_statusline_refresh() {
     let (_dir, runtime) = runtime();
     let now = Timestamp::now();
     let mut folded = ctx(now);
-    folded.tokens = Some(crate::agents::AgentTokenUsage {
-        session_usage: Some(crate::agents::AgentSessionUsage {
-            input_tokens: Some(10),
-            cache_read_input_tokens: Some(90),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    folded.tokens = Some(
+        crate::agents::AgentTokenUsage::default().with_session_usage(Some(
+            crate::agents::AgentSessionUsage {
+                input_tokens: Some(10),
+                cache_read_input_tokens: Some(90),
+                ..Default::default()
+            },
+        )),
+    );
     write(&runtime, "claude", "sess-1", &folded, None, false).unwrap();
 
     let mut statusline = ctx(now);
-    statusline.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(200_000),
-        used_percentage: Some(25),
-        ..Default::default()
-    });
+    statusline.tokens =
+        Some(crate::agents::AgentTokenUsage::from_percent(25).with_context_window(Some(200_000)));
     write(&runtime, "claude", "sess-1", &statusline, None, false).unwrap();
     let tokens = read_one(&runtime, "claude", "sess-1")
         .unwrap()
         .context
         .tokens
         .unwrap();
-    assert_eq!(tokens.used_percentage, Some(25));
+    assert_eq!(tokens.reading_percent(), Some(25));
     assert_eq!(
         tokens
             .session_usage

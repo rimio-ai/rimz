@@ -1541,11 +1541,7 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         match retired.filter_reading(reading) {
             None => observed_usage.clear_reading(),
             Some(filtered) if filtered != reading => {
-                observed_usage.write_reading_with_legacy(
-                    filtered,
-                    None,
-                    observed_usage.context_pct,
-                );
+                observed_usage.write_reading(filtered);
             }
             Some(_) => {}
         }

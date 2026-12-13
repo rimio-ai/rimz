@@ -123,9 +123,17 @@ fn build_adversarial_snapshot(
             state.description = Some(row.text.clone());
             state.model = Some(row.text.clone());
             state.effort = Some(row.text.clone());
-            state.usage.context_pct = Some((idx % 101) as u8);
             state.usage.context_window = Some(200_000);
-            state.usage.total_tokens = Some((idx as u64).saturating_mul(1000));
+            state.usage.write_reading(
+                crate::agents::context::reading::ContextReading::occupancy_only(
+                    crate::agents::context::reading::Occupancy::tokens(
+                        (idx as u64).saturating_mul(1000),
+                    ),
+                    crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                    fixed_now(),
+                )
+                .with_companion_percent(f64::from((idx % 101) as u8)),
+            );
             state
         })
         .collect::<Vec<_>>();

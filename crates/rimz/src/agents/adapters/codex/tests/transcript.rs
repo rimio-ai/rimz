@@ -3102,7 +3102,7 @@ fn codex_readings_exclude_output_guard_compaction_and_distinguish_post_compactio
     let expected_reading = ContextReading::from_call(expected_call, t1);
     let tokens = record.context.tokens.as_ref().unwrap();
     assert_eq!(
-        tokens.reading_shape,
+        tokens.reading_shape(),
         Some(crate::agents::context::reading::ReadingShapeMarker::Call)
     );
     assert_eq!(tokens.decode_reading(t1).reading, Some(expected_reading));

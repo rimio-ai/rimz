@@ -708,10 +708,12 @@ fn read_published_snapshot_folds_subagent_context() {
     atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &base).unwrap();
     let now = Timestamp::now();
     let context = crate::agents::context::SubagentContext {
-        usage: Some(crate::agents::AgentUsageSummary {
-            fresh_input_tokens: Some(12_400),
-            ..Default::default()
-        }),
+        usage: Some(crate::agents::AgentUsageSummary::from_call_split(
+            Some(12_400),
+            None,
+            None,
+            None,
+        )),
         agent_type: Some("Explore".to_owned()),
         model: None,
         effort: None,

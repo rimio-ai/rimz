@@ -1,7 +1,5 @@
 use super::*;
-use crate::agents::{
-    AgentCost, AgentCurrentUsage, AgentState, AgentTokenUsage, single_line_description,
-};
+use crate::agents::{AgentCost, AgentState, AgentTokenUsage, single_line_description};
 
 fn row_time() -> Timestamp {
     Timestamp::from_second(1_700_000_000).unwrap()
@@ -25,17 +23,18 @@ fn meter_row() -> SidebarRow {
         last_activity: row_time(),
         card: RowCard::Agent(Arc::new(AgentCard {
             auto_compact: Some(200_000),
-            usage: AgentUsageSummary {
-                context_window: Some(1_000_000),
-                context_pct: Some(16),
-                ..Default::default()
-            },
-            context: Some(context_with_tokens(AgentTokenUsage {
-                context_window_size: Some(1_000_000),
-                current_context_tokens: Some(160_000),
-                used_percentage: Some(16),
-                ..Default::default()
-            })),
+            usage: AgentUsageSummary::from_percent(16).with_context_window(Some(1_000_000)),
+            context: Some(context_with_tokens(
+                AgentTokenUsage::from_reading(
+                    crate::agents::context::reading::ContextReading::occupancy_only(
+                        crate::agents::context::reading::Occupancy::tokens(160_000),
+                        crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                        row_time(),
+                    )
+                    .with_companion_percent(16.0),
+                )
+                .with_context_window(Some(1_000_000)),
+            )),
             ..Default::default()
         })),
     }
@@ -49,22 +48,19 @@ fn context_meter_scales_tokens_rebased_percentages_and_compaction_estimates() {
     let mut differently_paired = measured.clone();
     let card = differently_paired.as_agent_mut().unwrap();
     card.usage.context_window = Some(500_000);
-    card.context = Some(context_with_tokens(AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        ..Default::default()
-    }));
+    card.context = Some(context_with_tokens(
+        AgentTokenUsage::default().with_context_window(Some(1_000_000)),
+    ));
     let mut estimated = scalar.clone();
     let card = estimated.as_agent_mut().unwrap();
     card.compacted_unmeasured = true;
-    card.usage.context_pct = Some(5);
-    card.usage.total_tokens = Some(51_000);
+    card.usage.set_tokens(51_000);
     let mut empty = estimated.clone();
-    empty.as_agent_mut().unwrap().usage.context_pct = None;
-    empty.as_agent_mut().unwrap().usage.total_tokens = None;
+    empty.as_agent_mut().unwrap().usage.clear_reading();
     let mut over = measured.clone();
     over.as_agent_mut().unwrap().auto_compact = Some(100_000);
     let mut token_precedence = measured.clone();
-    token_precedence
+    let token_precedence_tokens = token_precedence
         .as_agent_mut()
         .unwrap()
         .context
@@ -72,8 +68,17 @@ fn context_meter_scales_tokens_rebased_percentages_and_compaction_estimates() {
         .unwrap()
         .tokens
         .as_mut()
-        .unwrap()
-        .used_percentage = Some(10);
+        .unwrap();
+    *token_precedence_tokens = crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::tokens(160_000),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            row_time(),
+        )
+        .with_companion_percent(10.0),
+    )
+    .with_context_window(token_precedence_tokens.context_window_size)
+    .with_session_usage(token_precedence_tokens.session_usage.clone());
     let actual: Vec<_> = [
         measured,
         scalar,
@@ -191,11 +196,7 @@ fn codex_meter_matches_limits_to_the_live_model_and_keeps_the_usable_window() {
         usable_percent: Some(80),
         own_compact_limit: None,
     });
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(217_600),
-        current_context_tokens: Some(108_800),
-        ..Default::default()
-    });
+    context.tokens = Some(AgentTokenUsage::from_tokens(108_800).with_context_window(Some(217_600)));
     let matched = row.context_meter(ContextMeterScale::Compaction);
     assert_eq!(
         (
@@ -240,14 +241,9 @@ fn opencode_meter_separates_the_published_size_from_both_scales() {
     let card = row.as_agent_mut().unwrap();
     card.auto_compact = None;
     card.context = None;
-    card.usage = AgentUsageSummary {
-        context_window: Some(983_010),
-        context_capacity: Some(1_048_576),
-        context_pct: Some(50),
-        total_tokens: Some(491_505),
-        fresh_input_tokens: Some(491_505),
-        ..Default::default()
-    };
+    card.usage = AgentUsageSummary::from_call_split(Some(491_505), None, None, None)
+        .with_context_window(Some(983_010));
+    card.usage.context_capacity = Some(1_048_576);
     let compaction = row.context_meter(ContextMeterScale::Compaction);
     assert_eq!(
         (
@@ -541,18 +537,20 @@ fn serde_keeps_cards_flat_with_row_kind_key() {
                 .unwrap(),
             ],
             tool_calls: BTreeMap::from([("Read".to_owned(), 4)]),
-            usage: AgentUsageSummary {
-                run_total_tokens: None,
-                context_pct: Some(42),
-                context_window: Some(200_000),
-                context_capacity: None,
-                total_tokens: Some(84_000),
-                cache_read_input_tokens: Some(60_000),
-                cache_write_input_tokens: Some(4_000),
-                fresh_input_tokens: Some(20_000),
-                output_tokens: Some(1_000),
-                ..AgentUsageSummary::default()
-            },
+            usage: AgentUsageSummary::from_reading(
+                crate::agents::context::reading::ContextReading::from_call(
+                    crate::agents::context::reading::CallSplit::new(
+                        Some(20_000),
+                        Some(4_000),
+                        Some(60_000),
+                        Some(1_000),
+                    )
+                    .unwrap(),
+                    row_time(),
+                )
+                .with_companion_percent(42.0),
+            )
+            .with_context_window(Some(200_000)),
             ..AgentCard::default()
         })),
     };
@@ -1032,43 +1030,35 @@ fn agent_card_session_history_requires_positive_evidence() {
     assert!(!AgentCard::default().has_session_history());
     assert!(
         !AgentCard {
-            usage: AgentUsageSummary {
-                total_tokens: Some(0),
-                ..AgentUsageSummary::default()
-            },
+            usage: AgentUsageSummary::from_tokens(0),
             ..AgentCard::default()
         }
         .has_session_history()
     );
     assert!(
         AgentCard {
-            context: Some(context_with_tokens(AgentTokenUsage {
-                current_usage: Some(AgentCurrentUsage {
-                    input_tokens: Some(1),
-                    ..AgentCurrentUsage::default()
-                }),
-                ..AgentTokenUsage::default()
-            })),
+            context: Some(context_with_tokens(AgentTokenUsage::from_call_split(
+                Some(1),
+                None,
+                None,
+                None,
+            ))),
             ..AgentCard::default()
         }
         .has_session_history()
     );
     assert!(
         !AgentCard {
-            context: Some(context_with_tokens(AgentTokenUsage {
-                current_usage: Some(AgentCurrentUsage::default()),
-                ..AgentTokenUsage::default()
-            })),
+            context: Some(context_with_tokens(
+                serde_json::from_value(serde_json::json!({ "current_usage": {} })).unwrap()
+            )),
             ..AgentCard::default()
         }
         .has_session_history()
     );
     assert!(
         AgentCard {
-            usage: AgentUsageSummary {
-                total_tokens: Some(1),
-                ..AgentUsageSummary::default()
-            },
+            usage: AgentUsageSummary::from_tokens(1),
             ..AgentCard::default()
         }
         .has_session_history()
@@ -1164,10 +1154,8 @@ fn uncounted_compaction_is_session_history() {
 #[test]
 fn post_compaction_sidecar_estimate_projects_only_into_an_unmeasured_card_without_a_fold_total() {
     let mut agent = AgentState::stub("claude", "s1", AgentStatus::Idle);
-    let mut context = context_with_tokens(AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        ..Default::default()
-    });
+    let mut context =
+        context_with_tokens(AgentTokenUsage::default().with_context_window(Some(1_000_000)));
     context.post_compaction_tokens = Some(14_786);
     agent.compacted_unmeasured = true;
     agent.usage.run_total_tokens = Some(900_000);
@@ -1178,11 +1166,21 @@ fn post_compaction_sidecar_estimate_projects_only_into_an_unmeasured_card_withou
         (false, None, None, None, None),
     ] {
         agent.compacted_unmeasured = unmeasured;
-        agent.usage.total_tokens = fold_total;
-        agent.usage.context_pct = fold_pct;
+        if let (Some(tokens), Some(pct)) = (fold_total, fold_pct) {
+            agent.usage.write_reading(
+                crate::agents::context::reading::ContextReading::occupancy_only(
+                    crate::agents::context::reading::Occupancy::tokens(tokens),
+                    crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                    row_time(),
+                )
+                .with_companion_percent(f64::from(pct)),
+            );
+        } else {
+            agent.usage.clear_reading();
+        }
         let card = AgentCard::from_agent(&agent, row_time());
-        assert_eq!(card.usage.total_tokens, fold_total);
-        assert_eq!(card.usage.context_pct, fold_pct);
+        assert_eq!(card.usage.reading_tokens(), fold_total);
+        assert_eq!(card.usage.reading_percent(), fold_pct);
         assert_eq!(
             card.context_fill().and_then(ContextFill::tokens),
             expected_total
@@ -1207,7 +1205,7 @@ fn post_compaction_sidecar_estimate_projects_only_into_an_unmeasured_card_withou
                 .reading(),
             None
         );
-        assert_eq!(agent.usage.total_tokens, fold_total);
+        assert_eq!(agent.usage.reading_tokens(), fold_total);
     }
 }
 
@@ -1216,13 +1214,14 @@ fn compacted_unmeasured_resolves_the_fold_flag_against_sidecar_tokens() {
     let mut agent = AgentState::stub("claude", "s1", AgentStatus::Idle);
     agent.compaction_count = 1;
     for percent in [0, 3] {
-        agent.usage.context_pct = Some(percent);
-        agent.usage.fresh_input_tokens = Some(0);
-        agent.attach_context(Some(context_with_tokens(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            used_percentage: Some(percent),
-            ..Default::default()
-        })));
+        agent.usage = serde_json::from_value(serde_json::json!({
+            "context_pct": percent,
+            "fresh_input_tokens": 0
+        }))
+        .unwrap();
+        agent.attach_context(Some(context_with_tokens(
+            AgentTokenUsage::from_percent(percent).with_context_window(Some(200_000)),
+        )));
         let card = AgentCard::from_agent(&agent, row_time());
         assert!(!card.compacted_unmeasured, "numbers do not select the gap");
         assert_eq!(
@@ -1246,15 +1245,16 @@ fn compacted_unmeasured_resolves_the_fold_flag_against_sidecar_tokens() {
     );
 
     for used in [None, Some(0), Some(6_000)] {
-        agent.attach_context(Some(context_with_tokens(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            used_percentage: Some(3),
-            current_usage: used.map(|input| AgentCurrentUsage {
-                input_tokens: Some(input),
-                ..Default::default()
-            }),
-            ..Default::default()
-        })));
+        let sidecar: AgentTokenUsage = match used {
+            Some(input) => serde_json::from_value(serde_json::json!({
+                "context_window_size": 200_000,
+                "used_percentage": 3,
+                "current_usage": { "input_tokens": input }
+            }))
+            .unwrap(),
+            None => AgentTokenUsage::from_percent(3).with_context_window(Some(200_000)),
+        };
+        agent.attach_context(Some(context_with_tokens(sidecar)));
         let card = AgentCard::from_agent(&agent, row_time());
         assert_eq!(card.compacted_unmeasured, used != Some(6_000));
         assert_eq!(
@@ -1284,13 +1284,12 @@ fn compacted_since_prompt_uses_the_native_marker_not_the_unmeasured_gap() {
         agent.compacted_awaiting_prompt = marker;
         for used in [None, Some(0), Some(6_000)] {
             agent.context = used.map(|input| {
-                context_with_tokens(AgentTokenUsage {
-                    current_usage: Some(AgentCurrentUsage {
-                        input_tokens: Some(input),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                })
+                context_with_tokens(AgentTokenUsage::from_call_split(
+                    Some(input),
+                    None,
+                    None,
+                    None,
+                ))
             });
             let card = AgentCard::from_agent(&agent, row_time());
             assert_eq!(card.compacted_unmeasured, used != Some(6_000));
@@ -1309,13 +1308,12 @@ fn compacted_since_prompt_falls_back_to_the_resolved_unmeasured_gap() {
             agent.compacted_unmeasured = unmeasured;
             for used in [None, Some(0), Some(6_000)] {
                 agent.context = used.map(|input| {
-                    context_with_tokens(AgentTokenUsage {
-                        current_usage: Some(AgentCurrentUsage {
-                            input_tokens: Some(input),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    })
+                    context_with_tokens(AgentTokenUsage::from_call_split(
+                        Some(input),
+                        None,
+                        None,
+                        None,
+                    ))
                 });
                 let card = AgentCard::from_agent(&agent, row_time());
                 let gap = unmeasured && used != Some(6_000);
@@ -1347,19 +1345,8 @@ fn compacted_since_prompt_round_trips_and_defaults_false_on_older_cards() {
 #[test]
 fn context_fill_keeps_windowless_sidecar_percentage_and_scopes_windows() {
     let untethered = AgentCard {
-        usage: AgentUsageSummary {
-            context_pct: Some(16),
-            context_window: Some(1_000_000),
-            ..AgentUsageSummary::default()
-        },
-        context: Some(context_with_tokens(AgentTokenUsage {
-            context_window_size: None,
-            used_percentage: Some(82),
-            current_context_tokens: None,
-            current_usage: None,
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        })),
+        usage: AgentUsageSummary::from_percent(16).with_context_window(Some(1_000_000)),
+        context: Some(context_with_tokens(AgentTokenUsage::from_percent(82))),
         ..AgentCard::default()
     };
     let fill = untethered.context_fill().expect("windowless sidecar pct");
@@ -1368,18 +1355,10 @@ fn context_fill_keeps_windowless_sidecar_percentage_and_scopes_windows() {
     assert_eq!(fill.tokens(), None);
 
     let tethered = AgentCard {
-        usage: AgentUsageSummary {
-            context_pct: Some(16),
-            ..AgentUsageSummary::default()
-        },
-        context: Some(context_with_tokens(AgentTokenUsage {
-            context_window_size: Some(1_000_000),
-            used_percentage: Some(40),
-            current_context_tokens: None,
-            current_usage: None,
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        })),
+        usage: AgentUsageSummary::from_percent(16),
+        context: Some(context_with_tokens(
+            AgentTokenUsage::from_percent(40).with_context_window(Some(1_000_000)),
+        )),
         ..AgentCard::default()
     };
     let fill = tethered.context_fill().expect("tethered sidecar pct");
@@ -1387,19 +1366,13 @@ fn context_fill_keeps_windowless_sidecar_percentage_and_scopes_windows() {
     assert_eq!(fill.window(), Some(1_000_000));
 
     let token_only = AgentCard {
-        usage: AgentUsageSummary {
-            context_pct: Some(0),
-            ..AgentUsageSummary::default()
-        },
-        context: Some(context_with_tokens(AgentTokenUsage {
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: Some(20),
-                output_tokens: Some(2),
-                cache_creation_input_tokens: None,
-                cache_read_input_tokens: Some(80),
-            }),
-            ..AgentTokenUsage::default()
-        })),
+        usage: AgentUsageSummary::from_percent(0),
+        context: Some(context_with_tokens(AgentTokenUsage::from_call_split(
+            Some(20),
+            None,
+            Some(80),
+            Some(2),
+        ))),
         ..AgentCard::default()
     };
     let fill = token_only.context_fill().expect("token-only fill");
@@ -1411,23 +1384,11 @@ fn context_fill_keeps_windowless_sidecar_percentage_and_scopes_windows() {
 #[test]
 fn context_fill_derives_from_sidecar_usage_when_percentage_is_absent() {
     let derived = AgentCard {
-        usage: AgentUsageSummary {
-            context_pct: Some(0),
-            ..AgentUsageSummary::default()
-        },
-        context: Some(context_with_tokens(AgentTokenUsage {
-            context_window_size: Some(258_400),
-            used_percentage: None,
-            current_context_tokens: None,
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: Some(6_700),
-                output_tokens: Some(825),
-                cache_creation_input_tokens: None,
-                cache_read_input_tokens: Some(56_900),
-            }),
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        })),
+        usage: AgentUsageSummary::from_percent(0),
+        context: Some(context_with_tokens(
+            AgentTokenUsage::from_call_split(Some(6_700), None, Some(56_900), Some(825))
+                .with_context_window(Some(258_400)),
+        )),
         ..AgentCard::default()
     };
 
@@ -1443,13 +1404,13 @@ fn context_fill_derives_from_sidecar_usage_when_percentage_is_absent() {
 #[test]
 fn zero_split_with_a_nonzero_total_has_no_call_composition() {
     let mut card = AgentCard {
-        usage: AgentUsageSummary {
-            fresh_input_tokens: Some(0),
-            cache_read_input_tokens: Some(0),
-            cache_write_input_tokens: Some(0),
-            total_tokens: Some(19_359),
-            ..Default::default()
-        },
+        usage: serde_json::from_value(serde_json::json!({
+            "fresh_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "total_tokens": 19_359,
+        }))
+        .unwrap(),
         ..Default::default()
     };
     assert_eq!(card.call_split(), None);
@@ -1462,15 +1423,24 @@ fn zero_split_with_a_nonzero_total_has_no_call_composition() {
     assert!(gap_fill.is_estimate());
     assert_eq!(gap_fill.tokens(), Some(19_359));
     card.compacted_unmeasured = false;
-    for total in [Some(0), None] {
-        card.usage.total_tokens = total;
+    for total in [Some(0u64), None] {
+        card.usage = serde_json::from_value(serde_json::json!({
+            "fresh_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "total_tokens": total,
+        }))
+        .unwrap();
         assert_eq!(card.call_split().map(|split| split.filled()), Some(0));
     }
-    card.usage.total_tokens = Some(19_359);
-    for (fresh, read, write) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
-        card.usage.fresh_input_tokens = Some(fresh);
-        card.usage.cache_read_input_tokens = Some(read);
-        card.usage.cache_write_input_tokens = Some(write);
+    for (fresh, read, write) in [(1u64, 0u64, 0u64), (0, 1, 0), (0, 0, 1)] {
+        card.usage = serde_json::from_value(serde_json::json!({
+            "fresh_input_tokens": fresh,
+            "cache_read_input_tokens": read,
+            "cache_write_input_tokens": write,
+            "total_tokens": 19_359,
+        }))
+        .unwrap();
         assert_eq!(card.call_split().map(|split| split.filled()), Some(1));
     }
 }
@@ -1478,18 +1448,10 @@ fn zero_split_with_a_nonzero_total_has_no_call_composition() {
 #[test]
 fn current_context_scalar_controls_total_and_lifecycle_split_correlation() {
     let mut card = AgentCard {
-        usage: AgentUsageSummary {
-            cache_read_input_tokens: Some(80),
-            cache_write_input_tokens: Some(5),
-            fresh_input_tokens: Some(15),
-            output_tokens: Some(9),
-            ..AgentUsageSummary::default()
-        },
-        context: Some(context_with_tokens(AgentTokenUsage {
-            context_window_size: Some(1_000),
-            current_context_tokens: Some(100),
-            ..AgentTokenUsage::default()
-        })),
+        usage: AgentUsageSummary::from_call_split(Some(15), Some(5), Some(80), Some(9)),
+        context: Some(context_with_tokens(
+            AgentTokenUsage::from_tokens(100).with_context_window(Some(1_000)),
+        )),
         ..AgentCard::default()
     };
 
@@ -1504,7 +1466,7 @@ fn current_context_scalar_controls_total_and_lifecycle_split_correlation() {
         .as_mut()
         .and_then(|context| context.tokens.as_mut())
         .unwrap()
-        .current_context_tokens = Some(101);
+        .set_tokens(101);
     assert_eq!(card.context_fill().and_then(ContextFill::tokens), Some(101));
     assert_eq!(card.call_split(), None);
 }
@@ -1517,24 +1479,19 @@ fn call_split_prefers_the_correlated_rich_call_over_the_lifecycle_split() {
         fresh_input: 15,
         output: 9,
     };
-    let rich = |input, write, read, output| AgentCurrentUsage {
-        input_tokens: input,
-        output_tokens: output,
-        cache_creation_input_tokens: write,
-        cache_read_input_tokens: read,
-    };
     let mut card = AgentCard {
-        usage: AgentUsageSummary {
-            cache_read_input_tokens: Some(lifecycle.cache_read),
-            cache_write_input_tokens: Some(lifecycle.cache_write),
-            fresh_input_tokens: Some(lifecycle.fresh_input),
-            output_tokens: Some(lifecycle.output),
-            ..AgentUsageSummary::default()
-        },
-        context: Some(context_with_tokens(AgentTokenUsage {
-            current_usage: Some(rich(Some(3), Some(2), Some(40), Some(7))),
-            ..AgentTokenUsage::default()
-        })),
+        usage: AgentUsageSummary::from_call_split(
+            Some(lifecycle.fresh_input),
+            Some(lifecycle.cache_write),
+            Some(lifecycle.cache_read),
+            Some(lifecycle.output),
+        ),
+        context: Some(context_with_tokens(AgentTokenUsage::from_call_split(
+            Some(3),
+            Some(2),
+            Some(40),
+            Some(7),
+        ))),
         ..AgentCard::default()
     };
     fn tokens(card: &mut AgentCard) -> &mut AgentTokenUsage {
@@ -1550,20 +1507,46 @@ fn call_split_prefers_the_correlated_rich_call_over_the_lifecycle_split() {
         output: 7,
     };
     assert_eq!(card.call_split(), Some(rich_split), "maps every field");
-    tokens(&mut card).current_context_tokens = Some(45);
+    *tokens(&mut card) = serde_json::from_value(serde_json::json!({
+        "current_context_tokens": 45,
+        "current_usage": {
+            "input_tokens": 3,
+            "cache_creation_input_tokens": 2,
+            "cache_read_input_tokens": 40,
+            "output_tokens": 7
+        }
+    }))
+    .unwrap();
     assert_eq!(card.call_split(), Some(rich_split), "the scalar agrees");
 
-    tokens(&mut card).current_context_tokens = Some(100);
+    *tokens(&mut card) = serde_json::from_value(serde_json::json!({
+        "current_context_tokens": 100,
+        "current_usage": {
+            "input_tokens": 3,
+            "cache_creation_input_tokens": 2,
+            "cache_read_input_tokens": 40,
+            "output_tokens": 7
+        }
+    }))
+    .unwrap();
     assert_eq!(
         card.call_split(),
         Some(lifecycle),
         "an uncorrelated rich call falls to the lifecycle split"
     );
-    tokens(&mut card).current_context_tokens = Some(101);
+    *tokens(&mut card) = serde_json::from_value(serde_json::json!({
+        "current_context_tokens": 101,
+        "current_usage": {
+            "input_tokens": 3,
+            "cache_creation_input_tokens": 2,
+            "cache_read_input_tokens": 40,
+            "output_tokens": 7
+        }
+    }))
+    .unwrap();
     assert_eq!(card.call_split(), None, "neither source matches the scalar");
 
-    tokens(&mut card).current_context_tokens = None;
-    tokens(&mut card).current_usage = Some(rich(Some(0), None, None, None));
+    tokens(&mut card).set_call_split(Some(0), None, None, None);
     assert_eq!(
         card.call_split(),
         Some(RowCallSplit {
@@ -1896,7 +1879,7 @@ fn windowless_sidecar_percentage_keeps_gauge_without_rebasing_or_fabricating_tok
 
     let t = row_time();
     let mut agent = AgentState::stub("claude", "s-r9", AgentStatus::Running);
-    agent.usage.context_pct = Some(16);
+    agent.usage.set_percent(16);
     agent.usage.context_window = Some(1_000_000);
     agent.attach_context(Some(context_with_tokens(AgentTokenUsage::from_reading(
         ContextReading::occupancy_only(
@@ -1921,14 +1904,12 @@ fn windowless_sidecar_percentage_keeps_gauge_without_rebasing_or_fabricating_tok
 
 #[test]
 fn windowless_durable_percentage_is_never_rebased_and_is_withheld_in_compaction_gap() {
-    use crate::agents::context::reading::{ReadingChannel, normalize_usage_with_shim};
     use crate::config::ContextMeterScale;
     use crate::store::message::AutoCompact;
 
     let t = row_time();
     let mut agent = AgentState::stub("claude", "s-b5", AgentStatus::Running);
-    agent.usage.context_pct = Some(50);
-    normalize_usage_with_shim("claude", ReadingChannel::Lifecycle, &mut agent.usage);
+    agent.usage.set_percent(50);
 
     let cli_fill = agent.context_fill().expect("CLI durable percentage fill");
     assert_eq!(cli_fill.display_percent(), Some(50));
@@ -1960,4 +1941,22 @@ fn windowless_durable_percentage_is_never_rebased_and_is_withheld_in_compaction_
         .expect("windowed durable percentage becomes estimate in gap");
     assert!(windowed_gap.is_estimate());
     assert_eq!(windowed_gap.display_percent(), Some(50));
+}
+
+#[test]
+fn has_session_history_counts_run_total_without_legacy_total_tokens() {
+    let mut card = AgentCard::default();
+    card.usage.run_total_tokens = Some(1_200);
+    assert!(card.has_session_history());
+
+    let marked_call = AgentCard {
+        usage: serde_json::from_value(serde_json::json!({
+            "reading_shape": "call",
+            "fresh_input_tokens": 400,
+            "output_tokens": 20,
+        }))
+        .unwrap(),
+        ..AgentCard::default()
+    };
+    assert!(marked_call.has_session_history());
 }

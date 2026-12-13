@@ -682,7 +682,7 @@ fn client_snapshots_fold_status_without_resetting_turn_evidence() {
             wanted.ended_at = None;
             wanted.last_activity = event.timestamp;
             wanted.on_screen_at = Some(event.timestamp);
-            wanted.usage.total_tokens = Some(1234);
+            wanted.usage.set_tokens(1234);
             actual.push((status, running, evidence(row)));
             expected.push((status, running, evidence(&wanted)));
         }

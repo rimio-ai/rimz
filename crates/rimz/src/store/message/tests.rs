@@ -1164,28 +1164,28 @@ fn auto_compact_triggers_from_supported_context_readings() {
     assert!(!AutoCompact::Percent(70).triggered(&a));
     assert!(!AutoCompact::Tokens(1).triggered(&a));
 
-    a.usage.context_pct = Some(75);
+    a.usage.set_percent(75);
     assert!(AutoCompact::Percent(70).triggered(&a));
     assert!(AutoCompact::Percent(75).triggered(&a));
     assert!(!AutoCompact::Percent(76).triggered(&a));
 
-    a.usage.cache_read_input_tokens = Some(100_000);
-    a.usage.fresh_input_tokens = Some(20_000);
+    a.usage
+        .set_call_split(Some(20_000), None, Some(100_000), None);
     assert!(AutoCompact::Tokens(120_000).triggered(&a));
     assert!(!AutoCompact::Tokens(120_001).triggered(&a));
 
     let mut carried = agent("s2", None);
-    carried.usage.total_tokens = Some(120_000);
+    carried.usage.set_tokens(120_000);
     carried.usage.context_window = Some(200_000);
     assert!(AutoCompact::Tokens(100_000).triggered(&carried));
     assert!(AutoCompact::Tokens(120_000).triggered(&carried));
     assert!(!AutoCompact::Tokens(120_001).triggered(&carried));
 
     let mut boundary = agent("s3", None);
-    boundary.usage.total_tokens = Some(139_999);
+    boundary.usage.set_tokens(139_999);
     boundary.usage.context_window = Some(200_000);
     assert!(!AutoCompact::Percent(70).triggered(&boundary));
-    boundary.usage.total_tokens = Some(140_000);
+    boundary.usage.set_tokens(140_000);
     assert!(AutoCompact::Percent(70).triggered(&boundary));
 
     let mut windowless_pct = agent("s4", None);
@@ -3306,7 +3306,9 @@ fn hand_off_premise_withdraws_below_the_limit_or_on_a_cold_cache() {
         .with_premises(vec![Premise::OverHandOffLimit { threshold: 100 }]);
     let row = |occupied: Option<u64>, baseline: Option<u64>, request: Option<Timestamp>| {
         let mut row = agent("sess", None);
-        row.usage.total_tokens = occupied;
+        if let Some(tokens) = occupied {
+            row.usage.set_tokens(tokens);
+        }
         row.last_compact_command_tokens = baseline;
         row.pinged_at = request;
         row
@@ -3649,7 +3651,9 @@ fn over_ceiling_premise_holds_only_open_turn_at_or_above_threshold() {
         let mut row = agent("sess", None);
         row.status = status;
         row.phase = phase;
-        row.usage.total_tokens = tokens;
+        if let Some(tokens) = tokens {
+            row.usage.set_tokens(tokens);
+        }
         row
     };
 

@@ -195,7 +195,7 @@ fn pixel_meter_only_frame_brackets_draw_sweep_and_transmit() {
         )[0]
         .as_agent_mut()
         .unwrap();
-        card.usage.context_pct = Some(50);
+        card.usage.set_percent(50);
         card.usage.context_window = Some(200_000);
         let mut view_ui = render::ViewState::default();
         let mut ui = UiState::default();
@@ -296,7 +296,7 @@ fn slot_snapshot() -> crate::store::snapshot::SidebarSnapshot {
     )[0]
     .as_agent_mut()
     .unwrap();
-    card.usage.context_pct = Some(50);
+    card.usage.set_percent(50);
     card.usage.context_window = Some(200_000);
     snapshot
 }

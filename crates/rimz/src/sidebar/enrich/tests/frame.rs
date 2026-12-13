@@ -294,10 +294,7 @@ fn merged_path_local_observation(now: Timestamp) -> crate::agents::LocalSessionO
                 latest_prompt: Some("ping".to_owned()),
                 native_prompt_detail: None,
                 waiting_since: None,
-                usage: Some(crate::agents::AgentUsageSummary {
-                    context_pct: Some(25),
-                    ..Default::default()
-                }),
+                usage: Some(crate::agents::AgentUsageSummary::from_percent(25)),
             },
         )),
     }

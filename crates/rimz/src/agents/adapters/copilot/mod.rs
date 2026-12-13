@@ -649,10 +649,7 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
                 role: child.task.clone(),
                 prompt: sanitize_user_prompt(child.prompt.as_deref()),
                 model: child.model,
-                usage: AgentUsageSummary {
-                    run_total_tokens: child.total_tokens,
-                    ..Default::default()
-                },
+                usage: AgentUsageSummary::default().with_run_total_tokens(child.total_tokens),
                 finished: true,
                 interrupted: false,
             })

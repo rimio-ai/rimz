@@ -195,6 +195,100 @@ pub fn in_lane(mut agent: crate::agents::AgentState, name: &str) -> crate::agent
     agent
 }
 
+pub fn set_usage_call(
+    usage: &mut crate::agents::AgentUsageSummary,
+    fresh: Option<u64>,
+    cache_write: Option<u64>,
+    cache_read: Option<u64>,
+    output: Option<u64>,
+) {
+    let call =
+        crate::agents::context::reading::CallSplit::new(fresh, cache_write, cache_read, output)
+            .expect("fixture call split");
+    usage.write_reading(crate::agents::context::reading::ContextReading::from_call(
+        call,
+        jiff::Timestamp::UNIX_EPOCH,
+    ));
+}
+
+pub fn set_usage_tokens(usage: &mut crate::agents::AgentUsageSummary, tokens: u64) {
+    usage.write_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::tokens(tokens),
+            crate::agents::context::reading::OccupancyMeasure::CallInput,
+            jiff::Timestamp::UNIX_EPOCH,
+        ),
+    );
+}
+
+pub fn usage_percent(percent: u8) -> crate::agents::AgentUsageSummary {
+    crate::agents::AgentUsageSummary::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::percent(f64::from(percent.min(100)))
+                .expect("fixture percent"),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            jiff::Timestamp::UNIX_EPOCH,
+        ),
+    )
+}
+
+pub fn context_tokens_call(window: Option<u64>, input: u64) -> crate::agents::AgentTokenUsage {
+    context_tokens_call_split(window, Some(input), None, None, None)
+}
+
+pub fn context_tokens_call_split(
+    window: Option<u64>,
+    fresh: Option<u64>,
+    cache_write: Option<u64>,
+    cache_read: Option<u64>,
+    output: Option<u64>,
+) -> crate::agents::AgentTokenUsage {
+    let call =
+        crate::agents::context::reading::CallSplit::new(fresh, cache_write, cache_read, output)
+            .expect("fixture call split");
+    crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::from_call(
+            call,
+            jiff::Timestamp::UNIX_EPOCH,
+        ),
+    )
+    .with_context_window(window)
+}
+
+pub fn context_tokens_occupancy(tokens: u64) -> crate::agents::AgentTokenUsage {
+    crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::tokens(tokens),
+            crate::agents::context::reading::OccupancyMeasure::CallInput,
+            jiff::Timestamp::UNIX_EPOCH,
+        ),
+    )
+}
+
+pub fn context_tokens_percent(percent: u8) -> crate::agents::AgentTokenUsage {
+    crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::percent(f64::from(percent.min(100)))
+                .expect("fixture percent"),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            jiff::Timestamp::UNIX_EPOCH,
+        ),
+    )
+}
+
+pub fn token_reading(
+    tokens: &crate::agents::AgentTokenUsage,
+) -> Option<crate::agents::context::reading::ContextReading> {
+    tokens.reading()
+}
+
+pub fn reading_percent(reading: crate::agents::context::reading::ContextReading) -> Option<u8> {
+    reading
+        .occupancy_percent()
+        .or_else(|| reading.companion_percent())
+        .map(crate::agents::context::reading::round_percent)
+}
+
 pub struct ChangedSessionRefreshFixture {
     adapter: &'static crate::agents::AgentDefinition,
     session_id: String,

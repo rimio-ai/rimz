@@ -557,7 +557,7 @@ fn compact_density_running_waiting_render_placeholder_meter() {
         Some("running task"),
         0,
     );
-    running.usage.context_pct = None;
+    running.usage.clear_reading();
 
     let mut waiting = density_agent(
         "wait-1",
@@ -566,7 +566,7 @@ fn compact_density_running_waiting_render_placeholder_meter() {
         Some("waiting task"),
         0,
     );
-    waiting.usage.context_pct = None;
+    waiting.usage.clear_reading();
 
     let mut selected = density_agent(
         "selected-1",
@@ -820,11 +820,19 @@ fn density_agent(
     agent.effort = Some("high".to_owned());
     agent.usage.context_window = Some(200_000);
     if context_pct > 0 {
-        agent.usage.context_pct = Some(context_pct);
-        agent.usage.cache_read_input_tokens = Some(24_000);
-        agent.usage.fresh_input_tokens = Some(6_000);
-        agent.usage.output_tokens = Some(1_000);
-        agent.usage.total_tokens = Some(31_000);
+        agent.usage.write_reading(
+            crate::agents::context::reading::ContextReading::from_call(
+                crate::agents::context::reading::CallSplit::new(
+                    Some(6_000),
+                    None,
+                    Some(24_000),
+                    Some(1_000),
+                )
+                .unwrap(),
+                fixed_now(),
+            )
+            .with_companion_percent(f64::from(context_pct)),
+        );
     }
     agent
 }

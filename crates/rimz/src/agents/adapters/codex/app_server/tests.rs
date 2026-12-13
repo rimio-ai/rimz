@@ -8,8 +8,8 @@ use serde_json::json;
 
 use super::*;
 use crate::agents::{
-    AgentCost, AgentCurrentUsage, AgentTokenUsage, LocalContextRefresh, LocalSpendFold,
-    RateLimitWindow, TranscriptStat,
+    AgentCost, AgentTokenUsage, LocalContextRefresh, LocalSpendFold, RateLimitWindow,
+    TranscriptStat,
 };
 use crate::{RuntimePaths, WorkspaceId};
 
@@ -905,19 +905,9 @@ fn seed_transcript_context(runtime: &RuntimePaths) {
 }
 
 fn transcript_tokens() -> AgentTokenUsage {
-    AgentTokenUsage {
-        context_window_size: Some(1000),
-        used_percentage: Some(25),
-        current_context_tokens: None,
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(200),
-            output_tokens: Some(50),
-            cache_creation_input_tokens: None,
-            cache_read_input_tokens: Some(50),
-        }),
-        session_usage: None,
-        ..AgentTokenUsage::default()
-    }
+    let mut tokens = AgentTokenUsage::from_call_split(Some(200), None, Some(50), Some(50));
+    tokens.context_window_size = Some(1000);
+    tokens
 }
 
 fn app_server_context(app_at: Timestamp) -> AgentContext {
@@ -947,11 +937,13 @@ fn app_server_context(app_at: Timestamp) -> AgentContext {
 fn assert_merged_context(runtime: &RuntimePaths, app_at: Timestamp) {
     let merged = crate::store::agent_context::read_one(runtime, "codex", "sess-1").unwrap();
     assert_eq!(
-        merged
-            .context
-            .tokens
-            .as_ref()
-            .and_then(|tokens| tokens.used_percentage),
+        merged.context.tokens.as_ref().and_then(|tokens| {
+            crate::agents::context::reading::ContextFill::from_reading(
+                tokens.reading()?,
+                tokens.context_window_size,
+            )
+            .display_percent()
+        }),
         Some(25)
     );
     assert_eq!(

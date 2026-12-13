@@ -586,7 +586,7 @@ fn maps_lifecycle_context_background_and_subagents() {
             turn_id: None,
         }
     );
-    assert_eq!(parked.usage.context_pct, Some(100));
+    assert_eq!(parked.usage.reading_percent(), Some(100));
     assert_eq!(parked.usage.context_window, Some(131072));
     let child = hook_lifecycle(
         &adapter,
@@ -634,7 +634,7 @@ fn transcript_tail_and_statusline_supply_context() {
         "Stop",
         &json!({"session_id":"s1","transcript_path":path}),
     );
-    assert_eq!(observation.usage.total_tokens, Some(420));
+    assert_eq!(observation.usage.reading_tokens(), Some(420));
     assert_eq!(observation.usage.context_window, Some(131072));
     assert_eq!(
         observation.description.as_deref(),
@@ -671,8 +671,8 @@ fn transcript_tail_and_statusline_supply_context() {
     );
     assert_eq!(fill.display_percent(), Some(3));
     assert_eq!(tokens.context_window_size, Some(1_000_000));
-    assert_eq!(tokens.current_context_tokens, Some(38_727));
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading_tokens(), Some(38_727));
+    assert_eq!(tokens.reading_call(), None);
     assert_eq!(tokens.session_usage, None);
     assert_eq!(
         context
@@ -809,8 +809,8 @@ fn statusline_uses_numeric_string_context_occupancy_without_session_categories()
     );
     assert_eq!(tokens.context_window_size, Some(1_000_000));
     assert_eq!(fill.display_percent(), Some(7));
-    assert_eq!(tokens.current_context_tokens, Some(72_000));
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading_tokens(), Some(72_000));
+    assert_eq!(tokens.reading_call(), None);
     assert_eq!(tokens.session_usage, None);
 }
 
@@ -833,8 +833,7 @@ fn statusline_context_occupancy_preserves_zero_absence_and_malformed_values() {
         .unwrap()
         .context;
     let tokens = absent.tokens.unwrap();
-    assert_eq!(tokens.current_context_tokens, None);
-    assert_eq!(tokens.current_usage, None);
+    assert_eq!(tokens.reading(), None);
     assert_eq!(tokens.session_usage, None);
 
     let zero = QwenAdapter
@@ -847,7 +846,7 @@ fn statusline_context_occupancy_preserves_zero_absence_and_malformed_values() {
         )
         .unwrap()
         .context;
-    assert_eq!(zero.tokens.unwrap().current_context_tokens, Some(0));
+    assert_eq!(zero.tokens.unwrap().reading_tokens(), Some(0));
 
     let malformed = QwenAdapter
         .observe_context(
@@ -863,7 +862,7 @@ fn statusline_context_occupancy_preserves_zero_absence_and_malformed_values() {
         .unwrap()
         .context;
     let tokens = malformed.tokens.unwrap();
-    assert_eq!(tokens.current_context_tokens, None);
+    assert_eq!(tokens.reading(), None);
     assert_eq!(tokens.session_usage, None);
 }
 
@@ -958,9 +957,10 @@ fn rewound_transcript_supplies_active_hook_boundary_usage() {
             Some(450)
         );
         assert_eq!(observation.usage.context_window, Some(333_333));
-        assert_eq!(observation.usage.cache_read_input_tokens, Some(50));
-        assert_eq!(observation.usage.fresh_input_tokens, Some(400));
-        assert_eq!(observation.usage.output_tokens, Some(105));
+        let call = observation.usage.reading_call().unwrap();
+        assert_eq!(call.raw_cache_read(), Some(50));
+        assert_eq!(call.raw_fresh_input(), Some(400));
+        assert_eq!(call.raw_output(), Some(105));
     }
 }
 
@@ -988,7 +988,10 @@ fn stop_prompt_identity_overrides_token_equality() {
         }),
     );
     assert_eq!(
-        (matching.usage.output_tokens, mismatched.usage.output_tokens),
+        (
+            matching.usage.reading_call().and_then(|c| c.raw_output()),
+            mismatched.usage.reading_call().and_then(|c| c.raw_output()),
+        ),
         (Some(5), None)
     );
 }
@@ -1010,7 +1013,13 @@ fn prompt_identity_does_not_vouch_for_a_call_before_a_tool_result() {
                 "session_id":"s", "transcript_path":path, "prompt_id":"current", "input_tokens":tokens
             }),
         );
-        assert_eq!(observation.usage.output_tokens, expected);
+        assert_eq!(
+            observation
+                .usage
+                .reading_call()
+                .and_then(|c| c.raw_output()),
+            expected
+        );
     }
 }
 
@@ -1031,7 +1040,13 @@ fn cron_opener_uses_tokens_not_an_older_prompt_identity() {
                 "session_id":"s", "transcript_path":path, "prompt_id":"new", "input_tokens":tokens
             }),
         );
-        assert_eq!(observation.usage.output_tokens, expected);
+        assert_eq!(
+            observation
+                .usage
+                .reading_call()
+                .and_then(|c| c.raw_output()),
+            expected
+        );
     }
 }
 
@@ -1062,9 +1077,10 @@ fn successive_stops_publish_correlated_small_call_splits() {
             .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
         Some(38_727)
     );
-    assert_eq!(first.usage.cache_read_input_tokens, Some(38_656));
-    assert_eq!(first.usage.fresh_input_tokens, Some(71));
-    assert_eq!(first.usage.output_tokens, Some(85));
+    let call = first.usage.reading_call().unwrap();
+    assert_eq!(call.raw_cache_read(), Some(38_656));
+    assert_eq!(call.raw_fresh_input(), Some(71));
+    assert_eq!(call.raw_output(), Some(85));
 
     let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
     writeln!(file, r#"{{"uuid":"u2","parentUuid":"a1","type":"user"}}"#).unwrap();
@@ -1081,9 +1097,10 @@ fn successive_stops_publish_correlated_small_call_splits() {
             .and_then(crate::agents::context::reading::ContextReading::occupancy_tokens),
         Some(38_735)
     );
-    assert_eq!(second.usage.cache_read_input_tokens, Some(38_656));
-    assert_eq!(second.usage.fresh_input_tokens, Some(79));
-    assert_eq!(second.usage.output_tokens, Some(92));
+    let call = second.usage.reading_call().unwrap();
+    assert_eq!(call.raw_cache_read(), Some(38_656));
+    assert_eq!(call.raw_fresh_input(), Some(79));
+    assert_eq!(call.raw_output(), Some(92));
 }
 
 #[test]
@@ -1101,9 +1118,10 @@ fn all_cached_and_stale_transcripts_keep_categories_honest() {
         "Stop",
         &json!({"session_id":"s1","transcript_path":path,"input_tokens":100}),
     );
-    assert_eq!(cached.usage.cache_read_input_tokens, Some(100));
-    assert_eq!(cached.usage.fresh_input_tokens, Some(0));
-    assert_eq!(cached.usage.output_tokens, Some(5));
+    let call = cached.usage.reading_call().unwrap();
+    assert_eq!(call.raw_cache_read(), Some(100));
+    assert_eq!(call.raw_fresh_input(), Some(0));
+    assert_eq!(call.raw_output(), Some(5));
 
     fs::write(&path, "").unwrap();
     let fresh = hook_lifecycle(
@@ -1111,10 +1129,8 @@ fn all_cached_and_stale_transcripts_keep_categories_honest() {
         "SessionStart",
         &json!({"session_id":"s2","source":"startup","transcript_path":path}),
     );
-    assert_eq!(fresh.usage.total_tokens, Some(0));
-    assert_eq!(fresh.usage.cache_read_input_tokens, None);
-    assert_eq!(fresh.usage.fresh_input_tokens, None);
-    assert_eq!(fresh.usage.output_tokens, None);
+    assert_eq!(fresh.usage.reading_tokens(), Some(0));
+    assert_eq!(fresh.usage.reading_call(), None);
 
     fs::write(
         &path,
@@ -1126,19 +1142,17 @@ fn all_cached_and_stale_transcripts_keep_categories_honest() {
         "Stop",
         &json!({"session_id":"s2","transcript_path":path,"input_tokens":200}),
     );
-    assert_eq!(stopped.usage.total_tokens, Some(200));
+    assert_eq!(stopped.usage.reading_tokens(), Some(200));
     assert_eq!(stopped.launch.model, None);
     assert_eq!(stopped.usage.context_window, None);
-    assert_eq!(stopped.usage.cache_read_input_tokens, None);
-    assert_eq!(stopped.usage.fresh_input_tokens, None);
-    assert_eq!(stopped.usage.output_tokens, None);
+    assert_eq!(stopped.usage.reading_call(), None);
 
     let explicit = hook_lifecycle(
         &adapter,
         "Stop",
         &json!({"session_id":"s2","transcript_path":path,"input_tokens":200,"total_tokens":999}),
     );
-    assert_eq!(explicit.usage.total_tokens, Some(999));
+    assert_eq!(explicit.usage.reading_tokens(), Some(999));
 }
 
 #[test]

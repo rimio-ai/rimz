@@ -1,8 +1,9 @@
 use super::*;
 use crate::agents::context::WindowSource;
+use crate::agents::context::reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
 use crate::agents::{
-    AgentCost, AgentCurrentUsage, AgentRateLimits, AgentTokenUsage, AgentTurnError,
-    RateLimitWindow, TurnErrorClass, TurnSettle, TurnSettleOutcome,
+    AgentCost, AgentRateLimits, AgentTokenUsage, AgentTurnError, RateLimitWindow, TurnErrorClass,
+    TurnSettle, TurnSettleOutcome,
 };
 
 fn at(second: i64) -> Timestamp {
@@ -11,13 +12,17 @@ fn at(second: i64) -> Timestamp {
 
 /// What `rimz mod feed` hands the merge for one report with usage.
 fn reading(observed_at: Timestamp, tokens: u64, cost: f64) -> AgentContext {
+    let mut token_usage = AgentTokenUsage::from_reading(
+        ContextReading::occupancy_only(
+            Occupancy::tokens(tokens),
+            OccupancyMeasure::ProviderFigure,
+            observed_at,
+        )
+        .with_companion_percent(4.0),
+    );
+    token_usage.context_window_size = Some(1_000_000);
     AgentContext {
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(1_000_000),
-            used_percentage: Some(4),
-            current_context_tokens: Some(tokens),
-            ..AgentTokenUsage::default()
-        }),
+        tokens: Some(token_usage),
         rate_limits: Some(
             AgentRateLimits {
                 windows: vec![RateLimitWindow {
@@ -61,17 +66,11 @@ fn a_mod_reading_sets_its_fields_and_keeps_the_statusline_rest() {
     pushed.effort = Some("high".into());
     pushed.settle = Some(interrupted(-5));
     pushed.turn_error = Some(died(-10));
-    pushed.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        used_percentage: Some(1),
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(3),
-            output_tokens: Some(9),
-            cache_creation_input_tokens: Some(100),
-            cache_read_input_tokens: Some(1_900),
-        }),
-        ..AgentTokenUsage::default()
-    });
+    pushed.tokens = Some(
+        AgentTokenUsage::from_call_split(Some(3), Some(100), Some(1_900), Some(9))
+            .with_context_window(Some(200_000))
+            .with_observed_at(at(0)),
+    );
     pushed.cost = Some(AgentCost {
         total_cost_usd: Some(0.001),
         ..AgentCost::default()
@@ -93,14 +92,15 @@ fn a_mod_reading_sets_its_fields_and_keeps_the_statusline_rest() {
     let tokens = context.tokens.as_ref().unwrap();
     assert_eq!(
         (
-            tokens.current_context_tokens,
+            tokens.reading_tokens(),
             tokens.context_window_size,
-            tokens.used_percentage
+            tokens.reading_percent(),
         ),
         (Some(38_328), Some(1_000_000), Some(4))
     );
     assert_eq!(
-        tokens.current_usage, None,
+        tokens.reading_call(),
+        None,
         "a count-only mod reading replaces the stored reading whole"
     );
     assert_eq!(
@@ -132,7 +132,7 @@ fn a_mod_reading_sets_its_fields_and_keeps_the_statusline_rest() {
     let context = read_one(&runtime, "claude", "s").unwrap().context;
     assert_eq!(
         (
-            context.tokens.map(|tokens| tokens.current_context_tokens),
+            context.tokens.map(|tokens| tokens.reading_tokens()),
             context.fast,
             context.settle,
             context.turn_error
@@ -225,39 +225,38 @@ fn a_mod_scan_never_moves_a_marker_backwards() {
     assert_eq!(markers(&empty), (Some(at(5)), None));
 }
 
-fn split(input: u64, cache_read: u64) -> AgentCurrentUsage {
-    AgentCurrentUsage {
-        input_tokens: Some(input),
-        output_tokens: Some(9),
-        cache_creation_input_tokens: Some(100),
-        cache_read_input_tokens: Some(cache_read),
-    }
+fn split(input: u64, cache_read: u64) -> CallSplit {
+    CallSplit::new(Some(input), Some(100), Some(cache_read), Some(9)).unwrap()
 }
 
 /// What `rimz mod feed` hands the merge for one main-loop `turn.step`.
-fn step_reading(observed_at: Timestamp, split: AgentCurrentUsage) -> AgentContext {
-    let input_side = split.input_tokens.unwrap()
-        + split.cache_creation_input_tokens.unwrap()
-        + split.cache_read_input_tokens.unwrap();
+fn step_reading(observed_at: Timestamp, split: CallSplit) -> AgentContext {
+    let input_side = split.input_tokens();
     let mut context = reading(observed_at, input_side, 0.0);
     context.model_id = Some("claude-opus-5-5".into());
     context.agent_version = Some("2.1.329".into());
-    context.tokens.as_mut().unwrap().current_usage = Some(split);
+    context.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::provider_and_call(
+            Occupancy::tokens(input_side),
+            split,
+            observed_at,
+        ))
+        .with_context_window(Some(1_000_000)),
+    );
     context
 }
 
 /// A Claude statusline push carrying every reading the mod can own.
-fn statusline_push(observed_at: Timestamp, split: AgentCurrentUsage) -> AgentContext {
+fn statusline_push(observed_at: Timestamp, split: CallSplit) -> AgentContext {
     let mut pushed = ctx(observed_at);
     pushed.session_name = Some("named".into());
     pushed.model_display_name = Some("Opus 4.8".into());
     pushed.agent_version = Some("2.1.300".into());
     pushed.effort = Some("high".into());
-    pushed.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        current_usage: Some(split),
-        ..AgentTokenUsage::default()
-    });
+    pushed.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(split, observed_at))
+            .with_context_window(Some(200_000)),
+    );
     pushed
 }
 
@@ -267,7 +266,7 @@ type ModOwned = (
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<AgentCurrentUsage>,
+    Option<CallSplit>,
     Option<u64>,
 );
 
@@ -277,8 +276,8 @@ fn mod_readings(context: &AgentContext) -> ModOwned {
         context.model_id.clone(),
         context.model_display_name.clone(),
         context.agent_version.clone(),
-        tokens.and_then(|tokens| tokens.current_usage),
-        tokens.and_then(|tokens| tokens.current_context_tokens),
+        tokens.and_then(|tokens| tokens.reading_call()),
+        tokens.and_then(|tokens| tokens.reading_tokens()),
     )
 }
 
@@ -411,7 +410,7 @@ fn a_mod_report_after_a_compaction_retires_the_count_and_split() {
     );
 
     let mut compacted = reading(at(20), 0, 0.0);
-    compacted.tokens.as_mut().unwrap().current_context_tokens = None;
+    compacted.tokens = Some(AgentTokenUsage::cleared(at(20)).with_context_window(Some(1_000_000)));
     merge_mod_reading(&runtime, "claude", "s", compacted, None).unwrap();
     assert_eq!(current(&runtime), (None, None));
 

@@ -146,7 +146,9 @@ fn pi_session_envelopes_and_bridge_events_converge_on_one_rich_child() {
         );
         child_start.launch.model = Some("gpt-5.6-sol".to_owned());
         child_start.launch.effort = Some("xhigh".to_owned());
-        child_start.usage.fresh_input_tokens = Some(12_345);
+        child_start
+            .usage
+            .set_call_split(Some(12_345), None, None, None);
 
         let mut child_settled = AgentLifecycleObservation::new(
             Some("child-session".into()),
@@ -158,7 +160,9 @@ fn pi_session_envelopes_and_bridge_events_converge_on_one_rich_child() {
         );
         child_settled.launch.model = Some("gpt-5.6-sol".to_owned());
         child_settled.launch.effort = Some("xhigh".to_owned());
-        child_settled.usage.fresh_input_tokens = Some(12_345);
+        child_settled
+            .usage
+            .set_call_split(Some(12_345), None, None, None);
 
         let mut bridge = AgentLifecycleObservation::new(
             Some("child-session".into()),

@@ -483,26 +483,37 @@ pub(super) fn build_entry(
                 compacting: agent.is_compacting(now),
             }
         },
-        stats: StatsReport {
-            total_tokens: effort_tokens
-                .map(rimz::agents::spending::EffortTokens::display_total)
-                .or(agent.usage.total_tokens),
-            fresh_input_tokens: effort_tokens
-                .map(|tokens| tokens.input)
-                .or(agent.usage.fresh_input_tokens),
-            cache_read_tokens: effort_tokens
-                .map(|tokens| tokens.cache_read)
-                .or(agent.usage.cache_read_input_tokens),
-            cache_write_tokens: effort_tokens
-                .map(|tokens| tokens.cache_write)
-                .or(agent.usage.cache_write_input_tokens),
-            output_tokens: effort_tokens
-                .map(|tokens| tokens.output)
-                .or(agent.usage.output_tokens),
-            cost_usd,
-            active_secs: overrides.active_secs,
-            tool_calls: agent.tool_calls.clone(),
-            tool_repeat: agent.tool_repeat.clone(),
+        stats: {
+            let reading = agent.usage.reading();
+            let call = reading.and_then(rimz::agents::context::reading::ContextReading::call);
+            StatsReport {
+                total_tokens: effort_tokens
+                    .map(rimz::agents::spending::EffortTokens::display_total)
+                    .or_else(|| {
+                        call.map(|call| call.input_tokens().saturating_add(call.output()))
+                            .or_else(|| {
+                                reading.and_then(
+                                    rimz::agents::context::reading::ContextReading::occupancy_tokens,
+                                )
+                            })
+                    }),
+                fresh_input_tokens: effort_tokens.map(|tokens| tokens.input).or_else(|| {
+                    call.and_then(rimz::agents::context::reading::CallSplit::raw_fresh_input)
+                }),
+                cache_read_tokens: effort_tokens.map(|tokens| tokens.cache_read).or_else(|| {
+                    call.and_then(rimz::agents::context::reading::CallSplit::raw_cache_read)
+                }),
+                cache_write_tokens: effort_tokens.map(|tokens| tokens.cache_write).or_else(|| {
+                    call.and_then(rimz::agents::context::reading::CallSplit::raw_cache_write)
+                }),
+                output_tokens: effort_tokens.map(|tokens| tokens.output).or_else(|| {
+                    call.and_then(rimz::agents::context::reading::CallSplit::raw_output)
+                }),
+                cost_usd,
+                active_secs: overrides.active_secs,
+                tool_calls: agent.tool_calls.clone(),
+                tool_repeat: agent.tool_repeat.clone(),
+            }
         },
         timeline: TimelineReport {
             registered_at: agent.registered_at,

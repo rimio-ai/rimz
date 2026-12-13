@@ -770,8 +770,7 @@ fn auto_density_arrival_only_shifts_rows_below_the_new_selection() {
         for row in Arc::make_mut(&mut Arc::make_mut(&mut pair.snapshot.worktree_groups)[0].rows) {
             let card = row.as_agent_mut().unwrap();
             card.prompt = Some("inspect auth".into());
-            card.usage.total_tokens = Some(1000);
-            card.usage.cache_read_input_tokens = Some(500);
+            card.usage.set_call_split(Some(500), None, Some(500), None);
         }
         for rig in &mut pair.panes {
             rig.terminal = Terminal::with_options(
@@ -862,7 +861,7 @@ fn tmux_hidden_mirrors_defer_pixel_transmissions_until_arrival() {
             .as_agent_mut()
             .unwrap()
             .usage
-            .context_pct = Some(50);
+            .set_percent(50);
         pair.panes[1].state.pane.paint = FramePainter::with_assets(
             PetAssets::test_loaded_pixel_frame("codex"),
             PixelRenderCaps {
@@ -959,7 +958,7 @@ fn amend_for_pixel_meters(snapshot: &mut SidebarSnapshot) {
         .as_agent_mut()
         .unwrap()
         .usage
-        .context_pct = Some(50);
+        .set_percent(50);
 }
 
 /// A tmux pair whose hidden pane 1 can draw pixel meters, then arrives and takes slot 0.

@@ -5863,16 +5863,13 @@ fn agents_show_retains_ended_pidless_audit_card_and_keeps_fresh_context() {
     let runtime = env.runtime_paths();
     runtime.ensure_dirs().expect("runtime dirs");
     let mut context = rimz::agents::AgentContext::new("claude", jiff::Timestamp::now());
-    context.tokens = Some(rimz::agents::AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        used_percentage: Some(30),
-        current_usage: Some(rimz::agents::AgentCurrentUsage {
-            input_tokens: Some(5_000),
-            cache_read_input_tokens: Some(300_000),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    context.tokens = Some(rimz::testkit::context_tokens_call_split(
+        Some(1_000_000),
+        Some(5_000),
+        None,
+        Some(300_000),
+        None,
+    ));
     let record =
         rimz::agents::context::record::AgentContextRecord::new("claude", "sess-fresh", context);
     rimz::store::agent_context::write_record(&runtime, &record).expect("write context sidecar");

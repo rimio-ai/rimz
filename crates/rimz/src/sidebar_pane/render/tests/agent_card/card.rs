@@ -584,8 +584,14 @@ fn selected_idle_agent_with_history_keeps_existing_shape() {
         Some("main"),
         None,
     );
-    idle.usage.context_pct = Some(0);
-    idle.usage.total_tokens = Some(1);
+    idle.usage.write_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::tokens(1),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            fixed_now(),
+        )
+        .with_companion_percent(0.0),
+    );
     let snapshot = snapshot_with(vec![idle]);
     let theme = Theme::fixed(true);
 
@@ -718,8 +724,14 @@ fn render_enriched_selected_agent_card() {
     // effort (`high`) over the launch scalar (`xhigh`).
     claude.model = Some("Opus".to_owned());
     claude.effort = Some("xhigh".to_owned());
-    claude.usage.context_pct = Some(38);
-    claude.usage.total_tokens = Some(12_400);
+    claude.usage.write_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::tokens(12_400),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            fixed_now(),
+        )
+        .with_companion_percent(38.0),
+    );
     claude.context = Some(claude_context(fixed_now()));
     let mut snapshot = snapshot_with(vec![claude]);
     std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].diff_added = Some(127);

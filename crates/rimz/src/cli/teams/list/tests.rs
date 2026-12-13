@@ -1516,21 +1516,19 @@ fn catalog_filter_matches_an_exact_lane_and_never_a_member_worktree_path() {
 
 #[test]
 fn teams_list_json_keeps_fractional_context_fill_pct() {
-    use rimz::agents::AgentUsageSummary;
-
     let teams = TeamsConfig(BTreeMap::from([("forge".to_owned(), team())]));
     let mut agent = AgentState::stub("codex", "sess-planner", AgentStatus::Running);
     agent.team = Some("forge".to_owned());
     agent.role = Some("planner".to_owned());
     agent.channel = Some("feat-x".to_owned());
-    agent.usage = AgentUsageSummary {
-        fresh_input_tokens: Some(10_000),
-        cache_write_input_tokens: Some(1_000),
-        cache_read_input_tokens: Some(43_300),
-        output_tokens: Some(500),
-        context_window: Some(272_000),
-        ..Default::default()
-    };
+    rimz::testkit::set_usage_call(
+        &mut agent.usage,
+        Some(10_000),
+        Some(1_000),
+        Some(43_300),
+        Some(500),
+    );
+    agent.usage.context_window = Some(272_000);
 
     let reports = build_catalog(
         &teams,

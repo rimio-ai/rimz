@@ -25,17 +25,10 @@ fn cache_meter_snapshot_with_gap(
         Some("index docs"),
     );
     let mut context = claude_context(fixed_now());
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(100_000),
-        used_percentage: Some(40),
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(5_000),
-            cache_creation_input_tokens: Some(15_000),
-            cache_read_input_tokens: Some(20_000),
-            ..AgentCurrentUsage::default()
-        }),
-        ..AgentTokenUsage::default()
-    });
+    context.tokens = Some(
+        AgentTokenUsage::from_call_split(Some(5_000), Some(15_000), Some(20_000), None)
+            .with_context_window(Some(100_000)),
+    );
     parent.context = Some(context);
     parent.last_activity = fixed_now() - Duration::from_secs(quiet_secs);
     parent.last_seen = parent.last_activity;
@@ -68,12 +61,8 @@ fn empty_cache_snapshot(
 ) -> SidebarSnapshot {
     let mut snapshot = cache_meter_snapshot(quiet_secs, cache);
     let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
-    card.context.as_mut().unwrap().tokens = measured.then_some(AgentTokenUsage {
-        context_window_size: Some(100_000),
-        used_percentage: Some(0),
-        current_context_tokens: Some(0),
-        ..Default::default()
-    });
+    card.context.as_mut().unwrap().tokens =
+        measured.then_some(AgentTokenUsage::from_tokens(0).with_context_window(Some(100_000)));
     snapshot
 }
 
@@ -122,15 +111,18 @@ fn compaction_gap_hides_age_even_during_a_hold() {
             let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
             card.compacted_unmeasured = unmeasured;
             if unmeasured {
-                card.context
-                    .as_mut()
-                    .unwrap()
-                    .tokens
-                    .as_mut()
-                    .unwrap()
-                    .current_usage = None;
-                card.usage.context_pct = Some(40);
-                card.usage.total_tokens = Some(40_000);
+                let tokens = card.context.as_mut().unwrap().tokens.as_mut().unwrap();
+                *tokens = AgentTokenUsage::default()
+                    .with_context_window(tokens.context_window_size)
+                    .with_session_usage(tokens.session_usage.clone());
+                card.usage.write_reading(
+                    crate::agents::context::reading::ContextReading::occupancy_only(
+                        crate::agents::context::reading::Occupancy::tokens(40_000),
+                        crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                        fixed_now(),
+                    )
+                    .with_companion_percent(40.0),
+                );
             }
             for width in [32, 45, 46, 47, 58] {
                 let lines = group_lines_at_width(&snapshot, &theme, 0, width);
@@ -968,10 +960,9 @@ fn empty_glyph_and_cache_pin_follow_the_same_meter_scale() {
         for window in [None, Some(100_000)] {
             let mut snapshot = cache_meter_snapshot(40 * 60, Some(half_hour_cache()));
             let card = snapshot.rows_mut().next().unwrap().as_agent_mut().unwrap();
-            card.context.as_mut().unwrap().tokens = Some(AgentTokenUsage {
-                current_context_tokens: used,
-                context_window_size: window,
-                ..Default::default()
+            card.context.as_mut().unwrap().tokens = Some(match used {
+                Some(tokens) => AgentTokenUsage::from_tokens(tokens).with_context_window(window),
+                None => AgentTokenUsage::default().with_context_window(window),
             });
             for scale in [
                 crate::config::ContextMeterScale::Window,
@@ -1114,19 +1105,10 @@ fn droid_waiting_card_renders_native_ask_and_last_call_context_fill() {
     context.model_id = Some("deepseek-v4-pro".to_owned());
     context.model_display_name = Some("DeepSeek V4 Pro".to_owned());
     context.effort = Some("high".to_owned());
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        used_percentage: None,
-        current_context_tokens: None,
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(1_166),
-            output_tokens: Some(162),
-            cache_creation_input_tokens: None,
-            cache_read_input_tokens: Some(17_920),
-        }),
-        session_usage: None,
-        ..AgentTokenUsage::default()
-    });
+    context.tokens = Some(
+        AgentTokenUsage::from_call_split(Some(1_166), None, Some(17_920), Some(162))
+            .with_context_window(Some(1_000_000)),
+    );
     context.rate_limits = None;
     droid.context = Some(context);
 
@@ -1168,17 +1150,17 @@ fn droid_card_renders_resolved_custom_model_session_usage_and_plain_cost() {
         coverage: crate::agents::CostCoverage::CurrentUsage,
         ..Default::default()
     });
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        session_usage: Some(AgentSessionUsage {
-            input_tokens: Some(12_000),
-            output_tokens: Some(4_000),
-            cache_creation_input_tokens: Some(3_000),
-            cache_read_input_tokens: Some(30_000),
-            thinking_tokens: Some(1_000),
-        }),
-        ..Default::default()
-    });
+    context.tokens = Some(
+        AgentTokenUsage::default()
+            .with_context_window(Some(200_000))
+            .with_session_usage(Some(AgentSessionUsage {
+                input_tokens: Some(12_000),
+                output_tokens: Some(4_000),
+                cache_creation_input_tokens: Some(3_000),
+                cache_read_input_tokens: Some(30_000),
+                thinking_tokens: Some(1_000),
+            })),
+    );
     context.rate_limits = None;
     droid.context = Some(context);
 
@@ -1230,15 +1212,13 @@ fn session_cache_hit_percent_uses_health_tone_and_hides_without_input_data() {
         Some("warm cache"),
     );
     let mut context = codex_context(fixed_now());
-    context.tokens = Some(AgentTokenUsage {
-        current_context_tokens: Some(10_000),
-        session_usage: Some(AgentSessionUsage {
+    context.tokens = Some(
+        AgentTokenUsage::from_tokens(10_000).with_session_usage(Some(AgentSessionUsage {
             input_tokens: Some(10),
             cache_read_input_tokens: Some(90),
             ..Default::default()
-        }),
-        ..Default::default()
-    });
+        })),
+    );
     codex.context = Some(context);
 
     let snapshot = snapshot_with(vec![codex.clone()]);
@@ -1415,7 +1395,7 @@ fn selected_agent_without_context_keeps_bare_token_total() {
         Some("add tests"),
     );
     codex.model = Some("GPT-5.5".to_owned());
-    codex.usage.total_tokens = Some(5_000);
+    codex.usage.set_tokens(5_000);
     assert!(codex.context.is_none());
     let snapshot = snapshot_with(vec![codex]);
     let rendered = snapshot_to_screen_with_alert_and_ui(
@@ -1466,12 +1446,10 @@ fn codex_card_renders_the_per_call_composition() {
         Some("add tests"),
     );
     codex.model = Some("GPT-5.5".to_owned());
-    codex.usage.context_pct = Some(50);
     codex.usage.context_window = Some(258_400);
-    codex.usage.total_tokens = Some(130_000);
-    codex.usage.cache_read_input_tokens = Some(120_000);
-    codex.usage.fresh_input_tokens = Some(9_200);
-    codex.usage.output_tokens = Some(800);
+    codex
+        .usage
+        .set_call_split(Some(9_200), None, Some(120_000), Some(800));
     assert!(codex.context.is_none());
     let snapshot = snapshot_with(vec![codex]);
     let rendered = snapshot_to_screen_with_alert_and_ui(
@@ -1513,12 +1491,9 @@ fn qwen_card_combines_live_gauge_with_correlated_call_split() {
         Some("inspect adapter"),
     );
     qwen.model = Some("[DeepSeek] deepseek-v4-pro".to_owned());
-    qwen.usage.context_pct = Some(4);
     qwen.usage.context_window = Some(1_000_000);
-    qwen.usage.total_tokens = Some(38_812);
-    qwen.usage.cache_read_input_tokens = Some(38_656);
-    qwen.usage.fresh_input_tokens = Some(71);
-    qwen.usage.output_tokens = Some(85);
+    qwen.usage
+        .set_call_split(Some(71), None, Some(38_656), Some(85));
     let mut context = codex_context(fixed_now());
     context.source = "qwen".to_owned();
     context.model_id = None;
@@ -1531,20 +1506,17 @@ fn qwen_card_combines_live_gauge_with_correlated_call_split() {
         coverage: crate::agents::CostCoverage::Session,
         ..Default::default()
     });
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        used_percentage: Some(4),
-        current_context_tokens: Some(38_727),
-        current_usage: None,
-        session_usage: Some(AgentSessionUsage {
-            input_tokens: Some(12_000),
-            output_tokens: Some(1_500),
-            cache_creation_input_tokens: None,
-            cache_read_input_tokens: Some(7_000),
-            thinking_tokens: Some(500),
-        }),
-        ..AgentTokenUsage::default()
-    });
+    context.tokens = Some(
+        AgentTokenUsage::from_tokens(38_727)
+            .with_context_window(Some(1_000_000))
+            .with_session_usage(Some(AgentSessionUsage {
+                input_tokens: Some(12_000),
+                output_tokens: Some(1_500),
+                cache_creation_input_tokens: None,
+                cache_read_input_tokens: Some(7_000),
+                thinking_tokens: Some(500),
+            })),
+    );
     qwen.context = Some(context);
 
     let render = |agent| {
@@ -1570,14 +1542,12 @@ fn qwen_card_combines_live_gauge_with_correlated_call_split() {
     assert!(!first.contains("↘ 38k"), "{first}");
     assert!(!first.contains('◍'), "{first}");
 
-    qwen.usage.context_pct = None;
     let tokens = qwen
         .context
         .as_mut()
         .and_then(|context| context.tokens.as_mut())
         .unwrap();
-    tokens.used_percentage = None;
-    tokens.current_context_tokens = Some(40_000);
+    tokens.set_tokens(40_000);
     let second = render(qwen);
     assert!(second.contains("4.0%"), "{second}");
     assert!(second.contains("▤ 40k"), "{second}");
@@ -1601,21 +1571,12 @@ fn codex_card_fills_bar_from_rich_context_usage_without_reported_percentage() {
     // This matches Codex app-server context: the sidecar carries current usage
     // and its window, while `used_percentage` is absent. A stale rollout scalar
     // of 0 must not make the bar look empty when the token line is filled.
-    codex.usage.context_pct = Some(0);
+    codex.usage.set_percent(0);
     let mut context = codex_context(fixed_now());
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(258_400),
-        used_percentage: None,
-        current_context_tokens: None,
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(6_700),
-            output_tokens: Some(825),
-            cache_creation_input_tokens: None,
-            cache_read_input_tokens: Some(56_900),
-        }),
-        session_usage: None,
-        ..AgentTokenUsage::default()
-    });
+    context.tokens = Some(
+        AgentTokenUsage::from_call_split(Some(6_700), None, Some(56_900), Some(825))
+            .with_context_window(Some(258_400)),
+    );
     codex.context = Some(context);
     let snapshot = snapshot_with(vec![codex]);
     let rendered = snapshot_to_screen_with_alert_and_ui(
@@ -1659,9 +1620,8 @@ fn context_meter_can_restore_linear_fill_geometry() {
         Some("main"),
         Some("use the large window"),
     );
-    codex.usage.context_pct = Some(40);
     codex.usage.context_window = Some(1_000_000);
-    codex.usage.total_tokens = Some(400_000);
+    codex.usage.set_tokens(400_000);
     let mut snapshot = snapshot_with(vec![codex]);
     snapshot.theme.display.context_meter.scale = crate::config::ContextMeterScale::Window;
     let theme = Theme::fixed(false);
@@ -1713,7 +1673,7 @@ fn copilot_token_only_context_shows_composition_with_placeholder_gauge() {
         Some("review telemetry"),
     );
     copilot.model = Some("auto".to_owned());
-    copilot.usage.context_pct = Some(0);
+    copilot.usage.set_percent(0);
     let mut context = codex_context(fixed_now());
     context.source = "copilot".to_owned();
     context.model_id = Some("gpt-5-mini".to_owned());
@@ -1721,15 +1681,12 @@ fn copilot_token_only_context_shows_composition_with_placeholder_gauge() {
     context.effort = None;
     context.agent_version = None;
     context.rate_limits = None;
-    context.tokens = Some(AgentTokenUsage {
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(10),
-            output_tokens: Some(3),
-            cache_creation_input_tokens: None,
-            cache_read_input_tokens: Some(80),
-        }),
-        ..AgentTokenUsage::default()
-    });
+    context.tokens = Some(AgentTokenUsage::from_call_split(
+        Some(10),
+        None,
+        Some(80),
+        Some(3),
+    ));
     copilot.context = Some(context);
     let snapshot = snapshot_with(vec![copilot.clone()]);
     let rendered = snapshot_to_screen_with_alert_and_ui(
@@ -1829,11 +1786,10 @@ fn truecolor_context_bar_collects_pixel_spec_and_other_themes_fall_back() {
         Some("main"),
         Some("add tests"),
     );
-    codex.usage.context_pct = Some(50);
     codex.usage.context_window = Some(258_400);
-    codex.usage.total_tokens = Some(130_000);
-    codex.usage.cache_read_input_tokens = Some(120_000);
-    codex.usage.fresh_input_tokens = Some(9_200);
+    codex
+        .usage
+        .set_call_split(Some(9_200), None, Some(120_000), None);
     let snapshot = snapshot_with(vec![codex]);
 
     let render = |theme: &Theme, pixels: &mut MeterPixels| {
@@ -1911,11 +1867,10 @@ fn a_closing_card_draws_its_meter_as_an_empty_track() {
         Some("main"),
         Some("add tests"),
     );
-    codex.usage.context_pct = Some(50);
     codex.usage.context_window = Some(258_400);
-    codex.usage.total_tokens = Some(130_000);
-    codex.usage.cache_read_input_tokens = Some(120_000);
-    codex.usage.fresh_input_tokens = Some(9_200);
+    codex
+        .usage
+        .set_call_split(Some(9_200), None, Some(120_000), None);
     let snapshot = snapshot_with(vec![codex]);
     let group = &snapshot.worktree_groups[0];
     let pane = snapshot
@@ -1981,13 +1936,9 @@ fn pi_card_renders_cache_write_in_the_per_call_composition() {
         Some("main"),
         Some("add tests"),
     );
-    pi.usage.context_pct = Some(54);
     pi.usage.context_window = Some(258_400);
-    pi.usage.total_tokens = Some(140_000);
-    pi.usage.cache_read_input_tokens = Some(120_000);
-    pi.usage.cache_write_input_tokens = Some(10_000);
-    pi.usage.fresh_input_tokens = Some(9_200);
-    pi.usage.output_tokens = Some(800);
+    pi.usage
+        .set_call_split(Some(9_200), Some(10_000), Some(120_000), Some(800));
     let snapshot = snapshot_with(vec![pi]);
     let rendered = snapshot_to_screen_with_alert_and_ui(
         &snapshot,
@@ -2058,19 +2009,22 @@ fn calm_context_bar_orders_segments_left_to_right() {
             Some("index docs"),
         );
         let mut context = claude_context(fixed_now());
-        context.tokens = Some(AgentTokenUsage {
-            context_window_size: Some(100_000),
-            used_percentage: Some(percent),
-            current_context_tokens: None,
-            current_usage: Some(AgentCurrentUsage {
-                input_tokens: Some(input),
-                output_tokens: Some(0),
-                cache_creation_input_tokens: Some(writes),
-                cache_read_input_tokens: Some(reads),
-            }),
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        });
+        context.tokens = Some(
+            AgentTokenUsage::from_reading(
+                crate::agents::context::reading::ContextReading::from_call(
+                    crate::agents::context::reading::CallSplit::new(
+                        Some(input),
+                        Some(writes),
+                        Some(reads),
+                        Some(0),
+                    )
+                    .unwrap(),
+                    fixed_now(),
+                )
+                .with_companion_percent(f64::from(percent)),
+            )
+            .with_context_window(Some(100_000)),
+        );
         agent.context = Some(context);
         agent
     };
@@ -2129,11 +2083,10 @@ fn calm_context_bar_orders_segments_left_to_right() {
         Some("main"),
         Some("add tests"),
     );
-    codex.usage.context_pct = Some(50);
     codex.usage.context_window = Some(258_400);
-    codex.usage.cache_read_input_tokens = Some(120_000);
-    codex.usage.fresh_input_tokens = Some(9_200);
-    codex.usage.output_tokens = Some(800);
+    codex
+        .usage
+        .set_call_split(Some(9_200), None, Some(120_000), Some(800));
     let bar_styles = bar_styles_for(codex);
     assert!(
         bar_styles.contains(&input),
@@ -2163,19 +2116,10 @@ fn calm_context_bar_orders_segments_left_to_right() {
         Some("index docs"),
     );
     let mut context = claude_context(fixed_now());
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(100_000),
-        used_percentage: Some(30),
-        current_context_tokens: None,
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(10_000),
-            output_tokens: Some(0),
-            cache_creation_input_tokens: Some(10_000),
-            cache_read_input_tokens: Some(10_000),
-        }),
-        session_usage: None,
-        ..AgentTokenUsage::default()
-    });
+    context.tokens = Some(
+        AgentTokenUsage::from_call_split(Some(10_000), Some(10_000), Some(10_000), Some(0))
+            .with_context_window(Some(100_000)),
+    );
     claude.context = Some(context);
     let bar_styles = bar_styles_for(claude);
     let write_at = bar_styles
@@ -2214,9 +2158,8 @@ fn context_line_age_tone_slides_with_the_clock_age() {
             Some("main"),
             Some("add tests"),
         );
-        codex.usage.context_pct = Some(21);
-        codex.usage.total_tokens = Some(5_000);
         codex.usage.context_window = Some(24_000);
+        codex.usage.set_tokens(5_000);
         codex.last_activity = fixed_now() - Duration::from_secs(idle_secs);
         let mut snapshot = snapshot_with(vec![codex]);
         for row in snapshot.rows_mut() {
@@ -2284,9 +2227,8 @@ fn context_line_age_pin_reads_the_card_cache_clock() {
             Some("main"),
             Some("add tests"),
         );
-        codex.usage.context_pct = Some(21);
-        codex.usage.total_tokens = Some(5_000);
         codex.usage.context_window = Some(24_000);
+        codex.usage.set_tokens(5_000);
         codex.last_activity = fixed_now() - Duration::from_secs(idle_secs);
         let mut snapshot = snapshot_with(vec![codex]);
         for row in snapshot.rows_mut() {
@@ -2454,8 +2396,14 @@ fn codex_app_server_context_links_to_rich_card() {
     );
     // Rollout scalars are the coarse fallback the app-server context upgrades.
     codex.model = Some("gpt-5.5-codex".to_owned());
-    codex.usage.context_pct = Some(21);
-    codex.usage.total_tokens = Some(48_000);
+    codex.usage.write_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::tokens(48_000),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            fixed_now(),
+        )
+        .with_companion_percent(21.0),
+    );
     codex.context = Some(codex_context(fixed_now()));
     let snapshot = snapshot_with(vec![codex]);
     let rendered = snapshot_to_screen_with_alert_and_ui(
@@ -2577,20 +2525,14 @@ fn post_compaction_sidecar_estimate_renders_the_same_frame_as_a_fold_estimate() 
     for (tokens, window) in [(45_786, 200_000), (45_786, 1_000_000), (6_092, 1_000_000)] {
         let mut context = claude_context(fixed_now());
         context.post_compaction_tokens = Some(tokens);
-        context.tokens = Some(AgentTokenUsage {
-            context_window_size: Some(window),
-            ..Default::default()
-        });
+        context.tokens = Some(AgentTokenUsage::default().with_context_window(Some(window)));
         claude.attach_context(Some(context));
         let sidecar = snapshot_with(vec![claude.clone()]);
         let mut fold = claude.clone();
         fold.context.as_mut().unwrap().post_compaction_tokens = None;
-        fold.usage = crate::agents::AgentUsageSummary {
-            total_tokens: Some(tokens),
-            context_window: Some(window),
-            ..Default::default()
-        }
-        .merge(None, None);
+        fold.usage = crate::agents::AgentUsageSummary::from_tokens(tokens)
+            .with_context_window(Some(window))
+            .merge(None, None);
         let fold = snapshot_with(vec![fold]);
         for set in ["unicode", "nerd_font"] {
             let theme = Theme::fixed_for_theme(
@@ -2646,11 +2588,18 @@ fn compacted_estimate_snapshot(tokens: Option<u64>, window: u64, percent: u8) ->
         Some("compact the context"),
     );
     claude.compacted_unmeasured = true;
-    claude.usage = crate::agents::AgentUsageSummary {
-        total_tokens: tokens,
-        context_window: Some(window),
-        context_pct: Some(percent),
-        ..Default::default()
+    claude.usage = match tokens {
+        Some(tokens) => crate::agents::AgentUsageSummary::from_reading(
+            crate::agents::context::reading::ContextReading::occupancy_only(
+                crate::agents::context::reading::Occupancy::tokens(tokens),
+                crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+                fixed_now(),
+            )
+            .with_companion_percent(f64::from(percent)),
+        )
+        .with_context_window(Some(window)),
+        None => crate::agents::AgentUsageSummary::from_percent(percent)
+            .with_context_window(Some(window)),
     };
     snapshot_with(vec![claude])
 }
@@ -2819,15 +2768,10 @@ fn measured_sub_percent_context_uses_a_filled_glyph() {
     )[0]
     .as_agent_mut()
     .unwrap();
-    card.context.as_mut().unwrap().tokens = Some(AgentTokenUsage {
-        context_window_size: Some(1_000_000),
-        used_percentage: Some(0),
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(8_000),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    card.context.as_mut().unwrap().tokens = Some(
+        AgentTokenUsage::from_call_split(Some(8_000), None, None, None)
+            .with_context_window(Some(1_000_000)),
+    );
     for set in ["unicode", "nerd_font"] {
         let theme = Theme::fixed_for_theme(
             false,
@@ -2912,10 +2856,7 @@ fn completed_compaction_keeps_its_glyph_until_a_real_reading() {
     claude.compaction_count = folded.compaction_count;
     claude.compacted_unmeasured = true;
     let mut context = claude_context(fixed_now());
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: Some(200_000),
-        ..Default::default()
-    });
+    context.tokens = Some(AgentTokenUsage::default().with_context_window(Some(200_000)));
     claude.context = Some(context);
 
     let snapshot = snapshot_with(vec![claude.clone()]);
@@ -2986,7 +2927,7 @@ fn completed_compaction_keeps_its_glyph_until_a_real_reading() {
     }
 
     let tokens = claude.context.as_mut().and_then(|c| c.tokens.as_mut());
-    tokens.expect("sidecar tokens").used_percentage = Some(3);
+    tokens.expect("sidecar tokens").set_percent(3);
     claude.attach_context(claude.context.clone());
     let rendered = snapshot_to_screen(&snapshot_with(vec![claude.clone()]), 58, 17);
     assert!(rendered.contains("↻ ─"), "{rendered}");
@@ -3000,10 +2941,7 @@ fn completed_compaction_keeps_its_glyph_until_a_real_reading() {
         .as_mut()
         .and_then(|c| c.tokens.as_mut())
         .unwrap();
-    tokens.current_usage = Some(AgentCurrentUsage {
-        input_tokens: Some(6_000),
-        ..Default::default()
-    });
+    tokens.set_call_split(Some(6_000), None, None, None);
     claude.attach_context(claude.context.clone());
     let rendered = snapshot_to_screen(&snapshot_with(vec![claude]), 58, 17);
     assert!(
@@ -3226,25 +3164,17 @@ fn a_correlated_zero_rich_call_stops_the_lifecycle_split_in_bar_and_legend() {
         Some("main"),
         Some("add tests"),
     );
-    codex.usage.context_pct = Some(50);
     codex.usage.context_window = Some(258_400);
-    codex.usage.cache_read_input_tokens = Some(120_000);
-    codex.usage.fresh_input_tokens = Some(9_200);
-    codex.usage.output_tokens = Some(800);
+    codex
+        .usage
+        .set_call_split(Some(9_200), None, Some(120_000), Some(800));
     let mut context = codex_context(fixed_now());
-    context.tokens = Some(AgentTokenUsage {
-        context_window_size: None,
-        used_percentage: None,
-        current_context_tokens: None,
-        current_usage: Some(AgentCurrentUsage {
-            input_tokens: Some(0),
-            output_tokens: Some(0),
-            cache_creation_input_tokens: Some(0),
-            cache_read_input_tokens: Some(0),
-        }),
-        session_usage: None,
-        ..AgentTokenUsage::default()
-    });
+    context.tokens = Some(AgentTokenUsage::from_call_split(
+        Some(0),
+        Some(0),
+        Some(0),
+        Some(0),
+    ));
     codex.context = Some(context);
     let render = |agent: crate::agents::AgentState| {
         let snapshot = snapshot_with(vec![agent]);
@@ -3484,11 +3414,14 @@ fn plugin_tokens_with_provider_percent_and_no_window_renders_count_and_gauge() {
         Some("main"),
         Some("check"),
     );
-    row.usage = crate::agents::AgentUsageSummary {
-        total_tokens: Some(70_000),
-        context_pct: Some(70),
-        ..Default::default()
-    };
+    row.usage = crate::agents::AgentUsageSummary::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::tokens(70_000),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            fixed_now(),
+        )
+        .with_companion_percent(70.0),
+    );
 
     let mut snapshot = snapshot_with(vec![row]);
     snapshot.theme.display.card_density = crate::config::CardDensityMode::Expanded;
@@ -3505,12 +3438,15 @@ fn plugin_tokens_with_provider_percent_and_no_window_renders_count_and_gauge() {
         Some("main"),
         Some("check"),
     );
-    windowed.usage = crate::agents::AgentUsageSummary {
-        total_tokens: Some(70_000),
-        context_pct: Some(70),
-        context_window: Some(200_000),
-        ..Default::default()
-    };
+    windowed.usage = crate::agents::AgentUsageSummary::from_reading(
+        crate::agents::context::reading::ContextReading::occupancy_only(
+            crate::agents::context::reading::Occupancy::tokens(70_000),
+            crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
+            fixed_now(),
+        )
+        .with_companion_percent(70.0),
+    )
+    .with_context_window(Some(200_000));
     let mut windowed_snapshot = snapshot_with(vec![windowed]);
     windowed_snapshot.theme.display.card_density = crate::config::CardDensityMode::Expanded;
     windowed_snapshot.theme.display.context_meter.scale = crate::config::ContextMeterScale::Window;

@@ -25,6 +25,9 @@ use super::definition::AgentSpec;
 
 pub mod reading;
 pub mod record;
+mod token_usage;
+
+pub use token_usage::AgentTokenUsage;
 
 /// Retention of the newest request that wrote prompt-cache tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -565,10 +568,9 @@ pub enum LocalTokenPatch {
     /// Preserve the stored token reading.
     #[default]
     Keep,
-    /// Accept a new gauge unless it is the fresh-zero sentinel or carries no
-    /// occupancy, preserving an established gauge and its exact provider-reported
-    /// window in that case; merge cumulative session counters independently of
-    /// current occupancy.
+    /// Accept a new gauge unless it carries no occupancy, preserving an
+    /// established gauge and its exact provider-reported window in that case;
+    /// merge cumulative session counters independently of current occupancy.
     PreserveEstablished(Option<AgentTokenUsage>),
     /// Replace current-call occupancy while retaining monotonic session totals.
     ReplaceCurrentPreservingSession(Option<AgentTokenUsage>),
@@ -662,7 +664,6 @@ impl LocalContextPatch {
         self.tokens.apply(
             &mut context.tokens,
             prior_tokens.as_ref(),
-            definition.kind,
             observed_at,
             fallback_reading_at,
             model_changed,
@@ -713,7 +714,6 @@ impl LocalTokenPatch {
         self,
         target: &mut Option<AgentTokenUsage>,
         prior: Option<&AgentTokenUsage>,
-        kind: &str,
         observed_at: Timestamp,
         fallback_reading_at: Timestamp,
         model_changed: bool,
@@ -724,32 +724,21 @@ impl LocalTokenPatch {
         match self {
             Self::Keep => (),
             Self::PreserveEstablished(mut incoming) => {
-                let incoming_is_fresh_sentinel =
-                    incoming.as_ref().is_some_and(inferred_fresh_tokens);
                 let mut rejected = false;
                 if let Some(tokens) = incoming.as_mut() {
-                    rejected = merge_local_reading(
-                        prior,
-                        tokens,
-                        kind,
-                        observed_at,
-                        fallback_reading_at,
-                        false,
-                    );
+                    rejected =
+                        merge_local_reading(prior, tokens, observed_at, fallback_reading_at, false);
                 }
-                preserve_established_tokens(prior, &mut incoming, incoming_is_fresh_sentinel);
-                if let Some(prior_fence) = prior.and_then(|tokens| tokens.reading_observed_at) {
+                preserve_established_tokens(prior, &mut incoming);
+                if let Some(prior_fence) = prior.and_then(AgentTokenUsage::reading_observed_at) {
                     match incoming.as_mut() {
                         None => {
-                            incoming = Some(AgentTokenUsage {
-                                reading_observed_at: Some(prior_fence),
-                                ..AgentTokenUsage::default()
-                            });
+                            incoming = Some(AgentTokenUsage::cleared(prior_fence));
                         }
                         Some(tokens)
-                            if !tokens.has_reading() && tokens.reading_observed_at.is_none() =>
+                            if !tokens.has_reading() && tokens.reading_observed_at().is_none() =>
                         {
-                            tokens.reading_observed_at = Some(prior_fence);
+                            tokens.clear_reading_at(prior_fence);
                         }
                         Some(_) => {}
                     }
@@ -775,14 +764,7 @@ impl LocalTokenPatch {
             }
             Self::ReplaceCurrentPreservingSession(mut incoming) => {
                 if let Some(tokens) = incoming.as_mut() {
-                    merge_local_reading(
-                        prior,
-                        tokens,
-                        kind,
-                        observed_at,
-                        fallback_reading_at,
-                        true,
-                    );
+                    merge_local_reading(prior, tokens, observed_at, fallback_reading_at, true);
                 }
                 replace_current_preserving_session(
                     prior,
@@ -800,17 +782,11 @@ impl LocalTokenPatch {
 fn merge_local_reading(
     prior: Option<&AgentTokenUsage>,
     tokens: &mut AgentTokenUsage,
-    kind: &str,
     observed_at: Timestamp,
     fallback_reading_at: Timestamp,
     clear_when_absent: bool,
 ) -> bool {
-    let incoming_reading = reading::normalize_tokens_with_shim(
-        kind,
-        reading::ReadingChannel::Local,
-        tokens,
-        observed_at,
-    );
+    let incoming_reading = tokens.reading_stamped_at(observed_at);
     let explicit_clear = tokens.explicit_clear_at();
     let Some(prior_tokens) = prior else {
         if clear_when_absent && incoming_reading.is_none() && explicit_clear.is_none() {
@@ -853,10 +829,9 @@ fn replace_current_preserving_session(
     };
     let Some(incoming) = incoming.as_mut() else {
         let mut preserved = prior.clone();
-        let outcome = preserved.apply_reading_update_with_legacy(
+        let outcome = preserved.apply_reading_update(
             reading::ReadingUpdate::ClearAt(observed_at),
             fallback_reading_at,
-            None,
         );
         if model_changed && outcome != reading::ReadingUpdateOutcome::Rejected {
             preserved.context_window_size = None;
@@ -901,7 +876,6 @@ fn monotonic_count(prior: Option<u64>, incoming: Option<u64>) -> Option<u64> {
 fn preserve_established_tokens(
     prior: Option<&AgentTokenUsage>,
     refresh: &mut Option<AgentTokenUsage>,
-    incoming_is_fresh_sentinel: bool,
 ) {
     let Some(prior) =
         prior.filter(|tokens| established_token_usage(tokens) || tokens.session_usage.is_some())
@@ -913,7 +887,6 @@ fn preserve_established_tokens(
         .and_then(|tokens| tokens.session_usage.clone());
     match refresh {
         None => *refresh = Some(prior.clone()),
-        Some(tokens) if incoming_is_fresh_sentinel => *tokens = prior.clone(),
         Some(tokens)
             if no_occupancy(tokens)
                 && (established_token_usage(prior) || tokens.context_window_size.is_none()) =>
@@ -941,16 +914,6 @@ fn established_token_usage(tokens: &AgentTokenUsage) -> bool {
         reading.is_measured()
             && (reading.is_nonzero() || reading.call().is_some_and(|call| call.output() > 0))
     })
-}
-
-fn inferred_fresh_tokens(tokens: &AgentTokenUsage) -> bool {
-    tokens.reading_shape.is_none()
-        && tokens.used_percentage.is_none()
-        && tokens.current_context_tokens.is_none()
-        && tokens
-            .current_usage
-            .as_ref()
-            .is_some_and(AgentCurrentUsage::is_zero)
 }
 
 fn preserve_cached_context_window(
@@ -1276,323 +1239,6 @@ pub struct AgentCost {
     pub total_lines_added: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_lines_removed: Option<u64>,
-}
-
-/// Token accounting from two deliberately separate scopes. `used_percentage`,
-/// `current_context_tokens`, and `current_usage` describe the current context
-/// window; `session_usage` carries cumulative lifetime counters when a provider
-/// exposes those without exposing context occupancy. Only the current-window
-/// fields drive gauges and compaction decisions.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct AgentTokenUsage {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_window_size: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub used_percentage: Option<u8>,
-    /// Tokens currently occupying the context window, mirrored alongside
-    /// `reading_shape` for legacy readers. How this field pairs with
-    /// `current_usage` depends on `reading_shape` (`Call` decodes occupancy
-    /// from `current_usage`, `ProviderAndCall` keeps both, and unmarked records
-    /// pair the split only when its input sum equals this scalar).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_context_tokens: Option<u64>,
-    /// The most-recent API response's token composition, paired with occupancy
-    /// according to `reading_shape` (`Call` and `ProviderAndCall` keep the
-    /// split directly; unmarked records with a scalar pair it only when its
-    /// input sum equals `current_context_tokens`). Absent before the first API
-    /// call, and right after `/compact` on a provider that clears it there (agy
-    /// keeps its pre-compaction reading until the next model call).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_usage: Option<AgentCurrentUsage>,
-    /// Cumulative session-lifetime counters. These never establish context
-    /// occupancy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_usage: Option<AgentSessionUsage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading_shape: Option<reading::ReadingShapeMarker>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub used_percentage_exact: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading_observed_at: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub reading_is_estimate: bool,
-}
-
-impl AgentTokenUsage {
-    pub(crate) fn from_reading(reading: reading::ContextReading) -> Self {
-        let mut usage = Self::default();
-        usage.write_reading(reading);
-        usage
-    }
-
-    pub(in crate::agents) fn cleared(observed_at: Timestamp) -> Self {
-        let mut usage = Self::default();
-        usage.clear_reading_at(observed_at);
-        usage
-    }
-
-    pub(in crate::agents) fn with_context_window(mut self, window: Option<u64>) -> Self {
-        self.context_window_size = window;
-        self
-    }
-
-    pub(in crate::agents) fn with_session_usage(
-        mut self,
-        session_usage: Option<AgentSessionUsage>,
-    ) -> Self {
-        self.session_usage = session_usage;
-        self
-    }
-
-    pub(crate) fn decode_reading(
-        &self,
-        fallback_observed_at: Timestamp,
-    ) -> reading::DecodedReading {
-        use reading::{
-            CallSplit, ContextReading, DecodedReading, Occupancy, OccupancyMeasure, ReadingBasis,
-            decode_marked_reading, positive_window,
-        };
-
-        let observed_at = self.reading_observed_at.unwrap_or(fallback_observed_at);
-        let basis = if self.reading_is_estimate {
-            ReadingBasis::PostCompactionEstimate
-        } else {
-            ReadingBasis::Measured
-        };
-        let call = self
-            .current_usage
-            .as_ref()
-            .and_then(CallSplit::from_current_usage);
-        let pct = self
-            .used_percentage_exact
-            .and_then(Occupancy::percent)
-            .or_else(|| self.used_percentage.map(Occupancy::percent_u8));
-        let occ = self.current_context_tokens.map(Occupancy::tokens).or(pct);
-        if let Some(marker) = self.reading_shape {
-            return DecodedReading {
-                reading: decode_marked_reading(
-                    marker,
-                    occ,
-                    call,
-                    self.used_percentage_exact,
-                    basis,
-                    observed_at,
-                ),
-                unpaired_call: None,
-            };
-        }
-        let companion_percent = positive_window(self.context_window_size)
-            .is_none()
-            .then(|| pct.and_then(Occupancy::as_percent))
-            .flatten();
-        match (self.current_context_tokens, call, pct) {
-            (Some(scalar), Some(call), _) => DecodedReading {
-                reading: Some(
-                    ContextReading::occupancy_only_with_basis(
-                        Occupancy::tokens(scalar),
-                        OccupancyMeasure::CallInput,
-                        observed_at,
-                        basis,
-                    )
-                    .with_optional_companion_percent(companion_percent),
-                ),
-                unpaired_call: Some(call),
-            },
-            (Some(scalar), None, _) => DecodedReading {
-                reading: Some(
-                    ContextReading::occupancy_only_with_basis(
-                        Occupancy::tokens(scalar),
-                        OccupancyMeasure::CallInput,
-                        observed_at,
-                        basis,
-                    )
-                    .with_optional_companion_percent(companion_percent),
-                ),
-                unpaired_call: None,
-            },
-            (None, Some(call), _) => DecodedReading {
-                reading: Some(
-                    ContextReading::from_call(call, observed_at)
-                        .with_optional_companion_percent(companion_percent),
-                ),
-                unpaired_call: None,
-            },
-            (None, None, Some(pct)) => DecodedReading {
-                reading: Some(ContextReading::occupancy_only_with_basis(
-                    pct,
-                    OccupancyMeasure::ProviderFigure,
-                    observed_at,
-                    basis,
-                )),
-                unpaired_call: None,
-            },
-            (None, None, None) => DecodedReading::default(),
-        }
-    }
-
-    pub(crate) fn reading(&self) -> Option<reading::ContextReading> {
-        self.decode_reading(self.reading_observed_at.unwrap_or(Timestamp::UNIX_EPOCH))
-            .reading
-    }
-
-    fn clear_reading_payload(&mut self) {
-        self.used_percentage = None;
-        self.current_context_tokens = None;
-        self.current_usage = None;
-        self.reading_shape = None;
-        self.used_percentage_exact = None;
-        self.reading_is_estimate = false;
-    }
-
-    pub(in crate::agents) fn clear_reading(&mut self) {
-        self.clear_reading_payload();
-        self.reading_observed_at = None;
-    }
-
-    pub(in crate::agents) fn clear_reading_at(&mut self, observed_at: Timestamp) {
-        self.clear_reading_payload();
-        self.reading_observed_at = Some(observed_at);
-    }
-
-    pub(super) fn explicit_clear_at(&self) -> Option<Timestamp> {
-        (self.reading_shape.is_none() && !self.has_reading_payload_fields())
-            .then_some(self.reading_observed_at)
-            .flatten()
-    }
-
-    #[cfg(test)]
-    fn apply_reading_update(
-        &mut self,
-        update: reading::ReadingUpdate,
-    ) -> reading::ReadingUpdateOutcome {
-        let fallback = self.reading_observed_at.unwrap_or(Timestamp::UNIX_EPOCH);
-        self.apply_reading_update_with_legacy(update, fallback, None)
-    }
-
-    fn reading_rejected(
-        &self,
-        update: reading::ReadingUpdate,
-        fallback_observed_at: Timestamp,
-    ) -> bool {
-        let mut stored = self.decode_reading(fallback_observed_at).reading;
-        let mut fence = self.reading_observed_at;
-        update.apply(&mut stored, &mut fence) == reading::ReadingUpdateOutcome::Rejected
-    }
-
-    fn apply_reading_update_with_legacy(
-        &mut self,
-        update: reading::ReadingUpdate,
-        fallback_observed_at: Timestamp,
-        legacy_pct: Option<u8>,
-    ) -> reading::ReadingUpdateOutcome {
-        let mut current = self.decode_reading(fallback_observed_at).reading;
-        let mut fence = self.reading_observed_at;
-        let outcome = update.apply(&mut current, &mut fence);
-        match outcome {
-            reading::ReadingUpdateOutcome::Rejected => reading::ReadingUpdateOutcome::Rejected,
-            reading::ReadingUpdateOutcome::Unchanged => match update {
-                reading::ReadingUpdate::ClearAt(observed_at)
-                    if current.is_none() && self.has_reading_payload_fields() =>
-                {
-                    self.clear_reading_at(observed_at);
-                    reading::ReadingUpdateOutcome::Applied
-                }
-                reading::ReadingUpdate::Replace(reading) if self.reading_shape.is_none() => {
-                    self.write_reading_with_legacy_percentage(reading, legacy_pct);
-                    reading::ReadingUpdateOutcome::Applied
-                }
-                _ => reading::ReadingUpdateOutcome::Unchanged,
-            },
-            reading::ReadingUpdateOutcome::Applied => {
-                match current {
-                    Some(reading) => {
-                        self.write_reading_with_legacy_percentage(reading, legacy_pct);
-                    }
-                    None => match fence {
-                        Some(observed_at) => self.clear_reading_at(observed_at),
-                        None => self.clear_reading(),
-                    },
-                }
-                reading::ReadingUpdateOutcome::Applied
-            }
-        }
-    }
-
-    fn set_reading_observed_at(&mut self, observed_at: Timestamp) {
-        if self.has_any_reading_field() {
-            self.reading_observed_at = Some(observed_at);
-        }
-    }
-
-    pub(super) fn has_reading(&self) -> bool {
-        self.reading().is_some()
-    }
-
-    fn has_reading_payload_fields(&self) -> bool {
-        self.reading_shape.is_some()
-            || self.current_context_tokens.is_some()
-            || self.current_usage.is_some()
-            || self.used_percentage_exact.is_some()
-            || self.used_percentage.is_some()
-            || self.reading_is_estimate
-    }
-
-    pub(super) fn has_any_reading_field(&self) -> bool {
-        self.has_reading_payload_fields() || self.reading_observed_at.is_some()
-    }
-
-    pub(in crate::agents) fn write_reading(&mut self, reading: reading::ContextReading) {
-        self.clear_reading();
-        self.reading_shape = Some(reading.shape_marker());
-        self.reading_observed_at = Some(reading.observed_at());
-        self.reading_is_estimate = reading.is_estimate();
-        match reading.body() {
-            reading::ReadingBody::Call(call) => {
-                self.current_usage = Some(call.to_current_usage());
-            }
-            reading::ReadingBody::ProviderAndCall { occupancy, call } => {
-                self.current_usage = Some(call.to_current_usage());
-                self.write_occupancy_fields(occupancy);
-            }
-            reading::ReadingBody::OccupancyOnly { occupancy, .. } => {
-                self.write_occupancy_fields(occupancy);
-            }
-        }
-        if let Some(percent) = reading.companion_percent() {
-            self.used_percentage_exact = Some(percent);
-            self.used_percentage = Some(reading::round_percent(percent));
-        }
-    }
-
-    pub(in crate::agents) fn write_reading_with_legacy_percentage(
-        &mut self,
-        reading: reading::ContextReading,
-        legacy_pct: Option<u8>,
-    ) {
-        self.write_reading(reading);
-        if self.used_percentage.is_none() {
-            self.used_percentage = legacy_pct;
-        }
-    }
-
-    fn write_occupancy_fields(&mut self, occupancy: reading::Occupancy) {
-        if let Some(tokens) = occupancy.as_tokens() {
-            self.current_context_tokens = Some(tokens);
-        } else if let Some(percent) = occupancy.as_percent() {
-            self.used_percentage_exact = Some(percent);
-            self.used_percentage = occupancy.rounded_percent();
-        }
-    }
-
-    pub(super) fn copy_reading_from(&mut self, source: &Self) {
-        self.used_percentage = source.used_percentage;
-        self.current_context_tokens = source.current_context_tokens;
-        self.current_usage.clone_from(&source.current_usage);
-        self.reading_shape = source.reading_shape;
-        self.used_percentage_exact = source.used_percentage_exact;
-        self.reading_observed_at = source.reading_observed_at;
-        self.reading_is_estimate = source.reading_is_estimate;
-    }
 }
 
 /// Cumulative token counters for one provider session. Cache creation is

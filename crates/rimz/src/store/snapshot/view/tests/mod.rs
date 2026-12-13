@@ -225,30 +225,27 @@ fn row_preserves_unknown_context_percentage() {
     let kiro = agent("kiro", "sess-1", AgentStatus::Running, 0);
     let row = row_from_agent(&kiro, epoch());
     let card = row.as_agent().expect("agent card");
-    assert_eq!(card.usage.context_pct, None);
+    assert_eq!(card.usage.reading(), None);
     assert_eq!(card.context_fill(), None);
 }
 
 #[test]
 fn capacity_and_session_usage_do_not_fabricate_a_context_percentage() {
     let mut state = agent("droid", "sess", AgentStatus::Running, 0);
-    state.usage.context_pct = None;
+    state.usage.clear_reading();
     let mut context = crate::agents::AgentContext::new("droid", epoch());
-    context.tokens = Some(crate::agents::AgentTokenUsage {
-        context_window_size: Some(200_000),
-        used_percentage: None,
-        current_context_tokens: None,
-        current_usage: None,
-        session_usage: Some(crate::agents::AgentSessionUsage {
-            input_tokens: Some(12_000),
-            ..Default::default()
-        }),
-        ..Default::default()
-    });
+    context.tokens = Some(
+        crate::agents::AgentTokenUsage::default()
+            .with_context_window(Some(200_000))
+            .with_session_usage(Some(crate::agents::AgentSessionUsage {
+                input_tokens: Some(12_000),
+                ..Default::default()
+            })),
+    );
     state.context = Some(context);
 
     let row = row_from_agent(&state, epoch());
-    assert_eq!(row.as_agent().unwrap().usage.context_pct, None);
+    assert_eq!(row.as_agent().unwrap().usage.reading(), None);
     assert_eq!(row.context_fill(), None);
 }
 

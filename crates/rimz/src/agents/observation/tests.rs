@@ -1242,8 +1242,15 @@ fn marked_call_decodes_zero_input_call_beside_legacy_total_as_identity() {
     let t = jiff::Timestamp::UNIX_EPOCH;
     let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(42)).unwrap();
     let expected = ContextReading::from_call(zero_call, t);
-    let mut usage = AgentUsageSummary::default();
-    usage.write_reading_with_legacy(expected, Some(19_359), None);
+    let usage: AgentUsageSummary = serde_json::from_value(serde_json::json!({
+        "reading_shape": "call",
+        "total_tokens": 19_359,
+        "fresh_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 42,
+    }))
+    .unwrap();
     assert_eq!(usage.reading_shape, Some(ReadingShapeMarker::Call));
     assert_eq!(usage.total_tokens, Some(19_359));
     assert_eq!(usage.reading(), Some(expected));
@@ -1360,4 +1367,52 @@ fn reading_cleared_round_trips_and_drops_prior_reading_while_keeping_separate_fa
     assert_eq!(merged.context_window, Some(200_000));
     assert_eq!(merged.context_capacity, Some(256_000));
     assert_eq!(merged.run_total_tokens, Some(99_000));
+}
+
+#[test]
+fn marked_call_mirrors_legacy_total_tokens_for_older_binaries() {
+    use crate::agents::context::reading::{CallSplit, ContextReading};
+
+    #[derive(serde::Deserialize)]
+    struct PreM1UsageSummary {
+        #[serde(default)]
+        total_tokens: Option<u64>,
+        #[serde(default)]
+        fresh_input_tokens: Option<u64>,
+        #[serde(default)]
+        cache_write_input_tokens: Option<u64>,
+        #[serde(default)]
+        cache_read_input_tokens: Option<u64>,
+        #[serde(default)]
+        output_tokens: Option<u64>,
+    }
+
+    let t = jiff::Timestamp::UNIX_EPOCH;
+    let full_call = CallSplit::new(Some(400), Some(100), Some(50), Some(105)).unwrap();
+    let full_reading = ContextReading::from_call(full_call, t);
+    let full_usage =
+        AgentUsageSummary::from_reading(full_reading).with_context_window(Some(200_000));
+    let full_wire = serde_json::to_value(&full_usage).unwrap();
+    assert_eq!(full_wire["reading_shape"], "call");
+    assert_eq!(full_wire["total_tokens"], 550);
+    let legacy_full: PreM1UsageSummary = serde_json::from_value(full_wire.clone()).unwrap();
+    assert_eq!(legacy_full.total_tokens, Some(550));
+    assert_eq!(legacy_full.fresh_input_tokens, Some(400));
+    assert_eq!(legacy_full.cache_write_input_tokens, Some(100));
+    assert_eq!(legacy_full.cache_read_input_tokens, Some(50));
+    assert_eq!(legacy_full.output_tokens, Some(105));
+    let decoded_full: AgentUsageSummary = serde_json::from_value(full_wire).unwrap();
+    assert_eq!(decoded_full.reading(), Some(full_reading));
+
+    let cache_only_call = CallSplit::new(None, None, Some(500), Some(20)).unwrap();
+    let cache_only_reading = ContextReading::from_call(cache_only_call, t);
+    let cache_only_usage = AgentUsageSummary::from_reading(cache_only_reading);
+    let cache_only_wire = serde_json::to_value(&cache_only_usage).unwrap();
+    assert_eq!(cache_only_wire["reading_shape"], "call");
+    assert_eq!(cache_only_wire["total_tokens"], 500);
+    let legacy_cache_only: PreM1UsageSummary =
+        serde_json::from_value(cache_only_wire.clone()).unwrap();
+    assert_eq!(legacy_cache_only.total_tokens, Some(500));
+    let decoded_cache_only: AgentUsageSummary = serde_json::from_value(cache_only_wire).unwrap();
+    assert_eq!(decoded_cache_only.reading(), Some(cache_only_reading));
 }

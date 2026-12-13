@@ -119,7 +119,7 @@ fn marker_only_child_closes_without_optional_identity() {
     assert!(children[0].agent_name.is_none());
     assert!(children[0].prompt.is_none());
     assert!(children[0].model.is_none());
-    assert_eq!(children[0].usage.total_tokens, None);
+    assert_eq!(children[0].usage.reading(), None);
 }
 
 #[test]

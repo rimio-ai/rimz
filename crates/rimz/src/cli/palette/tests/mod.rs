@@ -26683,15 +26683,11 @@ fn actions_verb_lists_and_order_per_row_kind_and_compact_gating() {
             turn_error_label: Some("API Error: 529 overloaded".to_owned()),
             model: Some("claude-opus-5-5".to_owned()),
             effort: Some("high".to_owned()),
-            usage: rimz::agents::AgentUsageSummary {
-                context_pct: Some(17),
-                ..Default::default()
-            },
+            usage: rimz::testkit::usage_percent(17),
             ..Default::default()
         },
     );
     solo_agent.worktree_path = Some(root.display().to_string());
-    solo_agent.usage.context_pct = Some(17);
     solo_row.lane = Some(
         serde_json::from_value(serde_json::json!({
             "home": "trunk",
@@ -27102,15 +27098,11 @@ fn actions_verbs_exact_argv_effects_hints_and_stop_resumable_warning() {
             turn_error_label: Some("API Error: 529 overloaded".to_owned()),
             model: Some("claude-opus-5-5".to_owned()),
             effort: Some("high".to_owned()),
-            usage: rimz::agents::AgentUsageSummary {
-                context_pct: Some(17),
-                ..Default::default()
-            },
+            usage: rimz::testkit::usage_percent(17),
             ..Default::default()
         },
     );
     witty_agent.worktree_path = Some(root.display().to_string());
-    witty_agent.usage.context_pct = Some(17);
     witty_row.lane = Some(trunk_lane.clone());
 
     let (mut warm_row, mut warm_agent) = inbox_agent_row(
