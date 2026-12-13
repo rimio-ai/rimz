@@ -2,12 +2,10 @@ use super::*;
 
 #[test]
 fn tier_lists_accept_models_without_a_native_owner() {
-    let parsed = toml::from_str::<TierConfig>(
-        "junior = ['deepseek-v4.1-flash', 'sol', 'sonnet', 'grok-4.7']",
-    );
+    let parsed = toml::from_str::<TierConfig>("junior = ['deepseek-v4.1-flash', 'sol', 'sonnet']");
     assert!(parsed.is_ok(), "unowned models must load: {parsed:?}");
     let table = parsed.unwrap();
-    let actual = ["opencode", "pi", "claude", "codex", "grok"].map(|family| {
+    let actual = ["opencode", "pi", "claude", "codex"].map(|family| {
         let pick = table
             .walk(
                 ModelTier::Junior,
@@ -29,7 +27,34 @@ fn tier_lists_accept_models_without_a_native_owner() {
             ("pi".into(), "deepseek-v4.1-flash".into()),
             ("claude".into(), "sonnet".into()),
             ("codex".into(), "sol".into()),
+        ]
+    );
+}
+
+#[test]
+fn grok_entries_walk_to_the_grok_adapter() {
+    let table: TierConfig = toml::from_str("junior = ['grok-4.7', 'sol']").unwrap();
+    let actual = [None, Some("grok"), Some("codex")].map(|family| {
+        let pick = table
+            .walk(
+                ModelTier::Junior,
+                &TierPreference {
+                    family: family.map(str::to_owned),
+                    model: None,
+                },
+                None,
+                |_| None,
+                |_, _| None::<()>,
+            )
+            .unwrap();
+        (pick.kind, pick.model)
+    });
+    assert_eq!(
+        actual,
+        [
             ("grok".into(), "grok-4.7".into()),
+            ("grok".into(), "grok-4.7".into()),
+            ("codex".into(), "sol".into()),
         ]
     );
 }
