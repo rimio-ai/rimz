@@ -185,7 +185,11 @@ fn default_min_gain() -> Duration {
 }
 
 pub(super) fn parse_min_gain(value: &str) -> Result<Duration, String> {
-    parse_duration_units(value, MIN_GAIN_UNITS).map_err(|err| err.to_string())
+    let duration = parse_duration_units(value, MIN_GAIN_UNITS).map_err(|err| err.to_string())?;
+    if duration.is_zero() {
+        return Err("must be greater than zero".to_owned());
+    }
+    Ok(duration)
 }
 
 #[cfg(test)]
