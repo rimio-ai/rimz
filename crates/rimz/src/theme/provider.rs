@@ -235,6 +235,39 @@ mod tests {
     }
 
     #[test]
+    fn resolve_provider_identity_carries_emblem_lines_and_tints_for_known_and_unknown_kinds() {
+        let cases = [
+            ("claude", "Claude"),
+            ("qwen", "Qwen Code"),
+            ("copilot", "Copilot"),
+            ("new_agent", "New Agent"),
+        ];
+        let resolved: Vec<_> = cases
+            .iter()
+            .map(|(kind, _)| {
+                let identity = resolve_provider_identity(kind, &BTreeMap::new());
+                (identity.product_name, identity.art, identity.art_tints)
+            })
+            .collect();
+        let expected: Vec<_> = cases
+            .iter()
+            .map(|(kind, name)| {
+                let emblem = emblem_for(kind);
+                ((*name).to_owned(), emblem.lines, emblem.tints)
+            })
+            .collect();
+        assert_eq!(resolved, expected);
+        assert!(
+            expected.iter().all(|(_, art, _)| !art.is_empty()),
+            "{expected:?}"
+        );
+        assert!(
+            !emblem_for("copilot").tints.is_empty(),
+            "copilot must carry catalog tints"
+        );
+    }
+
+    #[test]
     fn brand_only_resolution_matches_full_identity() {
         for (kind, color) in [
             ("claude", None),
