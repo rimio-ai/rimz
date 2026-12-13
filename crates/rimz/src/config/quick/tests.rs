@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::config::MachineConfigFileKind as Kind;
@@ -538,5 +538,38 @@ fn after_write_sentences_and_reload_offers_match_round5_table() {
             sentence: "keys.keymap = \"vim\" · used once room style is rimz".into(),
             offers_reload: false,
         }
+    );
+}
+
+#[test]
+fn takes_effect_carries_pets_and_room_style_caveats() {
+    let mut kinds = BTreeSet::new();
+    for setting in QUICK_SETTINGS {
+        assert!(
+            kinds.insert(setting.kind),
+            "duplicate kind for {}",
+            setting.key
+        );
+        assert!(
+            !setting.takes_effect.is_empty(),
+            "{} must state when it takes effect",
+            setting.key
+        );
+    }
+
+    let setting = |key: &str| {
+        QUICK_SETTINGS
+            .iter()
+            .find(|candidate| candidate.key == key)
+            .unwrap()
+    };
+
+    assert_eq!(
+        setting("theme.pets.enabled").takes_effect,
+        "every sidebar updates within 2 s; turning on can download the pet's images once, and with width on auto the sidebar grows to 30%"
+    );
+    assert_eq!(
+        setting("room.style").takes_effect,
+        "new rooms; open rooms rebind on reload (on Zellij, going back to native restores your own keys only after you detach and reattach)"
     );
 }
