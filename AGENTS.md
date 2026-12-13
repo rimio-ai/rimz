@@ -21,7 +21,7 @@ Every bullet here is an invariant, and a change to one is a product decision. [D
 - **Sidebar is read-only on the store.** Store-write modules stay out of the sidebar's import graph.
 - **Trust is product behaviour.** Every repository-shipped input that can run a command or change what runs is a trust item hashed whole, guarded by `cargo xtask invariants` and the per-item coverage tests ([trust.md](./docs/internals/harness/trust.md)).
 - **Official launches are recognized.** A provider's official program reads as its agent, whether the user starts it by hand in a room pane or RimZ starts it through its `rimz agents exec` wrapper, with a test per provider that proves it ([instances.md](./docs/internals/agents/instances.md#recognizing-a-hosted-cli)).
-- **Security surfaces stay visible.** Project trust, notification handlers, hook install diffs, provider folder-trust grants, pack install summaries and update holds, and privacy settings are product behaviour.
+- **Security surfaces stay visible.** Per-item project trust review (status, the room-birth prompt, and inline grant offers show item states, diffs, and effective privilege before a grant, and `rimz trust grant` reports each granted item's prior state, diff, and privilege), notification handlers, hook install diffs, provider folder-trust grants, pack install summaries and update holds, and privacy settings are product behaviour, guarded for trust review by `cargo xtask invariants` and the privilege review tests ([trust.md](./docs/internals/harness/trust.md)).
 
 ## Engineering principles
 

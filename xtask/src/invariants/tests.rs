@@ -3110,3 +3110,173 @@ fn trust_coverage_gate_enforces_exact_definition_and_config_kind_sets() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn trust_review_privilege_gate_enforces_extraction_rendering_and_tests() {
+    trust::ensure_trust_review_surfaces_show_privilege(&repo_root()).unwrap();
+
+    let root = temp_repo_root("trust-review-privilege-gate");
+    let seed = [
+        (
+            "crates/rimz/src/trust.rs",
+            r#"
+fn assemble_report() {
+    attach_item_privileges();
+}
+"#,
+        ),
+        (
+            "crates/rimz/src/cli/trust.rs",
+            r#"
+struct ItemReportJson {
+    state: String,
+    diff: Option<String>,
+    privilege: Option<String>,
+}
+fn print_json_report() {
+    let _ = ItemReportJson {
+        state: String::new(),
+        diff: None,
+        privilege: None,
+    };
+}
+fn render_items() {
+    render_item_privilege();
+    render_item_diff();
+}
+fn print_project_report() {
+    render_items();
+}
+fn offer_inline_grant() {
+    render_items();
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn item_rendering_displays_privilege_details_and_escapes_hostile_strings() {}
+}
+"#,
+        ),
+        (
+            "crates/rimz/src/cli/room/mod.rs",
+            r#"
+fn write_project_trust_offer_to() {
+    render_items();
+}
+"#,
+        ),
+        (
+            "crates/rimz/src/trust/tests.rs",
+            r#"
+#[test]
+fn privilege_extraction_covers_agents_subagents_teams_traits_and_workflows() {}
+#[test]
+fn privilege_extraction_covers_tasks_lsp_env_account_and_uncomputed_items() {}
+"#,
+        ),
+        (
+            "crates/rimz/tests/integration/trust.rs",
+            r#"
+#[test]
+fn trust_review_shows_privilege_in_human_and_json_without_refusing_or_leaking_env_values() {}
+"#,
+        ),
+    ];
+    for (rel, body) in seed {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, body).unwrap();
+    }
+
+    trust::ensure_trust_review_surfaces_show_privilege(&root).unwrap();
+
+    let trust_rs = root.join("crates/rimz/src/trust.rs");
+    let orig_trust_rs = std::fs::read_to_string(&trust_rs).unwrap();
+    std::fs::write(
+        &trust_rs,
+        orig_trust_rs.replace("attach_item_privileges();", ""),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_review_surfaces_show_privilege(&root)
+        .expect_err("dropping attach_item_privileges must fail")
+        .to_string();
+    assert!(err.contains("attach_item_privileges"), "{err}");
+    std::fs::write(&trust_rs, &orig_trust_rs).unwrap();
+
+    let cli_trust = root.join("crates/rimz/src/cli/trust.rs");
+    let orig_cli_trust = std::fs::read_to_string(&cli_trust).unwrap();
+
+    std::fs::write(
+        &cli_trust,
+        orig_cli_trust
+            .replace("    privilege: Option<String>,\n", "")
+            .replace("        privilege: None,\n", ""),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_review_surfaces_show_privilege(&root)
+        .expect_err("dropping ItemReportJson::privilege must fail")
+        .to_string();
+    assert!(
+        err.contains("ItemReportJson") && err.contains("privilege"),
+        "{err}"
+    );
+
+    std::fs::write(
+        &cli_trust,
+        orig_cli_trust.replace("render_item_privilege();", ""),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_review_surfaces_show_privilege(&root)
+        .expect_err("dropping render_item_privilege must fail")
+        .to_string();
+    assert!(err.contains("render_item_privilege"), "{err}");
+
+    std::fs::write(
+        &cli_trust,
+        orig_cli_trust.replace("render_item_diff();", ""),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_review_surfaces_show_privilege(&root)
+        .expect_err("dropping render_item_diff must fail")
+        .to_string();
+    assert!(err.contains("render_item_diff"), "{err}");
+
+    std::fs::write(
+        &cli_trust,
+        orig_cli_trust.replace(
+            "fn offer_inline_grant() {\n    render_items();\n}",
+            "fn offer_inline_grant() {}",
+        ),
+    )
+    .unwrap();
+    let err = trust::ensure_trust_review_surfaces_show_privilege(&root)
+        .expect_err("bypassing render_items in offer_inline_grant must fail")
+        .to_string();
+    assert!(err.contains("offer_inline_grant"), "{err}");
+    std::fs::write(&cli_trust, &orig_cli_trust).unwrap();
+
+    let room_mod = root.join("crates/rimz/src/cli/room/mod.rs");
+    let orig_room_mod = std::fs::read_to_string(&room_mod).unwrap();
+    std::fs::write(&room_mod, "fn write_project_trust_offer_to() {}\n").unwrap();
+    let err = trust::ensure_trust_review_surfaces_show_privilege(&root)
+        .expect_err("bypassing render_items in room birth offer must fail")
+        .to_string();
+    assert!(err.contains("write_project_trust_offer_to"), "{err}");
+    std::fs::write(&room_mod, &orig_room_mod).unwrap();
+
+    let integration_trust = root.join("crates/rimz/tests/integration/trust.rs");
+    let orig_integration = std::fs::read_to_string(&integration_trust).unwrap();
+    std::fs::write(&integration_trust, "").unwrap();
+    let err = trust::ensure_trust_review_surfaces_show_privilege(&root)
+        .expect_err("deleting privilege integration test must fail")
+        .to_string();
+    assert!(
+        err.contains(
+            "trust_review_shows_privilege_in_human_and_json_without_refusing_or_leaking_env_values"
+        ),
+        "{err}"
+    );
+    std::fs::write(&integration_trust, &orig_integration).unwrap();
+
+    trust::ensure_trust_review_surfaces_show_privilege(&root).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

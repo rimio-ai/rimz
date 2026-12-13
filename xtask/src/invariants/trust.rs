@@ -740,3 +740,165 @@ fn check_trust_coverage_tests(root: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+pub(super) fn ensure_trust_review_surfaces_show_privilege(root: &Path) -> Result<()> {
+    let trust_ast = read_parsed_file(root, "crates/rimz/src/trust.rs")?;
+    let assemble_block = find_fn_block(&trust_ast, "assemble_report")
+        .context("missing assemble_report in crates/rimz/src/trust.rs")?;
+    let assemble_collected = collect_block(assemble_block);
+    if !assemble_collected
+        .path_tails
+        .contains("attach_item_privileges")
+    {
+        bail!("crates/rimz/src/trust.rs::assemble_report must call attach_item_privileges");
+    }
+
+    let cli_trust_ast = read_parsed_file(root, "crates/rimz/src/cli/trust.rs")?;
+    let item_json_fields = struct_field_names(&cli_trust_ast, "ItemReportJson")
+        .context("crates/rimz/src/cli/trust.rs")?;
+    for required in ["state", "diff", "privilege"] {
+        if !item_json_fields.contains(required) {
+            bail!("crates/rimz/src/cli/trust.rs::ItemReportJson must include `{required}` field");
+        }
+    }
+
+    let json_report_block = find_fn_block(&cli_trust_ast, "print_json_report")
+        .context("missing print_json_report in crates/rimz/src/cli/trust.rs")?;
+    let json_struct_fields = collect_struct_literal_fields(json_report_block, "ItemReportJson");
+    for required in ["state", "diff", "privilege"] {
+        if !json_struct_fields.contains(required) {
+            bail!(
+                "crates/rimz/src/cli/trust.rs::print_json_report must populate ItemReportJson::{required}"
+            );
+        }
+    }
+
+    let render_items_block = find_fn_block(&cli_trust_ast, "render_items")
+        .context("missing render_items in crates/rimz/src/cli/trust.rs")?;
+    let render_items_collected = collect_block(render_items_block);
+    for required in ["render_item_privilege", "render_item_diff"] {
+        if !render_items_collected.path_tails.contains(required) {
+            bail!("crates/rimz/src/cli/trust.rs::render_items must call {required}");
+        }
+    }
+
+    for caller in ["print_project_report", "offer_inline_grant"] {
+        let block = find_fn_block(&cli_trust_ast, caller)
+            .with_context(|| format!("missing {caller} in crates/rimz/src/cli/trust.rs"))?;
+        if !collect_block(block).path_tails.contains("render_items") {
+            bail!("crates/rimz/src/cli/trust.rs::{caller} must render items via render_items");
+        }
+    }
+
+    let room_ast = read_parsed_file(root, "crates/rimz/src/cli/room/mod.rs")?;
+    let birth_block = find_fn_block(&room_ast, "write_project_trust_offer_to")
+        .context("missing write_project_trust_offer_to in crates/rimz/src/cli/room/mod.rs")?;
+    if !collect_block(birth_block)
+        .path_tails
+        .contains("render_items")
+    {
+        bail!(
+            "crates/rimz/src/cli/room/mod.rs::write_project_trust_offer_to must render items via render_items"
+        );
+    }
+
+    for (relative, test_name) in [
+        (
+            "crates/rimz/src/trust/tests.rs",
+            "privilege_extraction_covers_agents_subagents_teams_traits_and_workflows",
+        ),
+        (
+            "crates/rimz/src/trust/tests.rs",
+            "privilege_extraction_covers_tasks_lsp_env_account_and_uncomputed_items",
+        ),
+        (
+            "crates/rimz/src/cli/trust.rs",
+            "item_rendering_displays_privilege_details_and_escapes_hostile_strings",
+        ),
+        (
+            "crates/rimz/tests/integration/trust.rs",
+            "trust_review_shows_privilege_in_human_and_json_without_refusing_or_leaking_env_values",
+        ),
+    ] {
+        let ast = read_parsed_file(root, relative)?;
+        if !file_contains_test(&ast, test_name) {
+            bail!("{relative} must keep #[test] {test_name}");
+        }
+    }
+
+    Ok(())
+}
+
+fn struct_field_names(parsed: &syn::File, struct_name: &str) -> Result<BTreeSet<String>> {
+    for item in &parsed.items {
+        if let syn::Item::Struct(item_struct) = item
+            && item_struct.ident == struct_name
+        {
+            let mut fields = BTreeSet::new();
+            if let syn::Fields::Named(named) = &item_struct.fields {
+                for field in &named.named {
+                    if let Some(ident) = &field.ident {
+                        fields.insert(ident.to_string());
+                    }
+                }
+            }
+            return Ok(fields);
+        }
+    }
+    bail!("missing struct `{struct_name}`")
+}
+
+fn collect_struct_literal_fields(block: &syn::Block, struct_name: &str) -> BTreeSet<String> {
+    struct StructLiteralFinder<'a> {
+        struct_name: &'a str,
+        fields: BTreeSet<String>,
+    }
+
+    impl<'ast> Visit<'ast> for StructLiteralFinder<'_> {
+        fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
+            if expr
+                .path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == self.struct_name)
+            {
+                for field in &expr.fields {
+                    if let syn::Member::Named(ident) = &field.member {
+                        self.fields.insert(ident.to_string());
+                    }
+                }
+            }
+            visit::visit_expr_struct(self, expr);
+        }
+    }
+
+    let mut finder = StructLiteralFinder {
+        struct_name,
+        fields: BTreeSet::new(),
+    };
+    finder.visit_block(block);
+    finder.fields
+}
+
+fn file_contains_test(parsed: &syn::File, test_name: &str) -> bool {
+    items_contain_test(&parsed.items, test_name)
+}
+
+fn items_contain_test(items: &[syn::Item], test_name: &str) -> bool {
+    for item in items {
+        match item {
+            syn::Item::Fn(func) if func.sig.ident == test_name && has_test_attr(&func.attrs) => {
+                return true;
+            }
+            syn::Item::Mod(item_mod) => {
+                if let Some((_, nested)) = &item_mod.content
+                    && items_contain_test(nested, test_name)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
