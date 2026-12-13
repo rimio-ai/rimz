@@ -297,7 +297,7 @@ pub struct LoadedDefinitions {
     /// The failed names that name a team file, each of which shadows a built-in team.
     pub failed_teams: BTreeSet<String>,
     pub rows: Vec<DefinitionRow>,
-    pub pack_items: Vec<PackItem>,
+    pack_items: Vec<PackItem>,
     pub warnings: Vec<crate::packs::Problem>,
     pack_problems: BTreeMap<PackName, Vec<Problem>>,
     pub(in crate::config) contexts: LoadContexts,
@@ -329,13 +329,6 @@ pub enum DefinitionCause {
     Invalid,
 }
 
-/// Why a definition cannot run on `kind` for want of a harness base, the tail of a `model ...
-/// cannot run this definition` refusal: only a kind that takes no system prompt goes without
-/// one, since it refuses a harness base file and every other kind falls back to its built-in base.
-pub(super) fn no_kind_base(kind: &str) -> String {
-    format!("{kind} takes no system prompt, so it has no harness base for a definition to run on")
-}
-
 /// The refusal of a launch that runs on the harness base of `kind` as the tables hold it, when that
 /// base `failed` (a conflict over the kind whole, else the file to fix caused by its load
 /// failure, both typed as depending on that failed base) or the kind has none.
@@ -362,7 +355,9 @@ pub(crate) fn missing_base(kind: &str, failed: Option<&DefinitionErr>) -> Defini
     let home = crate::disk::paths::rimz_home();
     DefinitionErr::new(
         &home.join("agents").join(format!("{kind}.md")),
-        no_kind_base(kind),
+        format!(
+            "{kind} takes no system prompt, so it has no harness base for a definition to run on"
+        ),
     )
 }
 
@@ -1293,7 +1288,7 @@ impl Failed<'_> {
 
 /// Refuses a written reference carrying `~` (the separator reserved for workflow-embedded
 /// definitions), before internal qualification runs.
-pub(super) fn refuse_embedded_reference(path: &Path, name: &str) -> Result<(), DefinitionErr> {
+fn refuse_embedded_reference(path: &Path, name: &str) -> Result<(), DefinitionErr> {
     let name = name.trim();
     if name.contains('~') {
         return Err(DefinitionErr::new(
@@ -1396,7 +1391,7 @@ fn load_ordinary_definition(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EmbeddedScope {
+enum EmbeddedScope {
     Machine,
     Repo,
 }
