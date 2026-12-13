@@ -50,6 +50,67 @@ fn acquire_fold(
         .map_err(|error| format!("waiting for sidebar fold: {error}"))?
 }
 
+struct PassMeter<'a> {
+    meter: &'a mut TickMeter,
+    diag: &'a crate::diag::DiagSink,
+    state: &'a mut crate::sidebar::refresh::ProducerRefreshState,
+}
+
+fn metered_refresh_pass(
+    data: &Mutex<HostData>,
+    requests: &Sender<FetchRequest>,
+    tick: Duration,
+    pass_meter: &mut PassMeter<'_>,
+    refresh: impl FnOnce(
+        &WorkspaceFold,
+        &mut crate::sidebar::refresh::ProducerRefreshState,
+    ) -> crate::sidebar::produce::Result<()>,
+    fire_timers: impl FnOnce(),
+    daemon_view_repair: impl FnOnce(),
+) -> std::result::Result<(), String> {
+    let fold = match acquire_fold(data, requests, tick) {
+        Ok(fold) => fold,
+        Err(err) => {
+            pass_meter.state.clear_pass_steps();
+            fire_timers();
+            daemon_view_repair();
+            return Err(err);
+        }
+    };
+    pass_meter.state.clear_pass_steps();
+    let tick_start = pass_meter.meter.begin();
+    let outcome = super::with_produce_panic_diagnostic_suppressed(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            refresh(&fold, pass_meter.state)
+        }))
+    });
+    match outcome {
+        Ok(result) => {
+            pass_meter.state.step_pass("fire_timers", fire_timers);
+            pass_meter
+                .state
+                .step_pass("daemon_view_repair", daemon_view_repair);
+            if let Some(event) = pass_meter.meter.finish(
+                tick_start,
+                crate::utils::time::unix_now_ms(),
+                pass_meter.state.pass_steps(),
+            ) {
+                crate::sidebar::meter::report(pass_meter.diag, event);
+            }
+            result.map_err(|err| err.to_string())
+        }
+        Err(payload) => {
+            let message = super::panic_payload_message(payload.as_ref(), "unknown panic payload");
+            error!(panic = %message, "sidebar spending cache refresh panicked");
+            pass_meter.state.clear_pass_steps();
+            fire_timers();
+            daemon_view_repair();
+            Err(format!("sidebar cache refresh panicked: {message}"))
+        }
+    }
+}
+
+#[cfg(test)]
 fn refresh_pass(
     data: &Mutex<HostData>,
     requests: &Sender<FetchRequest>,
@@ -57,10 +118,23 @@ fn refresh_pass(
     refresh: impl FnOnce(&WorkspaceFold) -> crate::sidebar::produce::Result<()>,
     maintain: impl FnOnce(),
 ) -> std::result::Result<(), String> {
-    let result =
-        acquire_fold(data, requests, tick).and_then(|fold| refresh_guarded(|| refresh(&fold)));
-    maintain();
-    result
+    let mut meter = TickMeter::new(TickLoop::CacheRefresh, tick);
+    let diag = crate::diag::DiagSink::disabled();
+    let mut refresh_state = crate::sidebar::refresh::ProducerRefreshState::default();
+    let mut pass_meter = PassMeter {
+        meter: &mut meter,
+        diag: &diag,
+        state: &mut refresh_state,
+    };
+    metered_refresh_pass(
+        data,
+        requests,
+        tick,
+        &mut pass_meter,
+        |fold, _| refresh(fold),
+        maintain,
+        || (),
+    )
 }
 
 /// Read the room's live data tick, or skip work while no pane subscribes.
@@ -114,33 +188,32 @@ fn refresh_loop(
         };
         interval = tick;
         let state = StatePaths::for_workspace(config.workspace_id.clone());
-        let result = refresh_pass(
+        let mut pass_meter = PassMeter {
+            meter: &mut meter,
+            diag: &diag,
+            state: &mut refresh_state,
+        };
+        let result = metered_refresh_pass(
             &data,
             &requests,
             interval,
-            |fold| {
+            &mut pass_meter,
+            |fold, refresh_state| {
                 let state = state?;
-                let tick = meter.begin();
-                let result = crate::sidebar::produce::refresh_producer_caches(
+                crate::sidebar::produce::refresh_producer_caches(
                     fold.workspace.clone(),
                     fold.frame.as_deref(),
                     &state,
                     &runtime,
                     &diag,
-                    &mut refresh_state,
-                );
-                if let Some(event) = meter.finish(
-                    tick,
-                    crate::utils::time::unix_now_ms(),
-                    refresh_state.pass_steps(),
-                ) {
-                    crate::sidebar::meter::report(&diag, event);
-                }
-                result
+                    refresh_state,
+                )
             },
             || {
                 let now = jiff::Timestamp::now().to_zoned_datetime(config.timezone.clone());
                 fire_timers(&runtime, config.mux, &now, &mut last_message_sweep);
+            },
+            || {
                 if daemon_checked_at.elapsed() >= DAEMON_VIEW_REPAIR_TTL {
                     daemon_checked_at = Instant::now();
                     let inputs = data
@@ -176,28 +249,6 @@ pub(super) fn fire_timers(
         Some(&ci_source),
     );
     crate::message::fire::wake_due_messages(runtime, mux, now, last_message_sweep);
-}
-
-fn refresh_guarded(
-    refresh: impl FnOnce() -> crate::sidebar::produce::Result<()>,
-) -> std::result::Result<(), String> {
-    let result = super::with_produce_panic_diagnostic_suppressed(|| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(refresh))
-    });
-    match result {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(err)) => Err(err.to_string()),
-        Err(payload) => {
-            error!(
-                panic = %super::panic_payload_message(payload.as_ref(), "unknown panic payload"),
-                "sidebar spending cache refresh panicked"
-            );
-            Err(format!(
-                "sidebar cache refresh panicked: {}",
-                super::panic_payload_message(payload.as_ref(), "unknown panic payload")
-            ))
-        }
-    }
 }
 
 #[cfg(test)]

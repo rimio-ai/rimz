@@ -128,9 +128,16 @@ pub struct ProducerRefreshState {
 }
 
 impl ProducerRefreshState {
-    /// Per-step spawn counts and wall times of the last `refresh_heavy_lanes` pass.
     pub(crate) fn pass_steps(&self) -> &PassSteps {
         &self.pass_steps
+    }
+
+    pub(crate) fn clear_pass_steps(&mut self) {
+        self.pass_steps.clear();
+    }
+
+    pub(crate) fn step_pass<T>(&mut self, name: &'static str, run: impl FnOnce() -> T) -> T {
+        self.pass_steps.step(name, run)
     }
 
     #[cfg(any(test, feature = "testkit"))]
