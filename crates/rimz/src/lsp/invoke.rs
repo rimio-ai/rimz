@@ -116,7 +116,7 @@ pub struct UnknownServer {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerSelectErr {
-    #[error("{0}")]
+    #[error(transparent)]
     Held(#[from] crate::trust::HeldItemRefusal),
     #[error(transparent)]
     Unknown(#[from] UnknownServer),

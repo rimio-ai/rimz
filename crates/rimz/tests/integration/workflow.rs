@@ -3765,3 +3765,110 @@ fn repo_workflow_escaping_symlink_refuses_before_and_after_grant() {
         "{trusted_stderr}"
     );
 }
+
+#[test]
+fn repo_workflow_validate_refuses_embedded_definition_reaching_held_repo_item() {
+    let env = room();
+    fs::create_dir_all(env.project_root.join(".rimz/agents")).unwrap();
+    fs::write(
+        env.project_root.join(".rimz/agents/helper.md"),
+        "---\ndescription: Repo helper\nharness: claude\n---\nHelper.\n",
+    )
+    .unwrap();
+    install_repo_workflow(
+        &env.project_root,
+        "ship",
+        &workflow_script("ship", "ship it", None, "return 1"),
+    );
+    fs::create_dir_all(env.project_root.join(".rimz/workflows/ship/agents")).unwrap();
+    fs::write(
+        env.project_root
+            .join(".rimz/workflows/ship/agents/worker.md"),
+        "---\ndescription: Ship worker\nextends: helper\n---\nWorker.\n",
+    )
+    .unwrap();
+
+    let grant_wf = command(&env, &["trust", "grant", "workflow:ship"]);
+    assert!(grant_wf.status.success(), "{}", text(&grant_wf));
+
+    let held_val = command(&env, &["workflow", "validate", "ship"]);
+    let held_out = text(&held_val);
+    assert!(
+        !held_val.status.success()
+            && held_out.contains("agent:helper")
+            && held_out.contains("rimz trust grant agent:helper"),
+        "validate must refuse embedded definition reaching held repo agent: {held_out}"
+    );
+
+    fs::create_dir_all(env.project_root.join(".rimz/traits")).unwrap();
+    fs::write(
+        env.project_root.join(".rimz/traits/audit.md"),
+        "---\ndescription: Audit trait\n---\nAudit.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(env.project_root.join(".rimz/workflows/ship/subagents")).unwrap();
+    fs::write(
+        env.project_root
+            .join(".rimz/workflows/ship/subagents/checker.md"),
+        "---\ndescription: Ship checker\nharness: claude\ntraits: [audit]\n---\nCheck.\n\n${traits}\n",
+    )
+    .unwrap();
+    let regrant_wf = command(&env, &["trust", "grant", "workflow:ship"]);
+    assert!(regrant_wf.status.success(), "{}", text(&regrant_wf));
+
+    let both_held = command(&env, &["workflow", "validate", "ship"]);
+    let both_out = text(&both_held);
+    assert!(
+        !both_held.status.success()
+            && both_out.contains("rimz trust grant agent:helper")
+            && both_out.contains("rimz trust grant trait:audit"),
+        "validate must report every held embedded dependency: {both_out}"
+    );
+
+    let grant_helper = command(&env, &["trust", "grant", "agent:helper"]);
+    assert!(grant_helper.status.success(), "{}", text(&grant_helper));
+    let grant_audit = command(&env, &["trust", "grant", "trait:audit"]);
+    assert!(grant_audit.status.success(), "{}", text(&grant_audit));
+
+    let ok_val = command(&env, &["workflow", "validate", "ship"]);
+    let ok_out = text(&ok_val);
+    assert!(
+        ok_val.status.success() && ok_out.contains("ship: ship it"),
+        "validate should pass once reached repo items are granted: {ok_out}"
+    );
+}
+
+#[test]
+fn workflow_step_failure_names_held_refusal_once() {
+    let env = room();
+    install_repo_workflow(
+        &env.project_root,
+        "held_wf",
+        &workflow_script("held_wf", "Held child", None, "return 1"),
+    );
+    install(
+        &env,
+        "caller",
+        "await workflow({ name: 'held_wf' })\nreturn 1",
+    );
+
+    let id = start(&env, "caller");
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(1), "{waited}");
+
+    let shown = show(&env, &id);
+    assert_eq!(shown["run"]["state"], "failed", "{shown:#}");
+    let reason = shown["record"]["ended"]["ending"]["reason"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected ending failure reason: {shown:#}"));
+    assert_eq!(
+        reason.matches("rimz trust grant workflow:held_wf").count(),
+        1,
+        "stored workflow step failure must name the held refusal once: {reason}"
+    );
+    assert_eq!(
+        reason.matches("repository item workflow:held_wf").count(),
+        1,
+        "stored workflow step failure must not duplicate the refusal text: {reason}"
+    );
+}

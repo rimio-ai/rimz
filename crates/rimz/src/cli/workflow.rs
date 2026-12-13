@@ -855,7 +855,20 @@ fn validate(target: &Path, globals: &super::GlobalFlags) -> Result<()> {
             rimz::harness::workflow_precedence::InstalledWorkflowCatalog::load(&project_root)?;
         let failures = if catalog.is_granted_repo(name) {
             let effective = rimz::config::effective::load(&machine, &project_root)?;
-            effective.workflow_embedded_failures(name).to_vec()
+            let mut failures = effective.workflow_embedded_failures(name).to_vec();
+            let held = effective.workflow_embedded_held(name);
+            if failures.is_empty()
+                && let [single] = held.as_slice()
+            {
+                return Err(anyhow::Error::new((*single).clone()));
+            }
+            for refusal in held {
+                let detail = refusal.to_string();
+                if !failures.contains(&detail) {
+                    failures.push(detail);
+                }
+            }
+            failures
         } else {
             let mut covered = std::collections::BTreeSet::new();
             let mut failures = Vec::new();

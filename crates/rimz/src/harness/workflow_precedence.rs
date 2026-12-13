@@ -7,7 +7,7 @@ use crate::trust::{HeldItemRefusal, RepoWorkflowEntry, RepoWorkflowScan, TrustEr
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkflowPrecedenceErr {
-    #[error("{0}")]
+    #[error(transparent)]
     Held(#[from] HeldItemRefusal),
     #[error("{name}: {reason}")]
     Refused { name: String, reason: String },

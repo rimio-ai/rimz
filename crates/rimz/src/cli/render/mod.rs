@@ -259,14 +259,216 @@ fn write_report_with_args(
     Ok(())
 }
 
+fn held_in_effective(
+    err: &rimz::config::effective::EffectiveConfigErr,
+) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::config::effective::EffectiveConfigErr::Held(refusal) => Some(refusal),
+        _ => None,
+    }
+}
+
+fn held_in_login(err: &rimz::agents::login::RoomLoginErr) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::agents::login::RoomLoginErr::Blocked(refusal) => Some(refusal),
+        rimz::agents::login::RoomLoginErr::Resolution(inner) => held_in_login(inner),
+        _ => None,
+    }
+}
+
+fn held_in_compile(
+    err: &rimz::harness::launch::AgentProcessCompileErr,
+) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::harness::launch::AgentProcessCompileErr::BlockedEnv(refusal) => Some(refusal),
+        rimz::harness::launch::AgentProcessCompileErr::Login(login) => held_in_login(login),
+        _ => None,
+    }
+}
+
+fn held_in_store(err: &rimz::store::StoreErr) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::store::StoreErr::RoomLogin(login) => held_in_login(login),
+        _ => None,
+    }
+}
+
+fn held_in_send(err: &rimz::message::send::SendErr) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::message::send::SendErr::Store(store) => held_in_store(store),
+        rimz::message::send::SendErr::Hibernate(rimz::harness::hibernate::HibernateErr::Store(
+            store,
+        )) => held_in_store(store),
+        _ => None,
+    }
+}
+
+fn held_in_deliver(
+    err: &rimz::message::deliver::DeliverErr,
+) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::message::deliver::DeliverErr::Store(store) => held_in_store(store),
+        rimz::message::deliver::DeliverErr::Send(send) => held_in_send(send),
+        rimz::message::deliver::DeliverErr::Produce(rimz::sidebar::produce::ProduceErr::Store(
+            store,
+        )) => held_in_store(store),
+        _ => None,
+    }
+}
+
+fn held_in_dispatch(
+    err: &rimz::message::dispatch::DispatchErr,
+) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::message::dispatch::DispatchErr::Store(store) => held_in_store(store),
+        rimz::message::dispatch::DispatchErr::Deliver(deliver) => held_in_deliver(deliver),
+        rimz::message::dispatch::DispatchErr::Login(login) => held_in_login(login),
+        rimz::message::dispatch::DispatchErr::Resolution(
+            rimz::sidebar::produce::ProduceErr::Store(store),
+        ) => held_in_store(store),
+        _ => None,
+    }
+}
+
+fn held_in_flip(err: &rimz::harness::team_stage::FlipErr) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::harness::team_stage::FlipErr::Store(store) => held_in_store(store),
+        rimz::harness::team_stage::FlipErr::Dispatch(dispatch) => held_in_dispatch(dispatch),
+        _ => None,
+    }
+}
+
+fn held_in_swap(err: &rimz::launcher::swap::SwapErr) -> Option<&rimz::trust::HeldItemRefusal> {
+    match err {
+        rimz::launcher::swap::SwapErr::Store(store) => held_in_store(store),
+        rimz::launcher::swap::SwapErr::Config(effective) => held_in_effective(effective),
+        rimz::launcher::swap::SwapErr::Planning(inner) => find_held_refusal(inner),
+        _ => None,
+    }
+}
+
+fn find_held_refusal(error: &anyhow::Error) -> Option<&rimz::trust::HeldItemRefusal> {
+    use rimz::agents::login::RoomLoginErr;
+    use rimz::config::effective::EffectiveConfigErr;
+    use rimz::harness::hibernate::HibernateErr;
+    use rimz::harness::launch::{AgentProcessCompileErr, AgentProcessStageErr};
+    use rimz::harness::launch_plan::LaunchPlanErr;
+    use rimz::harness::plan::ResolveLaunchError;
+    use rimz::harness::team_stage::{CohortFlipErr, FlipErr};
+    use rimz::harness::workflow_precedence::WorkflowPrecedenceErr;
+    use rimz::launcher::molt::MoltErr;
+    use rimz::launcher::swap::SwapErr;
+    use rimz::lsp::LspErr;
+    use rimz::lsp::invoke::ServerSelectErr;
+    use rimz::lsp::query::QueryErr;
+    use rimz::message::compact::CompactErr;
+    use rimz::message::deliver::DeliverErr;
+    use rimz::message::dispatch::DispatchErr;
+    use rimz::message::send::SendErr;
+    use rimz::sidebar::produce::ProduceErr;
+    use rimz::store::StoreErr;
+    use rimz::trust::HeldItemRefusal;
+
+    error.chain().find_map(|cause| {
+        if let Some(refusal) = cause.downcast_ref::<HeldItemRefusal>() {
+            return Some(refusal);
+        }
+        if let Some(err) = cause.downcast_ref::<EffectiveConfigErr>() {
+            return held_in_effective(err);
+        }
+        if let Some(WorkflowPrecedenceErr::Held(refusal)) =
+            cause.downcast_ref::<WorkflowPrecedenceErr>()
+        {
+            return Some(refusal);
+        }
+        if let Some(LspErr::Held(refusal)) = cause.downcast_ref::<LspErr>() {
+            return Some(refusal);
+        }
+        if let Some(QueryErr::Failed(LspErr::Held(refusal))) = cause.downcast_ref::<QueryErr>() {
+            return Some(refusal);
+        }
+        if let Some(ServerSelectErr::Held(refusal)) = cause.downcast_ref::<ServerSelectErr>() {
+            return Some(refusal);
+        }
+        if let Some(err) = cause.downcast_ref::<RoomLoginErr>() {
+            return held_in_login(err);
+        }
+        if let Some(err) = cause.downcast_ref::<AgentProcessCompileErr>() {
+            return held_in_compile(err);
+        }
+        if let Some(AgentProcessStageErr::Compile(err)) =
+            cause.downcast_ref::<AgentProcessStageErr>()
+        {
+            return held_in_compile(err);
+        }
+        if let Some(err) = cause.downcast_ref::<LaunchPlanErr>() {
+            return match err {
+                LaunchPlanErr::Process(AgentProcessStageErr::Compile(compile)) => {
+                    held_in_compile(compile)
+                }
+                LaunchPlanErr::Login(login) => held_in_login(login),
+                _ => None,
+            };
+        }
+        if let Some(ResolveLaunchError::Effective(err)) = cause.downcast_ref::<ResolveLaunchError>()
+        {
+            return held_in_effective(err);
+        }
+        if let Some(err) = cause.downcast_ref::<StoreErr>() {
+            return held_in_store(err);
+        }
+        if let Some(HibernateErr::Store(store)) = cause.downcast_ref::<HibernateErr>() {
+            return held_in_store(store);
+        }
+        if let Some(ProduceErr::Store(store)) = cause.downcast_ref::<ProduceErr>() {
+            return held_in_store(store);
+        }
+        if let Some(err) = cause.downcast_ref::<SendErr>() {
+            return held_in_send(err);
+        }
+        if let Some(err) = cause.downcast_ref::<DeliverErr>() {
+            return held_in_deliver(err);
+        }
+        if let Some(err) = cause.downcast_ref::<CompactErr>() {
+            return match err {
+                CompactErr::Store(store) => held_in_store(store),
+                CompactErr::Deliver(deliver) => held_in_deliver(deliver),
+                _ => None,
+            };
+        }
+        if let Some(err) = cause.downcast_ref::<DispatchErr>() {
+            return held_in_dispatch(err);
+        }
+        if let Some(err) = cause.downcast_ref::<FlipErr>() {
+            return held_in_flip(err);
+        }
+        if let Some(err) = cause.downcast_ref::<CohortFlipErr>() {
+            return match err {
+                CohortFlipErr::Config(effective) => held_in_effective(effective),
+                CohortFlipErr::Flip(flip) => held_in_flip(flip),
+                _ => None,
+            };
+        }
+        if let Some(err) = cause.downcast_ref::<SwapErr>() {
+            return held_in_swap(err);
+        }
+        if let Some(err) = cause.downcast_ref::<MoltErr>() {
+            return match err {
+                MoltErr::Swap(swap) => held_in_swap(swap),
+                MoltErr::Other(inner) => find_held_refusal(inner),
+                _ => None,
+            };
+        }
+        None
+    })
+}
+
 pub(crate) fn write_legacy_trust_notice(
     w: &mut impl Write,
     error: &anyhow::Error,
 ) -> std::io::Result<()> {
-    if let Some(root) = error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<rimz::trust::HeldItemRefusal>())
-        .and_then(rimz::trust::HeldItemRefusal::project_root)
+    if let Some(root) =
+        find_held_refusal(error).and_then(rimz::trust::HeldItemRefusal::project_root)
         && matches!(rimz::trust::consume_legacy_notice(root), Ok(true))
     {
         writeln!(

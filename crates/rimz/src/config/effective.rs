@@ -31,7 +31,7 @@ pub enum EffectiveConfigErr {
         #[source]
         diagnosis: Box<ConfigFileDiagnosis>,
     },
-    #[error("{0}")]
+    #[error(transparent)]
     Held(#[from] HeldItemRefusal),
 }
 
@@ -982,6 +982,18 @@ impl LaunchAgents {
         self.repo_workflow_failures
             .get(workflow)
             .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn workflow_embedded_held(&self, workflow: &str) -> Vec<&HeldItemRefusal> {
+        let mut refusals = Vec::new();
+        for (key, refusal) in self.held_agents.iter().chain(self.held_subagents.iter()) {
+            if super::split_embedded_profile(key).is_some_and(|(owner, _)| owner == workflow)
+                && !refusals.contains(&refusal)
+            {
+                refusals.push(refusal);
+            }
+        }
+        refusals
     }
 
     pub(crate) fn machine_failed_definitions(&self) -> BTreeMap<String, String> {
