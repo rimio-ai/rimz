@@ -583,3 +583,45 @@ fn handover_keeps_raw_lease_open_through_acquire_when_adoption_fails() {
     );
     assert!(err.err() == Some("after_cloexec") && (&peer).read(&mut [0]).unwrap() == 0);
 }
+
+#[test]
+fn refresh_command_restores_user_temp_env_over_captured_sandbox_temp() {
+    let frame_env = BTreeMap::from([
+        ("TMPDIR".to_owned(), "/agent/unit/tmp".to_owned()),
+        (
+            "CLAUDE_CODE_TMPDIR".to_owned(),
+            "/agent/unit/tmp".to_owned(),
+        ),
+        ("RIMZ_USER_TMPDIR".to_owned(), "/user/tmp".to_owned()),
+        (
+            "RIMZ_TEMP_ROOT_KEYS".to_owned(),
+            "CLAUDE_CODE_TMPDIR".to_owned(),
+        ),
+    ]);
+    let envs = crate::utils::env::with_frame(frame_env, std::path::PathBuf::from("/"), || {
+        let mut command = crate::child_process::command("true");
+        configure_refresh_command(&mut command, &["agents".to_owned()]);
+        command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    });
+
+    assert_eq!(envs.get("TMPDIR"), Some(&Some("/user/tmp".to_owned())));
+    for removed in [
+        "CLAUDE_CODE_TMPDIR",
+        "RIMZ_USER_TMPDIR",
+        "RIMZ_TEMP_ROOT_KEYS",
+    ] {
+        assert_eq!(
+            envs.get(removed).cloned().flatten(),
+            None,
+            "{removed} must not reach the refresh helper"
+        );
+    }
+}
