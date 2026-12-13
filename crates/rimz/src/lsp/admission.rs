@@ -675,10 +675,7 @@ pub(super) fn select_server(
         )));
     }
     for marker in &config.root_markers {
-        if Path::new(marker)
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-        {
+        if !crate::config::LspServerConfig::is_checkout_relative_marker(marker) {
             return Err(LspErr::Configuration(format!(
                 "language server {server}: root-markers must be relative to the checkout"
             )));
