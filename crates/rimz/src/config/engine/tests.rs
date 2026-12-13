@@ -2096,3 +2096,240 @@ fn check_bare_harness_refuses_pin_and_missing_model_and_accepts_model_or_tier() 
         Err(HarnessRefusal::NoModelSupport { harness: droid })
     );
 }
+
+#[test]
+fn pick_tier_keeps_first_blocked_dependency_and_into_definition_err_preserves_it() {
+    let first_dep = DefinitionCause::DependsOnFailed {
+        name: "first_dep".to_owned(),
+        subagent: false,
+    };
+    let second_dep = DefinitionCause::DependsOnFailed {
+        name: "second_dep".to_owned(),
+        subagent: true,
+    };
+    let tiers = World::default()
+        .tiers("senior = [\"opus\", \"astra\"]")
+        .tiers;
+
+    let run = |preference: TierPreference,
+               causes: BTreeMap<&'static str, DefinitionCause>|
+     -> EngineErr {
+        let mut build = |kind: &str, _: Option<&'static Variant>, _: Option<&str>| {
+            let cause = causes
+                .get(kind)
+                .cloned()
+                .expect("test probe only visits broken kinds");
+            Err::<(), _>(DefinitionErr {
+                path: PathBuf::from("probe.md"),
+                message: format!("{kind} does not build"),
+                cause,
+            })
+        };
+        let mut unavailable = |_: &str, _: &str| None;
+        let mut probe = Probe {
+            build: &mut build,
+            unavailable: &mut unavailable,
+        };
+        file(
+            &lines("", None),
+            Some(ModelTier::Senior),
+            &preference,
+            &tiers,
+            &mut probe,
+        )
+        .expect_err("all senior kinds fail to build")
+    };
+
+    let both_failed =
+        BTreeMap::from([("claude", first_dep.clone()), ("codex", second_dep.clone())]);
+
+    let table_order_err = run(prefer(None), both_failed.clone());
+    assert!(
+        matches!(
+            &table_order_err,
+            EngineErr::NoEligible {
+                blocked: Some(cause),
+                ..
+            } if *cause == first_dep
+        ),
+        "walk order claude-then-codex must record the first blocked dependency, got {table_order_err:?}"
+    );
+    let table_def_err = table_order_err.into_definition_err(Path::new("agent.md"));
+    assert_eq!(table_def_err.path, PathBuf::from("agent.md"));
+    assert_eq!(
+        table_def_err.cause, first_dep,
+        "into_definition_err must preserve NoEligible.blocked as DefinitionErr.cause"
+    );
+
+    let preferred_codex_err = run(prefer(Some("codex")), both_failed);
+    assert!(
+        matches!(
+            &preferred_codex_err,
+            EngineErr::NoEligible {
+                blocked: Some(cause),
+                ..
+            } if *cause == second_dep
+        ),
+        "walk order codex-then-claude must record codex's blocked dependency first, got {preferred_codex_err:?}"
+    );
+    assert_eq!(
+        preferred_codex_err
+            .into_definition_err(Path::new("agent.md"))
+            .cause,
+        second_dep,
+        "into_definition_err must preserve the walk's first blocked dependency"
+    );
+
+    let invalid_only_err = run(
+        prefer(None),
+        BTreeMap::from([
+            ("claude", DefinitionCause::Invalid),
+            ("codex", DefinitionCause::Invalid),
+        ]),
+    );
+    assert!(
+        matches!(
+            &invalid_only_err,
+            EngineErr::NoEligible { blocked: None, .. }
+        ),
+        "non-dependency exclusions must leave blocked empty, got {invalid_only_err:?}"
+    );
+    assert_eq!(
+        invalid_only_err
+            .into_definition_err(Path::new("agent.md"))
+            .cause,
+        DefinitionCause::Invalid
+    );
+}
+
+#[test]
+fn tier_builds_probes_each_kind_once_with_its_first_entry_model() {
+    let tiers = World::default().tiers;
+
+    let mut native_calls = Vec::new();
+    let mut native_build = |kind: &str,
+                            _: Option<&'static Variant>,
+                            model: Option<&str>|
+     -> Result<String, DefinitionErr> {
+        native_calls.push((kind.to_owned(), model.map(str::to_owned)));
+        Ok(format!("{kind}:{}", model.unwrap_or("-")))
+    };
+    let mut unavailable = |_: &str, _: &str| None;
+    let (built, exclusions) = tier_builds(
+        &tiers,
+        ModelTier::Intern,
+        &prefer(None),
+        ("", None),
+        None,
+        &mut Probe {
+            build: &mut native_build,
+            unavailable: &mut unavailable,
+        },
+    );
+    assert_eq!(
+        native_calls,
+        vec![
+            ("codex".to_owned(), Some("luna".to_owned())),
+            ("claude".to_owned(), Some("haiku".to_owned())),
+        ],
+        "unpinned tier_builds must build each kind once under its first entry's model"
+    );
+    assert_eq!(built.get("codex").map(String::as_str), Some("codex:luna"));
+    assert_eq!(
+        built.get("claude").map(String::as_str),
+        Some("claude:haiku")
+    );
+    assert!(exclusions.is_empty());
+
+    let mut excluded_calls = Vec::new();
+    let mut excluded_build = |kind: &str,
+                              _: Option<&'static Variant>,
+                              model: Option<&str>|
+     -> Result<(), DefinitionErr> {
+        excluded_calls.push((kind.to_owned(), model.map(str::to_owned)));
+        if kind == "codex" {
+            Err(DefinitionErr {
+                path: PathBuf::from("probe.md"),
+                message: "codex failed".to_owned(),
+                cause: DefinitionCause::Invalid,
+            })
+        } else {
+            Ok(())
+        }
+    };
+    let (built, exclusions) = tier_builds(
+        &tiers,
+        ModelTier::Intern,
+        &prefer(None),
+        ("", None),
+        None,
+        &mut Probe {
+            build: &mut excluded_build,
+            unavailable: &mut unavailable,
+        },
+    );
+    assert_eq!(
+        excluded_calls,
+        vec![
+            ("codex".to_owned(), Some("luna".to_owned())),
+            ("claude".to_owned(), Some("haiku".to_owned())),
+        ],
+        "excluded kind must not be probed again on higher tier rows"
+    );
+    assert!(built.contains_key("claude"));
+    assert!(exclusions.contains_key("codex"));
+
+    let mut client_calls = Vec::new();
+    let mut client_build = |kind: &str,
+                            _: Option<&'static Variant>,
+                            model: Option<&str>|
+     -> Result<(), DefinitionErr> {
+        client_calls.push((kind.to_owned(), model.map(str::to_owned)));
+        Ok(())
+    };
+    let (client_built, client_exclusions) = tier_builds(
+        &tiers,
+        ModelTier::Intern,
+        &prefer(Some("opencode")),
+        ("opencode", mini()),
+        None,
+        &mut Probe {
+            build: &mut client_build,
+            unavailable: &mut unavailable,
+        },
+    );
+    assert_eq!(
+        client_calls,
+        vec![("opencode".to_owned(), None)],
+        "multi-provider family must build that one engine once without a pinned model"
+    );
+    assert!(client_built.contains_key("opencode"));
+    assert!(client_exclusions.is_empty());
+
+    let mut pinned_calls = Vec::new();
+    let mut pinned_build = |kind: &str,
+                            _: Option<&'static Variant>,
+                            model: Option<&str>|
+     -> Result<(), DefinitionErr> {
+        pinned_calls.push((kind.to_owned(), model.map(str::to_owned)));
+        Ok(())
+    };
+    let (pinned_built, pinned_exclusions) = tier_builds(
+        &tiers,
+        ModelTier::Intern,
+        &prefer(None),
+        ("pi", None),
+        Some(rt("pi")),
+        &mut Probe {
+            build: &mut pinned_build,
+            unavailable: &mut unavailable,
+        },
+    );
+    assert_eq!(
+        pinned_calls,
+        vec![("pi".to_owned(), Some("luna".to_owned()))],
+        "pinned harness must build once under its first runs_tier_model-eligible entry"
+    );
+    assert!(pinned_built.contains_key("pi"));
+    assert!(pinned_exclusions.is_empty());
+}
