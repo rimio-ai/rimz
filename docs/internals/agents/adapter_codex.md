@@ -115,6 +115,10 @@ Codex opts into `InstallationCapability::hook_trust_choice`: its startup review 
 | unattended launch | refuses with a short user-action fix |
 | rebirth | skips the agent with a short user-run fix: `rimz agents resume @handle` for flat resumed sessions, and `rimz agents <kind>` for a resumed or fresh team seat, appending `--account <name>` when the seat's account differs from (or cannot be confirmed against) the room default |
 
+`crates/rimz/src/config/definitions/mod.rs::hook_trust_fix` reduces a team seat to `rimz agents <kind>`, with `--account <account>` when an account is set. A launch is a team seat when its caller sets `team`, or when it is a `resume` relaunch of an agent with a team and role or of a dotted profile. Naming the team or role would not reach the trust prompt: a team launch or seat resume takes the unattended `Team` launch class and refuses untrusted hooks again, and a bare profile or role name run in a live team's lane is qualified back to the team spec or refused as ambiguous, while a built-in kind cannot be a role handle.
+
+A fresh launch outside a team keeps its profile only when that profile is not dotted and resolves to a non-failed, non-base, non-tiered row for `kind`, because a tiered profile launched without `--harness` walks across providers and may not reach `kind`.
+
 The Environment listing stays in the launch prompt when untrusted hooks fail `launch_plan::compile`'s check, and trusting later adds no duplicate prompt-submit listing.
 
 ### Routine command rules
