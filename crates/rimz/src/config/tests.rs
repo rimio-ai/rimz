@@ -5017,3 +5017,46 @@ fn disabled_notifications_stay_off_and_unvalidated_across_strict_and_lenient_loa
     let parsed = MachineConfig::parse_text(&path, raw, &agents_home).expect("parse_text");
     assert!(!parsed.notifications.enabled);
 }
+
+#[test]
+fn idle_compact_typos_fail_parsing_while_legacy_values_return_removed_key() {
+    let dir = tempdir().expect("tempdir");
+    for raw in [
+        "[harness]\nidle_compact = \"auto\"\n",
+        "[harness]\nidle_compact = \"always\"\n",
+        "[harness]\nidle_compact = \"on\"\n",
+        "[harness]\nidle_compact = \"25m\"\n",
+        "[harness]\nidle_compact = \"2h\"\n",
+        "[harness]\nidle_compact = \"0s\"\n",
+        "[harness]\nidle_compact = \"off\"\nidle_compact_after = \"59m\"\n",
+    ] {
+        let err = load_no_fragments(&write_named(&dir, "config.toml", raw))
+            .expect_err("retired idle_compact config must fail");
+        match &err {
+            ConfigErr::RemovedKey { detail, .. } => {
+                assert!(detail.contains("run `rimz setup`"), "{raw:?}: {detail}");
+                assert!(
+                    err.to_string().starts_with("removed config key in "),
+                    "{raw:?}: {err}"
+                );
+            }
+            other => panic!("expected RemovedKey for {raw:?}, got {other:?}"),
+        }
+    }
+
+    let expected = IdleCompactParseError.to_string();
+    for bad in ["100kk", "1M", "banana", "0", "70%"] {
+        let raw = format!("[harness]\nidle_compact = \"{bad}\"\n");
+        let err = load_no_fragments(&write_named(&dir, "config.toml", &raw))
+            .expect_err("typo idle_compact must fail");
+        match err {
+            ConfigErr::Parse { diagnosis, .. } => {
+                assert!(
+                    diagnosis.to_string().contains(&expected),
+                    "{bad:?}: {diagnosis}"
+                );
+            }
+            other => panic!("expected Parse for typo {bad:?}, got {other:?}"),
+        }
+    }
+}

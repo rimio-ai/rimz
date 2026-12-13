@@ -180,7 +180,7 @@ These keys follow the general rule, and `set` checks their format:
 
 Strict loads (`get`, and the validation inside `set`) refuse a `config.toml` that holds a retired setting, and name the fix:
 
-- `harness.idle_compact_after`, or an `idle_compact` value that is not `off` or a token floor (`auto`, `always`, `on`, or a duration such as `25m`): run `rimz setup`, or run `rimz config set harness.idle_compact 100k` and delete `idle_compact_after`. See [setup's repair](../../guide/setup.md) for keeping current preferences.
+- `harness.idle_compact_after`, or a recognized retired `idle_compact` value (`auto`, `always`, `on`, or a duration such as `25m`): run `rimz setup`, or run `rimz config set harness.idle_compact 100k` and delete `idle_compact_after`. See [setup's repair](../../guide/setup.md) for keeping current preferences.
 - A `[agents.profiles]`, `[agents.teams]`, `[subagents.profiles]`, or `[profiles]` table: move each entry into its Markdown definition file.
 - `[throttle] check` or `[throttle] check-timeout`: refused as removed; delete the key from `~/.rimz/config.toml` (`[middleware] launch` replaces them).
 

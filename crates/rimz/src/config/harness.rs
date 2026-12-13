@@ -288,6 +288,10 @@ impl FromStr for IdleCompact {
     }
 }
 
+pub(super) fn is_retired_idle_compact_value(raw: &str) -> bool {
+    matches!(raw.trim(), "auto" | "always" | "on") || parse_compact_duration(raw).is_ok()
+}
+
 impl Serialize for IdleCompact {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)

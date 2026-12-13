@@ -3123,6 +3123,42 @@ fn retired_idle_compaction_is_rejected_then_removed_preserving_other_settings() 
 }
 
 #[test]
+fn retire_idle_compact_keys_preserves_unrecognized_typos() {
+    for bad in ["100kk", "1M", "banana", "0", "70%"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let text = format!("[harness]\nidle_compact = \"{bad}\"\n");
+        std::fs::write(&path, &text).unwrap();
+        let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+            &path,
+            dir.path().join("agents-home"),
+        ));
+        let removed = editor.retire_idle_compact_keys().unwrap();
+        assert!(removed.is_empty(), "{bad}: {removed:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[harness]\nidle_compact = \"100kk\"\nidle_compact_after = \"59m\"\n",
+    )
+    .unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+    assert_eq!(
+        editor.retire_idle_compact_keys().unwrap(),
+        vec!["harness.idle_compact_after".to_owned()]
+    );
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(after.contains("idle_compact = \"100kk\""), "{after}");
+    assert!(!after.contains("idle_compact_after"), "{after}");
+}
+
+#[test]
 fn gc_older_than_is_a_validated_duration_string() {
     for name in ["gc.older_than", "gc.tmp_grace"] {
         let key = parse_key(name).expect("key");

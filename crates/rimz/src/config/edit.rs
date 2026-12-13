@@ -656,7 +656,7 @@ impl ConfigEditor {
             if let Some(mode) = harness
                 .get("idle_compact")
                 .and_then(Item::as_str)
-                .filter(|mode| mode.parse::<super::IdleCompact>().is_err())
+                .filter(|mode| super::harness::is_retired_idle_compact_value(mode))
             {
                 removed.push(format!("harness.idle_compact = \"{mode}\""));
                 harness.remove("idle_compact");
