@@ -383,8 +383,16 @@ impl<'a> PackOverride<'a> {
                         .collect(),
                 )
             } else {
-                serde_saphyr::from_str(value)
-                    .map_err(|error| refuse(format!("is not one YAML value: {error}")))?
+                let parsed: serde_json::Value = serde_saphyr::from_str_with_options(
+                    value,
+                    serde_saphyr::options! {
+                        strict_booleans: true,
+                        leading_zero_numbers_as_strings: true,
+                        non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::AsString,
+                    },
+                )
+                .map_err(|error| refuse(format!("is not one YAML value: {error}")))?;
+                preserve_string_field_text(field, value, parsed)
             };
             match entries.iter_mut().find(|(key, _)| key == field) {
                 Some(entry) => entry.1 = parsed,
@@ -467,6 +475,40 @@ pub fn reset_identical<'a>(
         }
     }
     outcomes
+}
+
+fn is_non_null_scalar(value: &serde_json::Value) -> bool {
+    !matches!(
+        value,
+        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_)
+    )
+}
+
+fn preserve_string_field_text(
+    field: &str,
+    raw: &str,
+    parsed: serde_json::Value,
+) -> serde_json::Value {
+    if matches!(
+        field,
+        "harness" | "description" | "model" | "tier" | "effort" | "headroom"
+    ) && is_non_null_scalar(&parsed)
+        && let Ok(text) = frontmatter::from_yaml::<String>(raw)
+    {
+        return serde_json::Value::String(text);
+    }
+    if matches!(
+        field,
+        "traits" | "tools" | "capabilities" | "allowed-tools" | "subagents" | "skills" | "mcps"
+    ) && let serde_json::Value::Array(items) = &parsed
+        && items.iter().all(is_non_null_scalar)
+        && let Ok(values) = frontmatter::from_yaml::<Vec<String>>(raw)
+    {
+        return serde_json::Value::Array(
+            values.into_iter().map(serde_json::Value::String).collect(),
+        );
+    }
+    parsed
 }
 
 fn yaml_lines(entries: &[(String, serde_json::Value)]) -> String {

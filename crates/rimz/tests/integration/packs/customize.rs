@@ -1051,3 +1051,75 @@ fn customize_checks_every_target_and_field_before_writing_any() {
         assert!(entries.is_empty(), "{tree} holds {entries:?}");
     }
 }
+
+#[test]
+fn customize_set_preserves_yaml_1_1_booleans_and_leading_zero_strings() {
+    let env = Env::new();
+    writer(&env);
+    env.rimz()
+        .args([
+            "packs",
+            "customize",
+            "crew:writer",
+            "--set",
+            "model=no",
+            "--set",
+            "skills=[no, on, 007, 1_000, 4.50, 0x10]",
+            "--set",
+            "fast=off",
+            "--set",
+            "idle-compact=off",
+            "--set",
+            "smart-compact=off",
+            "--set",
+            "keep-warm=off",
+            "--set",
+            "model-reminder=false",
+        ])
+        .assert()
+        .success();
+    let fm = frontmatter(&env.agents_home().join("agents/writer.md"));
+    assert_eq!(fm["model"], "no");
+    assert_eq!(
+        fm["skills"],
+        serde_json::json!(["no", "on", "007", "1_000", "4.50", "0x10"])
+    );
+    assert_eq!(fm["fast"], "off");
+    assert_eq!(fm["idle-compact"], "off");
+    assert_eq!(fm["smart-compact"], "off");
+    assert_eq!(fm["keep-warm"], "off");
+    assert_eq!(fm["model-reminder"], false);
+    let profiles = json(&env, &["agents", "profiles", "--json"]);
+    let row = profiles
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "writer")
+        .unwrap();
+    assert_eq!(row["model"], "no", "{row}");
+
+    for value in ["on", "007", "1_000", "4.50", "0x10", "true"] {
+        let env = Env::new();
+        writer(&env);
+        env.rimz()
+            .args([
+                "packs",
+                "customize",
+                "crew:writer",
+                "--set",
+                &format!("model={value}"),
+            ])
+            .assert()
+            .success();
+        let fm = frontmatter(&env.agents_home().join("agents/writer.md"));
+        assert_eq!(fm["model"], value);
+        let profiles = json(&env, &["agents", "profiles", "--json"]);
+        let row = profiles
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "writer")
+            .unwrap();
+        assert_eq!(row["model"], value, "{row}");
+    }
+}
