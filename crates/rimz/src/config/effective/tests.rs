@@ -9492,3 +9492,61 @@ fn block_unavailable_team_surfaces_definition_failure_for_team_dot_role() {
         );
     }
 }
+
+#[test]
+fn refused_project_task_preserves_stripped_state_fields_in_raw() {
+    let project = tempdir().expect("project");
+    let config = tempdir().expect("config");
+    write_project_config(
+        &project,
+        "[tasks.old_every]\n\
+         every = \"5m\"\n\
+         dir = \"/tmp/linked\"\n\
+         wait = { kind = \"codex\", session = \"sess\", handle = \"@codex\" }\n\
+         args = [\"true\"]\n\
+         timeout = \"1m\"\n\
+         \n\
+         [tasks.unknown_field]\n\
+         agent = \"codex\"\n\
+         root = \"/tmp/other\"\n\
+         watch = \"cargo test\"\n\
+         cron = \"0 * * * *\"\n\
+         \n\
+         [tasks.removed_signal]\n\
+         signal = \"ci.passed\"\n\
+         loop-task = \"other\"\n\
+         args = [\"true\"]\n\
+         timeout = \"1m\"\n",
+    );
+
+    let loaded = load_project_tasks(project.path(), config.path()).expect("project tasks");
+
+    let old_every = &loaded.tasks.0["old_every"];
+    let old_every_refused = old_every.refused.as_ref().expect("old_every must refuse");
+    assert_eq!(
+        old_every_refused.raw["dir"],
+        serde_json::json!("/tmp/linked")
+    );
+    assert_eq!(
+        old_every_refused.raw["wait"]["session"],
+        serde_json::json!("sess")
+    );
+    assert_eq!(old_every_refused.raw["every"], serde_json::json!("5m"));
+    assert_eq!(
+        serde_json::to_value(old_every).unwrap()["dir"],
+        serde_json::json!("/tmp/linked")
+    );
+
+    let unknown = &loaded.tasks.0["unknown_field"];
+    assert_eq!(unknown.root, project.path());
+    let unknown_refused = unknown.refused.as_ref().expect("unknown_field must refuse");
+    assert_eq!(unknown_refused.raw["root"], serde_json::json!("/tmp/other"));
+    assert_eq!(
+        unknown_refused.raw["watch"],
+        serde_json::json!("cargo test")
+    );
+
+    let signal = &loaded.tasks.0["removed_signal"];
+    let signal_refused = signal.refused.as_ref().expect("removed_signal must refuse");
+    assert_eq!(signal_refused.raw["loop-task"], serde_json::json!("other"));
+}
