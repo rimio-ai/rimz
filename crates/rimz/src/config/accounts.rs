@@ -34,7 +34,7 @@ pub struct AccountCap {
 }
 
 impl AccountCap {
-    pub(crate) fn as_usd(self) -> f64 {
+    pub(super) fn as_usd(self) -> f64 {
         self.cents as f64 / 100.0
     }
 
