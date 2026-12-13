@@ -4144,14 +4144,14 @@ fn hibernate_defaults_on() {
 fn hibernate_duration_is_validated_at_use() {
     let mut config = HibernateConfig::default();
     assert_eq!(
-        config.schedule().unwrap().after,
+        config.swap_schedule().unwrap().after,
         std::time::Duration::from_secs(1800)
     );
     for value in ["oops", "25h"] {
         config.after = value.into();
         assert!(
             config
-                .schedule()
+                .swap_schedule()
                 .unwrap_err()
                 .to_string()
                 .contains("agents.hibernate.after")
@@ -4160,7 +4160,7 @@ fn hibernate_duration_is_validated_at_use() {
     config.after = "24h".into();
     config.deep_after = "24h".into();
     assert_eq!(
-        config.schedule().unwrap().after,
+        config.swap_schedule().unwrap().after,
         std::time::Duration::from_secs(86400)
     );
 }
@@ -4173,7 +4173,7 @@ fn hibernate_schedule_rejects_invalid_deep_after() {
             deep_after: value.into(),
             ..Default::default()
         };
-        assert!(config.schedule().is_err(), "{value}");
+        assert!(config.swap_schedule().is_err(), "{value}");
     }
 }
 
@@ -4194,7 +4194,7 @@ fn hibernate_schedule_interpolates_and_caps_the_last_step() {
             deep_after: deep.into(),
             ..Default::default()
         }
-        .schedule()
+        .swap_schedule()
         .unwrap();
         assert_eq!(schedule.final_step() as usize, targets.len() - 1);
         for (step, target) in targets.into_iter().enumerate() {
@@ -4277,7 +4277,7 @@ fn hibernate_unload_after_defaults_and_validates_range_and_off() {
             ..Default::default()
         };
         assert_eq!(config.unload_after().unwrap(), expected, "{raw}");
-        assert!(config.schedule().is_ok(), "{raw}");
+        assert!(config.swap_schedule().is_ok(), "{raw}");
     }
 
     // No ordering rule between unload_after and after/deep_after.
@@ -4291,7 +4291,7 @@ fn hibernate_unload_after_defaults_and_validates_range_and_off() {
         shorter.unload_after().unwrap(),
         Some(std::time::Duration::from_secs(300))
     );
-    assert!(shorter.schedule().is_ok());
+    assert!(shorter.swap_schedule().is_ok());
 
     for bad in ["31d", "721h", "oops", "", "10"] {
         let config = HibernateConfig {
@@ -4307,7 +4307,7 @@ fn hibernate_unload_after_defaults_and_validates_range_and_off() {
             err.contains("\"off\"") && err.contains("30d"),
             "{bad}: {err}"
         );
-        assert!(config.schedule().is_err(), "{bad}");
+        assert!(config.unload_after().is_err(), "{bad}");
     }
 }
 
