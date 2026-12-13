@@ -1238,7 +1238,8 @@ fn surface_snapshot(
     // ExecutableSurface has only string-keyed or empty maps and infallibly serializable values.
     let json = serde_json::to_string(&surface).expect("ExecutableSurface serializes");
     let digest = Sha256::digest(json.as_bytes());
-    let value = serde_json::from_str(&json).expect("ExecutableSurface parses as JSON value");
+    // ExecutableSurface has only string-keyed or empty maps and infallibly serializable values.
+    let value = serde_json::to_value(&surface).expect("ExecutableSurface converts to JSON value");
     SurfaceSnapshot {
         hash: format!("{HASH_PREFIX}{}", hex::encode(digest)),
         json,
@@ -1499,12 +1500,14 @@ fn surface_diff_for_record(
     record: &TrustRecord,
     current: &Value,
 ) -> Result<Vec<SurfaceDiffEntry>> {
-    let granted = serde_json::from_str::<Value>(&record.surface_json).map_err(|source| {
-        TrustErr::RecordSurfaceJson {
-            path: record_path.to_path_buf(),
-            source,
-        }
-    })?;
+    let map_err = |source| TrustErr::RecordSurfaceJson {
+        path: record_path.to_path_buf(),
+        source,
+    };
+    let mut de = serde_json::Deserializer::from_str(&record.surface_json);
+    de.disable_recursion_limit();
+    let granted = Value::deserialize(&mut de).map_err(map_err)?;
+    de.end().map_err(map_err)?;
     Ok(executable_surface_diff(&granted, current))
 }
 

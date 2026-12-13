@@ -177,8 +177,9 @@ sentry-tracing = { workspace = true, optional = true }
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_ignored.workspace = true
-# Preserve cached f64 costs when JSON is decoded and written again.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+# Preserve cached f64 costs when JSON is decoded and written again, and let trust
+# surface diffs re-parse stored surface JSON deeper than serde_json's 128-level cap.
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
 schemars.workspace = true
 semver.workspace = true
 flate2.workspace = true

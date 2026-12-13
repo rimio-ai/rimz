@@ -2769,3 +2769,105 @@ fn contained_symlink_workflow_handles_unclaimed_and_unreadable_targets() {
         Some("broken_link")
     );
 }
+
+#[test]
+fn surface_snapshot_handles_task_values_nested_past_json_parse_depth() {
+    let dotted = (0..70)
+        .map(|i| format!("k{i}"))
+        .collect::<Vec<_>>()
+        .join(".");
+    let nested_array = format!("{}1{}", "[".repeat(70), "]".repeat(70));
+    let toml_text = format!("[tasks.deep]\nargs.{dotted} = {nested_array}\n");
+
+    let project = project_with(&toml_text);
+    let home = tempdir().expect("home");
+
+    let untrusted = status_with_roots(project.path(), home.path())
+        .expect("deeply nested task args must not panic in status_with_roots");
+    assert_eq!(untrusted.state, TrustState::Untrusted);
+
+    let granted = grant_with_roots(project.path(), home.path())
+        .expect("deeply nested task args must grant cleanly");
+    assert_eq!(granted.state, TrustState::Trusted);
+
+    let trusted = status_with_roots(project.path(), home.path())
+        .expect("unchanged deeply nested surface must read as trusted");
+    assert_eq!(trusted.state, TrustState::Trusted);
+
+    let edited_array = format!("{}2{}", "[".repeat(70), "]".repeat(70));
+    let edited_toml = format!("[tasks.deep]\nargs.{dotted} = {edited_array}\n");
+    std::fs::write(project.path().join(CONFIG_REL), &edited_toml).expect("edit deep config");
+
+    let stale = status_with_roots(project.path(), home.path())
+        .expect("stale deeply nested surface must diff without recursion error");
+    assert_eq!(stale.state, TrustState::Stale);
+    let stale_diff = stale.surface_diff.expect("stale status includes diff");
+    assert_eq!(stale_diff.len(), 1, "{stale_diff:?}");
+    assert_eq!(stale_diff[0].kind, SurfaceDiffKind::Changed);
+    assert_eq!(stale_diff[0].granted, Some(Value::from(1)));
+    assert_eq!(stale_diff[0].current, Some(Value::from(2)));
+    assert_eq!(
+        stale_diff[0].path.first().map(String::as_str),
+        Some("tasks")
+    );
+    assert_eq!(stale_diff[0].path.last().map(String::as_str), Some("[0]"));
+
+    let regranted = grant_with_roots(project.path(), home.path())
+        .expect("stale deeply nested surface must re-grant cleanly");
+    assert_eq!(regranted.state, TrustState::Trusted);
+    assert_eq!(regranted.surface_diff, Some(stale_diff));
+
+    let rechecked = status_with_roots(project.path(), home.path())
+        .expect("re-granted deeply nested surface must read as trusted");
+    assert_eq!(rechecked.state, TrustState::Trusted);
+
+    let workspace_id = WorkspaceId::from_project_root(project.path());
+    let record_path = trust_record_path(home.path(), &workspace_id);
+    let mut corrupt_record: TrustRecord = read_toml(&record_path)
+        .expect("read trust record")
+        .expect("trust record present");
+    corrupt_record.surface_json.push_str(" trailing");
+    write_bytes_atomically(
+        &record_path,
+        toml::to_string_pretty(&corrupt_record)
+            .expect("serialize corrupt record")
+            .as_bytes(),
+    )
+    .expect("write corrupt record");
+    std::fs::write(project.path().join(CONFIG_REL), &toml_text).expect("trigger stale check");
+    let trailing_err = status_with_roots(project.path(), home.path())
+        .expect_err("trailing garbage in stored surface_json must fail");
+    assert!(
+        matches!(trailing_err, TrustErr::RecordSurfaceJson { .. }),
+        "expected RecordSurfaceJson on trailing data, got {trailing_err:?}"
+    );
+
+    let config: ProjectConfig = toml::from_str(&toml_text).expect("parse deep config");
+    let snap = surface_snapshot(&config, &BTreeMap::new(), &BTreeMap::new());
+    let mut cursor = &snap.value["tasks"][0]["args"];
+    for i in 0..70 {
+        cursor = &cursor[format!("k{i}")];
+    }
+    for _ in 0..70 {
+        cursor = &cursor[0];
+    }
+    assert_eq!(cursor, &Value::from(1));
+
+    let rich: ProjectConfig = toml::from_str(
+        "[accounts]\nclaude = \"work\"\n\
+         [lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\ninit-options = { b = 2, a = 1 }\n\
+         [tasks.rich]\nkind = \"shell\"\nargs = { pos = 7, neg = -3, flt = 1.5, nan = nan, inf = inf, ok = true, when = 2026-01-01T00:00:00Z, list = [\"x\", { nested = 4 }] }\n",
+    )
+    .expect("parse rich config");
+    let defs = BTreeMap::from([("agents/coder.md".to_owned(), "sha256:abc".to_owned())]);
+    let workflows = BTreeMap::from([(
+        "ship".to_owned(),
+        WorkflowSurface::Files(BTreeMap::from([(
+            "workflow.js".to_owned(),
+            "sha256:def".to_owned(),
+        )])),
+    )]);
+    let rich_snap = surface_snapshot(&rich, &defs, &workflows);
+    let reparsed: Value = serde_json::from_str(&rich_snap.json).expect("rich surface json parses");
+    assert_eq!(rich_snap.value, reparsed);
+}
