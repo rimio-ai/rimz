@@ -1176,7 +1176,13 @@ pub(crate) enum SessionKey<'a> {
 impl SessionKey<'_> {
     fn materialize(self) -> String {
         match self {
-            Self::Native { kind, thread_id } => format!("{kind}:{thread_id}"),
+            Self::Native { kind, thread_id } => {
+                let mut key = String::with_capacity(kind.len() + 1 + thread_id.len());
+                key.push_str(kind);
+                key.push(':');
+                key.push_str(thread_id);
+                key
+            }
             Self::File(path) => path.to_string_lossy().into_owned(),
         }
     }
