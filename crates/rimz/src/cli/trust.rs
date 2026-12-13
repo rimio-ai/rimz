@@ -446,7 +446,7 @@ fn print_project_report(
         out,
         "{} {}",
         render::paint(render::palette::muted(), "trust:"),
-        render::paint(style, banner),
+        render::paint(style, &banner),
     )?;
     let mut kv = render::KeyVals::new().indent(2);
     kv.push(
@@ -919,30 +919,12 @@ fn collect_project_warnings(report: &TrustReport, legacy_notice: bool) -> Vec<St
     warnings
 }
 
-fn trust_banner(report: &TrustReport) -> (&'static str, anstyle::Style) {
-    let has_unreadable = !report.unreadable_files.is_empty();
-    if report.items.is_empty() && !has_unreadable {
-        return ("no project config", render::palette::muted());
-    }
-    if !has_unreadable
-        && report
-            .items
-            .iter()
-            .all(|item| item.state == ItemState::Granted)
-    {
-        return ("trusted", render::palette::good());
-    }
-    if report
-        .items
-        .iter()
-        .all(|item| item.granted_digest.is_none())
-    {
-        return ("untrusted", render::palette::warn());
-    }
-    (
-        "stale — project items changed since last grant",
-        render::palette::alarm(),
-    )
+fn trust_banner(report: &TrustReport) -> (String, anstyle::Style) {
+    let (summary, role) = render::status::trust_items_summary(
+        report.items.iter().map(|item| item.state),
+        report.unreadable_files.len(),
+    );
+    (summary, render::status::role(role))
 }
 
 fn print_agent_report(rows: &[rimz::agents::FolderTrustRow]) -> Result<()> {

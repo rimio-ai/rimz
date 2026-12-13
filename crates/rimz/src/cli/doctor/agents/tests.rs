@@ -959,3 +959,21 @@ fn collect_trust_reports_unreadable_repo_definition_and_workflow_files_across_tr
     rimz::trust::revoke(dir.path()).unwrap();
     assert_reported(false);
 }
+
+#[test]
+fn account_problem_for_blocked_room_login_names_item_and_grant_command() {
+    let refusal = rimz::trust::HeldItemRefusal::direct(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Account, "codex"),
+        rimz::trust::ItemState::New,
+        None,
+        Some(std::path::PathBuf::from("/project")),
+    );
+    let problem =
+        super::super::model::AccountProblem::from(rimz::agents::RoomLoginErr::Blocked(refusal));
+    assert_eq!(
+        problem.summary,
+        "repository item account:codex is held (new)"
+    );
+    assert_eq!(problem.fix, "run `rimz trust grant account:codex`");
+    assert!(problem.text.contains("account:codex"), "{}", problem.text);
+}

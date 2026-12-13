@@ -341,25 +341,25 @@ fn trust_status_grant_revoke_lifecycle() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: untrusted"));
+        .stdout(contains("trust: 1 new"));
 
     env.rimz()
         .args(["trust", "grant"])
         .assert()
         .success()
-        .stdout(contains("trust: trusted"));
+        .stdout(contains("trust: 1 granted"));
 
     env.rimz()
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: trusted"));
+        .stdout(contains("trust: 1 granted"));
 
     env.rimz()
         .args(["trust", "revoke"])
         .assert()
         .success()
-        .stdout(contains("trust: untrusted"));
+        .stdout(contains("trust: 1 new"));
 }
 
 #[test]
@@ -378,7 +378,7 @@ fn trust_auto_revokes_when_executable_surface_drifts() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: stale"));
+        .stdout(contains("trust: 1 changed"));
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn trust_ignores_non_command_field_edits() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: trusted"));
+        .stdout(contains("trust: 1 granted"));
 }
 
 #[test]
@@ -1060,7 +1060,7 @@ fn trust_status_shows_stale_field_diff() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: stale"))
+        .stdout(contains("trust: 1 changed"))
         .stdout(contains("env:claude"))
         .stdout(contains("changed"))
         .stdout(contains("~ RIMZ_TEST"))
@@ -1080,7 +1080,7 @@ fn trust_loads_project_layout_table_without_failing() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: no project config"));
+        .stdout(contains("trust: no project items"));
 }
 
 #[test]
@@ -1094,7 +1094,7 @@ fn trust_status_loads_retired_toml_profile_rows_with_legacy_inner_keys() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: no project config"));
+        .stdout(contains("trust: no project items"));
 }
 
 #[test]
@@ -1104,7 +1104,7 @@ fn trust_no_config_reports_no_config() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(contains("trust: no project config"));
+        .stdout(contains("trust: no project items"));
 }
 
 /// One agent env var on the codex kind — the fixture for the launch-time
@@ -1270,8 +1270,8 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
     let output = env.rimz().args(["trust", "status"]).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    assert!(stdout.contains("trust: untrusted"), "{stdout}");
-    assert!(!stdout.contains("no project config"), "{stdout}");
+    assert!(stdout.contains("trust: 1 new"), "{stdout}");
+    assert!(!stdout.contains("no project items"), "{stdout}");
     assert!(
         stdout.contains("workflows:") && stdout.contains("ship"),
         "{stdout}"
@@ -1297,14 +1297,14 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
     let grant = env.rimz().args(["trust", "grant"]).output().unwrap();
     let grant_stdout = String::from_utf8_lossy(&grant.stdout);
     assert!(grant.status.success(), "{grant_stdout}");
-    assert!(grant_stdout.contains("trust: trusted"), "{grant_stdout}");
+    assert!(grant_stdout.contains("trust: 1 granted"), "{grant_stdout}");
     assert!(grant_stdout.contains("workflow:ship"), "{grant_stdout}");
 
     std::fs::write(&script, "export default () => 2;\n").expect("edit workflow");
     let stale = env.rimz().args(["trust", "status"]).output().unwrap();
     let stale_stdout = String::from_utf8_lossy(&stale.stdout);
     assert!(stale.status.success(), "{stale_stdout}");
-    assert!(stale_stdout.contains("trust: stale"), "{stale_stdout}");
+    assert!(stale_stdout.contains("trust: 1 changed"), "{stale_stdout}");
     assert!(
         stale_stdout.contains("workflow:ship") && stale_stdout.contains("workflow.js"),
         "{stale_stdout}"
@@ -1318,12 +1318,9 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
     let revoke = env.rimz().args(["trust", "revoke"]).output().unwrap();
     let revoke_stdout = String::from_utf8_lossy(&revoke.stdout);
     assert!(revoke.status.success(), "{revoke_stdout}");
+    assert!(revoke_stdout.contains("trust: 1 new"), "{revoke_stdout}");
     assert!(
-        revoke_stdout.contains("trust: untrusted"),
-        "{revoke_stdout}"
-    );
-    assert!(
-        !revoke_stdout.contains("no project config"),
+        !revoke_stdout.contains("no project items"),
         "{revoke_stdout}"
     );
 
@@ -1675,7 +1672,7 @@ fn trust_revoke_warns_without_failing_when_broker_reconcile_fails() {
         revoke.status.success(),
         "revoke must succeed even when broker reconcile warns: stdout={stdout}\nstderr={stderr}"
     );
-    assert!(stdout.contains("trust: untrusted"), "{stdout}");
+    assert!(stdout.contains("trust: 1 new"), "{stdout}");
     assert!(
         stderr.contains("trust: lsp:") && stderr.contains("proj"),
         "revoke must print a warning naming the unreachable broker on stderr: {stderr}"
@@ -1805,8 +1802,8 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
     let output = env.rimz().args(["trust", "status"]).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    assert!(stdout.contains("trust: untrusted"), "{stdout}");
-    assert!(!stdout.contains("no project config"), "{stdout}");
+    assert!(stdout.contains("trust: 1 new"), "{stdout}");
+    assert!(!stdout.contains("no project items"), "{stdout}");
     assert!(
         stdout.contains("definitions:") && stdout.contains("agents/coder.md"),
         "{stdout}"
@@ -1836,7 +1833,7 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
     let grant = env.rimz().args(["trust", "grant"]).output().unwrap();
     let grant_stdout = String::from_utf8_lossy(&grant.stdout);
     assert!(grant.status.success(), "{grant_stdout}");
-    assert!(grant_stdout.contains("trust: trusted"), "{grant_stdout}");
+    assert!(grant_stdout.contains("trust: 1 granted"), "{grant_stdout}");
     assert!(grant_stdout.contains("agent:coder"), "{grant_stdout}");
 
     std::fs::write(
@@ -1847,7 +1844,7 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
     let stale = env.rimz().args(["trust", "status"]).output().unwrap();
     let stale_stdout = String::from_utf8_lossy(&stale.stdout);
     assert!(stale.status.success(), "{stale_stdout}");
-    assert!(stale_stdout.contains("trust: stale"), "{stale_stdout}");
+    assert!(stale_stdout.contains("trust: 1 changed"), "{stale_stdout}");
     assert!(
         stale_stdout.contains("agent:coder")
             && stale_stdout.contains("- description: Coder")
@@ -1858,10 +1855,7 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
     let revoke = env.rimz().args(["trust", "revoke"]).output().unwrap();
     let revoke_stdout = String::from_utf8_lossy(&revoke.stdout);
     assert!(revoke.status.success(), "{revoke_stdout}");
-    assert!(
-        revoke_stdout.contains("trust: untrusted"),
-        "{revoke_stdout}"
-    );
+    assert!(revoke_stdout.contains("trust: 1 new"), "{revoke_stdout}");
 
     let home_override = env
         .rimz()
@@ -3001,4 +2995,40 @@ fn trust_review_shows_privilege_in_human_and_json_without_refusing_or_leaking_en
             );
         }
     }
+}
+
+#[test]
+fn trust_status_heading_summarizes_mixed_item_states() {
+    let env = Env::new();
+    env.write_config(
+        &env.project_root,
+        "[tasks.alpha]\nkind = 'agent'\ntarget = 'claude'\n\n\
+         [tasks.beta]\nkind = 'agent'\ntarget = 'claude'\n",
+    );
+
+    env.rimz()
+        .args(["trust", "grant", "task:alpha"])
+        .assert()
+        .success();
+
+    let mixed_new = env.rimz().args(["trust", "status"]).output().unwrap();
+    assert!(mixed_new.status.success(), "{mixed_new:?}");
+    let stdout = String::from_utf8_lossy(&mixed_new.stdout);
+    assert!(stdout.contains("trust: 1 granted, 1 new"), "{stdout}");
+    assert!(!stdout.contains("trust: untrusted"), "{stdout}");
+
+    env.rimz()
+        .args(["trust", "grant", "task:beta"])
+        .assert()
+        .success();
+    env.write_config(
+        &env.project_root,
+        "[tasks.alpha]\nkind = 'agent'\ntarget = 'claude'\n\n\
+         [tasks.beta]\nkind = 'agent'\ntarget = 'codex'\n",
+    );
+    let mixed_changed = env.rimz().args(["trust", "status"]).output().unwrap();
+    assert!(mixed_changed.status.success(), "{mixed_changed:?}");
+    let stdout = String::from_utf8_lossy(&mixed_changed.stdout);
+    assert!(stdout.contains("trust: 1 granted, 1 changed"), "{stdout}");
+    assert!(!stdout.contains("trust: stale"), "{stdout}");
 }

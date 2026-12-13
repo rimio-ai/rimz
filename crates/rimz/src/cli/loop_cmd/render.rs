@@ -86,10 +86,15 @@ fn source_description(
     {
         return format!("team {team}");
     }
-    if let Some(refusal) = held {
-        format!("project · {}", refusal.state().as_str())
-    } else {
-        source.label().to_owned()
+    match held {
+        Some(refusal) if refusal.requested().is_some() => format!(
+            "{} · reaches {} {}",
+            source.label(),
+            refusal.held().display_escaped(),
+            refusal.state().as_str()
+        ),
+        Some(refusal) => format!("{} · {}", source.label(), refusal.state().as_str()),
+        None => source.label().to_owned(),
     }
 }
 
@@ -1585,6 +1590,9 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         struct ShowJson<'a> {
             #[serde(flatten)]
             facts: serde_json::Value,
+            source: &'static str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            held: Option<list::HeldTaskView>,
             worktrees: Vec<WorktreeJson<'a>>,
             capacity_wait: Option<list::CapacityWaitView>,
             #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -1593,6 +1601,8 @@ pub(super) fn show(mut args: ShowArgs, globals: &GlobalFlags) -> Result<()> {
         }
         let json = ShowJson {
             facts: serde_json::json!({ "task": view.name, "kind": view.kind, "entry": view.entry, "runs": view.records, "quiet": view.quiet, "heard": view.heard, "running": running, "workflow_runs": view.workflow_runs, "backlog": backlog }),
+            source: view.source.label(),
+            held: view.held.as_ref().map(list::HeldTaskView::from),
             worktrees: worktrees_json(&view),
             capacity_wait: (!view.entry.each_worktree)
                 .then(|| {

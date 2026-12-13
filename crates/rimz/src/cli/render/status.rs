@@ -162,6 +162,52 @@ pub(crate) fn trust_item(state: ItemState) -> anstyle::Style {
     }
 }
 
+pub(crate) fn trust_items_summary(
+    states: impl IntoIterator<Item = ItemState>,
+    extra_unreadable: usize,
+) -> (String, StateRole) {
+    let mut granted = 0usize;
+    let mut new = 0usize;
+    let mut changed = 0usize;
+    let mut unreadable = 0usize;
+    let mut removed = 0usize;
+    for state in states {
+        match state {
+            ItemState::Granted => granted += 1,
+            ItemState::New => new += 1,
+            ItemState::Changed => changed += 1,
+            ItemState::Unreadable => unreadable += 1,
+            ItemState::Removed => removed += 1,
+        }
+    }
+    if unreadable == 0 {
+        unreadable = extra_unreadable;
+    }
+    let mut parts = Vec::new();
+    for (count, label) in [
+        (granted, "granted"),
+        (new, "new"),
+        (changed, "changed"),
+        (unreadable, "unreadable"),
+        (removed, "removed"),
+    ] {
+        if count > 0 {
+            parts.push(format!("{count} {label}"));
+        }
+    }
+    if parts.is_empty() {
+        return ("no project items".to_owned(), StateRole::Neutral);
+    }
+    let state_role = if changed > 0 || unreadable > 0 {
+        StateRole::Failed
+    } else if new > 0 || removed > 0 {
+        StateRole::Waiting
+    } else {
+        StateRole::Success
+    };
+    (parts.join(", "), state_role)
+}
+
 /// Whether a room can launch into an account; every problem reads as a warning.
 pub(crate) fn account(status: AccountStatus) -> anstyle::Style {
     match status {
@@ -234,5 +280,33 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    #[test]
+    fn trust_items_summary_counts_per_item_states_and_roles() {
+        assert_eq!(
+            trust_items_summary([], 0),
+            ("no project items".to_owned(), StateRole::Neutral)
+        );
+        assert_eq!(
+            trust_items_summary([], 2),
+            ("2 unreadable".to_owned(), StateRole::Failed)
+        );
+        assert_eq!(
+            trust_items_summary([ItemState::Granted, ItemState::Granted], 0),
+            ("2 granted".to_owned(), StateRole::Success)
+        );
+        assert_eq!(
+            trust_items_summary([ItemState::Granted, ItemState::New], 0),
+            ("1 granted, 1 new".to_owned(), StateRole::Waiting)
+        );
+        assert_eq!(
+            trust_items_summary([ItemState::Granted, ItemState::Changed], 0),
+            ("1 granted, 1 changed".to_owned(), StateRole::Failed)
+        );
+        assert_eq!(
+            trust_items_summary([ItemState::Removed], 0),
+            ("1 removed".to_owned(), StateRole::Waiting)
+        );
     }
 }

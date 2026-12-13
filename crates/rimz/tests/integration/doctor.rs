@@ -813,13 +813,26 @@ fn doctor_failed_account(blocked_only: bool) {
                 && line.contains("this room")),
             "{human}"
         );
+        assert!(human.contains("rimz trust grant account:codex"), "{human}");
     }
     let blocked = rows
         .iter()
         .find(|row| row["kind"] == "codex" && !row["problem"].is_null())
         .expect("doctor reports the blocked inherited kind");
-    assert!(blocked["problem"].as_str().unwrap().contains("untrusted"));
+    let problem = blocked["problem"].as_str().unwrap();
+    assert!(
+        problem.contains("account:codex")
+            && problem.contains("held (new)")
+            && problem.contains("rimz trust grant account:codex"),
+        "{problem}"
+    );
     assert_eq!(blocked["room"], false);
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row["kind"] == "pi" && !row["problem"].is_null()),
+        "holding account:codex must not poison unrelated kinds: {rows:?}"
+    );
 }
 
 fn inject_lifecycle(
@@ -1497,8 +1510,13 @@ fn doctor_does_not_execute_untrusted_project_servers() {
     std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
     std::fs::write(env.project_root.join(".rimz/config.toml"), "[lsp.servers.untrusted]\ncommand = ['sh', '-c', 'touch doctor-sentinel']\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\n").unwrap();
     let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
-    assert_eq!(report["lsp"]["ready"]["checks"][0]["outcome"], "untrusted");
-    assert_eq!(report["lsp"]["ready"]["checks"][0]["fix"], "run rimz trust");
+    assert_eq!(report["lsp"]["ready"]["checks"][0]["outcome"], "held");
+    assert_eq!(report["lsp"]["ready"]["checks"][0]["item"], "lsp:untrusted");
+    assert_eq!(report["lsp"]["ready"]["checks"][0]["state"], "new");
+    assert_eq!(
+        report["lsp"]["ready"]["checks"][0]["fix"],
+        "run `rimz trust grant lsp:untrusted`"
+    );
     assert!(!env.project_root.join("doctor-sentinel").exists());
 }
 

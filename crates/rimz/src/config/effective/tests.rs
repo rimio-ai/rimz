@@ -9307,7 +9307,7 @@ fn load_with_roots_isolates_malformed_project_config_through_trust_before_and_af
     )
     .expect("malformed untrusted project config must stay isolated from home launches");
     assert!(
-        untrusted.lsp_config_unreadable,
+        untrusted.lsp_config_unreadable.is_some(),
         "malformed untrusted project config must mark lsp_config_unreadable"
     );
     assert!(
@@ -9335,7 +9335,7 @@ fn load_with_roots_isolates_malformed_project_config_through_trust_before_and_af
     )
     .expect("malformed previously-trusted project config must stay isolated from home launches");
     assert!(
-        trusted.lsp_config_unreadable,
+        trusted.lsp_config_unreadable.is_some(),
         "malformed previously-trusted project config must mark lsp_config_unreadable"
     );
     assert!(

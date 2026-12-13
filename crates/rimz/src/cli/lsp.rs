@@ -949,7 +949,7 @@ fn checkout_entries(
         && let Ok(workspace) = rimz::workspace::WorkspaceResolver::resolve(&cwd, None)
         && let Ok(machine) = rimz::config::MachineConfig::load()
         && let Ok(config) = rimz::config::effective::load(&machine, workspace.launch_repo_root())
-        && !config.lsp_config_unreadable
+        && config.lsp_config_unreadable.is_none()
     {
         let registered = registry::read_entries()?;
         invoke::validate_server_name(

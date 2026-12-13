@@ -539,19 +539,10 @@ fn render_catalog(entries: &[CatalogEntry], w: &mut impl Write) -> std::io::Resu
             ),
         };
         let (origin_label, origin_style) = match entry.repo_held {
-            Some(state) => {
-                let held_tag = if matches!(entry.origin, CatalogOrigin::Repo { .. }) {
-                    format!("held: {}", state.as_str())
-                } else {
-                    format!("repo held: {}", state.as_str())
-                };
-                let style = if matches!(entry.origin, CatalogOrigin::Conflict { .. }) {
-                    palette::alarm()
-                } else {
-                    render::status::trust_item(state)
-                };
-                (format!("[{base_label}, {held_tag}]"), style)
-            }
+            Some(state) => (
+                format!("[{base_label}, held: {}]", state.as_str()),
+                render::status::trust_item(state),
+            ),
             None => (format!("[{base_label}]"), base_style),
         };
         writeln!(

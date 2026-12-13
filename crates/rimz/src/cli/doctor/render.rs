@@ -527,13 +527,20 @@ fn render_lsp(
                 &format!("{name}: {error}"),
                 fix,
             )?,
-            Outcome::Untrusted { .. } => counted_note(
-                tally,
-                w,
-                Severity::Problem,
-                &format!("{name}: project configuration is untrusted"),
-                "review the project's command paths, then run `rimz trust grant`",
-            )?,
+            Outcome::Held { item, state, fix } => {
+                let item = rimz::packs::one_line(item);
+                let fix = rimz::packs::one_line(fix);
+                counted_note(
+                    tally,
+                    w,
+                    Severity::Problem,
+                    &format!(
+                        "{name}: repository item {item} is held ({})",
+                        state.as_str()
+                    ),
+                    &fix,
+                )?;
+            }
         }
     }
     if let Some(error) = &lsp.checks_error {
@@ -3058,35 +3065,31 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
         Probe::Ready(Trust {
             items, granted_at, ..
         }) => {
-            if items.is_empty() {
-                verdict(Health::Neutral, "no project config")
-            } else if items.iter().all(|item| item.state == ItemState::Granted) {
-                verdict(
+            let (summary, role) = crate::cli::render::status::trust_items_summary(
+                items.iter().map(|item| item.state),
+                0,
+            );
+            match role {
+                crate::cli::render::status::StateRole::Neutral => verdict(Health::Neutral, summary),
+                crate::cli::render::status::StateRole::Success => verdict(
                     Health::Ok,
-                    format!(
-                        "trusted (granted {})",
-                        granted_at.as_deref().unwrap_or("<unknown>")
-                    ),
-                )
-            } else if items.iter().any(|item| {
-                matches!(
-                    item.state,
-                    ItemState::Changed | ItemState::Unreadable | ItemState::Removed
-                )
-            }) {
-                counted_verdict(
+                    match granted_at.as_deref() {
+                        Some(at) => format!("{summary} (granted {at})"),
+                        None => summary,
+                    },
+                ),
+                crate::cli::render::status::StateRole::Failed => counted_verdict(
                     tally,
                     Severity::Problem,
-                    "held items changed or unreadable",
+                    summary,
                     "review project items with `rimz trust`, then run `rimz trust grant`",
-                )
-            } else {
-                counted_verdict(
+                ),
+                _ => counted_verdict(
                     tally,
                     Severity::Warning,
-                    "ungranted project items held",
+                    summary,
                     "review project items with `rimz trust`, then run `rimz trust grant`",
-                )
+                ),
             }
         }
     };
@@ -3101,12 +3104,29 @@ fn render_trust(w: &mut impl Write, trust: &Probe<Trust>, tally: &mut Tally) -> 
     }
     kv.render(w)?;
     if let Probe::Ready(Trust {
+        items,
         definition_errors,
         workflow_definition_errors,
         unread_keys,
         ..
     }) = trust
     {
+        for item in items.iter().filter(|item| item.state != ItemState::Granted) {
+            let selector = rimz::trust::ItemId::new(item.kind, &item.name).display_escaped();
+            let state = paint(
+                crate::cli::render::status::trust_item(item.state),
+                item.state.as_str(),
+            );
+            if let Some(reason) = &item.reason {
+                writeln!(
+                    w,
+                    "    {selector}  {state} — {}",
+                    rimz::packs::one_line(reason),
+                )?;
+            } else {
+                writeln!(w, "    {selector}  {state}")?;
+            }
+        }
         let (glyph, style) = Severity::Warning.parts();
         for error in definition_errors {
             let subject = error.path.as_deref().unwrap_or(".rimz/config.toml");

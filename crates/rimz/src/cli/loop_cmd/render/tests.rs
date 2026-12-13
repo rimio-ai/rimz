@@ -2743,6 +2743,17 @@ fn team_source_label_requires_an_instance_row() {
         source_description(TaskSource::Project, Some(&held), &entry),
         "project · new"
     );
+    let reached = rimz::trust::HeldItemRefusal::reached(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "nightly"),
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Workflow, "ship"),
+        rimz::trust::ItemState::Changed,
+        None,
+        None,
+    );
+    assert_eq!(
+        source_description(TaskSource::Project, Some(&reached), &entry),
+        "project · reaches workflow:ship changed"
+    );
     assert_eq!(
         source_description(TaskSource::Instance, None, &TaskEntry::default()),
         "state"

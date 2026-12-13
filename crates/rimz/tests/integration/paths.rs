@@ -120,5 +120,5 @@ fn the_default_home_is_no_project_marker() {
         .args(["trust", "status"])
         .assert()
         .success()
-        .stdout(predicates::str::contains("trust: no project config"));
+        .stdout(predicates::str::contains("trust: no project items"));
 }

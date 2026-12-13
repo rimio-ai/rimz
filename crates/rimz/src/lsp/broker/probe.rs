@@ -3,6 +3,7 @@
 use crate::config::LspServerConfig;
 use crate::lsp::registry::{CrashCause, Entry, State};
 use crate::lsp::{LspErr, admission, registry, server};
+use crate::trust::{HeldItemRefusal, ItemState};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -23,33 +24,52 @@ pub struct Check {
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
-    Running { state: State },
-    Started { version: Option<String> },
-    Failed { cause: CrashCause, fix: String },
-    TimedOut { cause: CrashCause, fix: String },
-    Invalid { error: String, fix: String },
-    Untrusted { fix: String },
+    Running {
+        state: State,
+    },
+    Started {
+        version: Option<String>,
+    },
+    Failed {
+        cause: CrashCause,
+        fix: String,
+    },
+    TimedOut {
+        cause: CrashCause,
+        fix: String,
+    },
+    Invalid {
+        error: String,
+        fix: String,
+    },
+    Held {
+        item: String,
+        state: ItemState,
+        fix: String,
+    },
 }
 
 pub fn check_startup(
     root: &Path,
     servers: &BTreeMap<String, LspServerConfig>,
-    untrusted: &[String],
+    held: &BTreeMap<String, HeldItemRefusal>,
     entries: &[Entry],
 ) -> Vec<Check> {
     let (sender, receiver) = mpsc::channel();
     std::thread::scope(|scope| {
-        for name in untrusted {
+        for (name, refusal) in held {
             let _ = sender.send(Check {
                 server: name.clone(),
                 root: root.to_owned(),
-                outcome: Outcome::Untrusted {
-                    fix: "run rimz trust".into(),
+                outcome: Outcome::Held {
+                    item: refusal.held().selector(),
+                    state: refusal.state(),
+                    fix: format!("run `{}`", refusal.grant_command()),
                 },
             });
         }
         for (name, config) in servers {
-            if untrusted.contains(name) {
+            if held.contains_key(name) {
                 continue;
             }
             let outcome = match admission::select_server(root, name, config) {
@@ -251,6 +271,12 @@ mod tests {
         };
         let mut probed = config.clone();
         probed.command = vec!["sh".into(), "-c".into(), "touch stale-probed".into()];
+        let held_refusal = HeldItemRefusal::direct(
+            crate::trust::ItemId::new(crate::trust::ItemKind::Lsp, "untrusted"),
+            ItemState::New,
+            None,
+            None,
+        );
         let checks = check_startup(
             root.path(),
             &BTreeMap::from([
@@ -259,7 +285,7 @@ mod tests {
                 ("stale".into(), probed),
                 ("untrusted".into(), config),
             ]),
-            &["untrusted".into()],
+            &BTreeMap::from([("untrusted".into(), held_refusal)]),
             &[entry, stale],
         );
         assert_eq!(checks.len(), 4);
@@ -276,7 +302,18 @@ mod tests {
             checks[2]
         );
         assert!(root.path().join("stale-probed").exists());
-        assert!(matches!(checks[3].outcome, Outcome::Untrusted { .. }));
+        assert!(
+            matches!(
+                &checks[3].outcome,
+                Outcome::Held {
+                    item,
+                    state: ItemState::New,
+                    fix,
+                } if item == "lsp:untrusted" && fix == "run `rimz trust grant lsp:untrusted`"
+            ),
+            "{:?}",
+            checks[3]
+        );
         assert!(!root.path().join("sentinel").exists());
     }
 
@@ -297,7 +334,7 @@ mod tests {
             })
             .collect();
         let started = std::time::Instant::now();
-        let checks = check_startup(root.path(), &servers, &[], &[]);
+        let checks = check_startup(root.path(), &servers, &BTreeMap::new(), &[]);
         assert_eq!(checks.len(), 3);
         assert!(started.elapsed() < std::time::Duration::from_secs(14));
         for check in checks {

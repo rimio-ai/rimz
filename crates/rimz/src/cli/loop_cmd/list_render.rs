@@ -205,7 +205,7 @@ fn needs_you(
         }
     }
     let mut hints: BTreeMap<Attention, Vec<&str>> = BTreeMap::new();
-    for row in rows {
+    for row in &rows {
         if let Some(attention) = row.attention {
             hints.entry(attention).or_default().push(&row.name);
         }
@@ -234,7 +234,27 @@ fn needs_you(
                 .map(|name| format!("{rimz} loop show {}", rimz::packs::one_line(name)))
                 .collect::<Vec<_>>()
                 .join(" · "),
-            Attention::Blocked => format!("{rimz} trust grant"),
+            Attention::Blocked => {
+                let items: std::collections::BTreeSet<String> = rows
+                    .iter()
+                    .filter(|row| row.attention == Some(Attention::Blocked))
+                    .filter_map(|row| {
+                        row.task
+                            .as_ref()?
+                            .held()
+                            .map(|refusal| refusal.held().display_escaped())
+                    })
+                    .collect();
+                if items.is_empty() {
+                    format!("{rimz} trust grant")
+                } else {
+                    items
+                        .into_iter()
+                        .map(|item| format!("{rimz} trust grant {item}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                }
+            }
             Attention::Held => format!("{rimz} doctor"),
         };
         writeln!(out, "  → {command}")?;

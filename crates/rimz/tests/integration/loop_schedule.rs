@@ -4537,8 +4537,33 @@ fn loop_project_trust_controls_visibility_execution_and_precedence() {
         list.contains("repo-check")
             && list.contains("blocked · task:repo-check new")
             && list.contains("NEEDS YOU")
-            && list.contains("rimz trust grant"),
+            && list.contains("rimz trust grant task:repo-check")
+            && list.contains("rimz trust grant task:shared"),
         "{list}"
+    );
+    let list_json: serde_json::Value =
+        serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
+    let repo_row = list_json["rooms"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "repo-check")
+        .expect("repo-check row in loop list --json");
+    assert_eq!(repo_row["source"], "project", "{repo_row}");
+    assert_eq!(repo_row["held"]["item"], "task:repo-check", "{repo_row}");
+    assert_eq!(repo_row["held"]["state"], "new", "{repo_row}");
+    assert_eq!(
+        repo_row["held"]["grant_command"], "rimz trust grant task:repo-check",
+        "{repo_row}"
+    );
+    let show_json: serde_json::Value =
+        serde_json::from_str(&loop_ok(&env, &["loop", "show", "repo-check", "--json"])).unwrap();
+    assert_eq!(show_json["source"], "project", "{show_json}");
+    assert_eq!(show_json["held"]["item"], "task:repo-check", "{show_json}");
+    assert_eq!(show_json["held"]["state"], "new", "{show_json}");
+    assert_eq!(
+        show_json["held"]["grant_command"], "rimz trust grant task:repo-check",
+        "{show_json}"
     );
     let (_stdout, error) = loop_fail(&env, &["loop", "run", "repo-check"]);
     assert!(
@@ -4659,19 +4684,19 @@ fn trusted_project_task_edits_repin_trust() {
             && !added.contains("grant trust now"),
         "{added}"
     );
-    assert!(loop_ok(&env, &["trust"]).contains("trust: trusted"));
+    assert!(loop_ok(&env, &["trust"]).contains("trust: 2 granted"));
     assert!(read_loop_arming(&env)[&project_task_key(&env.project_root, "second")].enabled);
     loop_ok(&env, &["loop", "run", "second"]);
 
     let renamed = loop_ok(&env, &["loop", "rename", "second", "renamed"]);
     assert!(renamed.contains("trust: kept"), "{renamed}");
-    assert!(loop_ok(&env, &["trust"]).contains("trust: trusted"));
+    assert!(loop_ok(&env, &["trust"]).contains("trust: 2 granted"));
     assert!(read_loop_arming(&env)[&project_task_key(&env.project_root, "renamed")].enabled);
     loop_ok(&env, &["loop", "run", "renamed"]);
 
     let removed = loop_ok(&env, &["loop", "remove", "renamed"]);
     assert!(removed.contains("trust: kept"), "{removed}");
-    assert!(loop_ok(&env, &["trust"]).contains("trust: trusted"));
+    assert!(loop_ok(&env, &["trust"]).contains("trust: 1 granted"));
     loop_ok(&env, &["loop", "run", "first"]);
     assert_eq!(
         std::fs::read_to_string(dismissal).ok().as_deref(),
@@ -4701,7 +4726,7 @@ fn first_project_task_grants_fresh_config() {
         added.contains("trust: granted — task enabled and ready to fire"),
         "{added}"
     );
-    assert!(loop_ok(&env, &["trust"]).contains("trust: trusted"));
+    assert!(loop_ok(&env, &["trust"]).contains("trust: 1 granted"));
     let arming = read_loop_arming(&env);
     assert!(
         arming
