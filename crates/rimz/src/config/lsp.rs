@@ -64,10 +64,20 @@ impl LspServerKind {
 }
 
 impl LspServerConfig {
+    pub(crate) fn is_checkout_relative_marker(marker: &str) -> bool {
+        let mut components = std::path::Path::new(marker).components();
+        matches!(components.next(), Some(std::path::Component::Normal(_)))
+            && components.all(|component| matches!(component, std::path::Component::Normal(_)))
+    }
+
     pub fn matches_root(&self, root: &std::path::Path) -> bool {
         self.root_markers
             .iter()
-            .any(|marker| root.join(marker).exists())
+            .all(|marker| Self::is_checkout_relative_marker(marker))
+            && self
+                .root_markers
+                .iter()
+                .any(|marker| root.join(marker).exists())
     }
 
     pub(crate) fn resolved_kind(&self) -> LspServerKind {
@@ -200,5 +210,38 @@ mod tests {
                 (LspServerKind::Generic, true),
             ]
         );
+    }
+
+    #[test]
+    fn matches_root_rejects_non_checkout_relative_markers() {
+        let parent = tempfile::tempdir().unwrap();
+        let checkout = parent.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let outside = parent.path().join("outside.marker");
+        std::fs::write(&outside, "").unwrap();
+        std::fs::write(checkout.join("Cargo.toml"), "").unwrap();
+
+        let make = |markers: Vec<String>| -> LspServerConfig {
+            serde_json::from_value(json!({
+                "command": ["rust-analyzer"],
+                "extensions": ["rs"],
+                "root-markers": markers,
+            }))
+            .unwrap()
+        };
+
+        assert!(make(vec!["Cargo.toml".into()]).matches_root(&checkout));
+        for markers in [
+            vec![outside.display().to_string()],
+            vec!["../outside.marker".into()],
+            vec![".".into()],
+            vec![String::new()],
+            vec!["Cargo.toml".into(), "../outside.marker".into()],
+        ] {
+            assert!(
+                !make(markers.clone()).matches_root(&checkout),
+                "non-checkout-relative root_markers must not match: {markers:?}"
+            );
+        }
     }
 }
