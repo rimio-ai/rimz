@@ -2126,7 +2126,7 @@ impl LaunchedName<'_> {
             &self.kind,
             self.variant,
         );
-        side.file = self.root.is_some();
+        side.file_backed = self.root.is_some();
         if let Some(def) = self.def {
             side.model = def.written_model();
             side.tier = def.written_tier();
@@ -2235,7 +2235,7 @@ fn engine_refusal(
 ) -> LayoutErr {
     use crate::config::engine::EngineErr;
     match error {
-        EngineErr::DependsOnFailed(error) | EngineErr::Unbuildable(error) => match model_flag {
+        EngineErr::Unbuildable(error) => match model_flag {
             Some(model) => LayoutErr::Engine(format!(
                 "{label}: model '{model}' ({kind}) cannot run this definition: {}",
                 error.message

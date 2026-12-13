@@ -642,20 +642,14 @@ pub(crate) enum EngineErr {
     /// A launch-time harness and model combination cannot run.
     #[error(transparent)]
     Harness(#[from] HarnessRefusal),
-    /// A definition the build under the chosen engine depends on failed: the chain or the final
-    /// kind's base.
-    #[error("{}", .0.message)]
-    DependsOnFailed(DefinitionErr),
-    /// The build under the chosen engine failed for another reason.
+    /// The build under the chosen engine failed.
     #[error("{}", .0.message)]
     Unbuildable(DefinitionErr),
     /// No entry at the tier, or above it where the walk climbs, builds and takes a launch.
     /// `blocked` is the first failed definition an entry depended on, the one to fix.
     #[error("{reason}")]
     NoEligible {
-        tier: ModelTier,
         reason: String,
-        exclusions: BTreeMap<String, DefinitionErr>,
         blocked: Option<DefinitionCause>,
     },
     /// L now runs on another kind and does not build under the session's.
@@ -667,10 +661,8 @@ impl EngineErr {
     /// The refusal of the definition at `path` that asked for this engine.
     pub(super) fn into_definition_err(self, path: &Path) -> DefinitionErr {
         match self {
-            Self::DependsOnFailed(error) | Self::Unbuildable(error) => error,
-            Self::NoEligible {
-                reason, blocked, ..
-            } => DefinitionErr::new(path, reason)
+            Self::Unbuildable(error) => error,
+            Self::NoEligible { reason, blocked } => DefinitionErr::new(path, reason)
                 .with_cause(blocked.unwrap_or(DefinitionCause::Invalid)),
             other => DefinitionErr::new(path, other.to_string()),
         }
@@ -678,7 +670,7 @@ impl EngineErr {
 }
 
 /// Builds a launch under a kind and variant with a model (`None`: the harness base's).
-pub(crate) type Build<'a, T> =
+type Build<'a, T> =
     dyn FnMut(&str, Option<&'static Variant>, Option<&str>) -> Result<T, DefinitionErr> + 'a;
 
 /// What one choice is told about the world. `T` is what a build yields, handed back with the
@@ -718,7 +710,7 @@ pub(crate) struct Side<'a> {
     pub inherit_model: bool,
     pub preference: TierPreference,
     /// Whether it names a definition file, a harness base included; a bare provider name does not.
-    pub file: bool,
+    pub file_backed: bool,
 }
 
 impl<'a> Side<'a> {
@@ -732,7 +724,7 @@ impl<'a> Side<'a> {
             tier: None,
             inherit_model: false,
             preference: family(kind),
-            file: false,
+            file_backed: false,
         }
     }
 }
@@ -778,7 +770,7 @@ pub(crate) fn variant(
 
 /// The kind `model` moves an engine on `kind` to: the model's provider, unless `kind` keeps
 /// the model.
-pub(super) fn model_moves_to(kind: Option<&str>, model: &str) -> Option<&'static str> {
+fn model_moves_to(kind: Option<&str>, model: &str) -> Option<&'static str> {
     agents::definition_model_kind(model)
         .filter(|_| !kind.is_some_and(|kind| agents::keeps_model(kind, model)))
 }
@@ -874,7 +866,7 @@ fn launch_harness_target<'a>(req: &'a Launch<'a>) -> HarnessTarget<'a> {
         kind: req.target_kind,
         name: req.target_name.unwrap_or(req.l.name),
         runtime_kind: req.l.kind,
-        file_backed: req.l.file,
+        file_backed: req.l.file_backed,
         model,
     }
 }
@@ -903,7 +895,7 @@ pub(crate) fn check_flags(
         HarnessRefusal::check_pin(harness)?;
     }
     check_tier_model_conflict(model, tier).map_err(EngineErr::Conflict)?;
-    if model.is_some_and(super::is_inherit_model) {
+    if model.is_some_and(is_inherit_model) {
         return Err(EngineErr::Conflict(
             "`--model inherit` is not a launch model: `inherit` belongs in a subagent profile's \
              `model:`; pass a concrete model or omit `--model`"
@@ -956,7 +948,7 @@ pub(crate) fn launch<T>(
                 Model::Named(model.to_owned()),
             ),
             None => {
-                let kind = if req.l.file || req.l.kind.is_empty() {
+                let kind = if req.l.file_backed || req.l.kind.is_empty() {
                     let from = (!req.l.kind.is_empty()).then_some(req.l.kind);
                     match model_moves_to(from, model) {
                         Some(owner) => owner,
@@ -1123,13 +1115,7 @@ fn build<T>(
     tier: Option<TierStamp>,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
-    let built = (probe.build)(kind, variant, model.named()).map_err(|error| {
-        if matches!(error.cause, DefinitionCause::DependsOnFailed { .. }) {
-            EngineErr::DependsOnFailed(error)
-        } else {
-            EngineErr::Unbuildable(error)
-        }
-    })?;
+    let built = (probe.build)(kind, variant, model.named()).map_err(EngineErr::Unbuildable)?;
     Ok((
         Engine {
             kind: kind.to_owned(),
@@ -1233,7 +1219,7 @@ pub(super) fn tier_exclusions<T>(
 
 /// Walks `tier` upward under `preference` and an optional `--harness` pin: builds each candidate
 /// kind once, as [`tier_builds`] does, then picks as [`pick_tier`] does.
-pub(super) fn walk_tier<T>(
+fn walk_tier<T>(
     tiers: &TierConfig,
     tier: ModelTier,
     preference: &TierPreference,
@@ -1287,7 +1273,6 @@ fn pick_tier<T>(
             |kind, model| unavailable(kind, model),
         )
         .map_err(|error| EngineErr::NoEligible {
-            tier,
             reason: match pinned {
                 Some(harness) => format!(
                     "--harness {} has {error}; pass a {} `--model` or `--tier`, or omit \
@@ -1297,7 +1282,6 @@ fn pick_tier<T>(
                 ),
                 None => error.to_string(),
             },
-            exclusions,
             blocked: blocked.get().cloned(),
         })?;
     let render = built
@@ -1325,7 +1309,7 @@ fn pick_tier<T>(
 /// The model `tier` gives a resume on `kind`: the first entry of that tier alone, on `kind` or
 /// any provider when `kind` runs every provider's models, that can take a launch, else that
 /// tier's first such entry. It never climbs.
-pub(super) fn session_tier(
+fn session_tier(
     tiers: &TierConfig,
     tier: ModelTier,
     kind: &str,
@@ -1364,7 +1348,6 @@ pub(super) fn session_tier(
                 .map(|tier| tier.to_string())
                 .collect::<Vec<_>>();
             EngineErr::NoEligible {
-                tier,
                 reason: format!(
                     "tier {tier} has no entry for {kind}; tiers carrying {kind}: {}",
                     if working.is_empty() {
@@ -1373,7 +1356,6 @@ pub(super) fn session_tier(
                         working.join(", ")
                     }
                 ),
-                exclusions: BTreeMap::new(),
                 blocked: None,
             }
         })?;
