@@ -1,6 +1,6 @@
 # The agent harness
 
-> The entry point for contributors working on the harness. This page maps the whole area, then owns the launch core: spawning a fleet, addressing it, resuming it, and reclaiming what it leaves behind. The other eleven pages in this folder each go deep on one job: supervised runs, subagents, loops, workflows, budgets, hibernation, messaging, the transcript, worktrees, teams, and trust.
+> The entry point for contributors working on the harness. This page maps the whole area, then owns the launch core: spawning a fleet, addressing it, resuming it, and reclaiming what it leaves behind. The other twelve pages in this folder each go deep on one job: launch middleware, supervised runs, subagents, loops, workflows, budgets, hibernation, messaging, the transcript, worktrees, teams, and trust.
 
 ## What the harness does
 
@@ -61,11 +61,12 @@ Every entry point (a `-p` run, a scheduled loop fire, a resumed cohort, a reborn
 
 ## Where the code lives
 
-The harness is a product area spanning several source modules, and the twelve pages in this folder are grouped by the job they document.
+The harness is a product area spanning several source modules, and the thirteen pages in this folder are grouped by the job they document.
 
 | Page | Owns | Source |
 | --- | --- | --- |
 | fleet.md (this page) | Spawn, address, resume, reclaim | [`harness/`](../../../crates/rimz/src/harness), [`address.rs`](../../../crates/rimz/src/address.rs) |
+| [middleware.md](./middleware.md) | Machine-local JavaScript launch middleware | [`harness/middleware/`](../../../crates/rimz/src/harness/middleware), [`harness/seat.rs`](../../../crates/rimz/src/harness/seat.rs), [`launcher/middleware.rs`](../../../crates/rimz/src/launcher/middleware.rs), [`launcher/seat_resolver.rs`](../../../crates/rimz/src/launcher/seat_resolver.rs), [`launcher/start_gate.rs`](../../../crates/rimz/src/launcher/start_gate.rs) |
 | [scripting.md](./scripting.md) | Supervised `-p` runs | [`store/run.rs`](../../../crates/rimz/src/store/run.rs), [`harness/run.rs`](../../../crates/rimz/src/harness/run.rs), [`run_wake.rs`](../../../crates/rimz/src/harness/run_wake.rs), [`cli/supervised/`](../../../crates/rimz/src/cli/supervised) |
 | [subagents.md](./subagents.md) | Agents launching supervised children | [`cli/subagents/`](../../../crates/rimz/src/cli/subagents), [`harness/plan.rs`](../../../crates/rimz/src/harness/plan.rs) |
 | [loops.md](./loops.md) | Scheduled tasks, signals, waits, and the assist log | [`harness/schedule/`](../../../crates/rimz/src/harness/schedule), [`assist_log.rs`](../../../crates/rimz/src/harness/assist_log.rs) |
@@ -82,7 +83,8 @@ Every file below is under `harness/` except the library `launcher/`, top-level `
 
 | File | Owns |
 | --- | --- |
-| [`launcher/`](../../../crates/rimz/src/launcher) | Layout and supervised preparation and shared execution, placement and child zones, checkout settlement, cohort reconciliation, trust verdicts, and LSP admission. |
+| [`launcher/`](../../../crates/rimz/src/launcher) | Layout and supervised preparation and shared execution, per-seat middleware evaluation and seat-alone routing, the unified start-gate attempt loop, placement and child zones, checkout settlement, cohort reconciliation, trust verdicts, and LSP admission. |
+| [`middleware/`](../../../crates/rimz/src/harness/middleware), [`seat.rs`](../../../crates/rimz/src/harness/seat.rs) | QuickJS launch middleware loader, sandbox prelude, per-seat evaluation engine, and `SeatRequest` wire representation. See [middleware.md](./middleware.md). |
 | [`spec.rs`](../../../crates/rimz/src/harness/spec.rs) | The layout IR: the inline grammar, team and profile resolution, virtual `<kind>-<mode>` and `<base>-fast` cells, prompt-file path rooting, the prompt leader, and the name-collision rules that keep profile names addressable. |
 | [`plan.rs`](../../../crates/rimz/src/harness/plan.rs) | Turning a spec into a launch: effective-config resolution, launch finalization, per-cell launch identities, and fresh or resumed compilation to backend-neutral pane commands. |
 | [`launch_plan.rs`](../../../crates/rimz/src/harness/launch_plan.rs) | The exec wrapper's plan: `prepare_exec` makes its launch decisions through `compile`, which decides without writing; `apply` materializes. |
