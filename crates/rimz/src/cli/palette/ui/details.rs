@@ -1252,6 +1252,16 @@ fn render_closed_details(
             };
             cur.wrapped(buf, &body, theme.body(), None);
         }
+        None if let Some(clause) = row.solo_clause() => {
+            cur.wrapped(
+                buf,
+                &format!(
+                    "⏎ reopens its saved session as a solo agent ({clause}) in a new tab and takes you there."
+                ),
+                theme.body(),
+                None,
+            );
+        }
         None => {
             cur.wrapped(
                 buf,
@@ -1280,6 +1290,9 @@ fn closed_strip_text(row: &ClosedRow, now: Timestamp) -> String {
             }
             _ => "↳ reopens in its parent's zone".to_owned(),
         },
+        None if let Some(clause) = row.solo_clause() => {
+            format!("– closed {age} · reopens solo: {clause}")
+        }
         None => {
             let mut parts = vec![format!("– closed {age}")];
             if let Some(wt) = row.agent.worktree.as_deref().filter(|s| !s.is_empty()) {

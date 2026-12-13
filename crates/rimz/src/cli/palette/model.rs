@@ -78,24 +78,24 @@ pub(super) const CLOSED_WINDOW: Duration = Duration::from_secs(7 * 24 * 3600);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClosedMute {
     WorktreeGone,
+    ParentEnded,
+    ParentGone,
+    ParentNoLivePane,
     BlockedOther,
     NoSession,
     ProfileUnresolved,
-    TeamNotDefined,
-    RolelessTeam,
-    RoleNotInTeam,
 }
 
 impl ClosedMute {
     pub(super) const fn footer_hint(self) -> &'static str {
         match self {
             Self::WorktreeGone => "worktree gone",
+            Self::ParentEnded => "parent has ended",
+            Self::ParentGone => "parent session is gone",
+            Self::ParentNoLivePane => "parent has no live pane",
             Self::BlockedOther => "cannot be reopened",
             Self::NoSession => "no resumable session",
             Self::ProfileUnresolved => "profile does not resolve",
-            Self::TeamNotDefined => "team not defined",
-            Self::RolelessTeam => "team has no named roles",
-            Self::RoleNotInTeam => "role not in team",
         }
     }
 
@@ -109,28 +109,20 @@ impl ClosedMute {
                 Some(wt) => format!("Its worktree {wt} is gone; reopen is disabled."),
                 None => "Its worktree is gone; reopen is disabled.".to_owned(),
             },
+            Self::ParentEnded => match row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
+                Some(parent) => format!("Parent {parent} has ended; reopen is disabled."),
+                None => "Its parent has ended; reopen is disabled.".to_owned(),
+            },
+            Self::ParentGone => "Its parent session is gone; reopen is disabled.".to_owned(),
+            Self::ParentNoLivePane => match row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
+                Some(parent) => format!("Parent {parent} has no live pane; reopen is disabled."),
+                None => "Its parent has no live pane; reopen is disabled.".to_owned(),
+            },
             Self::BlockedOther => "This agent cannot be reopened.".to_owned(),
             Self::NoSession => "No resumable session is saved for this agent.".to_owned(),
             Self::ProfileUnresolved => {
                 "Its profile no longer resolves; reopen is disabled.".to_owned()
             }
-            Self::TeamNotDefined => match row.agent.team.as_deref().filter(|s| !s.is_empty()) {
-                Some(team) => format!("Team {team} is no longer defined; reopen is disabled."),
-                None => "Its team is no longer defined; reopen is disabled.".to_owned(),
-            },
-            Self::RolelessTeam => match row.agent.team.as_deref().filter(|s| !s.is_empty()) {
-                Some(team) => format!("Team {team} declares no named roles; reopen is disabled."),
-                None => "Its team declares no named roles; reopen is disabled.".to_owned(),
-            },
-            Self::RoleNotInTeam => match (
-                row.agent.team.as_deref().filter(|s| !s.is_empty()),
-                row.agent.role.as_deref().filter(|s| !s.is_empty()),
-            ) {
-                (Some(team), Some(role)) => {
-                    format!("Role {role} is no longer in team {team}; reopen is disabled.")
-                }
-                _ => "Its role is no longer in the team; reopen is disabled.".to_owned(),
-            },
         }
     }
 }
@@ -140,6 +132,7 @@ pub(super) struct ClosedRow {
     pub(super) agent: ClosedAgent,
     pub(super) session_backed: bool,
     pub(super) config_mute: Option<ClosedMute>,
+    pub(super) solo_fallback: Option<rimz::harness::resume::SoloFallbackReason>,
 }
 
 impl ClosedRow {
@@ -148,12 +141,77 @@ impl ClosedRow {
             agent,
             session_backed,
             config_mute: None,
+            solo_fallback: None,
         }
     }
 
-    pub(super) fn with_config_mute(mut self, config_mute: Option<ClosedMute>) -> Self {
-        self.config_mute = config_mute;
+    pub(super) fn with_seat_config(
+        mut self,
+        config: rimz::harness::resume::RecordedSeatConfig,
+    ) -> Self {
+        match config {
+            rimz::harness::resume::RecordedSeatConfig::Ready => {
+                self.config_mute = None;
+                self.solo_fallback = None;
+            }
+            rimz::harness::resume::RecordedSeatConfig::SoloFallback(reason) => {
+                self.config_mute = None;
+                self.solo_fallback = Some(reason);
+            }
+            rimz::harness::resume::RecordedSeatConfig::ProfileUnresolved => {
+                self.config_mute = Some(ClosedMute::ProfileUnresolved);
+                self.solo_fallback = None;
+            }
+        }
         self
+    }
+
+    pub(super) fn solo_fallback(&self) -> Option<rimz::harness::resume::SoloFallbackReason> {
+        self.mute()
+            .is_none()
+            .then_some(self.solo_fallback)
+            .flatten()
+    }
+
+    pub(super) fn solo_list_note(&self) -> Option<&'static str> {
+        match self.solo_fallback()? {
+            rimz::harness::resume::SoloFallbackReason::TeamNotDefined => {
+                Some("reopens as a solo agent · team gone")
+            }
+            rimz::harness::resume::SoloFallbackReason::RolelessTeam => {
+                Some("reopens as a solo agent · team has no roles")
+            }
+            rimz::harness::resume::SoloFallbackReason::RoleNotInTeam => {
+                Some("reopens as a solo agent · role gone")
+            }
+            rimz::harness::resume::SoloFallbackReason::TeamPostureRejected => {
+                Some("reopens as a solo agent · team posture rejected")
+            }
+        }
+    }
+
+    pub(super) fn solo_clause(&self) -> Option<String> {
+        let team = self.agent.team.as_deref().filter(|s| !s.is_empty());
+        let role = self.agent.role.as_deref().filter(|s| !s.is_empty());
+        Some(match self.solo_fallback()? {
+            rimz::harness::resume::SoloFallbackReason::TeamNotDefined => match team {
+                Some(team) => format!("team {team} is gone"),
+                None => "its team is gone".to_owned(),
+            },
+            rimz::harness::resume::SoloFallbackReason::RolelessTeam => match team {
+                Some(team) => format!("team {team} has no roles"),
+                None => "its team has no roles".to_owned(),
+            },
+            rimz::harness::resume::SoloFallbackReason::RoleNotInTeam => match (team, role) {
+                (Some(team), Some(role)) => format!("role {role} is gone from {team}"),
+                (None, Some(role)) => format!("role {role} is gone"),
+                _ => "its role is gone".to_owned(),
+            },
+            rimz::harness::resume::SoloFallbackReason::TeamPostureRejected => match team {
+                Some(team) => format!("team {team} posture rejected"),
+                None => "its team posture was rejected".to_owned(),
+            },
+        })
     }
 
     pub(super) fn is_child(&self) -> bool {
@@ -182,6 +240,9 @@ impl ClosedRow {
     pub(super) fn mute(&self) -> Option<ClosedMute> {
         match self.agent.blocked {
             Some(ClosedBlock::WorktreeGone) => Some(ClosedMute::WorktreeGone),
+            Some(ClosedBlock::ParentEnded) => Some(ClosedMute::ParentEnded),
+            Some(ClosedBlock::ParentGone) => Some(ClosedMute::ParentGone),
+            Some(ClosedBlock::ParentNoLivePane) => Some(ClosedMute::ParentNoLivePane),
             Some(_) => Some(ClosedMute::BlockedOther),
             None if !self.session_backed => Some(ClosedMute::NoSession),
             None => self.config_mute,

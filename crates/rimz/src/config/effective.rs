@@ -116,7 +116,7 @@ fn is_team_seat_key(bare: &str, team: &str) -> bool {
         .is_some_and(|(prefix, role)| prefix == team && !role.is_empty())
 }
 
-fn is_seat_key_of(profile: &str, team: &str) -> bool {
+pub(crate) fn is_seat_key_of(profile: &str, team: &str) -> bool {
     match super::split_profile_key(profile) {
         super::ProfileKey::Repo(bare) | super::ProfileKey::Machine(bare) => {
             is_team_seat_key(bare, team)

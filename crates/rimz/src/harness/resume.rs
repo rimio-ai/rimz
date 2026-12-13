@@ -836,6 +836,159 @@ pub fn resolve_member_posture(
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoloFallbackReason {
+    TeamNotDefined,
+    RolelessTeam,
+    RoleNotInTeam,
+    TeamPostureRejected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordedSeatConfig {
+    Ready,
+    SoloFallback(SoloFallbackReason),
+    ProfileUnresolved,
+}
+
+enum SeatTeamBinding<'a> {
+    Bound(&'a crate::config::Team, &'a crate::config::RoleBinding),
+    Fallback(&'a TeamsConfig, SoloFallbackReason),
+}
+
+fn resolve_seat_team_binding<'a>(
+    effective: &'a crate::config::effective::LaunchAgents,
+    agent: Option<&AgentState>,
+    peers: &[&AgentState],
+    team_name: &str,
+    role_name: Option<&str>,
+    recorded_profile: Option<&str>,
+) -> SeatTeamBinding<'a> {
+    let teams = match agent {
+        Some(agent) => effective.teams_for_agent(agent, peers.iter().copied()),
+        None => effective.teams_for_cohort(Some(team_name), [recorded_profile]),
+    };
+    let Some(team) = teams.0.get(team_name) else {
+        return SeatTeamBinding::Fallback(teams, SoloFallbackReason::TeamNotDefined);
+    };
+    if team.roles.is_empty() {
+        return SeatTeamBinding::Fallback(teams, SoloFallbackReason::RolelessTeam);
+    }
+    let Some(binding) = role_name.and_then(|role| team.roles.iter().find(|b| b.role == role))
+    else {
+        return SeatTeamBinding::Fallback(teams, SoloFallbackReason::RoleNotInTeam);
+    };
+    SeatTeamBinding::Bound(team, binding)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "checks recorded seat config against effective definitions and peer cohort"
+)]
+pub fn check_recorded_seat_config(
+    effective: &crate::config::effective::LaunchAgents,
+    selection: &crate::config::Selection,
+    agent: Option<&AgentState>,
+    peers: &[&AgentState],
+    kind: &AgentKind,
+    recorded_profile: Option<&str>,
+    team: Option<&str>,
+    role: Option<&str>,
+    is_child: bool,
+) -> RecordedSeatConfig {
+    let recorded_profile = recorded_profile.filter(|s| !s.is_empty());
+    let scope = ProfileScope::for_launch(agent.and_then(|row| row.profile_scope), is_child);
+    let record = agent.and_then(|row| row.record.as_deref());
+    let stamped_mode = agent.and_then(|row| row.mode);
+    let stamped_tier = agent.and_then(|row| row.tier.as_deref());
+    let solo_profile_ok = |profile: &str| {
+        if effective.has_profile_failure(profile) {
+            return false;
+        }
+        let (resolved_scope, own_profiles) = scope.resolve_launch(
+            Some(profile),
+            &effective.profiles,
+            &effective.subagent_profiles,
+        );
+        let fallback = (resolved_scope == ProfileScope::Subagents).then_some(&effective.profiles);
+        resolve_posture_under(
+            PostureRequest {
+                record,
+                profile: Some(profile),
+                kind,
+                stamped_mode,
+                stamped_tier,
+            },
+            own_profiles,
+            fallback,
+            selection,
+        )
+        .degraded
+        .is_none()
+    };
+
+    if let Some(team_name) = team.filter(|s| !s.is_empty()) {
+        let role_name = role.filter(|s| !s.is_empty());
+        return match resolve_seat_team_binding(
+            effective,
+            agent,
+            peers,
+            team_name,
+            role_name,
+            recorded_profile,
+        ) {
+            SeatTeamBinding::Bound(resolved_team, binding) => {
+                let posture_profile = recorded_profile.unwrap_or(binding.profile.as_str());
+                if effective.has_profile_failure(posture_profile) {
+                    return RecordedSeatConfig::ProfileUnresolved;
+                }
+                let (resolved_scope, own_profiles) = scope.resolve_launch(
+                    Some(posture_profile),
+                    &effective.profiles,
+                    &effective.subagent_profiles,
+                );
+                let fallback =
+                    (resolved_scope == ProfileScope::Subagents).then_some(&effective.profiles);
+                match resolve_bound_seat_posture(
+                    PostureRequest {
+                        record,
+                        profile: Some(posture_profile),
+                        kind,
+                        stamped_mode,
+                        stamped_tier,
+                    },
+                    own_profiles,
+                    fallback,
+                    binding,
+                    (team_name, resolved_team),
+                    selection,
+                ) {
+                    BoundSeatPosture::Team(_) => RecordedSeatConfig::Ready,
+                    BoundSeatPosture::SoloFallback { solo, .. } if solo.degraded.is_none() => {
+                        RecordedSeatConfig::SoloFallback(SoloFallbackReason::TeamPostureRejected)
+                    }
+                    BoundSeatPosture::SoloFallback { .. } => RecordedSeatConfig::ProfileUnresolved,
+                }
+            }
+            SeatTeamBinding::Fallback(_, reason) => {
+                if let Some(profile) = recorded_profile
+                    && !crate::config::effective::is_seat_key_of(profile, team_name)
+                    && !solo_profile_ok(profile)
+                {
+                    RecordedSeatConfig::ProfileUnresolved
+                } else {
+                    RecordedSeatConfig::SoloFallback(reason)
+                }
+            }
+        };
+    }
+
+    match recorded_profile {
+        Some(profile) if !solo_profile_ok(profile) => RecordedSeatConfig::ProfileUnresolved,
+        _ => RecordedSeatConfig::Ready,
+    }
+}
+
 fn member_binding<'a>(
     teams: &'a TeamsConfig,
     name: &str,
@@ -844,6 +997,41 @@ fn member_binding<'a>(
     let team = teams.0.get(name)?;
     let binding = team.roles.iter().find(|binding| binding.role == role)?;
     Some((team, binding))
+}
+
+enum BoundSeatPosture {
+    Team(ResumePosture),
+    SoloFallback {
+        solo: ResumePosture,
+        reason: PostureDegrade,
+    },
+}
+
+fn resolve_bound_seat_posture(
+    request: PostureRequest<'_>,
+    profiles: &ProfilesConfig,
+    fallback: Option<&ProfilesConfig>,
+    binding: &crate::config::RoleBinding,
+    team: (&str, &crate::config::Team),
+    selection: &crate::config::Selection,
+) -> BoundSeatPosture {
+    match resolve_posture_with_role(
+        request,
+        profiles,
+        fallback,
+        Some(binding),
+        Some(team),
+        selection,
+    ) {
+        Ok(launch) => BoundSeatPosture::Team(ResumePosture {
+            launch,
+            degraded: None,
+        }),
+        Err(reason) => BoundSeatPosture::SoloFallback {
+            solo: resolve_posture_under(request, profiles, fallback, selection),
+            reason,
+        },
+    }
 }
 
 fn resolve_posture_with_role(
@@ -3079,48 +3267,36 @@ impl<'a> SplitMemberRestore<'a> {
                 None,
             );
         };
-        let teams = self
+        let agent = self
             .peers
             .iter()
             .copied()
-            .find(|peer| peer.kind == identity.kind && peer.agent_id == identity.session_id)
-            .map_or_else(
-                || {
-                    self.restore
-                        .effective
-                        .teams_for_cohort(Some(name), [identity.profile.as_deref()])
-                },
-                |agent| {
-                    self.restore
-                        .effective
-                        .teams_for_agent(agent, self.peers.iter().copied())
-                },
-            );
-        let Some((team, binding)) = member_binding(teams, name, role) else {
-            let warning = self.warning(identity, name, self.unbound_cause(teams, name, role));
-            let solo = resolve_posture_under(request, profiles, fallback, selection);
-            return (solo, Some(warning), None);
+            .find(|peer| peer.kind == identity.kind && peer.agent_id == identity.session_id);
+        let (team, binding) = match resolve_seat_team_binding(
+            &self.restore.effective,
+            agent,
+            self.peers,
+            name,
+            Some(role),
+            identity.profile.as_deref(),
+        ) {
+            SeatTeamBinding::Bound(team, binding) => (team, binding),
+            SeatTeamBinding::Fallback(teams, _) => {
+                let warning = self.warning(identity, name, self.unbound_cause(teams, name, role));
+                let solo = resolve_posture_under(request, profiles, fallback, selection);
+                return (solo, Some(warning), None);
+            }
         };
-        match resolve_posture_with_role(
+        match resolve_bound_seat_posture(
             request,
             profiles,
             fallback,
-            Some(binding),
-            Some((name, team)),
+            binding,
+            (name, team),
             selection,
         ) {
-            Ok(launch) => (
-                ResumePosture {
-                    launch,
-                    degraded: None,
-                },
-                None,
-                Some(team),
-            ),
-            Err(reason) => {
-                let solo = resolve_posture_under(request, profiles, fallback, selection);
-                // A solo posture that degrades too warns for itself, and a team
-                // notice would only repeat the broken profile.
+            BoundSeatPosture::Team(posture) => (posture, None, Some(team)),
+            BoundSeatPosture::SoloFallback { solo, reason } => {
                 let warning = solo
                     .degraded
                     .is_none()

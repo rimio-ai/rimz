@@ -1153,6 +1153,56 @@ fn lane_split_rejected_team_prompt_keeps_the_solo_profile() {
 }
 
 #[test]
+fn check_recorded_seat_config_matches_solo_fallback_when_team_prompt_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let mut restore = split_team_restore(root.path());
+    let profile = restore.profiles.0.get_mut("claude-plan").unwrap();
+    profile.system_prompt_file = None;
+    profile.model = Some("sonnet".into());
+    let mut effective =
+        crate::config::effective::LaunchAgents::from_test_teams(restore.teams().clone());
+    effective.profiles = restore.profiles.clone();
+    let live = split_member("live", "coder", 1);
+    let closed = split_member("closed", "planner", 2);
+    let peers = [&live, &closed];
+    let config = check_recorded_seat_config(
+        &effective,
+        &crate::config::Selection::default(),
+        Some(&closed),
+        &peers,
+        &closed.kind,
+        closed.profile.as_deref(),
+        closed.team.as_deref(),
+        closed.role.as_deref(),
+        false,
+    );
+    assert_eq!(
+        config,
+        RecordedSeatConfig::SoloFallback(SoloFallbackReason::TeamPostureRejected),
+        "bound seat rejected only by team prompt must fall back to solo"
+    );
+
+    let mut wrong_kind = closed.clone();
+    wrong_kind.kind = AgentKind::new_unchecked("codex");
+    let kind_changed = check_recorded_seat_config(
+        &effective,
+        &crate::config::Selection::default(),
+        Some(&wrong_kind),
+        &[&live, &wrong_kind],
+        &wrong_kind.kind,
+        wrong_kind.profile.as_deref(),
+        wrong_kind.team.as_deref(),
+        wrong_kind.role.as_deref(),
+        false,
+    );
+    assert_eq!(
+        kind_changed,
+        RecordedSeatConfig::ProfileUnresolved,
+        "bound seat whose solo profile also degrades must remain unresolved"
+    );
+}
+
+#[test]
 fn lane_split_groups_missing_team_notices_and_excludes_skipped_members() {
     let root = tempfile::tempdir().unwrap();
     let mut restore = split_team_restore(root.path());

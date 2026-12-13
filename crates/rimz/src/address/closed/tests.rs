@@ -264,6 +264,76 @@ fn filter_membership_excludes_live_replaced_native_and_non_resumable() {
         }
     );
     assert_eq!(kid.reopen.argv(), vec!["agents", "resume", "@old-kid"]);
+    assert_eq!(kid.blocked, Some(ClosedBlock::ParentEnded));
+}
+
+#[test]
+fn filter_blocks_closed_children_whose_parent_is_ended_gone_or_paneless() {
+    let mut live_parent = agent("live-parent", "%1");
+    live_parent.name = Some("live-oak".to_owned());
+
+    let mut paneless_parent = agent("paneless-parent", "%2");
+    paneless_parent.name = Some("quiet-elm".to_owned());
+    paneless_parent.pane = None;
+
+    let mut ended_parent = agent("ended-parent", "%3");
+    ended_parent.name = Some("old-ash".to_owned());
+    ended_parent.ended_at = Some(ago(300));
+
+    let mut ok_kid = child("ok-kid", "live-parent", "%10");
+    ok_kid.ended_at = Some(ago(100));
+
+    let mut paneless_parent_kid = child("paneless-parent-kid", "paneless-parent", "%11");
+    paneless_parent_kid.ended_at = Some(ago(120));
+
+    let mut ended_parent_kid = child("ended-parent-kid", "ended-parent", "%12");
+    ended_parent_kid.ended_at = Some(ago(140));
+
+    let mut orphan_kid = child("orphan-kid", "missing-parent", "%13");
+    orphan_kid.ended_at = Some(ago(160));
+
+    let live = snapshot(
+        vec![live_parent.clone(), paneless_parent.clone()],
+        &["live-parent"],
+    );
+    let audit = snapshot(
+        vec![
+            live_parent,
+            paneless_parent,
+            ended_parent,
+            ok_kid,
+            paneless_parent_kid,
+            ended_parent_kid,
+            orphan_kid,
+        ],
+        &[],
+    );
+
+    let rows = filter(
+        &audit,
+        &live,
+        &reader(),
+        now(),
+        seven_days(),
+        |_| Some("feat".to_owned()),
+        |_| true,
+    );
+
+    let by_id = |id: &str| {
+        rows.iter()
+            .find(|row| row.session.as_str() == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    assert_eq!(by_id("ok-kid").blocked, None);
+    assert_eq!(
+        by_id("paneless-parent-kid").blocked,
+        Some(ClosedBlock::ParentNoLivePane)
+    );
+    assert_eq!(
+        by_id("ended-parent-kid").blocked,
+        Some(ClosedBlock::ParentEnded)
+    );
+    assert_eq!(by_id("orphan-kid").blocked, Some(ClosedBlock::ParentGone));
 }
 
 #[test]
@@ -279,16 +349,22 @@ fn filter_includes_paneless_launched_children_from_live_and_deduplicates_audit()
     both_kid.role = Some("scout".to_owned());
     both_kid.ended_at = Some(ago(100));
 
-    let mut live_only_kid = child("live-only-kid", "root-sess", "%4");
-    live_only_kid.name = Some("explore-2".to_owned());
-    live_only_kid.last_activity = ago(200);
+    let mut ended_live_only_kid = child("ended-live-only-kid", "root-sess", "%4");
+    ended_live_only_kid.name = Some("explore-2".to_owned());
+    ended_live_only_kid.ended_at = Some(ago(200));
+
+    let mut running_paneless_kid = child("running-paneless-kid", "root-sess", "%5");
+    running_paneless_kid.name = Some("explore-running".to_owned());
+    running_paneless_kid.pane = None;
+    running_paneless_kid.last_activity = ago(30);
 
     let live = snapshot(
         vec![
             live_parent.clone(),
             live_kid.clone(),
             both_kid.clone(),
-            live_only_kid,
+            ended_live_only_kid,
+            running_paneless_kid,
         ],
         &["root-sess", "live-kid"],
     );
@@ -305,7 +381,7 @@ fn filter_includes_paneless_launched_children_from_live_and_deduplicates_audit()
     );
 
     let ids: Vec<&str> = rows.iter().map(|row| row.session.as_str()).collect();
-    assert_eq!(ids, vec!["both-kid", "live-only-kid"]);
+    assert_eq!(ids, vec!["both-kid", "ended-live-only-kid"]);
     assert_eq!(rows[0].parent.as_deref(), Some("@level-kernel"));
     assert_eq!(rows[0].closed, ClosedClock::Ended(ago(100)));
     assert_eq!(
@@ -316,16 +392,16 @@ fn filter_includes_paneless_launched_children_from_live_and_deduplicates_audit()
     );
     assert_eq!(rows[0].reopen.argv(), vec!["agents", "resume", "@both-kid"]);
     assert_eq!(rows[1].parent.as_deref(), Some("@level-kernel"));
-    assert_eq!(rows[1].closed, ClosedClock::Activity(ago(200)));
+    assert_eq!(rows[1].closed, ClosedClock::Ended(ago(200)));
     assert_eq!(
         rows[1].reopen,
         Reopen::Session {
-            reference: "@live-only-kid".to_owned(),
+            reference: "@ended-live-only-kid".to_owned(),
         }
     );
     assert_eq!(
         rows[1].reopen.argv(),
-        vec!["agents", "resume", "@live-only-kid"]
+        vec!["agents", "resume", "@ended-live-only-kid"]
     );
 }
 
@@ -728,7 +804,7 @@ fn closed_roster_reads_audit_projection_and_formats_errors_on_one_line() {
     append(240, &ended_gone);
 
     let live = snapshot(vec![], &[]);
-    let rows = closed_roster(
+    let (rows, audit_agents) = closed_roster(
         &state,
         &runtime,
         &live,
@@ -738,6 +814,7 @@ fn closed_roster_reads_audit_projection_and_formats_errors_on_one_line() {
         |_| None,
     )
     .unwrap();
+    assert_eq!(audit_agents.len(), 2);
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].session.as_str(), "closed-real-1");
     assert_eq!(rows[0].blocked, None);
