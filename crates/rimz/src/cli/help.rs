@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use clap::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[allow(dead_code)]
 pub(crate) enum Heading {
     OpenAndConnect,
     WorkWithAgents,
@@ -11,8 +10,8 @@ pub(crate) enum Heading {
     ConfigureAndMaintain,
 }
 
-#[allow(dead_code)]
 impl Heading {
+    #[allow(dead_code)]
     pub(crate) const ALL: [Self; 4] = [
         Self::OpenAndConnect,
         Self::WorkWithAgents,
@@ -94,14 +93,12 @@ pub(crate) const GROUPS: [(&str, &[&str]); 4] = [
     (GROUP_COMMANDS[3].0.title(), GROUP_COMMANDS[3].1),
 ];
 
-#[allow(dead_code)]
 pub(crate) fn heading_of(top: &str) -> Option<Heading> {
     GROUP_COMMANDS
         .iter()
         .find_map(|(heading, names)| names.contains(&top).then_some(*heading))
 }
 
-#[allow(dead_code)]
 pub(crate) fn top_level_order(top: &str) -> Option<(Heading, usize)> {
     GROUP_COMMANDS.iter().find_map(|(heading, names)| {
         names
@@ -619,5 +616,49 @@ mod tests {
                 "`{name}` exceeds 80 columns in grouped help: {line}"
             );
         }
+    }
+
+    #[test]
+    fn heading_of_and_top_level_order_agree_with_rendered_help() {
+        let source = command();
+        let mut cmd = customize(source);
+        let help = cmd.render_help().to_string();
+
+        let mut rendered_groups: Vec<(Heading, Vec<String>)> = Vec::new();
+        let mut current: Option<Heading> = None;
+        for line in help.lines() {
+            if let Some(heading) = Heading::ALL
+                .into_iter()
+                .find(|heading| line == format!("{}:", heading.title()))
+            {
+                rendered_groups.push((heading, Vec::new()));
+                current = Some(heading);
+                continue;
+            }
+            if line.is_empty() || !line.starts_with("  ") {
+                if !line.starts_with("  ") {
+                    current = None;
+                }
+                continue;
+            }
+            if let Some(heading) = current
+                && let Some(name) = line.split_whitespace().next()
+                && let Some((last_heading, names)) = rendered_groups.last_mut()
+                && *last_heading == heading
+            {
+                names.push(name.to_owned());
+            }
+        }
+
+        assert_eq!(rendered_groups.len(), Heading::ALL.len());
+        for (heading, names) in &rendered_groups {
+            assert!(!names.is_empty(), "empty heading {:?}", heading);
+            for (index, name) in names.iter().enumerate() {
+                assert_eq!(heading_of(name), Some(*heading), "{name}");
+                assert_eq!(top_level_order(name), Some((*heading, index)), "{name}");
+            }
+        }
+        assert_eq!(heading_of("does-not-exist"), None);
+        assert_eq!(top_level_order("does-not-exist"), None);
     }
 }
