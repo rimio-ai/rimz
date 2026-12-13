@@ -34,13 +34,16 @@ pub enum TrustErr {
         #[source]
         source: std::io::Error,
     },
-    #[error("cannot load {path} — the file has a TOML error")]
+    #[error("cannot load {} — the file has a TOML error", display_path(path))]
     Parse {
         path: PathBuf,
         #[source]
         diagnosis: Box<ConfigFileDiagnosis>,
     },
-    #[error("parsing stored surface json in trust record at {path}: {source}")]
+    #[error(
+        "parsing stored surface json in trust record at {}: {source}",
+        display_path(path)
+    )]
     RecordSurfaceJson {
         path: PathBuf,
         #[source]

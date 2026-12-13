@@ -1542,6 +1542,77 @@ fn trust_io_error_escapes_control_characters_in_repository_path() {
 }
 
 #[test]
+fn trust_parse_and_record_surface_errors_escape_control_characters_in_paths() {
+    let outer = tempdir().expect("outer");
+    let home = tempdir().expect("home");
+    let bad_project = outer.path().join("repo\x1b[31m\nfake");
+    let rimz_dir = bad_project.join(".rimz");
+    std::fs::create_dir_all(&rimz_dir).expect("mkdir .rimz");
+    let config_path = rimz_dir.join("config.toml");
+    std::fs::write(&config_path, "[accounts\n").expect("write broken config");
+
+    let parse_err = status_with_roots(&bad_project, home.path())
+        .expect_err("broken .rimz/config.toml must fail with TrustErr::Parse");
+    assert!(
+        matches!(parse_err, TrustErr::Parse { .. }),
+        "expected TrustErr::Parse, got {parse_err:?}"
+    );
+    let rendered_parse = parse_err.to_string();
+    assert_eq!(
+        rendered_parse,
+        format!(
+            "cannot load {} — the file has a TOML error",
+            display_path(&config_path)
+        )
+    );
+    assert!(!rendered_parse.contains('\x1b') && !rendered_parse.contains('\n'));
+    assert!(rendered_parse.contains("\\u{1b}") && rendered_parse.contains("\\n"));
+
+    let good_project = project_with("[accounts]\nclaude = \"work\"\n");
+    let bad_home = outer.path().join("home\x1b[31m\nfake");
+    let workspace_id = WorkspaceId::from_project_root(good_project.path());
+    let record_path = trust_record_path(&bad_home, &workspace_id);
+    let original = read_project_config(&good_project.path().join(CONFIG_REL))
+        .expect("read config")
+        .expect("config present");
+    let record = TrustRecord {
+        project_root: good_project.path().to_path_buf(),
+        surface_hash: executable_surface_hash(&original),
+        surface_json: "not-json".to_owned(),
+        granted_at: Timestamp::now(),
+    };
+    write_bytes_atomically(
+        &record_path,
+        toml::to_string_pretty(&record)
+            .expect("serialize record")
+            .as_bytes(),
+    )
+    .expect("write record");
+    std::fs::write(
+        good_project.path().join(CONFIG_REL),
+        "[accounts]\nclaude = \"personal\"\n",
+    )
+    .expect("rewrite config");
+
+    let surface_err = status_with_roots(good_project.path(), &bad_home)
+        .expect_err("corrupt stored surface_json must fail with TrustErr::RecordSurfaceJson");
+    let source_msg = match &surface_err {
+        TrustErr::RecordSurfaceJson { source, .. } => source.to_string(),
+        other => panic!("expected TrustErr::RecordSurfaceJson, got {other:?}"),
+    };
+    let rendered_surface = surface_err.to_string();
+    assert_eq!(
+        rendered_surface,
+        format!(
+            "parsing stored surface json in trust record at {}: {source_msg}",
+            display_path(&record_path)
+        )
+    );
+    assert!(!rendered_surface.contains('\x1b') && !rendered_surface.contains('\n'));
+    assert!(rendered_surface.contains("\\u{1b}") && rendered_surface.contains("\\n"));
+}
+
+#[test]
 fn rimz_home_workflows_are_excluded() {
     let outer = tempdir().expect("outer");
     let home_project = outer.path().join("home-as-project");
