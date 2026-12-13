@@ -77,6 +77,7 @@ pub fn discover_task_roots(strict_machine: bool) -> Result<TaskRootSet> {
             .values()
             .any(|task| {
                 task.source() == TaskSource::Project
+                    && !task.is_held()
                     && task.entry().resolved_root() == root.as_path()
             })
         {
