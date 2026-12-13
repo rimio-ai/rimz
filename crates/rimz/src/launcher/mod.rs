@@ -17,7 +17,6 @@ pub use middleware::{MiddlewareError, is_launch_refusal_error};
 pub mod molt;
 pub mod placement;
 mod reconcile;
-pub use reconcile::is_already_running_notice;
 mod refill;
 pub use refill::{
     ForkEvalOutput, ResolvedRefillSeat, evaluate_fork_seat, resolve_lane_fresh_seats,

@@ -3688,14 +3688,12 @@ fn build_agents_closed_refused() -> PaletteState {
             lane: "main".to_owned(),
             opener_label: "@round-brook".to_owned(),
             seats: vec![ContinueSeatOutcome {
-                team: String::new(),
-                role: "@round-brook".to_owned(),
-                lane: "main".to_owned(),
                 seat: "@round-brook".to_owned(),
                 focus_target: ContinueFocusTarget::Session {
                     id: "8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f".to_owned(),
                     handle: "@round-brook".to_owned(),
                     seat: None,
+                    receipt_id: None,
                 },
                 kind: SeatOutcomeKind::NotReopened { reason },
             }],
@@ -5626,29 +5624,19 @@ fn build_actions_continue_fresh() -> PaletteState {
             opener_label: "@coder".to_owned(),
             seats: vec![
                 ContinueSeatOutcome {
-                    team: "forge".to_owned(),
-                    role: "scout".to_owned(),
-                    lane: "palette-seams".to_owned(),
                     seat: "forge.scout".to_owned(),
-                    focus_target: ContinueFocusTarget::TeamSeat {
-                        team: "forge".to_owned(),
-                        role: "scout".to_owned(),
-                        lane: "palette-seams".to_owned(),
-                    },
+                    focus_target: ContinueFocusTarget::team_seat("forge", "scout", "palette-seams"),
                     kind: SeatOutcomeKind::StartedFresh {
                         reason: ContinueReason::from_fresh_receipt(),
                     },
                 },
                 ContinueSeatOutcome {
-                    team: "forge".to_owned(),
-                    role: "reviewer".to_owned(),
-                    lane: "palette-seams".to_owned(),
                     seat: "forge.reviewer".to_owned(),
-                    focus_target: ContinueFocusTarget::TeamSeat {
-                        team: "forge".to_owned(),
-                        role: "reviewer".to_owned(),
-                        lane: "palette-seams".to_owned(),
-                    },
+                    focus_target: ContinueFocusTarget::team_seat(
+                        "forge",
+                        "reviewer",
+                        "palette-seams",
+                    ),
                     kind: SeatOutcomeKind::StartedFresh {
                         reason: classify_continue_reason(
                             "nothing to resume for `forge.reviewer` in worktree `palette-seams`; launch without `--continue` to start a new session",

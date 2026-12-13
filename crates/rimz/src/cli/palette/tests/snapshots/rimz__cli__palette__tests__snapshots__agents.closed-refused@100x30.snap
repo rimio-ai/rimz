@@ -1,34 +1,35 @@
 ---
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
+assertion_line: 94
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                                                             rimz-7552
- @round-brook › reopen                                                                            1
+ █                                                                                               19
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- REOPEN FAILED  @round-brook                              │ @round-brook · codex
-▶ – @round-brook  not reopened: codex account work is no… │ not reopened
-                                                          │ ───────────────────────────────────────
-                                                          │ codex account work is not logged in
-                                                          │ ───────────────────────────────────────
-                                                          │ REOPEN FAILED · exit 1
-                                                          │ @round-brook
-                                                          │ codex account work is not logged in
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
-                                                          │
- ✗ reopen failed on @round-brook: codex account work is not logged in
- nothing to run                                                                   esc back  ↑↓ move
+ ! @witty-lens     claude  API Error: 529 overload…   9m ↑│ @round-brook · codex
+ UNREAD                                                3  │ – closed 5h ago
+ ✓ @sure-vista     codex   m2 anchors                18m  │ ───────────────────────────────────────
+ ✓ @even-glyph     codex   m1 anchors                25m  │ probe tmux focus wait
+ ⏸︎ @kind-cloud     claude  usage limit; resets 14:…   6m  │ ───────────────────────────────────────
+ ⑂ main ✓                                                 │   where   branch main
+ ⢿ @ux-palette-r4  claude  palette UX round 4             │   model   gpt-5.4 · medium
+ ✓ @early-flare    claude  palette pop-up brief       1h  │   session 8c4f1a2d…
+ ○ @open-river     claude  stage the file split       2h  │ ───────────────────────────────────────
+ ☾ @stable-module  claude  wakes when pr[target-pr…  49m  │ REOPEN FAILED · exit 1
+ ○ sh                                                     │ codex account work is not logged in
+ ⑂ engine-dedup                                  1 above  │
+ ⑂ stage-file ✓ #2146                             ⑃ open  │
+ ○ @deft-forge     codex   ralph schema               3h  │
+ ⑂ palette-seams · forge ◌ #2231                  ⑃ open  │
+ ⢿ @coder          claude  m2 palette seams               │
+ ○ @scout          claude  map draft.rs callers      12m  │
+ ⑂ compact-strand ✕ #2149                     ↯ conflict  │
+   no agents · ⏎ new agent here                           │
+ INACTIVE                                                 │
+ ↩ account-facts ✓ #2140                        ✓ merged  │
+ ○ @hardy-badge    codex   ralph usable               2d  │
+ CLOSED                                                3  │
+ – @reviewer       claude  review palette seams PR    2h  │
+▶– @round-brook    codex   probe tmux focus wait      5h ↓│
+ ✗ codex account work is not logged in · exit 1
+ $ rimz agents resume @8c4f1a2d-7e90-4b3c-9a1f-5d2e8c7b6a4f --bg   ⏎ reopen  ⇥ actions  esc for j/k

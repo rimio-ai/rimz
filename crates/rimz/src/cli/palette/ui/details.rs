@@ -19,7 +19,7 @@ use crate::cli::palette::actions::{
     ActionTarget, CardActionsState, CardPlace, ContinueStatus, TargetActionKind, TeamSeatLoadState,
 };
 use crate::cli::palette::launch::{
-    ContinuePlan, ContinueSeatOutcome, SeatOutcomeKind, root_checkout_name,
+    ContinuePlan, ContinueSeatOutcome, PendingLaunch, SeatOutcomeKind, root_checkout_name,
 };
 use crate::cli::palette::model::{
     Candidate, ClosedMute, ClosedRow, CommandGroup, ContinueOutcomeState, Effect, Entry,
@@ -615,8 +615,7 @@ fn render_continue_outcome_details(
     cur.wrapped(buf, &body, theme.body(), None);
     if let Some(card) = published {
         let group = state.group_by_key(&card.group_key);
-        let fallback_team = (!seat.team.is_empty() && !seat.role.is_empty())
-            .then_some((seat.team.as_str(), seat.role.as_str()));
+        let fallback_team = seat.team_and_role();
         if has_card_kv_fields(card, group, fallback_team, true) {
             cur.rule(buf, theme);
             render_card_kv_fields(
@@ -1238,6 +1237,11 @@ fn render_closed_details(
         cur.kv_single(buf, false, "session", &session, theme.body(), theme);
     }
 
+    if let Some(failure) = state.launch_failure() {
+        render_launch_failure_block_with_heading(buf, cur, "REOPEN FAILED", failure, theme);
+        return;
+    }
+
     cur.rule(buf, theme);
     match row.mute() {
         Some(mute) => {
@@ -1270,9 +1274,6 @@ fn render_closed_details(
                 None,
             );
         }
-    }
-    if let Some(failure) = state.launch_failure() {
-        render_launch_failure_block(buf, cur, failure, theme);
     }
 }
 
@@ -1462,6 +1463,19 @@ fn render_command_details(
         return;
     };
     cur.kv_wrapped(buf, false, "then", then_text, theme.body(), theme);
+    if let Some(failure) = state.launch_failure() {
+        let heading = if entry
+            .continue_launch
+            .as_deref()
+            .and_then(PendingLaunch::continue_plan)
+            .is_some_and(ContinuePlan::is_reopen)
+        {
+            "REOPEN FAILED"
+        } else {
+            "LAUNCH FAILED"
+        };
+        render_launch_failure_block_with_heading(buf, cur, heading, failure, theme);
+    }
 }
 
 fn render_new_details(

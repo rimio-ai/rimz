@@ -352,6 +352,7 @@ fn resume_launched_child(
             "cannot reopen @{name}: launch posture flags do not apply to child sessions; drop them and run `rimz agents resume @{name}`"
         );
     }
+    let mut interaction = crate::cli::launch_interaction::LaunchInteraction::take();
     let caller = resolve_caller(&snapshot.agents);
     let focus = LaunchFocus::resolve(bg, caller.as_ref());
     if agent.ended_at.is_some() {
@@ -401,6 +402,11 @@ fn resume_launched_child(
                     agent.kind
                 )?;
             }
+            interaction.send_receipt(
+                &rimz::launcher::answer_channel::LaunchReceipt::AlreadyLive {
+                    agent_id: Some(agent.agent_id.as_str().to_owned()),
+                },
+            );
             return Ok(());
         }
     }
@@ -410,13 +416,27 @@ fn resume_launched_child(
         agent,
         caller.is_some(),
         account.as_ref(),
-        &mut crate::cli::launch_interaction::CliInteraction,
-    )?;
+        &mut interaction,
+    )
+    .inspect_err(|err| interaction.send_refusal_if_any(err))?;
     if focus.takes_focus() {
         super::show::focus_resolved(ctx, agent)?;
     }
     let receipt = child_reopen_receipt(agent, outcome, focus, account.as_ref());
     writeln!(std::io::stdout().lock(), "{receipt}")?;
+    let channel_receipt = match outcome {
+        rimz::launcher::child_resume::ReopenChildOutcome::Reopened => {
+            rimz::launcher::answer_channel::LaunchReceipt::Reopened {
+                agent_id: Some(agent.agent_id.as_str().to_owned()),
+            }
+        }
+        rimz::launcher::child_resume::ReopenChildOutcome::AlreadyBound => {
+            rimz::launcher::answer_channel::LaunchReceipt::AlreadyLive {
+                agent_id: Some(agent.agent_id.as_str().to_owned()),
+            }
+        }
+    };
+    interaction.send_receipt(&channel_receipt);
     Ok(())
 }
 
@@ -715,11 +735,16 @@ fn resume_selected(
             .as_ref()
             .map(|_| provider_login.name()),
     );
+    let mut interaction = crate::cli::launch_interaction::LaunchInteraction::take();
+    let channel_receipt = rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+        agent_id: Some(session_id.as_str().to_owned()),
+    };
     let receipt = format!("resumed {kind}:{name} ({session_id}){suffix}");
     if placement == Placement::NewTab {
         room.open_resume_tab(tab, focus.takes_focus())?;
         record_tier_fallback();
         writeln!(std::io::stdout().lock(), "{receipt}")?;
+        interaction.send_receipt(&channel_receipt);
         return Ok(());
     }
     let batch = store.begin_agent_launch_batch(
@@ -755,6 +780,7 @@ fn resume_selected(
         || {
             record_tier_fallback();
             let _ = writeln!(std::io::stdout().lock(), "{receipt}");
+            interaction.send_receipt(&channel_receipt);
         },
     )
 }

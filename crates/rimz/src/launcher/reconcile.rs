@@ -342,19 +342,11 @@ fn readd_role<'a>(
     cell.role.as_deref()
 }
 
-const ALREADY_RUNNING_SUFFIX: &str = " is already running";
-const ALREADY_RUNNING_WORKTREE_MARKER: &str = " is already running in worktree `";
-
 fn already_running(name: &str, subject: &str, team: Option<&str>) -> String {
     match team {
-        Some(team) => format!("{team}#{name}{ALREADY_RUNNING_SUFFIX}"),
-        None => format!("{subject}{ALREADY_RUNNING_WORKTREE_MARKER}{name}`"),
+        Some(team) => format!("{team}#{name} is already running"),
+        None => format!("{subject} is already running in worktree `{name}`"),
     }
-}
-
-pub fn is_already_running_notice(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.ends_with(ALREADY_RUNNING_SUFFIX) || trimmed.contains(ALREADY_RUNNING_WORKTREE_MARKER)
 }
 
 /// Focus the pane the lookup finds for the member `(kind, launch)`, its notices passed to
@@ -420,18 +412,14 @@ mod tests {
 
     #[test]
     fn running_cohorts_name_a_team_address_or_an_inline_spec_and_worktree() {
-        let team_msg = already_running("topic", "`forge`", Some("forge"));
-        assert_eq!(team_msg, "forge#topic is already running");
-        assert!(is_already_running_notice(&team_msg));
-        let inline_msg = already_running("topic", "`claude,codex`", None);
         assert_eq!(
-            inline_msg,
+            already_running("topic", "`forge`", Some("forge")),
+            "forge#topic is already running"
+        );
+        assert_eq!(
+            already_running("topic", "`claude,codex`", None),
             "`claude,codex` is already running in worktree `topic`"
         );
-        assert!(is_already_running_notice(&inline_msg));
-        assert!(!is_already_running_notice(
-            "forge#topic is already running without its reviewer seat; starting a fresh one"
-        ));
     }
 
     #[test]

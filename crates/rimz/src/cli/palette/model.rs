@@ -873,10 +873,26 @@ pub(super) enum PreviewApplyOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LaunchFailureOwner {
+    pub(super) mode: Mode,
+    pub(super) entry_id: Option<String>,
+    pub(super) card_target: Option<String>,
+}
+
+impl LaunchFailureOwner {
+    fn matches(&self, mode: Mode, entry_id: Option<&str>, card_target: Option<&str>) -> bool {
+        self.mode == mode
+            && self.entry_id.as_deref() == entry_id
+            && (self.mode != Mode::Commands || self.card_target.as_deref() == card_target)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LaunchingStatus {
     pub(super) summary: LaunchingSummary,
     pub(super) elapsed: Duration,
     pub(super) frame: usize,
+    pub(super) owner: Option<LaunchFailureOwner>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -884,6 +900,7 @@ pub(super) struct LaunchFailure {
     pub(super) exit_code: Option<i32>,
     pub(super) notice: String,
     pub(super) detail: String,
+    pub(super) owner: Option<LaunchFailureOwner>,
 }
 
 impl LaunchFailure {
@@ -989,24 +1006,24 @@ fn continue_report_notice(report: &ContinueReport) -> Option<Notice> {
             None
         }
         ContinueStopKind::Declined { seat } => {
-            if let Some(prior) = report.prior_outcome_summary() {
+            if let Some(prior) = report.prior_outcome_summary_brief() {
                 Some(Notice {
                     tone: if report.has_fresh() {
                         NoticeTone::Warn
                     } else {
                         NoticeTone::Muted
                     },
-                    text: format!("launch aborted at {seat}; {prior}"),
+                    text: format!("stopped at {seat}; {prior}"),
                 })
             } else if report.is_reopen() {
                 Some(Notice {
                     tone: NoticeTone::Muted,
-                    text: format!("reopen aborted for {seat}; nothing changed"),
+                    text: format!("reopen stopped for {seat}; nothing changed"),
                 })
             } else {
                 Some(Notice {
                     tone: NoticeTone::Muted,
-                    text: format!("launch aborted at {seat}; nothing changed"),
+                    text: format!("stopped at {seat}; nothing changed"),
                 })
             }
         }
@@ -1022,7 +1039,10 @@ fn continue_report_notice(report: &ContinueReport) -> Option<Notice> {
     }
 }
 
-fn build_continue_failure(report: &ContinueReport) -> Option<LaunchFailure> {
+fn build_continue_failure(
+    report: &ContinueReport,
+    owner: Option<LaunchFailureOwner>,
+) -> Option<LaunchFailure> {
     let ContinueStopKind::Failed {
         seat,
         exit_code,
@@ -1043,10 +1063,15 @@ fn build_continue_failure(report: &ContinueReport) -> Option<LaunchFailure> {
             .unwrap_or_else(|| {
                 classify_continue_reason(&extract_failure_notice(*exit_code, stderr))
             });
+        let notice = match *exit_code {
+            Some(code) => format!("{} · exit {code}", reason.short),
+            None => reason.short,
+        };
         return Some(LaunchFailure {
             exit_code: *exit_code,
-            notice: format!("reopen failed on {seat}: {}", reason.short),
-            detail: format!("{seat}\n{}", reason.detail),
+            notice,
+            detail: reason.detail,
+            owner,
         });
     }
     let summary = extract_failure_notice(*exit_code, stderr);
@@ -1082,6 +1107,7 @@ fn build_continue_failure(report: &ContinueReport) -> Option<LaunchFailure> {
         exit_code: *exit_code,
         notice,
         detail: format!("{header_line}\n{stderr_detail}"),
+        owner,
     })
 }
 
@@ -2902,25 +2928,36 @@ impl PaletteState {
         Some(first)
     }
 
+    fn published_card_by_id(&self, id: &str) -> Option<&Candidate> {
+        if id.is_empty() {
+            return None;
+        }
+        let mut by_id = self
+            .cards
+            .iter()
+            .filter(|card| card.id == id && card.pane.is_some());
+        let first = by_id.next()?;
+        by_id.next().is_none().then_some(first)
+    }
+
     pub(super) fn published_target_card(&self, target: &ContinueFocusTarget) -> Option<&Candidate> {
+        if let Some(id) = target.receipt_id()
+            && let Some(card) = self.published_card_by_id(id)
+        {
+            return Some(card);
+        }
         match target {
-            ContinueFocusTarget::TeamSeat { team, role, lane } => {
-                self.published_seat_card(team, role, lane)
+            ContinueFocusTarget::TeamSeat { seat, .. } => {
+                self.published_seat_card(&seat.team, &seat.role, &seat.lane)
             }
-            ContinueFocusTarget::Session { id, handle, seat } => {
-                if !id.is_empty() {
-                    let mut by_id = self
-                        .cards
-                        .iter()
-                        .filter(|card| card.id == *id && card.pane.is_some());
-                    if let Some(first) = by_id.next()
-                        && by_id.next().is_none()
-                    {
-                        return Some(first);
-                    }
+            ContinueFocusTarget::Session {
+                id, handle, seat, ..
+            } => {
+                if let Some(card) = self.published_card_by_id(id) {
+                    return Some(card);
                 }
-                if let Some((team, role, lane)) = seat
-                    && let Some(card) = self.published_seat_card(team, role, lane)
+                if let Some(seat) = seat
+                    && let Some(card) = self.published_seat_card(&seat.team, &seat.role, &seat.lane)
                 {
                     return Some(card);
                 }
@@ -3625,7 +3662,7 @@ impl PaletteState {
     }
 
     fn open_continue_outcome(&mut self, report: ContinueReport, override_notice: Option<Notice>) {
-        let failure = build_continue_failure(&report);
+        let failure = build_continue_failure(&report, None);
         self.takeover = Some(BodyTakeover::ContinueOutcome(Box::new(
             ContinueOutcomeState::new(report.clone()),
         )));
@@ -3649,15 +3686,48 @@ impl PaletteState {
             .map(|draft| draft.launch_summary)
     }
 
+    fn current_launch_owner(&self) -> LaunchFailureOwner {
+        let mode = self.mode();
+        LaunchFailureOwner {
+            mode,
+            entry_id: self.selected_entry_id(),
+            card_target: (mode == Mode::Commands)
+                .then(|| self.card_target.clone())
+                .flatten(),
+        }
+    }
+
+    fn clear_stale_launch_failure(&mut self, entries: &[Entry]) {
+        if self.continue_outcome().is_some() {
+            return;
+        }
+        let stale = matches!(
+            &self.launch_exec,
+            LaunchExecState::Failed(LaunchFailure {
+                owner: Some(owner),
+                ..
+            }) if !owner.matches(
+                self.mode(),
+                entries.get(self.selected).map(|entry| entry.id.as_str()),
+                self.card_target.as_deref(),
+            )
+        );
+        if stale {
+            self.launch_exec = LaunchExecState::Idle;
+        }
+    }
+
     pub(super) fn begin_launch(&mut self, summary: LaunchingSummary) {
         self.field = None;
         self.takeover = None;
         self.revalidation = None;
         self.new_warning_ack = None;
+        let owner = Some(self.current_launch_owner());
         self.launch_exec = LaunchExecState::Launching(LaunchingStatus {
             summary,
             elapsed: Duration::ZERO,
             frame: 0,
+            owner,
         });
         self.notice = None;
         self.history_load_notice = None;
@@ -3701,6 +3771,10 @@ impl PaletteState {
     }
 
     pub(super) fn finish_launch_at(&mut self, outcome: LaunchChildOutcome, now: Instant) {
+        let launch_owner = self
+            .launching_status()
+            .and_then(|status| status.owner.clone())
+            .unwrap_or_else(|| self.current_launch_owner());
         match outcome {
             LaunchChildOutcome::Success => {
                 self.takeover = None;
@@ -3758,7 +3832,10 @@ impl PaletteState {
                     exit_code,
                     notice: notice_text,
                     detail,
+                    owner: Some(launch_owner),
                 });
+                let entries = self.entries();
+                self.clear_stale_launch_failure(&entries);
                 self.notice = None;
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
@@ -3777,7 +3854,10 @@ impl PaletteState {
                     exit_code: None,
                     notice: notice_text,
                     detail: msg.to_owned(),
+                    owner: Some(launch_owner),
                 });
+                let entries = self.entries();
+                self.clear_stale_launch_failure(&entries);
                 self.notice = None;
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
@@ -3797,6 +3877,7 @@ impl PaletteState {
                         summary,
                         elapsed: Duration::ZERO,
                         frame: 0,
+                        owner: None,
                     }
                 });
                 self.takeover = None;
@@ -3825,6 +3906,20 @@ impl PaletteState {
                     self.takeover = None;
                     self.launch_exec = LaunchExecState::Idle;
                     self.notice = continue_report_notice(&report);
+                    self.history_load_notice = None;
+                    self.prompt_history_notice = None;
+                    self.closed = false;
+                    return;
+                }
+                if report.is_reopen() && matches!(report.stop, ContinueStopKind::Failed { .. }) {
+                    self.takeover = None;
+                    self.launch_exec = match build_continue_failure(&report, Some(launch_owner)) {
+                        Some(failure) => LaunchExecState::Failed(failure),
+                        None => LaunchExecState::Idle,
+                    };
+                    let entries = self.entries();
+                    self.clear_stale_launch_failure(&entries);
+                    self.notice = None;
                     self.history_load_notice = None;
                     self.prompt_history_notice = None;
                     self.closed = false;
@@ -4532,6 +4627,7 @@ impl PaletteState {
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;
         }
+        self.clear_stale_launch_failure(&entries);
         true
     }
 
@@ -8096,6 +8192,7 @@ impl PaletteState {
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;
         }
+        self.clear_stale_launch_failure(&entries);
         true
     }
 

@@ -17264,6 +17264,25 @@ fn prompt_edits_keep_preview_key_stable() {
     );
 }
 
+fn receipt_channel_json(receipt: rimz::launcher::answer_channel::LaunchReceipt) -> String {
+    serde_json::to_string(&rimz::launcher::answer_channel::ChildMessage::Receipt(
+        receipt,
+    ))
+    .unwrap()
+}
+
+fn send_receipt_cmd(
+    receipt: rimz::launcher::answer_channel::LaunchReceipt,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new("/bin/bash");
+    cmd.env("RECEIPT_JSON", receipt_channel_json(receipt))
+        .args([
+            "-c",
+            "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
+        ]);
+    cmd
+}
+
 fn actions_test_card(
     id: &str,
     pane_num: u32,
@@ -17767,9 +17786,9 @@ fn actions_continue_builds_exact_argv_and_leaves_repeat_record_untouched() {
     state.begin_launch(pending.summary);
     let mut running = Some(
         RunningLaunch::spawn_plan_with_builder(pending.plan, false, |_| {
-            let mut cmd = std::process::Command::new("/bin/sh");
-            cmd.args(["-c", "exit 0"]);
-            cmd
+            send_receipt_cmd(rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                agent_id: Some("sess-scout".to_owned()),
+            })
         })
         .unwrap(),
     );
@@ -18017,24 +18036,41 @@ fn continue_launch_runs_second_seat_only_after_first_exits_zero_and_closes_when_
             LaunchPlan::continue_seats(ContinuePlan::from_steps(steps)),
             true,
             move |args| {
-                let mut cmd = Command::new("/bin/sh");
+                let mut cmd = Command::new("/bin/bash");
                 let joined = args.join(" ");
                 cmd.env("LOG_PATH", &log_for_builder)
                     .env("ARGS_LINE", &joined)
                     .env("STARTED1", &started1_for_builder)
                     .env("RELEASE1", &release1_for_builder);
                 if joined.contains("forge.scout") {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                                agent_id: Some("sess-scout".to_owned()),
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
                         "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
                          : > \"$STARTED1\"; \
                          while [ ! -f \"$RELEASE1\" ]; do sleep 0.01; done; \
-                         exit 0",
+                         fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 } else {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                                agent_id: Some("sess-reviewer".to_owned()),
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
-                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 }
                 cmd
@@ -18170,13 +18206,22 @@ fn continue_launch_records_fresh_start_when_continue_exits_zero_with_fresh_recei
         )])),
         false,
         move |args| {
-            let mut cmd = Command::new("/bin/sh");
+            let mut cmd = Command::new("/bin/bash");
             let joined = args.join(" ");
             cmd.env("LOG_PATH", &log_for_builder)
                 .env("ARGS_LINE", &joined)
+                .env(
+                    "RECEIPT_JSON",
+                    receipt_channel_json(
+                        rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                            agent_id: None,
+                        },
+                    ),
+                )
                 .args([
                     "-c",
-                    r#"printf '%s\n' "$ARGS_LINE" >> "$LOG_PATH" && printf 'resuming forge.scout in #palette-seams\nstarted fresh scout (palette-seams)\n\nCheck: rimz teams show forge#palette-seams\nReach: rimz message @scout#palette-seams '\''<text>'\''\n'"#,
+                    "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                     fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                 ]);
             cmd
         },
@@ -18199,15 +18244,8 @@ fn continue_launch_records_fresh_start_when_continue_exits_zero_with_fresh_recei
             lane: "palette-seams".to_owned(),
             opener_label: "@coder".to_owned(),
             seats: vec![ContinueSeatOutcome {
-                team: "forge".to_owned(),
-                role: "scout".to_owned(),
-                lane: "palette-seams".to_owned(),
                 seat: "forge.scout".to_owned(),
-                focus_target: ContinueFocusTarget::TeamSeat {
-                    team: "forge".to_owned(),
-                    role: "scout".to_owned(),
-                    lane: "palette-seams".to_owned(),
-                },
+                focus_target: ContinueFocusTarget::team_seat("forge", "scout", "palette-seams"),
                 kind: SeatOutcomeKind::StartedFresh {
                     reason: ContinueReason::from_fresh_receipt(),
                 },
@@ -18254,13 +18292,20 @@ fn continue_launch_returns_success_when_continue_exits_zero_with_resumed_receipt
         )])),
         false,
         move |args| {
-            let mut cmd = Command::new("/bin/sh");
+            let mut cmd = Command::new("/bin/bash");
             let joined = args.join(" ");
             cmd.env("LOG_PATH", &log_for_builder)
                 .env("ARGS_LINE", &joined)
+                .env(
+                    "RECEIPT_JSON",
+                    receipt_channel_json(rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                        agent_id: Some("sess-1".to_owned()),
+                    }),
+                )
                 .args([
                     "-c",
-                    r#"printf '%s\n' "$ARGS_LINE" >> "$LOG_PATH" && printf 'resuming forge.scout in #palette-seams\nresumed claude:swift-otter (sess-1)\n\nCheck: rimz teams show forge#palette-seams\nReach: rimz message @scout#palette-seams '\''<text>'\''\n'"#,
+                    "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                     fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                 ]);
             cmd
         },
@@ -18283,15 +18328,9 @@ fn continue_launch_returns_success_when_continue_exits_zero_with_resumed_receipt
             lane: "palette-seams".to_owned(),
             opener_label: "@coder".to_owned(),
             seats: vec![ContinueSeatOutcome {
-                team: "forge".to_owned(),
-                role: "scout".to_owned(),
-                lane: "palette-seams".to_owned(),
                 seat: "forge.scout".to_owned(),
-                focus_target: ContinueFocusTarget::TeamSeat {
-                    team: "forge".to_owned(),
-                    role: "scout".to_owned(),
-                    lane: "palette-seams".to_owned(),
-                },
+                focus_target: ContinueFocusTarget::team_seat("forge", "scout", "palette-seams")
+                    .with_receipt_id(Some("sess-1".to_owned())),
                 kind: SeatOutcomeKind::Resumed,
             }],
             stop: ContinueStopKind::Completed,
@@ -18353,7 +18392,7 @@ fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with
             )])),
             false,
             move |args| {
-                let mut cmd = Command::new("/bin/sh");
+                let mut cmd = Command::new("/bin/bash");
                 let joined = args.join(" ");
                 cmd.env("LOG_PATH", &log_one_b).env("ARGS_LINE", &joined);
                 if args.iter().any(|a| a == "--continue") {
@@ -18364,9 +18403,18 @@ fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with
                          exit 1",
                     ]);
                 } else {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                                agent_id: None,
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
-                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 }
                 cmd
@@ -18423,7 +18471,7 @@ fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with
             ])),
             false,
             move |args| {
-                let mut cmd = Command::new("/bin/sh");
+                let mut cmd = Command::new("/bin/bash");
                 let joined = args.join(" ");
                 cmd.env("LOG_PATH", &log_two_b).env("ARGS_LINE", &joined);
                 if args.iter().any(|a| a == "--continue") {
@@ -18438,9 +18486,18 @@ fn continue_launch_falls_back_to_fresh_after_failed_continue_and_stays_open_with
                          printf '%s\\n' \"$ERR_LINE\" >&2; exit 1",
                     ]);
                 } else {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                                agent_id: None,
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
-                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 }
                 cmd
@@ -18553,15 +18610,12 @@ fn started_fresh_takeover_scrolls_overflow_and_returns_to_agents_on_esc_and_ente
         opener_label: "@coder".to_owned(),
         seats: (1..=14)
             .map(|idx| ContinueSeatOutcome {
-                team: "forge".to_owned(),
-                role: format!("seat{idx}"),
-                lane: "palette-seams".to_owned(),
                 seat: format!("forge.seat{idx}"),
-                focus_target: ContinueFocusTarget::TeamSeat {
-                    team: "forge".to_owned(),
-                    role: format!("seat{idx}"),
-                    lane: "palette-seams".to_owned(),
-                },
+                focus_target: ContinueFocusTarget::team_seat(
+                    "forge",
+                    &format!("seat{idx}"),
+                    "palette-seams",
+                ),
                 kind: SeatOutcomeKind::StartedFresh {
                     reason: ContinueReason {
                         short: format!("reason {idx}"),
@@ -18827,7 +18881,7 @@ fn continue_launch_stops_on_failed_fresh_naming_seat_unattempted_count_and_prior
             ])),
             false,
             move |args| {
-                let mut cmd = Command::new("/bin/sh");
+                let mut cmd = Command::new("/bin/bash");
                 let joined = args.join(" ");
                 cmd.env("LOG_PATH", &log_b_b).env("ARGS_LINE", &joined);
                 if joined.contains("forge.coder") && args.iter().any(|a| a == "--continue") {
@@ -18837,9 +18891,18 @@ fn continue_launch_stops_on_failed_fresh_naming_seat_unattempted_count_and_prior
                          printf 'error: nothing to resume for coder\\n' >&2; exit 1",
                     ]);
                 } else if joined.contains("forge.coder") {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                                agent_id: None,
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
-                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 } else if args.iter().any(|a| a == "--continue") {
                     cmd.args([
@@ -19025,7 +19088,7 @@ fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question
         state_a.active_notice(),
         Some(Notice {
             tone: NoticeTone::Muted,
-            text: "launch aborted at forge.scout; nothing changed".to_owned(),
+            text: "stopped at forge.scout; nothing changed".to_owned(),
         })
     );
     assert_eq!(
@@ -19068,9 +19131,18 @@ fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question
                          printf 'error: nothing to resume for scout\\n' >&2; exit 1",
                     ]);
                 } else if joined.contains("forge.scout") {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                                agent_id: None,
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
-                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; exit 0",
+                        "printf '%s\\n' \"$ARGS_LINE\" >> \"$LOG_PATH\"; \
+                         fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 } else {
                     cmd.args([
@@ -19140,13 +19212,9 @@ fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question
     );
     let notice_b = state_b.active_notice().expect("warn notice expected");
     assert_eq!(notice_b.tone, NoticeTone::Warn);
-    assert!(
-        notice_b.text.contains("launch aborted at forge.reviewer")
-            && notice_b
-                .text
-                .contains("forge.scout started fresh: no saved session"),
-        "declining after prior fresh seat must keep announcing it: {:?}",
-        notice_b.text
+    assert_eq!(
+        notice_b.text, "stopped at forge.reviewer; forge.scout started fresh",
+        "declining after prior fresh seat must use brief stopped notice"
     );
     let narrow_decline =
         fixtures::buffer_text(&fixtures::render_state_buffer(&mut state_b, 60, 16, true));
@@ -19158,12 +19226,13 @@ fn continue_launch_does_not_run_fresh_or_remaining_seats_after_declined_question
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        narrow_decline_body.contains("STARTED FRESH")
+        narrow_decline_body.contains("CONTINUE STOPPED")
+            && !narrow_decline_body.contains("STARTED FRESH")
             && narrow_decline_body.contains("⚠ forge.scout")
             && narrow_decline_body.contains("started fresh: no saved session")
             && narrow_decline_body.contains("– forge.reviewer")
             && narrow_decline_body.contains("not reopened: you answered no"),
-        "declining after prior fresh seat must open STARTED FRESH takeover:\n{narrow_decline}"
+        "declining after prior fresh seat must open CONTINUE STOPPED takeover:\n{narrow_decline}"
     );
 }
 
@@ -19425,7 +19494,7 @@ fn continue_launch_records_was_live_when_existing_fallback_is_already_running() 
             ])),
             false,
             move |args| {
-                let mut cmd = Command::new("/bin/sh");
+                let mut cmd = Command::new("/bin/bash");
                 let joined = args.join(" ");
                 if joined.contains("forge.scout") && args.iter().any(|a| a == "--continue") {
                     cmd.args([
@@ -19433,9 +19502,17 @@ fn continue_launch_records_was_live_when_existing_fallback_is_already_running() 
                         "printf 'error: nothing to resume for `forge.scout`\\n' >&2; exit 1",
                     ]);
                 } else if joined.contains("forge.scout") {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::AlreadyLive {
+                                agent_id: None,
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
-                        "printf 'forge#palette-seams is already running\\n' >&2; exit 0",
+                        "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 } else if args.iter().any(|a| a == "--continue") {
                     cmd.args([
@@ -19443,9 +19520,17 @@ fn continue_launch_records_was_live_when_existing_fallback_is_already_running() 
                         "printf 'error: nothing to resume for `forge.reviewer`\\n' >&2; exit 1",
                     ]);
                 } else {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                                agent_id: None,
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
-                        "printf 'launched 1 agent in #palette-seams\\n'; exit 0",
+                        "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 }
                 cmd
@@ -19529,9 +19614,17 @@ fn continue_decline_after_earlier_resumed_seat_keeps_resumed_outcome_and_truthfu
                 let joined = args.join(" ");
                 cmd.env("ASK_JSON", &ask_json);
                 if joined.contains("forge.scout") {
-                    cmd.args([
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                                agent_id: Some("sess-1".to_owned()),
+                            },
+                        ),
+                    )
+                    .args([
                         "-c",
-                        "printf 'resumed claude:swift-otter (sess-1)\\n'; exit 0",
+                        "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
                     ]);
                 } else {
                     cmd.args([
@@ -19591,7 +19684,7 @@ fn continue_decline_after_earlier_resumed_seat_keeps_resumed_outcome_and_truthfu
         state.active_notice(),
         Some(Notice {
             tone: NoticeTone::Muted,
-            text: "launch aborted at forge.reviewer; forge.scout resumed".to_owned(),
+            text: "stopped at forge.reviewer; forge.scout resumed".to_owned(),
         })
     );
     let after = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
@@ -19669,7 +19762,18 @@ fn continue_mid_run_refusal_after_earlier_fresh_seat_preserves_outcomes_and_uses
                         "printf 'error: nothing to resume for `forge.scout`\\n' >&2; exit 1",
                     ]);
                 } else if joined.contains("forge.scout") {
-                    cmd.args(["-c", "printf 'launched 1 agent in #palette-seams\\n'; exit 0"]);
+                    cmd.env(
+                        "RECEIPT_JSON",
+                        receipt_channel_json(
+                            rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                                agent_id: None,
+                            },
+                        ),
+                    )
+                    .args([
+                        "-c",
+                        "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
+                    ]);
                 } else {
                     cmd.args([
                         "-c",
@@ -19788,15 +19892,20 @@ fn continue_mid_run_refusal_resume_and_retry_fresh_keep_report_and_remaining_sea
                             "-c",
                             "printf 'error: nothing to resume for `forge.scout`\\n' >&2; exit 1",
                         ]);
+                        cmd
                     } else if joined.contains("forge.scout") {
-                        cmd.args(["-c", "printf 'launched 1 agent in #palette-seams\\n'; exit 0"]);
+                        send_receipt_cmd(
+                            rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                                agent_id: None,
+                            },
+                        )
                     } else {
                         cmd.args([
                             "-c",
                             "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$REFUSAL_JSON\" >&\"$fd\"; exit 1",
                         ]);
+                        cmd
                     }
-                    cmd
                 },
             )
             .expect("spawn refusal with remaining seat"),
@@ -19836,16 +19945,17 @@ fn continue_mid_run_refusal_resume_and_retry_fresh_keep_report_and_remaining_sea
         let mut resumed = Some(
             RunningLaunch::spawn_plan_with_builder(next.plan, false, move |args| {
                 seen_clone.lock().unwrap().push(args.to_vec());
-                let mut cmd = Command::new("/bin/bash");
                 if args.iter().any(|a| a == "--continue") {
-                    cmd.args(["-c", "printf 'resumed claude:seat (sess-ok)\\n'; exit 0"]);
+                    send_receipt_cmd(rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                        agent_id: Some("sess-ok".to_owned()),
+                    })
                 } else {
-                    cmd.args([
-                        "-c",
-                        "printf 'launched 1 agent in #palette-seams\\n'; exit 0",
-                    ]);
+                    send_receipt_cmd(
+                        rimz::launcher::answer_channel::LaunchReceipt::StartedFresh {
+                            agent_id: None,
+                        },
+                    )
                 }
-                cmd
             })
             .expect("spawn resumed continue run"),
         );
@@ -19902,7 +20012,6 @@ fn continue_mid_run_refusal_resume_and_retry_fresh_keep_report_and_remaining_sea
 
 #[test]
 fn continue_clean_waits_for_published_pane_then_focuses_and_opens_outcome_on_timeout() {
-    use std::process::Command;
     use std::time::{Duration, Instant};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -19950,12 +20059,9 @@ fn continue_clean_waits_for_published_pane_then_focuses_and_opens_outcome_on_tim
                 ])),
                 false,
                 |_| {
-                    let mut cmd = Command::new("/bin/sh");
-                    cmd.args([
-                        "-c",
-                        "printf 'resumed claude:swift-otter (sess-1)\\n'; exit 0",
-                    ]);
-                    cmd
+                    send_receipt_cmd(rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                        agent_id: Some("sess-1".to_owned()),
+                    })
                 },
             )
             .expect("spawn clean continue"),
@@ -26506,15 +26612,8 @@ fn continue_outcome_details_shares_card_details_builder() {
             lane: "palette-seams".to_owned(),
             opener_label: "@coder".to_owned(),
             seats: vec![ContinueSeatOutcome {
-                team: "forge".to_owned(),
-                role: "scout".to_owned(),
-                lane: "palette-seams".to_owned(),
                 seat: "forge.scout".to_owned(),
-                focus_target: ContinueFocusTarget::TeamSeat {
-                    team: "forge".to_owned(),
-                    role: "scout".to_owned(),
-                    lane: "palette-seams".to_owned(),
-                },
+                focus_target: ContinueFocusTarget::team_seat("forge", "scout", "palette-seams"),
                 kind: SeatOutcomeKind::StartedFresh {
                     reason: ContinueReason::from_fresh_receipt(),
                 },
@@ -26566,27 +26665,17 @@ fn esc_from_continue_outcome_selects_highlighted_seat_card() {
             opener_label: "@coder".to_owned(),
             seats: vec![
                 ContinueSeatOutcome {
-                    team: "forge".to_owned(),
-                    role: "scout".to_owned(),
-                    lane: "palette-seams".to_owned(),
                     seat: "forge.scout".to_owned(),
-                    focus_target: ContinueFocusTarget::TeamSeat {
-                        team: "forge".to_owned(),
-                        role: "scout".to_owned(),
-                        lane: "palette-seams".to_owned(),
-                    },
+                    focus_target: ContinueFocusTarget::team_seat("forge", "scout", "palette-seams"),
                     kind: SeatOutcomeKind::Resumed,
                 },
                 ContinueSeatOutcome {
-                    team: "forge".to_owned(),
-                    role: "reviewer".to_owned(),
-                    lane: "palette-seams".to_owned(),
                     seat: "forge.reviewer".to_owned(),
-                    focus_target: ContinueFocusTarget::TeamSeat {
-                        team: "forge".to_owned(),
-                        role: "reviewer".to_owned(),
-                        lane: "palette-seams".to_owned(),
-                    },
+                    focus_target: ContinueFocusTarget::team_seat(
+                        "forge",
+                        "reviewer",
+                        "palette-seams",
+                    ),
                     kind: SeatOutcomeKind::StartedFresh {
                         reason: ContinueReason::from_fresh_receipt(),
                     },
@@ -28814,21 +28903,25 @@ fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recor
             "@round-brook",
             "codex",
             None,
-            "resumed codex:round-brook (sess-solo-1)\n",
+            rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                agent_id: Some("sess-solo-1".to_owned()),
+            },
         ),
         (
             "sess-child-1",
             "@explore-1",
             "claude",
             Some("@level-kernel"),
-            "reopened claude:explore-1 (sess-child-1)\n",
+            rimz::launcher::answer_channel::LaunchReceipt::Reopened {
+                agent_id: Some("sess-child-1".to_owned()),
+            },
         ),
         (
             "sess-live-1",
             "@quiet-fox",
             "claude",
             None,
-            "claude:quiet-fox is already live\n",
+            rimz::launcher::answer_channel::LaunchReceipt::AlreadyLive { agent_id: None },
         ),
     ];
 
@@ -28861,13 +28954,10 @@ fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recor
             panic!("expected ResumeLaunch for {handle}");
         };
         state.begin_launch(pending.summary);
-        let receipt_owned = receipt.to_owned();
+        let receipt_owned = receipt.clone();
         let mut running = Some(
             RunningLaunch::spawn_plan_with_builder(pending.plan, false, move |_| {
-                let mut cmd = std::process::Command::new("/bin/sh");
-                cmd.env("RECEIPT", &receipt_owned)
-                    .args(["-c", r#"printf '%s' "$RECEIPT""#]);
-                cmd
+                send_receipt_cmd(receipt_owned.clone())
             })
             .unwrap(),
         );
@@ -28948,12 +29038,9 @@ fn reopen_clean_resume_waits_for_published_pane_focuses_and_closes_without_recor
     state.begin_launch(pending.summary);
     let mut running = Some(
         RunningLaunch::spawn_plan_with_builder(pending.plan, false, |_| {
-            let mut cmd = std::process::Command::new("/bin/sh");
-            cmd.args([
-                "-c",
-                "printf 'resumed codex:round-brook (sess-timeout-1)\\n'",
-            ]);
-            cmd
+            send_receipt_cmd(rimz::launcher::answer_channel::LaunchReceipt::Resumed {
+                agent_id: Some("sess-timeout-1".to_owned()),
+            })
         })
         .unwrap(),
     );
@@ -29045,6 +29132,7 @@ fn published_target_card_matches_provisional_launch_id_by_handle() {
         id: "sess-real-1".to_owned(),
         handle: "@round-brook".to_owned(),
         seat: None,
+        receipt_id: None,
     };
     assert_eq!(
         state.published_target_pane(&target),
@@ -29141,27 +29229,21 @@ fn reopen_not_clean_outcomes_open_outcome_view_with_command_free_reasons() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(
-            !state.closed && state.continue_outcome().is_some(),
-            "failed reopen for {stderr_line:?} must open outcome view"
+            !state.closed && state.continue_outcome().is_none() && state.launch_failure().is_some(),
+            "failed reopen for {stderr_line:?} must stay inline with a launch failure"
         );
-        let outcome = state.continue_outcome().unwrap();
-        assert_eq!(outcome.report.heading().0, "REOPEN FAILED");
-        let SeatOutcomeKind::NotReopened { reason } = &outcome.report.seats[0].kind else {
-            panic!("expected NotReopened");
-        };
-        assert_eq!(reason.short, expected_short, "short for {stderr_line:?}");
-        assert!(
-            !reason.short.contains("rimz ")
-                && !reason.short.contains("--continue")
-                && !reason.short.contains("--resume"),
-            "short reason must not name a command: {:?}",
-            reason.short
+        let failure = state.launch_failure().unwrap();
+        assert_eq!(failure.exit_code, Some(1));
+        assert_eq!(
+            failure.notice,
+            format!("{expected_short} · exit 1"),
+            "notice for {stderr_line:?}"
         );
         let notice = state.active_notice().expect("reopen failure notice");
         assert_eq!(notice.tone, NoticeTone::Alarm);
+        assert_eq!(notice.text, format!("{expected_short} · exit 1"));
         assert!(
-            notice.text.starts_with("reopen failed on @round-brook: ")
-                && !notice.text.contains("rimz ")
+            !notice.text.contains("rimz ")
                 && !notice.text.contains("--continue")
                 && !notice.text.contains("--resume"),
             "failure notice must be command-free: {:?}",
@@ -29170,21 +29252,20 @@ fn reopen_not_clean_outcomes_open_outcome_view_with_command_free_reasons() {
         let frame_l =
             fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
         assert!(
-            frame_l.contains("@round-brook › reopen")
-                && frame_l.contains("REOPEN FAILED  @round-brook")
-                && frame_l.contains("not reopened:"),
-            "failed reopen outcome frame:\n{frame_l}"
+            frame_l.contains("CLOSED")
+                && frame_l.contains("REOPEN FAILED · exit 1")
+                && frame_l.contains("⏎ reopen")
+                && !frame_l.contains("@round-brook › reopen"),
+            "failed reopen inline frame:\n{frame_l}"
         );
         let frame_s =
             fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 60, 16, true));
         assert!(
-            frame_s.contains("REOPEN FAILED  @round-brook")
-                && frame_s.contains("not reopened:")
-                && frame_s.contains("reopen failed on @round-brook:"),
-            "failed reopen 60-col frame:\n{frame_s}"
+            frame_s.contains("CLOSED")
+                && frame_s.contains("✗ ")
+                && !frame_s.contains("REOPEN FAILED  @round-brook"),
+            "failed reopen 60-col inline frame:\n{frame_s}"
         );
-        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
-        assert!(state.continue_outcome().is_none());
         assert_eq!(state.entries()[state.selected].id, "closed:sess-fail-1");
     }
 
@@ -29215,9 +29296,9 @@ fn reopen_not_clean_outcomes_open_outcome_view_with_command_free_reasons() {
     state.begin_launch(pending.summary);
     let mut running = Some(
         RunningLaunch::spawn_plan_with_builder(pending.plan, false, |_| {
-            let mut cmd = std::process::Command::new("/bin/sh");
-            cmd.args(["-c", "printf 'started fresh reviewer (palette-seams)\\n'"]);
-            cmd
+            send_receipt_cmd(
+                rimz::launcher::answer_channel::LaunchReceipt::StartedFresh { agent_id: None },
+            )
         })
         .unwrap(),
     );
@@ -31523,5 +31604,804 @@ fn parent_own_ask_and_pane_backed_child_ask_both_stay_in_needs_you() {
             ],
             effect: Effect::Act,
         })
+    );
+}
+
+#[test]
+fn continue_runner_reads_typed_channel_receipts_and_fails_on_exit_zero_without_receipt() {
+    use rimz::launcher::answer_channel::{ChildMessage, LaunchReceipt};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let poll_to_exit = |mut running: RunningLaunch| -> LaunchChildOutcome {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(LaunchPollEvent::Exited(outcome)) = running.poll() {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "launch timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let send_receipt_cmd = |receipt: LaunchReceipt| -> Command {
+        let json = serde_json::to_string(&ChildMessage::Receipt(receipt)).unwrap();
+        let mut cmd = Command::new("/bin/bash");
+        cmd.env("RECEIPT_JSON", json).args([
+            "-c",
+            "fd=$RIMZ_LAUNCH_ANSWERS; printf '%s\\n' \"$RECEIPT_JSON\" >&\"$fd\"; exit 0",
+        ]);
+        cmd
+    };
+
+    let resumed = poll_to_exit(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::continue_seats(ContinuePlan::from_steps(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams").without_fallback(),
+            ])),
+            false,
+            move |_| {
+                send_receipt_cmd(LaunchReceipt::Resumed {
+                    agent_id: Some("sess-chan-1".to_owned()),
+                })
+            },
+        )
+        .unwrap(),
+    );
+    let LaunchChildOutcome::ContinueClean(resumed_report) = resumed else {
+        panic!("expected ContinueClean for Resumed receipt, got {resumed:?}");
+    };
+    assert_eq!(resumed_report.seats[0].kind, SeatOutcomeKind::Resumed);
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    let mut exact_card = actions_test_card(
+        "sess-chan-1",
+        55,
+        "@scout",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        None,
+    );
+    exact_card.name = "other-name".to_owned();
+    state.refresh(vec![exact_card], true);
+    assert_eq!(
+        state.published_target_pane(&resumed_report.seats[0].focus_target),
+        Some(&pane(55)),
+        "typed receipt agent_id must resolve the target pane directly"
+    );
+
+    let fresh = poll_to_exit(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::continue_seats(ContinuePlan::from_steps(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams").without_fallback(),
+            ])),
+            false,
+            move |_| {
+                send_receipt_cmd(LaunchReceipt::StartedFresh {
+                    agent_id: Some("launch-chan-2".to_owned()),
+                })
+            },
+        )
+        .unwrap(),
+    );
+    let LaunchChildOutcome::ContinueOutcome(fresh_report) = fresh else {
+        panic!("expected ContinueOutcome for StartedFresh receipt, got {fresh:?}");
+    };
+    assert!(matches!(
+        fresh_report.seats[0].kind,
+        SeatOutcomeKind::StartedFresh { .. }
+    ));
+
+    let live = poll_to_exit(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::continue_seats(ContinuePlan::from_steps(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams").without_fallback(),
+            ])),
+            false,
+            move |_| send_receipt_cmd(LaunchReceipt::AlreadyLive { agent_id: None }),
+        )
+        .unwrap(),
+    );
+    let LaunchChildOutcome::ContinueClean(live_report) = live else {
+        panic!("expected ContinueClean for AlreadyLive receipt, got {live:?}");
+    };
+    assert_eq!(live_report.seats[0].kind, SeatOutcomeKind::WasLive);
+
+    let silent = poll_to_exit(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::continue_seats(ContinuePlan::from_steps(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams").without_fallback(),
+            ])),
+            false,
+            |_| {
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args(["-c", "exit 0"]);
+                cmd
+            },
+        )
+        .unwrap(),
+    );
+    let LaunchChildOutcome::ContinueOutcome(silent_report) = silent else {
+        panic!("exit 0 without receipt must fail instead of returning {silent:?}");
+    };
+    assert!(matches!(
+        silent_report.stop,
+        ContinueStopKind::Failed { .. }
+    ));
+    assert!(matches!(
+        silent_report.seats[0].kind,
+        SeatOutcomeKind::NotReopened { .. }
+    ));
+}
+
+#[test]
+fn continue_runner_rejects_stdout_only_exit_zero_without_typed_channel_receipt() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let poll_to_exit = |mut running: RunningLaunch| -> LaunchChildOutcome {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(LaunchPollEvent::Exited(outcome)) = running.poll() {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "launch timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    for script in [
+        "printf 'resumed claude:swift-otter (sess-1)\\n'; exit 0",
+        "printf 'forge#palette-seams is already running\\n' >&2; exit 0",
+    ] {
+        let outcome = poll_to_exit(
+            RunningLaunch::spawn_plan_with_builder(
+                LaunchPlan::continue_seats(ContinuePlan::from_steps(vec![
+                    ContinueSeatStep::new("forge", "scout", "palette-seams").without_fallback(),
+                ])),
+                false,
+                move |_| {
+                    let mut cmd = Command::new("/bin/sh");
+                    cmd.args(["-c", script]);
+                    cmd
+                },
+            )
+            .unwrap(),
+        );
+        let LaunchChildOutcome::ContinueOutcome(report) = outcome else {
+            panic!(
+                "printed text without channel receipt must fail for {script:?}, got {outcome:?}"
+            );
+        };
+        assert!(
+            matches!(
+                &report.stop,
+                ContinueStopKind::Failed {
+                    exit_code: None,
+                    stderr,
+                    ..
+                } if stderr == "launch exited without a receipt"
+            ),
+            "expected missing-receipt failure for {script:?}, got {:?}",
+            report.stop
+        );
+    }
+}
+
+#[test]
+fn palette_reports_budget_exceeded_refusal_honestly_across_single_continue_and_reopen() {
+    use rimz::address::closed::ClosedClock;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let budget_code = rimz::store::run::RunStatus::BudgetExceeded.exit_code();
+    let budget_stderr =
+        "error: fleet budget exhausted ($12.34/$10.00/day); use `rimz budget` to raise or clear it";
+    let expected_short = "fleet budget exhausted ($12.34/$10.00/day)";
+
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let prior = vec!["agents".to_owned(), "launch".to_owned(), "coder".to_owned()];
+    record_last_launch_if_succeeded(&last_launch, &prior, &LaunchChildOutcome::Success);
+
+    let mut single_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    single_state.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let mut single_running = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::Single(vec![
+                "agents".to_owned(),
+                "coder".to_owned(),
+                "--bg".to_owned(),
+            ]),
+            true,
+            move |_| {
+                let mut cmd = Command::new("/bin/sh");
+                cmd.env("ERR_LINE", budget_stderr)
+                    .env("EXIT_CODE", budget_code.to_string())
+                    .args(["-c", r#"printf '%s\n' "$ERR_LINE" >&2; exit "$EXIT_CODE""#]);
+                cmd
+            },
+        )
+        .unwrap(),
+    );
+    let mut driver = LoopDriver::new(false, Instant::now());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while single_running.is_some() {
+        assert!(Instant::now() < deadline, "single budget launch timed out");
+        driver.poll_launch(&mut single_running, &last_launch, &mut single_state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!single_state.closed);
+    let single_failure = single_state
+        .launch_failure()
+        .expect("single launch must fail on budget refusal");
+    assert_eq!(single_failure.exit_code, Some(budget_code));
+    assert!(
+        single_failure.notice.contains(expected_short),
+        "single failure notice must carry budget reason: {:?}",
+        single_failure.notice
+    );
+    assert_eq!(
+        read_last_launch(&last_launch).unwrap(),
+        prior,
+        "budget refusal must not overwrite last-launch.json"
+    );
+
+    let log_path = tmp.path().join("continue-budget.log");
+    let coder = actions_test_card(
+        "c2",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut cont_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    cont_state.refresh(vec![coder], true);
+    cont_state.begin_launch(
+        crate::cli::palette::new_draft::LaunchingSummary::for_continue(
+            "forge".to_owned(),
+            "palette-seams".to_owned(),
+        ),
+    );
+    let log_for_builder = log_path.clone();
+    let mut cont_running = Some(
+        RunningLaunch::spawn_plan_with_builder(
+            LaunchPlan::continue_seats(ContinuePlan::from_steps(vec![
+                ContinueSeatStep::new("forge", "scout", "palette-seams"),
+                ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+            ])),
+            false,
+            move |args| {
+                let mut cmd = Command::new("/bin/sh");
+                let joined = args.join(" ");
+                cmd.env("LOG_PATH", &log_for_builder)
+                    .env("ARGS_LINE", &joined)
+                    .env("ERR_LINE", budget_stderr)
+                    .env("EXIT_CODE", budget_code.to_string())
+                    .args([
+                        "-c",
+                        r#"printf '%s\n' "$ARGS_LINE" >> "$LOG_PATH"; printf '%s\n' "$ERR_LINE" >&2; exit "$EXIT_CODE""#,
+                    ]);
+                cmd
+            },
+        )
+        .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cont_running.is_some() {
+        assert!(
+            Instant::now() < deadline,
+            "continue budget launch timed out"
+        );
+        driver.poll_launch(&mut cont_running, &last_launch, &mut cont_state);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!cont_state.closed);
+    assert_eq!(
+        std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["agents forge.scout --continue -w palette-seams --bg"],
+        "budget refusal during Continue must stop without fresh fallback or later seats"
+    );
+    let cont_outcome = cont_state
+        .continue_outcome()
+        .expect("budget refusal during Continue must open outcome view");
+    assert_eq!(cont_outcome.report.heading().0, "CONTINUE FAILED");
+    assert_eq!(
+        cont_outcome.report.seats[0].kind,
+        SeatOutcomeKind::NotReopened {
+            reason: ContinueReason {
+                short: expected_short.to_owned(),
+                detail: expected_short.to_owned(),
+            },
+        }
+    );
+    assert_eq!(
+        cont_outcome.report.seats[1].kind,
+        SeatOutcomeKind::NotReopened {
+            reason: ContinueReason::not_run(),
+        }
+    );
+    assert!(matches!(
+        cont_outcome.report.stop,
+        ContinueStopKind::Failed {
+            exit_code: Some(code),
+            unattempted: 1,
+            ..
+        } if code == budget_code
+    ));
+    let cont_notice = cont_state.active_notice().expect("continue budget notice");
+    assert_eq!(cont_notice.tone, NoticeTone::Alarm);
+    assert!(cont_notice.text.contains(expected_short));
+
+    let now = closed_test_now();
+    let row = ClosedRowBuilder::new(
+        "sess-budget-1",
+        "@round-brook",
+        "codex",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
+    )
+    .description("budget refusal check")
+    .worktree("main")
+    .branch("main")
+    .build();
+    let mut reopen_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    reopen_state.refresh_room_at(RoomRoster::default(), true, now);
+    reopen_state.set_closed_state(ClosedState::Ready(vec![row]));
+    let KeyOutcome::ResumeLaunch(pending) =
+        reopen_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    reopen_state.begin_launch(pending.summary);
+    let mut reopen_running = Some(
+        RunningLaunch::spawn_plan_with_builder(pending.plan, false, move |_| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.env("ERR_LINE", budget_stderr)
+                .env("EXIT_CODE", budget_code.to_string())
+                .args(["-c", r#"printf '%s\n' "$ERR_LINE" >&2; exit "$EXIT_CODE""#]);
+            cmd
+        })
+        .unwrap(),
+    );
+    let t0 = Instant::now();
+    let mut reopen_driver = LoopDriver::new(false, t0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reopen_running.is_some() {
+        assert!(Instant::now() < deadline, "reopen budget launch timed out");
+        reopen_driver.poll_launch_at(
+            &mut reopen_running,
+            &last_launch,
+            &mut reopen_state,
+            Some(t0),
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!reopen_state.closed);
+    assert!(reopen_state.continue_outcome().is_none());
+    let reopen_failure = reopen_state
+        .launch_failure()
+        .expect("reopen budget refusal must stay inline");
+    assert_eq!(reopen_failure.exit_code, Some(budget_code));
+    assert_eq!(
+        reopen_failure.notice,
+        format!("{expected_short} · exit {budget_code}")
+    );
+    let reopen_notice = reopen_state.active_notice().expect("reopen budget notice");
+    assert_eq!(reopen_notice.tone, NoticeTone::Alarm);
+    assert_eq!(
+        reopen_notice.text,
+        format!("{expected_short} · exit {budget_code}")
+    );
+    assert!(!reopen_notice.text.contains("rimz "));
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut reopen_state,
+        100,
+        30,
+        true,
+    ));
+    assert!(
+        frame.contains(&format!("REOPEN FAILED · exit {budget_code}"))
+            && frame.contains(expected_short),
+        "reopen budget frame:\n{frame}"
+    );
+}
+
+#[test]
+fn reopen_failure_stays_inline_with_alarm_notice_details_block_and_retry() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let row_a = ClosedRowBuilder::new(
+        "sess-fail-a",
+        "@reviewer",
+        "claude",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
+    )
+    .description("review palette seams PR")
+    .worktree("main")
+    .branch("main")
+    .build();
+    let row_b = ClosedRowBuilder::new(
+        "sess-fail-b",
+        "@round-brook",
+        "codex",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(5)),
+    )
+    .description("probe tmux focus wait")
+    .worktree("main")
+    .branch("main")
+    .build();
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![row_a, row_b]));
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(state.entries()[state.selected].id, "closed:sess-fail-b");
+
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    state.begin_launch(pending.summary);
+    let mut running = Some(
+        RunningLaunch::spawn_plan_with_builder(pending.plan, false, |_| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args([
+                "-c",
+                "printf 'codex account work is not logged in; run `rimz agents login codex` to sign in\\n' >&2; exit 1",
+            ]);
+            cmd
+        })
+        .unwrap(),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let last_launch = tmp.path().join("last-launch.json");
+    let t0 = std::time::Instant::now();
+    let mut driver = LoopDriver::new(false, t0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while running.is_some() && std::time::Instant::now() < deadline {
+        driver.poll_launch_at(&mut running, &last_launch, &mut state, Some(t0));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    assert!(!state.closed);
+    assert!(
+        state.continue_outcome().is_none(),
+        "failed single reopen must stay inline instead of opening the outcome view"
+    );
+    assert_eq!(state.entries()[state.selected].id, "closed:sess-fail-b");
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "codex account work is not logged in · exit 1".to_owned(),
+        })
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("CLOSED")
+            && frame.contains("@round-brook")
+            && frame.contains("REOPEN FAILED · exit 1")
+            && frame.contains("codex account work is not logged in")
+            && frame.contains("✗ codex account work is not logged in · exit 1")
+            && frame.contains("$ rimz agents resume @sess-fail-b --bg")
+            && frame.contains("⏎ reopen")
+            && !frame.contains("⏎ reopens its saved session"),
+        "inline failed single reopen frame:\n{frame}"
+    );
+    assert!(
+        matches!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+            KeyOutcome::ResumeLaunch(_)
+        ),
+        "pressing Enter after inline reopen failure must retry"
+    );
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(state.entries()[state.selected].id, "closed:sess-fail-a");
+    assert!(
+        state.launch_failure().is_none(),
+        "moving selection must clear inline reopen failure"
+    );
+}
+
+#[test]
+fn continue_declined_after_fresh_seat_uses_continue_stopped_heading_and_brief_notice() {
+    let report = ContinueReport {
+        kind: ContinueRunKind::Continue,
+        team: "squad".to_owned(),
+        lane: "ask-lane".to_owned(),
+        opener_label: "@coder".to_owned(),
+        seats: vec![
+            ContinueSeatOutcome::from_step(
+                &ContinueSeatStep::new("squad", "reviewer", "ask-lane"),
+                SeatOutcomeKind::StartedFresh {
+                    reason: ContinueReason::from_fresh_receipt(),
+                },
+            ),
+            ContinueSeatOutcome::from_step(
+                &ContinueSeatStep::new("squad", "scout", "ask-lane"),
+                SeatOutcomeKind::NotReopened {
+                    reason: ContinueReason::declined(),
+                },
+            ),
+            ContinueSeatOutcome::was_live("squad", "coder", "ask-lane"),
+        ],
+        stop: ContinueStopKind::Declined {
+            seat: "squad.scout".to_owned(),
+        },
+    };
+    assert_eq!(
+        report.heading(),
+        ("CONTINUE STOPPED", ContinueHeadingTone::Warn)
+    );
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh(Vec::new(), true);
+    state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(report)));
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "stopped at squad.scout; squad.reviewer started fresh".to_owned(),
+        })
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("CONTINUE STOPPED  squad#ask-lane")
+            && frame.contains("⚠ stopped at squad.scout; squad.reviewer started fresh")
+            && !frame.contains("started fresh: saved session missing\n"),
+        "declined continue after fresh start frame:\n{frame}"
+    );
+
+    let resumed_report = ContinueReport {
+        kind: ContinueRunKind::Continue,
+        team: "forge".to_owned(),
+        lane: "palette-seams".to_owned(),
+        opener_label: "@coder".to_owned(),
+        seats: vec![
+            ContinueSeatOutcome::from_step(
+                &ContinueSeatStep::new("forge", "scout", "palette-seams"),
+                SeatOutcomeKind::Resumed,
+            ),
+            ContinueSeatOutcome::from_step(
+                &ContinueSeatStep::new("forge", "reviewer", "palette-seams"),
+                SeatOutcomeKind::NotReopened {
+                    reason: ContinueReason::declined(),
+                },
+            ),
+        ],
+        stop: ContinueStopKind::Declined {
+            seat: "forge.reviewer".to_owned(),
+        },
+    };
+    assert_eq!(
+        resumed_report.heading(),
+        ("CONTINUE STOPPED", ContinueHeadingTone::Warn)
+    );
+    let mut state_resumed = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state_resumed.refresh(Vec::new(), true);
+    state_resumed.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
+        resumed_report,
+    )));
+    assert_eq!(
+        state_resumed.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "stopped at forge.reviewer; forge.scout resumed".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn failed_reopen_notice_clears_when_refresh_moves_selection_off_failed_row() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let row_fail = ClosedRowBuilder::new(
+        "sess-reopen-fail",
+        "@round-brook",
+        "codex",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(1)),
+    )
+    .description("failed reopen target")
+    .worktree("main")
+    .branch("main")
+    .build();
+    let row_other = ClosedRowBuilder::new(
+        "sess-reopen-other",
+        "@calm-oak",
+        "claude",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(2)),
+    )
+    .description("other closed seat")
+    .worktree("main")
+    .branch("main")
+    .build();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![
+        row_fail.clone(),
+        row_other.clone(),
+    ]));
+    let KeyOutcome::ResumeLaunch(pending) =
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    state.begin_launch(pending.summary);
+    let raw_stderr = "codex account work is not logged in";
+    let reason = classify_continue_reason(raw_stderr);
+    state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
+        ContinueReport {
+            kind: ContinueRunKind::Reopen {
+                handle: "@round-brook".to_owned(),
+                kind: "codex".to_owned(),
+                is_child: false,
+            },
+            team: String::new(),
+            lane: "main".to_owned(),
+            opener_label: "@round-brook".to_owned(),
+            seats: vec![ContinueSeatOutcome {
+                seat: "@round-brook".to_owned(),
+                focus_target: ContinueFocusTarget::Session {
+                    id: "sess-reopen-fail".to_owned(),
+                    handle: "@round-brook".to_owned(),
+                    seat: None,
+                    receipt_id: None,
+                },
+                kind: SeatOutcomeKind::NotReopened { reason },
+            }],
+            stop: ContinueStopKind::Failed {
+                seat: "@round-brook".to_owned(),
+                exit_code: Some(1),
+                stderr: raw_stderr.to_owned(),
+                unattempted: 0,
+            },
+        },
+    )));
+    assert!(
+        state.launch_failure().is_some(),
+        "failed reopen must attach to its closed row"
+    );
+
+    let other_snap = snapshot(vec![], vec![row(1, Some("@amber-pine"))]);
+    state.refresh_room_at(room_roster_with_root_at(&other_snap, None, now), true, now);
+    assert_eq!(
+        state.entries().get(state.selected).map(|e| e.id.as_str()),
+        Some("closed:sess-reopen-fail"),
+        "unrelated room refresh keeps selection on the failed row"
+    );
+    assert!(
+        state.launch_failure().is_some(),
+        "failure stays attached while the same closed row remains selected"
+    );
+
+    state.set_closed_state(ClosedState::Ready(vec![row_other.clone()]));
+    assert!(
+        state.launch_failure().is_none(),
+        "removing the failed closed row must clear its REOPEN FAILED state"
+    );
+    assert!(
+        state.active_notice().is_none(),
+        "removing the failed closed row must clear its alarm notice"
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        !frame.contains("REOPEN FAILED"),
+        "REOPEN FAILED must not bleed onto another row after refresh:\n{frame}"
+    );
+
+    let mut live_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    live_state.refresh_room_at(RoomRoster::default(), true, now);
+    live_state.set_closed_state(ClosedState::Ready(vec![row_fail, row_other]));
+    let KeyOutcome::ResumeLaunch(pending2) =
+        live_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("expected ResumeLaunch");
+    };
+    live_state.begin_launch(pending2.summary);
+    live_state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(
+        ContinueReport {
+            kind: ContinueRunKind::Reopen {
+                handle: "@round-brook".to_owned(),
+                kind: "codex".to_owned(),
+                is_child: false,
+            },
+            team: String::new(),
+            lane: "main".to_owned(),
+            opener_label: "@round-brook".to_owned(),
+            seats: vec![ContinueSeatOutcome {
+                seat: "@round-brook".to_owned(),
+                focus_target: ContinueFocusTarget::Session {
+                    id: "sess-reopen-fail".to_owned(),
+                    handle: "@round-brook".to_owned(),
+                    seat: None,
+                    receipt_id: None,
+                },
+                kind: SeatOutcomeKind::NotReopened {
+                    reason: classify_continue_reason(raw_stderr),
+                },
+            }],
+            stop: ContinueStopKind::Failed {
+                seat: "@round-brook".to_owned(),
+                exit_code: Some(1),
+                stderr: raw_stderr.to_owned(),
+                unattempted: 0,
+            },
+        },
+    )));
+    assert!(live_state.launch_failure().is_some());
+    let mut revived = row(2, Some("@round-brook"));
+    revived.id = "sess-reopen-fail".to_owned();
+    let revived_snap = snapshot(vec![], vec![revived]);
+    live_state.refresh_room_at(
+        room_roster_with_root_at(&revived_snap, None, now),
+        true,
+        now,
+    );
+    assert!(
+        live_state.launch_failure().is_none(),
+        "room refresh moving selection off the failed closed row must clear REOPEN FAILED"
+    );
+}
+
+#[test]
+fn new_launch_failure_survives_unrelated_card_leaving() {
+    let now = closed_test_now();
+    let card_a = closed_test_live_card("sess-card-a", 1, "@amber-pine", "claude", "idle", "ready");
+    let card_b = closed_test_live_card("sess-card-b", 2, "@calm-oak", "codex", "idle", "ready");
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552").with_launch(setup());
+    state.refresh_room_at(
+        RoomRoster::from_cards(vec![card_a.clone(), card_b]),
+        true,
+        now,
+    );
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('+'), KeyModifiers::NONE, 10);
+    assert_eq!(state.mode(), Mode::New);
+
+    let summary = state
+        .current_launch_summary()
+        .expect("current launch summary");
+    state.begin_launch(summary);
+    state.finish_launch(LaunchChildOutcome::Failed {
+        exit_code: Some(1),
+        stderr: "error: provider boom".to_owned(),
+    });
+    assert!(
+        state.launch_failure().is_some(),
+        "failed launch in New must record LAUNCH FAILED"
+    );
+
+    state.refresh_room_at(RoomRoster::from_cards(vec![card_a]), true, now);
+    assert!(
+        state.launch_failure().is_some(),
+        "an unrelated card leaving the room must not clear LAUNCH FAILED in New"
+    );
+    let frame = fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 100, 30, true));
+    assert!(
+        frame.contains("LAUNCH FAILED"),
+        "LAUNCH FAILED must stay visible after an unrelated card leaves:\n{frame}"
     );
 }
