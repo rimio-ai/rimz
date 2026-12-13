@@ -578,11 +578,34 @@ fn day_cap_requires_day_and_round_trips() {
     assert_eq!(config.budget.map(DayCap::as_usd), Some(50.25));
     let rendered = toml::to_string(&config).expect("serialize harness");
     assert!(rendered.contains("budget = \"50.25/day\""), "{rendered}");
+    let zero: HarnessConfig = toml::from_str("budget = \"0/day\"").expect("zero day cap");
+    assert_eq!(zero.budget.map(DayCap::as_usd), Some(0.0));
     assert!(
         toml::from_str::<HarnessConfig>("budget = \"50\"")
             .unwrap_err()
             .to_string()
             .contains("must end in `/day`")
+    );
+    assert!(
+        matches!(
+            "184467440737095516.16/day".parse::<DayCap>(),
+            Err(DayCapParseError::TooLarge(_))
+        ),
+        "2^64 cents must fail as too large instead of saturating to u64::MAX"
+    );
+    assert!(
+        matches!(
+            "1e308/day".parse::<DayCap>(),
+            Err(DayCapParseError::TooLarge(_))
+        ),
+        "cents overflow to infinity must fail as too large"
+    );
+    assert!(
+        matches!(
+            "0.004/day".parse::<DayCap>(),
+            Err(DayCapParseError::TooSmall(_))
+        ),
+        "positive sub-cent day cap must not silently round down to 0"
     );
 }
 
@@ -592,11 +615,34 @@ fn turn_cap_requires_plain_amount_and_round_trips() {
     assert_eq!(config.turn_budget.map(TurnCap::as_usd), Some(2.5));
     let rendered = toml::to_string(&config).expect("serialize harness");
     assert!(rendered.contains("turn_budget = \"2.50\""), "{rendered}");
+    let zero: HarnessConfig = toml::from_str("turn_budget = \"0\"").expect("zero turn cap");
+    assert_eq!(zero.turn_budget.map(TurnCap::as_usd), Some(0.0));
     assert!(
         toml::from_str::<HarnessConfig>("turn_budget = \"3/day\"")
             .unwrap_err()
             .to_string()
             .contains("must be a plain dollar amount")
+    );
+    assert!(
+        matches!(
+            "184467440737095516.16".parse::<TurnCap>(),
+            Err(TurnCapParseError::TooLarge(_))
+        ),
+        "2^64 cents must fail as too large instead of saturating to u64::MAX"
+    );
+    assert!(
+        matches!(
+            "1e308".parse::<TurnCap>(),
+            Err(TurnCapParseError::TooLarge(_))
+        ),
+        "cents overflow to infinity must fail as too large"
+    );
+    assert!(
+        matches!(
+            "0.004".parse::<TurnCap>(),
+            Err(TurnCapParseError::TooSmall(_))
+        ),
+        "positive sub-cent turn cap must not silently round down to 0"
     );
 }
 

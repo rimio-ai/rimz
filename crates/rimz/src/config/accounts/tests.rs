@@ -46,6 +46,33 @@ fn account_month_caps_and_standalone_overrides_round_trip() {
         toml::from_str::<AccountsConfig>(&toml::to_string(&config).unwrap()).unwrap(),
         config
     );
+    assert_eq!("0/day".parse::<AccountCap>().unwrap().as_usd(), 0.0);
+    assert!(
+        matches!(
+            "184467440737095516.16/day".parse::<AccountCap>(),
+            Err(AccountCapParseError::TooLarge(_))
+        ),
+        "2^64 cents must fail as too large instead of saturating to u64::MAX"
+    );
+    assert!(
+        matches!(
+            "1e308/month".parse::<AccountCap>(),
+            Err(AccountCapParseError::TooLarge(_))
+        ),
+        "cents overflow to infinity must fail as too large"
+    );
+    let too_small = "0.004/month"
+        .parse::<AccountCap>()
+        .expect_err("positive sub-cent account cap must not silently round down to 0");
+    assert!(
+        matches!(too_small, AccountCapParseError::TooSmall(_)),
+        "expected TooSmall, got {too_small:?}"
+    );
+    assert!(
+        too_small.to_string().contains("$0.01/day")
+            && too_small.to_string().contains("$0.01/month"),
+        "{too_small}"
+    );
 }
 
 #[test]

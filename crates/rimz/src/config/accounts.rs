@@ -6,6 +6,7 @@ use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use unicode_width::UnicodeWidthStr;
 
+use super::harness::{CentsError, usd_to_cents};
 use crate::agents::BudgetWindow;
 use crate::harness::budget::BudgetSpec;
 use crate::ids::{AgentKind, LoginKey, LoginName, RoomLogins};
@@ -63,14 +64,11 @@ impl std::str::FromStr for AccountCap {
         if spec.window != BudgetWindow::Session {
             return Err(AccountCapParseError::WindowRequired(raw.to_owned()));
         }
-        let cents = (spec.cap_usd * 100.0).round();
-        if cents > u64::MAX as f64 {
-            return Err(AccountCapParseError::TooLarge(raw.to_owned()));
-        }
-        Ok(Self {
-            cents: cents as u64,
-            window,
-        })
+        let cents = usd_to_cents(spec.cap_usd).map_err(|err| match err {
+            CentsError::TooLarge => AccountCapParseError::TooLarge(raw.to_owned()),
+            CentsError::TooSmall => AccountCapParseError::TooSmall(raw.to_owned()),
+        })?;
+        Ok(Self { cents, window })
     }
 }
 
@@ -110,6 +108,10 @@ pub enum AccountCapParseError {
     WindowRequired(String),
     #[error("account budget `{0}` is too large")]
     TooLarge(String),
+    #[error(
+        "account budget `{0}` rounds to $0.00; use `0/day`, `0/month`, or at least `$0.01/day` or `$0.01/month`"
+    )]
+    TooSmall(String),
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
