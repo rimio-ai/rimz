@@ -1880,20 +1880,23 @@ pub(super) fn runnable_tasks_for(
     runtime: &RuntimePaths,
     project_root: Option<&Path>,
 ) -> BTreeMap<String, LoadedTask> {
-    let mut tasks = workspace_runnable_tasks(runtime, project_root);
+    let catalog = TaskCatalog::load_lenient(project_root);
+    let mut tasks = workspace_runnable_tasks(&catalog, runtime);
     tasks.retain(|_, task| !is_untrusted(task));
+    for (name, task) in catalog.shadowed_watch_tasks() {
+        if WorkspaceId::from_project_root(&task.entry().resolved_root()) == runtime.workspace_id {
+            tasks.entry(name.to_owned()).or_insert_with(|| task.clone());
+        }
+    }
     tasks
 }
 
 /// The workspace's visible tasks, held project tasks included.
 pub(super) fn workspace_runnable_tasks(
+    catalog: &TaskCatalog,
     runtime: &RuntimePaths,
-    project_root: Option<&Path>,
 ) -> BTreeMap<String, LoadedTask> {
-    workspace_tasks(
-        TaskCatalog::load_lenient(project_root).visible().clone(),
-        &runtime.workspace_id,
-    )
+    workspace_tasks(catalog.visible().clone(), &runtime.workspace_id)
 }
 
 pub(super) fn is_untrusted(task: &LoadedTask) -> bool {

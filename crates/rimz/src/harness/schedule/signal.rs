@@ -15,6 +15,7 @@ use super::arming;
 use super::catalog::TaskCatalog;
 use super::run_log::check_record;
 use crate::RuntimePaths;
+use crate::WorkspaceId;
 use crate::config::{TaskEntry, WatchSpec};
 use crate::disk::lease;
 use crate::disk::paths::StatePaths;
@@ -410,7 +411,25 @@ fn fire_signal_with_wait(
     {
         tracing::warn!(error = %err, "loop: failed to retire ended sessions before firing");
     }
-    let tasks = super::fire::workspace_runnable_tasks(runtime, Some(project_root));
+    let catalog = TaskCatalog::load_lenient(Some(project_root));
+    let mut tasks: Vec<(String, super::catalog::LoadedTask)> =
+        super::fire::workspace_runnable_tasks(&catalog, runtime)
+            .into_iter()
+            .collect();
+    if signal.source == SignalSource::Watch
+        && let Some(watch_name) = signal
+            .name
+            .as_str()
+            .strip_prefix("shell.")
+            .or_else(|| signal.name.as_str().strip_prefix("wait."))
+        && let Some((_, task)) = catalog.shadowed_watch_tasks().find(|(name, task)| {
+            *name == watch_name
+                && WorkspaceId::from_project_root(&task.entry().resolved_root())
+                    == runtime.workspace_id
+        })
+    {
+        tasks.push((watch_name.to_owned(), task.clone()));
+    }
     let mut fired = SignalFire::default();
     let arming_entries = match arming::load() {
         Ok(arming) => arming,

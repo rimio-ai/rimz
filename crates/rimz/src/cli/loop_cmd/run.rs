@@ -31,6 +31,20 @@ fn project_trust_decision(held: bool, mode: LoopRunMode, is_tty: bool) -> Projec
     }
 }
 
+fn is_watch_delivery(
+    name: &str,
+    mode: LoopRunMode,
+    signal: Option<&rimz::harness::signal::Signal>,
+) -> bool {
+    mode == LoopRunMode::Scheduled
+        && signal.is_some_and(|signal| {
+            signal.source == rimz::store::event::SignalSource::Watch
+                && signal.watch.is_some()
+                && (signal.name.as_str().strip_prefix("shell.") == Some(name)
+                    || signal.name.as_str().strip_prefix("wait.") == Some(name))
+        })
+}
+
 fn write_condition_notice(
     out: &mut impl Write,
     timing: &schedule::TaskTiming,
@@ -104,9 +118,17 @@ pub(super) fn run_one(
     if settled {
         catalog = task_catalog(globals)?;
     }
+    let watch_delivery = is_watch_delivery(name, mode, signal.as_ref());
     let mut offered = std::collections::BTreeSet::new();
     let loaded = loop {
-        let loaded = catalog.visible().get(name).cloned();
+        let loaded = if watch_delivery {
+            catalog
+                .named_rows(name)
+                .find(|task| task.held().is_none() && task.entry().watch.is_some())
+                .cloned()
+        } else {
+            catalog.visible().get(name).cloned()
+        };
         if args.drain
             && loaded.as_ref().is_none_or(|task| {
                 task.action().is_err()

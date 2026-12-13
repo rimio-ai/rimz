@@ -517,6 +517,18 @@ impl TaskCatalog {
             .or_else(|| self.visible.get(name))
     }
 
+    pub(super) fn shadowed_watch_tasks(&self) -> impl Iterator<Item = (&str, &LoadedTask)> {
+        self.shadowed.iter().flat_map(|(name, rows)| {
+            rows.iter()
+                .filter(|task| {
+                    task.source() == TaskSource::Instance
+                        && !task.is_held()
+                        && task.entry().watch.is_some()
+                })
+                .map(move |task| (name.as_str(), task))
+        })
+    }
+
     /// A `loop-<petname>` name no task of the catalog holds, for a `rimz loop add` without one.
     pub(super) fn mint_name(&self) -> String {
         let taken = |name: &str| {

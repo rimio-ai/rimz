@@ -369,6 +369,49 @@ fn held_project_task_shadows_machine_for_new_fires_while_named_rows_keep_shadowe
 }
 
 #[test]
+fn shadowed_watch_tasks_surfaces_only_shadowed_instance_watches() {
+    let mut watch_instance = task("instance-watch");
+    watch_instance.cron = None;
+    watch_instance.watch = Some(crate::config::WatchSpec::Command("true".to_owned()));
+    let refusal = crate::trust::HeldItemRefusal::direct(
+        crate::trust::ItemId::new(crate::trust::ItemKind::Task, "build"),
+        crate::trust::ItemState::New,
+        None,
+        Some(PathBuf::from("/repo")),
+    );
+    let catalog = TaskCatalog::from_layers(
+        Tasks(BTreeMap::from([
+            ("build".to_owned(), watch_instance),
+            ("plain".to_owned(), task("instance-plain")),
+        ])),
+        Tasks::default(),
+        Some(ProjectTasks {
+            tasks: Tasks(BTreeMap::from([
+                ("build".to_owned(), task("project-build")),
+                ("plain".to_owned(), task("project-plain")),
+            ])),
+            held: BTreeMap::from([("build".to_owned(), refusal)]),
+            config_path: PathBuf::from("/repo/.rimz/config.toml"),
+            source_unavailable: false,
+        }),
+        Some(Path::new("/repo")),
+    );
+
+    let shadowed: Vec<_> = catalog
+        .shadowed_watch_tasks()
+        .map(|(name, row)| (name.to_owned(), row.source(), row.entry.label.clone()))
+        .collect();
+    assert_eq!(
+        shadowed,
+        vec![(
+            "build".to_owned(),
+            TaskSource::Instance,
+            Some("instance-watch".to_owned()),
+        )]
+    );
+}
+
+#[test]
 fn trusted_project_wins_both_merges() {
     let catalog = TaskCatalog::from_layers(
         Tasks(BTreeMap::from([("same".to_owned(), task("instance"))])),
