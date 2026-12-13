@@ -794,7 +794,6 @@ fn reminder_stays_suppressed_on_withheld_lagging_sidecar_through_first_prompt_th
         ctx.tokens = Some(AgentTokenUsage {
             context_window_size: Some(1_000_000),
             used_percentage: Some(((used * 100) / 1_000_000) as u8),
-            remaining_percentage: Some(100 - ((used * 100) / 1_000_000) as u8),
             current_context_tokens: Some(used),
             current_usage: None,
             session_usage: None,

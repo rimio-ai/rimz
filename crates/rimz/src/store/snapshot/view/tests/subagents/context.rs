@@ -152,6 +152,44 @@ fn with_subagent_context_enriches_matching_children_and_preserves_lifecycle_type
     assert!(folded.agents.iter().all(|a| a.agent_id != "ghost"));
 }
 
+#[test]
+fn with_subagent_context_preserves_marked_reading_without_rewriting_through_shim() {
+    use crate::agents::AgentUsageSummary;
+    use crate::agents::context::reading::{CallSplit, ContextReading};
+
+    let parent = agent("claude", "parent-1", AgentStatus::Running, 100);
+    let child = child_state("parent-1", "marked-child", AgentStatus::Running, 10);
+    let split = CallSplit::new(Some(300), Some(1_200), Some(20_000), Some(400)).unwrap();
+    let reading = ContextReading::from_call(split, jiff::Timestamp::UNIX_EPOCH);
+    let marked = AgentUsageSummary::from_reading(reading);
+
+    let snapshot = room(vec![parent, child]);
+    let folded = snapshot.with_subagent_context(vec![record(
+        "marked-child",
+        SubagentContext {
+            usage: Some(marked),
+            agent_type: Some("Explore".to_owned()),
+            model: None,
+            effort: None,
+            description: None,
+            cost_usd: None,
+            started_at: None,
+            observed_at: epoch(),
+        },
+    )]);
+
+    let enriched = rollup_agent(&folded, "marked-child");
+    assert_eq!(enriched.usage.reading(), Some(reading));
+    assert_eq!(
+        enriched.context_fill().and_then(ContextFill::tokens),
+        Some(21_500)
+    );
+    assert_eq!(
+        enriched.context_fill().and_then(ContextFill::call),
+        Some(split)
+    );
+}
+
 fn record(agent_id: &str, context: SubagentContext) -> SubagentContextRecord {
     SubagentContextRecord {
         kind: AgentKind::new_unchecked("claude"),

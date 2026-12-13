@@ -769,7 +769,6 @@ fn refresh_wire_path(
         Some(AgentTokenUsage {
             context_window_size,
             used_percentage: context_window_size.map(|window| percentage(input, window)),
-            remaining_percentage: None,
             // A step's count includes its output and sits beside that step's
             // split. A compaction or clear leaves only the older step's split
             // in the tail, so the count is published to outrank it.
@@ -798,7 +797,6 @@ fn refresh_wire_path(
         Some(AgentTokenUsage {
             context_window_size,
             used_percentage: None,
-            remaining_percentage: None,
             current_context_tokens: None,
             current_usage: Some(AgentCurrentUsage::default()),
             session_usage: None,

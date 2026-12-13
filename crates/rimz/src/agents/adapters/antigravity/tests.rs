@@ -2691,10 +2691,9 @@ fn statusline_projects_model_account_and_context_usage() {
         (
             tokens.context_window_size,
             tokens.used_percentage,
-            tokens.remaining_percentage,
             tokens.current_usage.unwrap().cache_read_input_tokens
         ),
-        (Some(1_048_576), Some(8), Some(92), Some(20_857))
+        (Some(1_048_576), Some(8), Some(20_857))
     );
     assert!(
         AntigravityAdapter
@@ -2746,11 +2745,10 @@ fn statusline_projects_model_account_and_context_usage() {
         (
             tokens.context_window_size,
             tokens.used_percentage,
-            tokens.remaining_percentage,
             tokens.current_usage.as_ref().and_then(|u| u.input_tokens),
             tokens.current_usage.as_ref().and_then(|u| u.output_tokens),
         ),
-        (None, Some(25), None, None, Some(40))
+        (None, Some(25), None, Some(40))
     );
     let null_nested = AntigravityAdapter
         .observe_context(

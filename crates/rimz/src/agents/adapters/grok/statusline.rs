@@ -59,19 +59,16 @@ impl<'a> StatuslinePayload<'a> {
         let context_window_size = cw.and_then(|c| u64_field(c, "context_window_size"));
         let current_context_tokens = cw.and_then(|c| u64_field(c, "context_tokens"));
         let used_percentage = clamp_pct(cw.and_then(|c| f64_field(c, "used_percentage")));
-        let remaining_percentage = clamp_pct(cw.and_then(|c| f64_field(c, "remaining_percentage")));
 
         // `session_usage` is intentionally not mapped here: `usage.json` is the
         // single home for session totals because it splits reasoning tokens and
         // excludes inherited fork turns at the same turn-boundary cadence.
         let tokens = (context_window_size.is_some()
             || current_context_tokens.is_some()
-            || used_percentage.is_some()
-            || remaining_percentage.is_some())
+            || used_percentage.is_some())
         .then_some(AgentTokenUsage {
             context_window_size,
             used_percentage,
-            remaining_percentage,
             current_context_tokens,
             current_usage: None,
             session_usage: None,

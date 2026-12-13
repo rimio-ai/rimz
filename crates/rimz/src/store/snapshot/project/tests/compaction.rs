@@ -1228,7 +1228,6 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
         ctx.tokens = Some(AgentTokenUsage {
             context_window_size: Some(1_000_000),
             used_percentage: Some(((used * 100) / 1_000_000) as u8),
-            remaining_percentage: Some(100 - ((used * 100) / 1_000_000) as u8),
             current_context_tokens: Some(used),
             current_usage: None,
             session_usage: None,
@@ -3014,4 +3013,104 @@ fn soft_compact_low_water_pct_uses_tokens_over_window_not_raw_context_pct() {
     let mark = row.soft_compact.expect("soft_compact mark");
     assert_eq!(mark.low_water_tokens, Some(180_000));
     assert_eq!(mark.low_water_pct, Some(90));
+}
+
+#[test]
+fn durable_reading_cleared_drops_prior_call_advances_fence_and_prevents_equal_sum_join() {
+    use crate::agents::context::reading::{
+        ContextReading, Occupancy, OccupancyMeasure, RetiredReadings, join_context_readings,
+    };
+
+    let ts = |secs: i64| Timestamp::from_second(epoch().as_second() + secs).unwrap();
+    let call_10 = raw_lifecycle_at(
+        "qwen",
+        10,
+        serde_json::json!({
+            "event_name": "Stop",
+            "agent_id": "sess-clear",
+            "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+            "reading_shape": "call",
+            "context_window": 1_000_000,
+            "fresh_input_tokens": 5_000,
+            "cache_read_input_tokens": 20_000,
+            "output_tokens": 300,
+        }),
+    );
+    let clear_20 = raw_lifecycle_at(
+        "qwen",
+        20,
+        serde_json::json!({
+            "event_name": "Stop",
+            "agent_id": "sess-clear",
+            "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+            "reading_cleared": true,
+        }),
+    );
+    let stale_15 = raw_lifecycle_at(
+        "qwen",
+        15,
+        serde_json::json!({
+            "event_name": "Stop",
+            "agent_id": "sess-clear",
+            "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+            "reading_shape": "call",
+            "fresh_input_tokens": 5_000,
+            "cache_read_input_tokens": 20_000,
+            "output_tokens": 300,
+        }),
+    );
+
+    let cleared_row = reduce_agent_states(&[call_10, clear_20, stale_15]).remove(0);
+    assert_eq!(cleared_row.usage.reading(), None);
+    assert!(!cleared_row.usage.is_reading_cleared());
+    assert_eq!(cleared_row.usage.context_window, Some(1_000_000));
+    assert_eq!(cleared_row.usage_reading_at, Some(ts(20)));
+
+    let sidecar_equal_sum = ContextReading::occupancy_only(
+        Occupancy::tokens(25_000),
+        OccupancyMeasure::CallInput,
+        ts(25),
+    );
+    let sidecar_ctx = crate::agents::AgentContext {
+        tokens: Some(crate::agents::AgentTokenUsage::from_reading(
+            sidecar_equal_sum,
+        )),
+        ..Default::default()
+    };
+    let joined = join_context_readings(
+        Some(&sidecar_ctx),
+        &cleared_row.usage,
+        RetiredReadings::default(),
+        false,
+    )
+    .expect("sidecar reading survives");
+    assert_eq!(joined.call(), None);
+    assert_eq!(joined.occupancy_tokens(), Some(25_000));
+
+    let fresh_30 = raw_lifecycle_at(
+        "qwen",
+        30,
+        serde_json::json!({
+            "event_name": "Stop",
+            "agent_id": "sess-clear-2",
+            "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+            "reading_shape": "call",
+            "fresh_input_tokens": 9_000,
+            "cache_read_input_tokens": 1_000,
+            "output_tokens": 50,
+        }),
+    );
+    let stale_clear_25 = raw_lifecycle_at(
+        "qwen",
+        25,
+        serde_json::json!({
+            "event_name": "Stop",
+            "agent_id": "sess-clear-2",
+            "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false },
+            "reading_cleared": true,
+        }),
+    );
+    let kept_row = reduce_agent_states(&[fresh_30, stale_clear_25]).remove(0);
+    assert!(kept_row.usage.reading().is_some());
+    assert_eq!(kept_row.usage_reading_at, Some(ts(30)));
 }

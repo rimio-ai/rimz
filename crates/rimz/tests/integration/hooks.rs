@@ -3780,7 +3780,6 @@ fn grok_statusline_and_hook_fold_into_snapshot() {
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.current_context_tokens, Some(20_345));
     assert_eq!(tokens.used_percentage, Some(8));
-    assert_eq!(tokens.remaining_percentage, Some(92));
     assert_eq!(tokens.session_usage, None);
 
     let hook = json!({
@@ -3813,7 +3812,6 @@ fn grok_statusline_and_hook_fold_into_snapshot() {
     assert_eq!(agent["context"]["tokens"]["context_window_size"], 256_000);
     assert_eq!(agent["context"]["tokens"]["current_context_tokens"], 20_345);
     assert_eq!(agent["context"]["tokens"]["used_percentage"], 8);
-    assert_eq!(agent["context"]["tokens"]["remaining_percentage"], 92);
     assert!(agent["context"]["tokens"]["session_usage"].is_null());
     assert!(agent["context"]["cost"].is_null());
 }

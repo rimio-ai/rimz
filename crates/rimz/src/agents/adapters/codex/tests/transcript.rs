@@ -1904,7 +1904,6 @@ fn transcript_enrichment_maps_split_to_rich_usage() {
     let current = tokens.current_usage.expect("current usage is mapped");
     assert_eq!(tokens.context_window_size, Some(10_000));
     assert_eq!(tokens.used_percentage, None);
-    assert_eq!(tokens.remaining_percentage, None);
     assert_eq!(current.input_tokens, Some(100));
     assert_eq!(current.cache_read_input_tokens, Some(1_000));
     assert_eq!(current.cache_creation_input_tokens, Some(100));

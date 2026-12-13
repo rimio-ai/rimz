@@ -599,7 +599,6 @@ impl crate::agents::capabilities::ContextCapability for DroidAdapter {
         let tokens = has_tokens.then_some(AgentTokenUsage {
             context_window_size,
             used_percentage: None,
-            remaining_percentage: None,
             current_context_tokens: None,
             current_usage: refresh.telemetry.current_usage,
             session_usage: refresh.telemetry.session_usage,

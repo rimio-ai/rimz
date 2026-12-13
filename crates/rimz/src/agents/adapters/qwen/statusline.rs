@@ -34,7 +34,6 @@ struct Model {
 struct ContextWindow {
     context_window_size: Option<u64>,
     used_percentage: Option<f64>,
-    remaining_percentage: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_optional_u64_lossy")]
     current_usage: Option<u64>,
 }
@@ -176,12 +175,10 @@ impl StatuslinePayload {
     pub(super) fn into_context(self, source: &str, observed_at: Timestamp) -> AgentContext {
         let tokens = (self.context_window.context_window_size.is_some()
             || self.context_window.used_percentage.is_some()
-            || self.context_window.remaining_percentage.is_some()
             || self.context_window.current_usage.is_some())
         .then(|| AgentTokenUsage {
             context_window_size: self.context_window.context_window_size,
             used_percentage: clamp_pct(self.context_window.used_percentage),
-            remaining_percentage: clamp_pct(self.context_window.remaining_percentage),
             current_context_tokens: self.context_window.current_usage,
             current_usage: None,
             session_usage: None,

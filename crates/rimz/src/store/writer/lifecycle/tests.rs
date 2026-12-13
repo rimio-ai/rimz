@@ -2093,7 +2093,6 @@ fn lagging_kind_compaction_close_stamps_sidecar_occupancy_and_non_declaring_kind
         ctx.tokens = used.map(|tokens| AgentTokenUsage {
             context_window_size: Some(1_000_000),
             used_percentage: Some(((tokens * 100) / 1_000_000) as u8),
-            remaining_percentage: Some(100 - ((tokens * 100) / 1_000_000) as u8),
             current_context_tokens: Some(tokens),
             current_usage: None,
             session_usage: None,
@@ -4140,4 +4139,71 @@ fn call_kind_child_bare_total_on_ingress_never_becomes_window_occupancy() {
         .find(|child| child.id == "codex-child")
         .expect("codex child");
     assert_eq!(codex_child.tokens, Some(SubAgentTokens::Total(22_116)));
+}
+
+#[test]
+fn tool_used_carrying_reading_cleared_is_appended_and_preserved_by_ingress() {
+    let (_dir, store) = test_store();
+    let sess = AgentSessionId::from("sess-tool-clear");
+
+    let mut start = AgentLifecycleObservation::new(
+        Some(sess.clone()),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    start.usage = crate::agents::AgentUsageSummary::from_reading(
+        crate::agents::context::reading::ContextReading::from_call(
+            crate::agents::context::reading::CallSplit::new(
+                Some(3_000),
+                None,
+                Some(7_000),
+                Some(50),
+            )
+            .unwrap(),
+            jiff::Timestamp::UNIX_EPOCH,
+        ),
+    );
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: AgentKind::new_unchecked("qwen"),
+            event_name: "BeforeAgent",
+            observation: &start,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut clear_tool = AgentLifecycleObservation::new(
+        Some(sess.clone()),
+        LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Observed,
+            name: None,
+            native_key: None,
+            turn_id: None,
+        },
+    );
+    clear_tool.usage = crate::agents::AgentUsageSummary::cleared();
+    let receipt = store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: AgentKind::new_unchecked("qwen"),
+            event_name: "AfterTool",
+            observation: &clear_tool,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    assert!(receipt.primary_event_id.is_some());
+    let events = store.read_events().unwrap();
+    let last_params = events.last().expect("cleared event").params_value();
+    assert_eq!(
+        last_params.get("reading_cleared"),
+        Some(&serde_json::json!(true))
+    );
+    let snap = store.snapshot_cached().unwrap();
+    let agent = snap
+        .agents
+        .iter()
+        .find(|agent| agent.kind.as_str() == "qwen" && agent.agent_id == sess)
+        .expect("qwen row");
+    assert_eq!(agent.usage.reading(), None);
 }

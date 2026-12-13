@@ -1355,7 +1355,6 @@ fn context_fill_keeps_windowless_sidecar_percentage_and_scopes_windows() {
         context: Some(context_with_tokens(AgentTokenUsage {
             context_window_size: None,
             used_percentage: Some(82),
-            remaining_percentage: Some(18),
             current_context_tokens: None,
             current_usage: None,
             session_usage: None,
@@ -1376,7 +1375,6 @@ fn context_fill_keeps_windowless_sidecar_percentage_and_scopes_windows() {
         context: Some(context_with_tokens(AgentTokenUsage {
             context_window_size: Some(1_000_000),
             used_percentage: Some(40),
-            remaining_percentage: Some(60),
             current_context_tokens: None,
             current_usage: None,
             session_usage: None,
@@ -1420,7 +1418,6 @@ fn context_fill_derives_from_sidecar_usage_when_percentage_is_absent() {
         context: Some(context_with_tokens(AgentTokenUsage {
             context_window_size: Some(258_400),
             used_percentage: None,
-            remaining_percentage: None,
             current_context_tokens: None,
             current_usage: Some(AgentCurrentUsage {
                 input_tokens: Some(6_700),

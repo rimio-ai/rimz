@@ -340,7 +340,7 @@ fn stamp_inputs(paths: &[PathBuf]) -> Vec<InputStamp> {
         .collect()
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AgentProjectionPublication {
     pub(super) session_name: String,
     pub(super) wiring: WiredAgentProjection,

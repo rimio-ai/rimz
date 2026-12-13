@@ -442,7 +442,6 @@ fn local_refresh_prices_exact_cache_rows_and_fills_gauge_from_last_call() {
     let tokens = refresh.context.tokens.into_value().unwrap();
     assert_eq!(tokens.context_window_size, Some(400_000));
     assert!(tokens.used_percentage.is_none());
-    assert!(tokens.remaining_percentage.is_none());
     let current = tokens.current_usage.unwrap();
     assert_eq!(current.input_tokens, Some(6_700));
     assert_eq!(current.output_tokens, Some(825));

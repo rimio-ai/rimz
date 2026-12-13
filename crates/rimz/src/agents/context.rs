@@ -754,6 +754,14 @@ impl LocalTokenPatch {
                         Some(_) => {}
                     }
                 }
+                if !rejected
+                    && !model_changed
+                    && let Some(tokens) = incoming.as_mut()
+                    && tokens.explicit_clear_at().is_some()
+                    && tokens.context_window_size.is_none()
+                {
+                    tokens.context_window_size = prior.and_then(|prior| prior.context_window_size);
+                }
                 if !rejected {
                     preserve_cached_context_window(
                         prior,
@@ -803,23 +811,31 @@ fn merge_local_reading(
         tokens,
         observed_at,
     );
+    let explicit_clear = tokens.explicit_clear_at();
     let Some(prior_tokens) = prior else {
-        if clear_when_absent && incoming_reading.is_none() {
+        if clear_when_absent && incoming_reading.is_none() && explicit_clear.is_none() {
             tokens.clear_reading_at(observed_at);
         }
         return false;
     };
     let update = match incoming_reading {
         Some(reading) => reading::ReadingUpdate::Replace(reading),
-        None if clear_when_absent => reading::ReadingUpdate::ClearAt(observed_at),
-        None => return false,
+        None => {
+            if let Some(clear_at) = explicit_clear {
+                reading::ReadingUpdate::ClearAt(clear_at)
+            } else if clear_when_absent {
+                reading::ReadingUpdate::ClearAt(observed_at)
+            } else {
+                return false;
+            }
+        }
     };
     if prior_tokens.reading_rejected(update, fallback_reading_at) {
         tokens.copy_reading_from(prior_tokens);
         tokens.context_window_size = prior_tokens.context_window_size;
         return true;
     }
-    if clear_when_absent && incoming_reading.is_none() {
+    if clear_when_absent && incoming_reading.is_none() && explicit_clear.is_none() {
         tokens.clear_reading_at(observed_at);
     }
     false
@@ -840,7 +856,6 @@ fn replace_current_preserving_session(
         let outcome = preserved.apply_reading_update_with_legacy(
             reading::ReadingUpdate::ClearAt(observed_at),
             fallback_reading_at,
-            None,
             None,
         );
         if model_changed && outcome != reading::ReadingUpdateOutcome::Rejected {
@@ -918,7 +933,7 @@ fn preserve_established_tokens(
 }
 
 fn no_occupancy(tokens: &AgentTokenUsage) -> bool {
-    !tokens.has_reading() && tokens.remaining_percentage.is_none()
+    !tokens.has_reading() && tokens.explicit_clear_at().is_none()
 }
 
 fn established_token_usage(tokens: &AgentTokenUsage) -> bool {
@@ -929,7 +944,8 @@ fn established_token_usage(tokens: &AgentTokenUsage) -> bool {
 }
 
 fn inferred_fresh_tokens(tokens: &AgentTokenUsage) -> bool {
-    tokens.used_percentage.is_none()
+    tokens.reading_shape.is_none()
+        && tokens.used_percentage.is_none()
         && tokens.current_context_tokens.is_none()
         && tokens
             .current_usage
@@ -1273,8 +1289,6 @@ pub struct AgentTokenUsage {
     pub context_window_size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_percentage: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remaining_percentage: Option<u8>,
     /// Tokens currently occupying the context window, mirrored alongside
     /// `reading_shape` for legacy readers. How this field pairs with
     /// `current_usage` depends on `reading_shape` (`Call` decodes occupancy
@@ -1305,11 +1319,29 @@ pub struct AgentTokenUsage {
 }
 
 impl AgentTokenUsage {
-    #[cfg(test)]
     pub(crate) fn from_reading(reading: reading::ContextReading) -> Self {
         let mut usage = Self::default();
         usage.write_reading(reading);
         usage
+    }
+
+    pub(in crate::agents) fn cleared(observed_at: Timestamp) -> Self {
+        let mut usage = Self::default();
+        usage.clear_reading_at(observed_at);
+        usage
+    }
+
+    pub(in crate::agents) fn with_context_window(mut self, window: Option<u64>) -> Self {
+        self.context_window_size = window;
+        self
+    }
+
+    pub(in crate::agents) fn with_session_usage(
+        mut self,
+        session_usage: Option<AgentSessionUsage>,
+    ) -> Self {
+        self.session_usage = session_usage;
+        self
     }
 
     pub(crate) fn decode_reading(
@@ -1405,7 +1437,6 @@ impl AgentTokenUsage {
 
     fn clear_reading_payload(&mut self) {
         self.used_percentage = None;
-        self.remaining_percentage = None;
         self.current_context_tokens = None;
         self.current_usage = None;
         self.reading_shape = None;
@@ -1418,9 +1449,15 @@ impl AgentTokenUsage {
         self.reading_observed_at = None;
     }
 
-    pub(super) fn clear_reading_at(&mut self, observed_at: Timestamp) {
+    pub(in crate::agents) fn clear_reading_at(&mut self, observed_at: Timestamp) {
         self.clear_reading_payload();
         self.reading_observed_at = Some(observed_at);
+    }
+
+    pub(super) fn explicit_clear_at(&self) -> Option<Timestamp> {
+        (self.reading_shape.is_none() && !self.has_reading_payload_fields())
+            .then_some(self.reading_observed_at)
+            .flatten()
     }
 
     #[cfg(test)]
@@ -1429,7 +1466,7 @@ impl AgentTokenUsage {
         update: reading::ReadingUpdate,
     ) -> reading::ReadingUpdateOutcome {
         let fallback = self.reading_observed_at.unwrap_or(Timestamp::UNIX_EPOCH);
-        self.apply_reading_update_with_legacy(update, fallback, None, None)
+        self.apply_reading_update_with_legacy(update, fallback, None)
     }
 
     fn reading_rejected(
@@ -1447,7 +1484,6 @@ impl AgentTokenUsage {
         update: reading::ReadingUpdate,
         fallback_observed_at: Timestamp,
         legacy_pct: Option<u8>,
-        legacy_rem: Option<u8>,
     ) -> reading::ReadingUpdateOutcome {
         let mut current = self.decode_reading(fallback_observed_at).reading;
         let mut fence = self.reading_observed_at;
@@ -1462,7 +1498,7 @@ impl AgentTokenUsage {
                     reading::ReadingUpdateOutcome::Applied
                 }
                 reading::ReadingUpdate::Replace(reading) if self.reading_shape.is_none() => {
-                    self.write_reading_with_legacy_percentages(reading, legacy_pct, legacy_rem);
+                    self.write_reading_with_legacy_percentage(reading, legacy_pct);
                     reading::ReadingUpdateOutcome::Applied
                 }
                 _ => reading::ReadingUpdateOutcome::Unchanged,
@@ -1470,7 +1506,7 @@ impl AgentTokenUsage {
             reading::ReadingUpdateOutcome::Applied => {
                 match current {
                     Some(reading) => {
-                        self.write_reading_with_legacy_percentages(reading, legacy_pct, legacy_rem);
+                        self.write_reading_with_legacy_percentage(reading, legacy_pct);
                     }
                     None => match fence {
                         Some(observed_at) => self.clear_reading_at(observed_at),
@@ -1498,7 +1534,6 @@ impl AgentTokenUsage {
             || self.current_usage.is_some()
             || self.used_percentage_exact.is_some()
             || self.used_percentage.is_some()
-            || self.remaining_percentage.is_some()
             || self.reading_is_estimate
     }
 
@@ -1529,18 +1564,14 @@ impl AgentTokenUsage {
         }
     }
 
-    pub(in crate::agents) fn write_reading_with_legacy_percentages(
+    pub(in crate::agents) fn write_reading_with_legacy_percentage(
         &mut self,
         reading: reading::ContextReading,
         legacy_pct: Option<u8>,
-        legacy_rem: Option<u8>,
     ) {
         self.write_reading(reading);
         if self.used_percentage.is_none() {
             self.used_percentage = legacy_pct;
-        }
-        if self.remaining_percentage.is_none() {
-            self.remaining_percentage = legacy_rem;
         }
     }
 
@@ -1555,7 +1586,6 @@ impl AgentTokenUsage {
 
     pub(super) fn copy_reading_from(&mut self, source: &Self) {
         self.used_percentage = source.used_percentage;
-        self.remaining_percentage = source.remaining_percentage;
         self.current_context_tokens = source.current_context_tokens;
         self.current_usage.clone_from(&source.current_usage);
         self.reading_shape = source.reading_shape;

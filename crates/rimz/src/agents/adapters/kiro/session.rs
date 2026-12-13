@@ -821,14 +821,19 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
         fresh_binding_at: Some(created_at),
         first_event_at: folded.first_event_at,
         last_activity: folded.last_activity,
-        projection: LocalSessionProjection::Lifecycle(LocalSessionState {
+        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
             status,
             phase,
             latest_prompt: folded.latest_prompt,
             native_prompt_detail,
             waiting_since,
-            context_pct: folded.context_pct,
-        }),
+            usage: folded
+                .context_pct
+                .map(|pct| crate::agents::AgentUsageSummary {
+                    context_pct: Some(pct),
+                    ..Default::default()
+                }),
+        })),
     }
 }
 
@@ -850,14 +855,19 @@ fn observation(session: ValidatedSession, workspace: &Path) -> Option<LocalSessi
         fresh_binding_at: Some(created_at),
         first_event_at: folded.first_event_at,
         last_activity: folded.last_activity,
-        projection: LocalSessionProjection::Lifecycle(LocalSessionState {
+        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
             status,
             phase,
             latest_prompt: folded.latest_prompt,
             native_prompt_detail,
             waiting_since,
-            context_pct: folded.context_pct,
-        }),
+            usage: folded
+                .context_pct
+                .map(|pct| crate::agents::AgentUsageSummary {
+                    context_pct: Some(pct),
+                    ..Default::default()
+                }),
+        })),
     })
 }
 

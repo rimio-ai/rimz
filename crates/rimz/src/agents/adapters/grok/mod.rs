@@ -1064,7 +1064,6 @@ fn refresh_resolved_context(
         (context_window_size.is_some() || session_usage.is_some()).then_some(AgentTokenUsage {
             context_window_size,
             used_percentage: None,
-            remaining_percentage: None,
             current_context_tokens: None,
             current_usage: None,
             session_usage,

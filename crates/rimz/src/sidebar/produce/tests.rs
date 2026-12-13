@@ -470,7 +470,7 @@ fn kiro_observation(
         fresh_binding_at: None,
         first_event_at: Some(created_at),
         last_activity: wait_at,
-        projection: LocalSessionProjection::Lifecycle(LocalSessionState {
+        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
             status,
             phase: if status == AgentStatus::Waiting {
                 TurnPhase::Idle
@@ -480,8 +480,8 @@ fn kiro_observation(
             latest_prompt: None,
             native_prompt_detail: Some("Which color?".to_owned()),
             waiting_since: (status == AgentStatus::Waiting).then_some(wait_at),
-            context_pct: None,
-        }),
+            usage: None,
+        })),
     }
 }
 

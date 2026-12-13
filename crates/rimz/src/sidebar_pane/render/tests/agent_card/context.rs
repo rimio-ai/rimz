@@ -1117,7 +1117,6 @@ fn droid_waiting_card_renders_native_ask_and_last_call_context_fill() {
     context.tokens = Some(AgentTokenUsage {
         context_window_size: Some(1_000_000),
         used_percentage: None,
-        remaining_percentage: None,
         current_context_tokens: None,
         current_usage: Some(AgentCurrentUsage {
             input_tokens: Some(1_166),
@@ -1535,7 +1534,6 @@ fn qwen_card_combines_live_gauge_with_correlated_call_split() {
     context.tokens = Some(AgentTokenUsage {
         context_window_size: Some(1_000_000),
         used_percentage: Some(4),
-        remaining_percentage: Some(96),
         current_context_tokens: Some(38_727),
         current_usage: None,
         session_usage: Some(AgentSessionUsage {
@@ -1579,7 +1577,6 @@ fn qwen_card_combines_live_gauge_with_correlated_call_split() {
         .and_then(|context| context.tokens.as_mut())
         .unwrap();
     tokens.used_percentage = None;
-    tokens.remaining_percentage = None;
     tokens.current_context_tokens = Some(40_000);
     let second = render(qwen);
     assert!(second.contains("4.0%"), "{second}");
@@ -1609,7 +1606,6 @@ fn codex_card_fills_bar_from_rich_context_usage_without_reported_percentage() {
     context.tokens = Some(AgentTokenUsage {
         context_window_size: Some(258_400),
         used_percentage: None,
-        remaining_percentage: None,
         current_context_tokens: None,
         current_usage: Some(AgentCurrentUsage {
             input_tokens: Some(6_700),
@@ -2065,7 +2061,6 @@ fn calm_context_bar_orders_segments_left_to_right() {
         context.tokens = Some(AgentTokenUsage {
             context_window_size: Some(100_000),
             used_percentage: Some(percent),
-            remaining_percentage: Some(100 - percent),
             current_context_tokens: None,
             current_usage: Some(AgentCurrentUsage {
                 input_tokens: Some(input),
@@ -2171,7 +2166,6 @@ fn calm_context_bar_orders_segments_left_to_right() {
     context.tokens = Some(AgentTokenUsage {
         context_window_size: Some(100_000),
         used_percentage: Some(30),
-        remaining_percentage: Some(70),
         current_context_tokens: None,
         current_usage: Some(AgentCurrentUsage {
             input_tokens: Some(10_000),
@@ -3241,7 +3235,6 @@ fn a_correlated_zero_rich_call_stops_the_lifecycle_split_in_bar_and_legend() {
     context.tokens = Some(AgentTokenUsage {
         context_window_size: None,
         used_percentage: None,
-        remaining_percentage: None,
         current_context_tokens: None,
         current_usage: Some(AgentCurrentUsage {
             input_tokens: Some(0),

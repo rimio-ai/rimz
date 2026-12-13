@@ -673,7 +673,6 @@ fn transcript_tail_and_statusline_supply_context() {
     );
     let tokens = context.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(1_000_000));
-    assert_eq!(tokens.remaining_percentage, Some(96));
     assert_eq!(tokens.current_context_tokens, Some(38_727));
     assert_eq!(tokens.current_usage, None);
     assert_eq!(tokens.session_usage, None);

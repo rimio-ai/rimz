@@ -659,14 +659,14 @@ fn discover_conversation(
         created_at,
         first_event_at: Some(created_at),
         last_activity,
-        projection: LocalSessionProjection::Lifecycle(LocalSessionState {
+        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
             status: folded.status,
             phase: folded.phase,
             latest_prompt: folded.latest_prompt,
             native_prompt_detail: folded.native_prompt_detail,
             waiting_since: folded.waiting_since,
-            context_pct: None,
-        }),
+            usage: None,
+        })),
     })
 }
 
@@ -1414,14 +1414,14 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
         fresh_binding_at: Some(created_at),
         first_event_at: Some(created_at),
         last_activity: folded.last_activity.unwrap(),
-        projection: LocalSessionProjection::Lifecycle(LocalSessionState {
+        projection: LocalSessionProjection::Lifecycle(Box::new(LocalSessionState {
             status: folded.status,
             phase: folded.phase,
             latest_prompt: folded.latest_prompt,
             native_prompt_detail: folded.native_prompt_detail,
             waiting_since: folded.waiting_since,
-            context_pct: None,
-        }),
+            usage: None,
+        })),
     }
 }
 

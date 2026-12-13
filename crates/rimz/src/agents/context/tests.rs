@@ -520,7 +520,6 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
     established.tokens = Some(AgentTokenUsage {
         context_window_size: Some(256_000),
         used_percentage: Some(8),
-        remaining_percentage: Some(92),
         current_context_tokens: Some(20_345),
         current_usage: None,
         session_usage: Some(AgentSessionUsage {
@@ -550,7 +549,6 @@ fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refres
     let tokens = established.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(256_000));
     assert_eq!(tokens.used_percentage, Some(8));
-    assert_eq!(tokens.remaining_percentage, Some(92));
     assert_eq!(tokens.current_context_tokens, Some(20_345));
     assert_eq!(
         tokens.session_usage,
@@ -2840,5 +2838,139 @@ fn all_zero_split_with_positive_total_is_measured_outside_compaction_on_both_rai
             Occupancy::tokens(19_359),
             t,
         ))
+    );
+}
+
+#[test]
+fn explicit_clear_advances_fence_and_rejects_stale_across_sidecar_ingress() {
+    use reading::{CallSplit, ContextReading};
+    use record::AgentContextRecord;
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let call_10 = CallSplit::new(Some(4_000), Some(0), Some(16_000), Some(200)).unwrap();
+    let reading_10 = ContextReading::from_call(call_10, t(10));
+    let session = AgentSessionUsage {
+        input_tokens: Some(4_000),
+        output_tokens: Some(200),
+        ..AgentSessionUsage::default()
+    };
+
+    let mut rec =
+        AgentContextRecord::new("claude", "sess-clear", AgentContext::new("claude", t(10)));
+    let mut initial = AgentContext::new("claude", t(10));
+    initial.tokens = Some(
+        AgentTokenUsage::from_reading(reading_10)
+            .with_context_window(Some(200_000))
+            .with_session_usage(Some(session.clone())),
+    );
+    assert!(rec.apply_context_refresh("claude", "sess-clear", initial, None, false));
+
+    let mut hook_clear = AgentContext::new("claude", t(30));
+    hook_clear.tokens = Some(AgentTokenUsage::cleared(t(30)).with_context_window(Some(200_000)));
+    assert!(rec.merge_observed("claude", hook_clear, t(30)));
+    let after_hook_clear = rec.context.tokens.as_ref().unwrap();
+    assert_eq!(after_hook_clear.reading(), None);
+    assert_eq!(after_hook_clear.reading_observed_at, Some(t(30)));
+    assert_eq!(after_hook_clear.context_window_size, Some(200_000));
+    assert_eq!(after_hook_clear.session_usage, Some(session.clone()));
+
+    let mut delayed_push = AgentContext::new("claude", t(20));
+    delayed_push.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(call_10, t(20)))
+            .with_context_window(Some(200_000)),
+    );
+    assert!(rec.apply_context_refresh("claude", "sess-clear", delayed_push, None, false));
+    assert_eq!(
+        rec.context
+            .tokens
+            .as_ref()
+            .and_then(AgentTokenUsage::reading),
+        None
+    );
+    assert_eq!(
+        rec.context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading_observed_at),
+        Some(t(30))
+    );
+
+    let mut fresh_push = AgentContext::new("claude", t(40));
+    fresh_push.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(call_10, t(40)))
+            .with_context_window(Some(200_000)),
+    );
+    assert!(rec.apply_context_refresh("claude", "sess-clear", fresh_push, None, false));
+    assert!(
+        rec.context
+            .tokens
+            .as_ref()
+            .and_then(AgentTokenUsage::reading)
+            .is_some()
+    );
+
+    let mut stale_clear = AgentContext::new("claude", t(35));
+    stale_clear.tokens = Some(AgentTokenUsage::cleared(t(35)));
+    assert!(!rec.merge_observed("claude", stale_clear, t(35)));
+    assert_eq!(
+        rec.context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading_observed_at),
+        Some(t(40))
+    );
+
+    let spec = crate::agents::spec_by_kind("claude").unwrap();
+    let local_clear = LocalContextRefresh {
+        context: LocalContextPatch {
+            tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage::cleared(t(50)))),
+            ..LocalContextPatch::default()
+        },
+        ..LocalContextRefresh::default()
+    };
+    assert!(rec.apply_local_refresh(spec, local_clear, t(50)));
+    let after_local_clear = rec.context.tokens.as_ref().unwrap();
+    assert_eq!(after_local_clear.reading(), None);
+    assert_eq!(after_local_clear.reading_observed_at, Some(t(50)));
+    assert_eq!(after_local_clear.context_window_size, Some(200_000));
+    assert_eq!(after_local_clear.session_usage, Some(session));
+}
+
+#[test]
+fn marked_measured_zero_call_survives_preserve_established_local_refresh() {
+    use reading::{CallSplit, ContextReading};
+    use record::AgentContextRecord;
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let prior_call = CallSplit::new(Some(8_000), Some(0), Some(12_000), Some(150)).unwrap();
+    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(0)).unwrap();
+    let zero_reading = ContextReading::from_call(zero_call, t(20));
+
+    let mut rec =
+        AgentContextRecord::new("claude", "sess-zero", AgentContext::new("claude", t(10)));
+    let mut initial = AgentContext::new("claude", t(10));
+    initial.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(prior_call, t(10)))
+            .with_context_window(Some(200_000)),
+    );
+    assert!(rec.apply_context_refresh("claude", "sess-zero", initial, None, false));
+
+    let spec = crate::agents::spec_by_kind("claude").unwrap();
+    let refresh = LocalContextRefresh {
+        context: LocalContextPatch {
+            tokens: LocalTokenPatch::PreserveEstablished(Some(
+                AgentTokenUsage::from_reading(zero_reading).with_context_window(Some(200_000)),
+            )),
+            ..LocalContextPatch::default()
+        },
+        ..LocalContextRefresh::default()
+    };
+    assert!(rec.apply_local_refresh(spec, refresh, t(20)));
+    assert_eq!(
+        rec.context
+            .tokens
+            .as_ref()
+            .and_then(AgentTokenUsage::reading),
+        Some(zero_reading)
     );
 }

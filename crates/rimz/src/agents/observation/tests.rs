@@ -1321,3 +1321,43 @@ fn companion_percent_round_trips_additively_on_durable_rail() {
     assert_eq!(merged.context_pct_exact, None);
     assert_eq!(merged.reading().unwrap().companion_percent(), None);
 }
+
+#[test]
+fn reading_cleared_round_trips_and_drops_prior_reading_while_keeping_separate_facts() {
+    use crate::agents::context::reading::{CallSplit, ContextReading};
+
+    let t = jiff::Timestamp::UNIX_EPOCH;
+    let cleared = AgentUsageSummary::cleared();
+    let wire = serde_json::to_value(&cleared).unwrap();
+    assert_eq!(wire["reading_cleared"], true);
+    let decoded: AgentUsageSummary = serde_json::from_value(wire).unwrap();
+    assert!(decoded.is_reading_cleared());
+    assert_eq!(decoded.reading(), None);
+
+    let default_wire = serde_json::to_value(AgentUsageSummary::default()).unwrap();
+    assert!(default_wire.get("reading_cleared").is_none());
+
+    let mut prior = AgentUsageSummary::from_reading(ContextReading::from_call(
+        CallSplit::new(Some(4_000), Some(1_000), Some(20_000), Some(300)).unwrap(),
+        t,
+    ));
+    prior.context_window = Some(200_000);
+    prior.context_capacity = Some(256_000);
+    prior.run_total_tokens = Some(99_000);
+    prior.context_pct = Some(13);
+
+    let merged = cleared.merge(Some(&prior), Some(200_000));
+    assert_eq!(merged.reading(), None);
+    assert_eq!(merged.context_pct, None);
+    assert_eq!(merged.context_pct_exact, None);
+    assert_eq!(merged.total_tokens, None);
+    assert_eq!(merged.fresh_input_tokens, None);
+    assert_eq!(merged.cache_read_input_tokens, None);
+    assert_eq!(merged.cache_write_input_tokens, None);
+    assert_eq!(merged.output_tokens, None);
+    assert_eq!(merged.reading_shape, None);
+    assert!(!merged.is_reading_cleared());
+    assert_eq!(merged.context_window, Some(200_000));
+    assert_eq!(merged.context_capacity, Some(256_000));
+    assert_eq!(merged.run_total_tokens, Some(99_000));
+}

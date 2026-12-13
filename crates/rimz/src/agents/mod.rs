@@ -1231,31 +1231,32 @@ pub struct LocalContextRefresh {
 }
 
 /// Lifecycle fields projected by a provider-owned local session store.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSessionState {
     pub status: AgentStatus,
     pub phase: TurnPhase,
     pub latest_prompt: Option<String>,
     pub native_prompt_detail: Option<String>,
     pub waiting_since: Option<Timestamp>,
-    pub context_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AgentUsageSummary>,
 }
 
 /// The lifecycle authority carried by a local session observation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LocalSessionProjection {
     /// The provider store proves identity and activity bounds only. Snapshot
     /// merge preserves exact durable lifecycle truth and synthesizes idle only
     /// when no durable session state exists.
     IdentityOnly,
     /// The provider store validates and folds lifecycle truth itself.
-    Lifecycle(LocalSessionState),
+    Lifecycle(Box<LocalSessionState>),
 }
 
 /// Provider-owned local session binding evidence normalized for transient
 /// sidebar projection. Adapters validate native paths and payloads before
 /// constructing this shape; snapshot code never sees provider wire records.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSessionObservation {
     pub kind: crate::ids::AgentKind,
     pub session_id: crate::ids::AgentSessionId,

@@ -640,7 +640,7 @@ fn discovery_validates_layout_and_folds_ordered_records() {
     assert!(observation.first_event_at.is_none());
     assert_eq!(observation.last_activity, observation.created_at);
     assert!(local_state(observation).latest_prompt.is_none());
-    assert!(local_state(observation).context_pct.is_none());
+    assert!(local_state(observation).usage.is_none());
 
     metadata["status"] = serde_json::json!("in_progress");
     std::fs::write(session_dir.join("session.json"), metadata.to_string()).unwrap();
@@ -668,7 +668,13 @@ fn discovery_validates_layout_and_folds_ordered_records() {
         local_state(observation).latest_prompt.as_deref(),
         Some("ping")
     );
-    assert_eq!(local_state(observation).context_pct, Some(13));
+    assert_eq!(
+        local_state(observation)
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.context_pct),
+        Some(13)
+    );
     assert_eq!(
         observation.first_event_at,
         Some("2025-01-01T00:00:01Z".parse().unwrap())

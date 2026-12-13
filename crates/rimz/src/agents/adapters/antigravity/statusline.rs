@@ -184,20 +184,17 @@ impl<'a> StatuslinePayload<'a> {
         .then_some(usage);
         let window_size = cw.and_then(|c| u64_field(c, "context_window_size"));
         let used_pct = cw.and_then(|c| f64_field(c, "used_percentage"));
-        let remaining_pct = cw.and_then(|c| f64_field(c, "remaining_percentage"));
-        let tokens = (window_size.is_some()
-            || used_pct.is_some()
-            || remaining_pct.is_some()
-            || current_usage.is_some())
-        .then(|| AgentTokenUsage {
-            context_window_size: window_size,
-            used_percentage: clamp_pct(used_pct),
-            remaining_percentage: clamp_pct(remaining_pct),
-            current_context_tokens: reported_context_tokens(used_pct, window_size),
-            current_usage,
-            session_usage: None,
-            ..AgentTokenUsage::default()
-        });
+        let tokens =
+            (window_size.is_some() || used_pct.is_some() || current_usage.is_some()).then(|| {
+                AgentTokenUsage {
+                    context_window_size: window_size,
+                    used_percentage: clamp_pct(used_pct),
+                    current_context_tokens: reported_context_tokens(used_pct, window_size),
+                    current_usage,
+                    session_usage: None,
+                    ..AgentTokenUsage::default()
+                }
+            });
         let plan = str_field(self.0, "plan_tier").and_then(non_empty_trimmed);
         let account_id = str_field(self.0, "email").and_then(non_empty_trimmed);
         let account = (plan.is_some() || account_id.is_some()).then(|| AgentAccount {
