@@ -91,11 +91,92 @@ pub enum OverrideDiff {
     },
 }
 
-pub struct FileDiff {
-    pub shipped_path: PathBuf,
-    pub path: PathBuf,
-    pub shipped: Option<Vec<u8>>,
-    pub custom: Option<Vec<u8>>,
+#[derive(Debug, PartialEq, Eq)]
+enum TreeEntry {
+    File(Vec<u8>),
+    Symlink(PathBuf),
+    EmptyDir,
+}
+
+impl TreeEntry {
+    fn kind_label(&self) -> &'static str {
+        match self {
+            Self::File(_) => "file",
+            Self::Symlink(_) => "symlink",
+            Self::EmptyDir => "empty directory",
+        }
+    }
+
+    fn to_text(&self) -> Result<String, ()> {
+        match self {
+            Self::File(bytes) => String::from_utf8(bytes.clone()).map_err(|_| ()),
+            Self::Symlink(target) => Ok(format!("symlink to {}\n", target.display())),
+            Self::EmptyDir => Err(()),
+        }
+    }
+}
+
+pub enum FileDiff {
+    Text {
+        shipped_path: PathBuf,
+        path: PathBuf,
+        shipped: Option<String>,
+        custom: Option<String>,
+    },
+    Binary {
+        path: PathBuf,
+    },
+    EmptyDirAdded {
+        path: PathBuf,
+    },
+    EmptyDirRemoved {
+        path: PathBuf,
+    },
+    KindDiffers {
+        path: PathBuf,
+        shipped: &'static str,
+        custom: &'static str,
+    },
+}
+
+fn diff_entry(
+    shipped_path: PathBuf,
+    path: PathBuf,
+    shipped: Option<&TreeEntry>,
+    custom: Option<&TreeEntry>,
+) -> FileDiff {
+    match (shipped, custom) {
+        (None, Some(TreeEntry::EmptyDir)) => FileDiff::EmptyDirAdded { path },
+        (Some(TreeEntry::EmptyDir), None) => FileDiff::EmptyDirRemoved { path },
+        (Some(shipped), Some(custom))
+            if std::mem::discriminant(shipped) != std::mem::discriminant(custom) =>
+        {
+            FileDiff::KindDiffers {
+                path,
+                shipped: shipped.kind_label(),
+                custom: custom.kind_label(),
+            }
+        }
+        (shipped, custom) => {
+            let shipped = shipped.map(TreeEntry::to_text).transpose();
+            let custom = custom.map(TreeEntry::to_text).transpose();
+            match (shipped, custom) {
+                (Ok(shipped), Ok(custom)) => FileDiff::Text {
+                    shipped_path,
+                    path,
+                    shipped,
+                    custom,
+                },
+                _ => FileDiff::Binary { path },
+            }
+        }
+    }
+}
+
+fn has_descendant(entries: &BTreeMap<PathBuf, TreeEntry>, dir: &Path) -> bool {
+    entries
+        .keys()
+        .any(|entry| entry != dir && entry.starts_with(dir))
 }
 
 pub enum ResetOutcome<'a> {
@@ -212,11 +293,15 @@ impl<'a> PackOverride<'a> {
                 }
             }
             let shipped = read(&self.item.path)?;
-            let changed = (shipped != custom).then(|| FileDiff {
-                shipped_path: self.item.path.clone(),
-                path: path.clone(),
-                shipped: Some(shipped),
-                custom: Some(custom),
+            let changed = (shipped != custom).then(|| {
+                let shipped = TreeEntry::File(shipped);
+                let custom = TreeEntry::File(custom);
+                diff_entry(
+                    self.item.path.clone(),
+                    path.clone(),
+                    Some(&shipped),
+                    Some(&custom),
+                )
             });
             return Ok(OverrideDiff::Files {
                 path: path.clone(),
@@ -224,20 +309,40 @@ impl<'a> PackOverride<'a> {
             });
         }
         let custom_root = override_entry(self.item.kind, path);
-        let mut shipped = tree_files(&self.item.path, true)?;
-        let mut custom = tree_files(custom_root, true)?;
+        let shipped = tree_entries(&self.item.path, true)?;
+        let custom = tree_entries(custom_root, true)?;
         let paths: BTreeSet<_> = shipped.keys().chain(custom.keys()).cloned().collect();
         Ok(OverrideDiff::Files {
             path: custom_root.to_path_buf(),
             changed: paths
                 .into_iter()
-                .map(|path| FileDiff {
-                    shipped: shipped.remove(&path),
-                    custom: custom.remove(&path),
-                    shipped_path: self.item.path.join(&path),
-                    path: custom_root.join(path),
+                .filter_map(|path| {
+                    let shipped_entry = shipped.get(&path);
+                    let custom_entry = custom.get(&path);
+                    if shipped_entry == custom_entry {
+                        return None;
+                    }
+                    if matches!(
+                        (shipped_entry, custom_entry),
+                        (Some(TreeEntry::EmptyDir), None)
+                    ) && has_descendant(&custom, &path)
+                    {
+                        return None;
+                    }
+                    if matches!(
+                        (shipped_entry, custom_entry),
+                        (None, Some(TreeEntry::EmptyDir))
+                    ) && has_descendant(&shipped, &path)
+                    {
+                        return None;
+                    }
+                    Some(diff_entry(
+                        self.item.path.join(&path),
+                        custom_root.join(path),
+                        shipped_entry,
+                        custom_entry,
+                    ))
                 })
-                .filter(|file| file.shipped != file.custom)
                 .collect(),
         })
     }
@@ -247,7 +352,7 @@ impl<'a> PackOverride<'a> {
             return Ok(read(&self.item.path)? == read(path)?);
         }
         let compare = || -> Result<bool, OverrideErr> {
-            Ok(tree_files(&self.item.path, false)? == tree_files(path, false)?)
+            Ok(tree_entries(&self.item.path, false)? == tree_entries(path, false)?)
         };
         match compare() {
             Err(OverrideErr::NotRegular { .. }) => Ok(false),
@@ -713,38 +818,43 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), OverrideErr> {
     Ok(())
 }
 
-fn tree_files(root: &Path, show_symlinks: bool) -> Result<BTreeMap<PathBuf, Vec<u8>>, OverrideErr> {
+fn tree_entries(
+    root: &Path,
+    show_symlinks: bool,
+) -> Result<BTreeMap<PathBuf, TreeEntry>, OverrideErr> {
     fn collect(
         root: &Path,
         relative: &Path,
         show_symlinks: bool,
-        files: &mut BTreeMap<PathBuf, Vec<u8>>,
+        entries: &mut BTreeMap<PathBuf, TreeEntry>,
     ) -> Result<(), OverrideErr> {
         let directory = root.join(relative);
+        let mut empty = true;
         for entry in fs::read_dir(&directory).map_err(|error| io(&directory, error))? {
+            empty = false;
             let entry = entry.map_err(|error| io(&directory, error))?;
             let path = entry.path();
             let kind = entry.file_type().map_err(|error| io(&path, error))?;
             let relative = relative.join(entry.file_name());
             if kind.is_dir() {
-                collect(root, &relative, show_symlinks, files)?;
+                collect(root, &relative, show_symlinks, entries)?;
             } else if kind.is_file() {
-                files.insert(relative, read(&path)?);
+                entries.insert(relative, TreeEntry::File(read(&path)?));
             } else if kind.is_symlink() && show_symlinks {
                 let target = fs::read_link(&path).map_err(|error| io(&path, error))?;
-                files.insert(
-                    relative,
-                    format!("symlink to {}\n", target.display()).into_bytes(),
-                );
+                entries.insert(relative, TreeEntry::Symlink(target));
             } else {
                 return Err(OverrideErr::NotRegular { path });
             }
         }
+        if empty && !relative.as_os_str().is_empty() {
+            entries.insert(relative.to_path_buf(), TreeEntry::EmptyDir);
+        }
         Ok(())
     }
-    let mut files = BTreeMap::new();
-    collect(root, Path::new(""), show_symlinks, &mut files)?;
-    Ok(files)
+    let mut entries = BTreeMap::new();
+    collect(root, Path::new(""), show_symlinks, &mut entries)?;
+    Ok(entries)
 }
 
 struct Staged {
