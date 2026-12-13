@@ -857,8 +857,14 @@ impl LaunchAgents {
         let Some(team_name) = team.filter(|team| !team.is_empty()) else {
             return &self.teams;
         };
+        let mut saw_member = false;
         let mut saw_home_seat = false;
-        for profile in profiles.into_iter().flatten() {
+        let mut saw_repo_profile = false;
+        for profile in profiles {
+            saw_member = true;
+            let Some(profile) = profile else {
+                continue;
+            };
             match super::split_profile_key(profile) {
                 super::ProfileKey::Repo(bare) if is_team_seat_key(bare, team_name) => {
                     return &self.repo_teams;
@@ -866,13 +872,24 @@ impl LaunchAgents {
                 super::ProfileKey::Machine(bare) if is_team_seat_key(bare, team_name) => {
                     saw_home_seat = true;
                 }
-                super::ProfileKey::Repo(_)
-                | super::ProfileKey::Machine(_)
-                | super::ProfileKey::Workflow { .. } => {}
+                super::ProfileKey::Repo(_) => {
+                    saw_repo_profile = true;
+                }
+                super::ProfileKey::Machine(_) | super::ProfileKey::Workflow { .. } => {}
             }
         }
-        if saw_home_seat {
+        if saw_home_seat
+            || (saw_member
+                && !saw_repo_profile
+                && self
+                    .machine_teams
+                    .0
+                    .get(team_name)
+                    .is_some_and(|team| team.roles.is_empty()))
+        {
             &self.machine_teams
+        } else if saw_repo_profile && self.repo_claims_team(team_name) {
+            &self.repo_teams
         } else {
             &self.teams
         }
@@ -1233,7 +1250,7 @@ impl LaunchAgents {
             .1
     }
 
-    pub(crate) fn cohort_team<'a>(
+    pub fn cohort_team<'a>(
         &'a self,
         name: &str,
         teams: &'a TeamsConfig,

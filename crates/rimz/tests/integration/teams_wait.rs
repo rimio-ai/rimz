@@ -19,6 +19,16 @@ struct Fixture {
     env: Env,
 }
 
+struct SeedMember<'a> {
+    name: &'a str,
+    role: Option<&'a str>,
+    profile: Option<&'a str>,
+    channel: &'a str,
+    worktree: &'a Path,
+    team: Option<&'a str>,
+    pane: Option<&'a str>,
+}
+
 #[test]
 fn teams_show_misses_read_root_alone_as_trunk() {
     let fixture = Fixture::new();
@@ -178,15 +188,7 @@ impl Fixture {
         worktree
     }
 
-    fn seed(
-        &self,
-        name: &str,
-        role: &str,
-        channel: &str,
-        worktree: &Path,
-        team: Option<&str>,
-        pane: Option<&str>,
-    ) {
+    fn seed_member(&self, member: SeedMember<'_>) {
         let workspace = self.env.resolve_workspace(&self.env.project_root);
         self.env
             .store()
@@ -196,29 +198,52 @@ impl Fixture {
                 &AgentKind::new_unchecked("claude"),
                 AgentLaunchPayload {
                     system_prompt_digest: None,
-                    agent_id: AgentSessionId::from(format!("launch_{name}")),
-                    launch_id: Some(AgentSessionId::from(format!("launch_{name}"))),
-                    agent_name: name.to_owned(),
+                    agent_id: AgentSessionId::from(format!("launch_{}", member.name)),
+                    launch_id: Some(AgentSessionId::from(format!("launch_{}", member.name))),
+                    agent_name: member.name.to_owned(),
                     agent_name_explicit: true,
                     launch: rimz::agents::LaunchParams {
-                        team: team.map(str::to_owned),
-                        role: Some(role.to_owned()),
+                        team: member.team.map(str::to_owned),
+                        role: member.role.map(str::to_owned),
+                        profile: member.profile.map(str::to_owned),
                         lane: Some(crate::common::wait::stamped_lane(
-                            &self.env, worktree, channel,
+                            &self.env,
+                            member.worktree,
+                            member.channel,
                         )),
                         ..Default::default()
                     },
                     state: AgentLaunchState::Bound,
                     run_id: None,
-                    pane_id: pane.map(|pane| pane.parse().unwrap()),
+                    pane_id: member.pane.map(|pane| pane.parse().unwrap()),
                     runtime_owner: None,
-                    worktree_path: Some(worktree.display().to_string()),
-                    worktree_branch: Some(channel.to_owned()),
+                    worktree_path: Some(member.worktree.display().to_string()),
+                    worktree_branch: Some(member.channel.to_owned()),
                     prompt: None,
                     description: None,
                 },
             ))
             .unwrap();
+    }
+
+    fn seed(
+        &self,
+        name: &str,
+        role: &str,
+        channel: &str,
+        worktree: &Path,
+        team: Option<&str>,
+        pane: Option<&str>,
+    ) {
+        self.seed_member(SeedMember {
+            name,
+            role: Some(role),
+            profile: None,
+            channel,
+            worktree,
+            team,
+            pane,
+        });
     }
 
     fn end(&self, name: &str) {
@@ -595,4 +620,160 @@ fn an_agents_team_wait_stops_on_a_prompt_for_it_and_leaves_cohorts_running() {
         .find(|record| record.message_id == message.message_id)
         .expect("still queued");
     assert!(stamped.announced_at.is_some());
+}
+
+#[test]
+fn teams_drive_and_resume_respect_cohort_origin_beside_held_repo_namesake() {
+    let fixture = Fixture::new();
+    let home_dir = fixture.env.project_root.join("home-lane");
+    let repo_dir = fixture.env.project_root.join("repo-lane");
+    let peer_dir = fixture.env.project_root.join("peer-lane");
+    for dir in [&home_dir, &repo_dir, &peer_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    fixture.seed_member(SeedMember {
+        name: "coder-home",
+        role: Some("coder"),
+        profile: Some("forge.coder"),
+        channel: "home",
+        worktree: &home_dir,
+        team: Some("forge"),
+        pane: None,
+    });
+    fixture.seed_member(SeedMember {
+        name: "coder-repo",
+        role: Some("coder"),
+        profile: Some("~forge.coder"),
+        channel: "repo",
+        worktree: &repo_dir,
+        team: Some("forge"),
+        pane: None,
+    });
+    fixture.seed_member(SeedMember {
+        name: "peer-legacy",
+        role: None,
+        profile: None,
+        channel: "legacy",
+        worktree: &peer_dir,
+        team: Some("peer"),
+        pane: None,
+    });
+    crate::common::write_repo_definition(&fixture.env, "agents", "hand", "harness: claude", "");
+    crate::common::write_repo_definition(
+        &fixture.env,
+        "teams",
+        "forge",
+        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: hand, owns: [Build]}",
+        "Repo forge.",
+    );
+    crate::common::write_repo_definition(
+        &fixture.env,
+        "teams",
+        "peer",
+        "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: hand, owns: [Build]}",
+        "Repo peer.",
+    );
+
+    let run = |args: &[&str]| {
+        fixture
+            .env
+            .rimz()
+            .args(args)
+            .output()
+            .expect("run teams command")
+    };
+
+    for args in [
+        &["teams", "focus", "forge#home"][..],
+        &["teams", "focus", "forge#repo"][..],
+    ] {
+        let out = run(args);
+        let stderr = text(&out.stderr);
+        assert!(
+            !stderr.contains("is held") && !stderr.contains("rimz trust grant"),
+            "{args:?} must never refuse on a held item: {stderr}"
+        );
+    }
+
+    let restart_home = run(&["teams", "restart", "forge#home"]);
+    let stdout = text(&restart_home.stdout);
+    let stderr = text(&restart_home.stderr);
+    assert!(
+        stdout.contains("restarted forge#home") && !stderr.contains("is held"),
+        "machine cohort restart must keep its machine team: stdout={stdout} stderr={stderr}"
+    );
+
+    let restart_peer = run(&["teams", "restart", "peer#legacy"]);
+    let stdout = text(&restart_peer.stdout);
+    let stderr = text(&restart_peer.stderr);
+    assert!(
+        stdout.contains("restarted peer#legacy") && !stderr.contains("is held"),
+        "roleless machine cohort restart must keep its machine team: stdout={stdout} stderr={stderr}"
+    );
+
+    let restart_repo = run(&["teams", "restart", "forge#repo"]);
+    let stdout = text(&restart_repo.stdout);
+    let stderr = text(&restart_repo.stderr);
+    assert!(
+        !restart_repo.status.success()
+            && !stdout.contains("restarted")
+            && stderr.contains("rimz trust grant team:forge"),
+        "held repo cohort restart must refuse with grant command: stdout={stdout} stderr={stderr}"
+    );
+
+    for args in [
+        &["teams", "resume", "forge#home"][..],
+        &["teams", "resume", "peer#legacy"][..],
+    ] {
+        let out = run(args);
+        let stderr = text(&out.stderr);
+        assert!(
+            !stderr.contains("is held") && !stderr.contains("rimz trust grant"),
+            "{args:?} must route live machine cohort to machine team: {stderr}"
+        );
+    }
+
+    let resume_repo_live = run(&["teams", "resume", "forge#repo"]);
+    let stderr = text(&resume_repo_live.stderr);
+    assert!(
+        !resume_repo_live.status.success() && stderr.contains("rimz trust grant team:forge"),
+        "held repo cohort resume must refuse with grant command: {stderr}"
+    );
+
+    for (target, expected) in [
+        ("forge#home", "stopped forge#home"),
+        ("forge#repo", "stopped forge#repo"),
+        ("peer#legacy", "stopped peer#legacy"),
+    ] {
+        let out = run(&["teams", "stop", target]);
+        let stdout = text(&out.stdout);
+        let stderr = text(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains(expected),
+            "stop {target} must succeed beside held repo namesake: stdout={stdout} stderr={stderr}"
+        );
+    }
+
+    let stop_missing = run(&["teams", "stop", "forge#missing"]);
+    let stderr = text(&stop_missing.stderr);
+    assert!(
+        !stop_missing.status.success()
+            && stderr.contains("no live cohort")
+            && !stderr.contains("is held"),
+        "stop with no live cohort must not refuse on a held team: {stderr}"
+    );
+
+    let resume_home_closed = run(&["teams", "resume", "forge#home"]);
+    let stderr = text(&resume_home_closed.stderr);
+    assert!(
+        !stderr.contains("is held") && !stderr.contains("rimz trust grant"),
+        "closed machine cohort resume must keep its machine team: {stderr}"
+    );
+
+    let resume_repo_closed = run(&["teams", "resume", "forge#repo"]);
+    let stderr = text(&resume_repo_closed.stderr);
+    assert!(
+        !resume_repo_closed.status.success() && stderr.contains("rimz trust grant team:forge"),
+        "closed held repo cohort resume must refuse with grant command: {stderr}"
+    );
 }

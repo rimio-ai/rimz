@@ -18,37 +18,28 @@ pub(super) enum Target<'a> {
     Lane(&'a str),
 }
 
-/// Resolve `target` to one live cohort, and load the team catalog that
-/// defines it. A named team was checked by the caller before the room opened;
-/// a lane target learns its team only here, so it is checked now.
-fn resolve<'a>(
-    target: Target<'_>,
-    teams: Option<rimz::config::TeamsConfig>,
-    current_channel: Option<&rimz::ids::LaneName>,
-    agents: &'a [AgentState],
-    globals: &GlobalFlags,
-) -> Result<(TeamCohort<'a>, rimz::config::TeamsConfig)> {
-    let cohort = select(target, current_channel, agents)?;
-    let teams = match teams {
-        Some(teams) => teams,
-        None => super::ensure_defined(cohort.team(), globals)?,
+fn check_missing_cohort_team(target: Target<'_>, ctx: &Ctx, err: anyhow::Error) -> anyhow::Error {
+    let Target::Team { team, .. } = target else {
+        return err;
     };
-    Ok((cohort, teams))
-}
-
-fn resolve_cohorts<'a>(
-    target: Target<'_>,
-    teams: Option<rimz::config::TeamsConfig>,
-    current_channel: Option<&rimz::ids::LaneName>,
-    cohorts: Vec<TeamCohort<'a>>,
-    globals: &GlobalFlags,
-) -> Result<(TeamCohort<'a>, rimz::config::TeamsConfig)> {
-    let cohort = select_from_cohorts(target, current_channel, cohorts)?;
-    let teams = match teams {
-        Some(teams) => teams,
-        None => super::ensure_defined(cohort.team(), globals)?,
+    let machine = crate::cli::machine_config();
+    let Ok(effective) = rimz::config::effective::load(&machine, &ctx.workspace.project_root) else {
+        return err;
     };
-    Ok((cohort, teams))
+    if effective.teams.0.contains_key(team)
+        || effective
+            .check_team_runnable(team, &machine.agents.commands, None)
+            .is_err()
+    {
+        return err;
+    }
+    if let Some(detail) = effective.definition_failure_for(team) {
+        return rimz::config::effective::EffectiveConfigErr::FailedDefinition(detail).into();
+    }
+    if let Err(unknown) = super::validate_team_name(team, &effective.teams, &effective.profiles) {
+        return unknown;
+    }
+    err
 }
 
 pub(super) fn select<'a>(
@@ -220,16 +211,15 @@ pub(super) fn matches_worktree(cohort: &TeamCohort<'_>, worktree: &str) -> bool 
             .any(|agent| rimz::address::agent_in_lane(agent, &lane))
 }
 
-pub(super) fn stop(
-    target: Target<'_>,
-    teams: Option<rimz::config::TeamsConfig>,
-    globals: &GlobalFlags,
-) -> Result<()> {
+pub(super) fn stop(target: Target<'_>, globals: &GlobalFlags) -> Result<()> {
     let ctx = Ctx::open(globals)?;
     let snapshot = ctx.alive_snapshot()?;
     let audit = ctx.store.runtime_projection(rimz::RuntimeScope::Audit)?;
     let cohorts = cohorts_with_stragglers(&snapshot.agents, &audit.agents);
-    let (cohort, _) = resolve_cohorts(target, teams, ctx.channel(), cohorts, globals)?;
+    let cohort = match select_from_cohorts(target, ctx.channel(), cohorts) {
+        Ok(cohort) => cohort,
+        Err(err) => return Err(check_missing_cohort_team(target, &ctx, err)),
+    };
     let mut peers = rimz::address::addressable_agents(&snapshot);
     for member in &cohort.members {
         if !peers
@@ -284,35 +274,34 @@ pub(super) fn stop(
     Ok(())
 }
 
-pub(super) fn focus(
-    target: Target<'_>,
-    teams: Option<rimz::config::TeamsConfig>,
-    globals: &GlobalFlags,
-) -> Result<()> {
+pub(super) fn focus(target: Target<'_>, globals: &GlobalFlags) -> Result<()> {
     let ctx = Ctx::open(globals)?;
     let snapshot = ctx.alive_snapshot()?;
     let audit;
-    let (cohort, teams) = match resolve(
-        target,
-        teams.clone(),
-        ctx.channel(),
-        &snapshot.agents,
-        globals,
-    ) {
-        Ok(resolved) => resolved,
+    let cohort = match select(target, ctx.channel(), &snapshot.agents) {
+        Ok(cohort) => cohort,
         Err(live_err) => {
             audit = ctx.store.runtime_projection(rimz::RuntimeScope::Audit)?;
             let cohorts = cohorts_with_stragglers(&snapshot.agents, &audit.agents);
-            match resolve_cohorts(target, teams, ctx.channel(), cohorts, globals) {
-                Ok(resolved) => resolved,
-                Err(_) => return Err(live_err),
+            match select_from_cohorts(target, ctx.channel(), cohorts) {
+                Ok(cohort) => cohort,
+                Err(_) => return Err(check_missing_cohort_team(target, &ctx, live_err)),
             }
         }
     };
-    let leader = teams
-        .0
-        .get(cohort.team())
-        .and_then(|team| team.leader.as_deref());
+    let machine = crate::cli::machine_config();
+    let effective = rimz::config::effective::load(&machine, &ctx.workspace.project_root).ok();
+    let leader = effective.as_ref().and_then(|effective| {
+        let member_profiles = cohort
+            .members
+            .iter()
+            .map(|member| member.profile.as_deref());
+        let teams = effective.teams_for_cohort(Some(cohort.team()), member_profiles);
+        teams
+            .0
+            .get(cohort.team())
+            .and_then(|team| team.leader.as_deref())
+    });
     let attention_scores = snapshot
         .rows()
         .map(|row| (row.id.as_str(), row.attention_score))
@@ -323,18 +312,31 @@ pub(super) fn focus(
     )
 }
 
-pub(super) fn restart(
-    target: Target<'_>,
-    teams: Option<rimz::config::TeamsConfig>,
-    globals: &GlobalFlags,
-) -> Result<()> {
+pub(super) fn restart(target: Target<'_>, globals: &GlobalFlags) -> Result<()> {
     let ctx = Ctx::open(globals)?;
     let snapshot = ctx.alive_snapshot()?;
     let focus = rimz::harness::ancestry::LaunchFocus::resolve(
         false,
         rimz::harness::ancestry::resolve_caller(&snapshot.agents).as_ref(),
     );
-    let (mut cohort, _) = resolve(target, teams, ctx.channel(), &snapshot.agents, globals)?;
+    let mut cohort = match select(target, ctx.channel(), &snapshot.agents) {
+        Ok(cohort) => cohort,
+        Err(err) => return Err(check_missing_cohort_team(target, &ctx, err)),
+    };
+    let machine = crate::cli::machine_config();
+    let effective = rimz::config::effective::load(&machine, &ctx.workspace.project_root)?;
+    let member_profiles = cohort
+        .members
+        .iter()
+        .map(|member| member.profile.as_deref());
+    let teams = effective.teams_for_cohort(Some(cohort.team()), member_profiles);
+    if effective
+        .cohort_team(cohort.team(), teams, &machine.agents.commands)?
+        .is_none()
+    {
+        super::validate_team_name(cohort.team(), teams, &effective.profiles)?;
+        bail!("team `{}` is no longer configured", cohort.team());
+    }
     let peers = rimz::address::addressable_agents(&snapshot);
     cohort
         .members

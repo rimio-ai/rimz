@@ -681,6 +681,39 @@ pub fn prepare_layout(
     );
     let mut throttle_turn = None;
     let mut reported_warnings = Vec::new();
+    let resume_scope = if selection == Selection::Cohort {
+        let scope = if args.launch.teams_scene
+            && let Some(lane) = args
+                .launch
+                .cohort
+                .worktree
+                .as_deref()
+                .filter(|lane| !lane.trim().is_empty())
+        {
+            ResumeScope::Lane(lane.to_owned())
+        } else {
+            resume_worktree_scope(
+                args.launch.cohort.worktree.as_deref(),
+                workspace,
+                &machine_config,
+            )?
+            .map_or(ResumeScope::Room, ResumeScope::Worktree)
+        };
+        Some(scope)
+    } else {
+        None
+    };
+    let embedded = match &resume_scope {
+        Some(scope) => resume_cohort_embedded(
+            scope,
+            args.launch.ask.spec(),
+            &projection.agents,
+            &effective,
+            workspace,
+            embedded,
+        ),
+        None => embedded,
+    };
     enum ResolutionAsk<'a> {
         Fresh {
             seat: &'a crate::harness::seat::SeatRequest,
@@ -1018,28 +1051,6 @@ pub fn prepare_layout(
         .map(|column| column.rows.len())
         .sum::<usize>()
         == 1;
-    let resume_scope = if selection == Selection::Cohort {
-        let scope = if args.launch.teams_scene
-            && let Some(lane) = args
-                .launch
-                .cohort
-                .worktree
-                .as_deref()
-                .filter(|lane| !lane.trim().is_empty())
-        {
-            ResumeScope::Lane(lane.to_owned())
-        } else {
-            resume_worktree_scope(
-                args.launch.cohort.worktree.as_deref(),
-                workspace,
-                &machine_config,
-            )?
-            .map_or(ResumeScope::Room, ResumeScope::Worktree)
-        };
-        Some(scope)
-    } else {
-        None
-    };
     let channel_launch = args.launch.cohort.channel.is_some();
     let placement = if resume_scope.is_some() {
         Placement::NewTab
@@ -1949,6 +1960,74 @@ fn prepare_empty_dir(
     }
 }
 
+fn resume_scope_agents<'a>(
+    projection: &'a [AgentState],
+    scope: &ResumeScope,
+    workspace: &crate::ResolvedWorkspace,
+) -> Vec<&'a AgentState> {
+    match scope {
+        ResumeScope::Worktree(target) => {
+            let lane = crate::worktree::own_lane(&workspace.project_root, target);
+            let target = PathBuf::from(lane.path());
+            projection
+                .iter()
+                .filter(|agent| agent_matches_worktree_filter(agent, &target))
+                .collect()
+        }
+        ResumeScope::Lane(lane) => {
+            let lane = crate::address::LaneSelector::parse(Some(lane));
+            projection
+                .iter()
+                .filter(|agent| crate::address::agent_in_lane(agent, &lane))
+                .collect()
+        }
+        ResumeScope::Room => projection.iter().collect(),
+    }
+}
+
+fn resume_cohort_embedded<'a>(
+    scope: &ResumeScope,
+    spec: Option<&str>,
+    projection: &[AgentState],
+    effective: &crate::config::effective::LaunchAgents,
+    workspace: &crate::ResolvedWorkspace,
+    embedded: crate::harness::plan::EmbeddedAdmission<'a>,
+) -> crate::harness::plan::EmbeddedAdmission<'a> {
+    if !matches!(embedded, crate::harness::plan::EmbeddedAdmission::None) {
+        return embedded;
+    }
+    let Some(team_name) = spec.map(str::trim).filter(|spec| !spec.is_empty()) else {
+        return embedded;
+    };
+    if !effective.machine_teams.0.contains_key(team_name) {
+        return embedded;
+    }
+    let matching: Vec<&AgentState> = resume_scope_agents(projection, scope, workspace)
+        .into_iter()
+        .filter(|agent| {
+            agent.parent_agent_id.is_none()
+                && !agent.agent_id.is_empty()
+                && agent.team.as_deref() == Some(team_name)
+                && agent
+                    .lane_path()
+                    .is_some_and(|path| Path::new(path).is_dir())
+        })
+        .collect();
+    let Some(newest) = matching.iter().copied().max_by(|left, right| {
+        left.last_activity
+            .cmp(&right.last_activity)
+            .then_with(|| left.agent_id.cmp(&right.agent_id))
+    }) else {
+        return embedded;
+    };
+    let tier_teams = effective.teams_for_agent(newest, matching.iter().copied());
+    if std::ptr::eq(tier_teams, &effective.machine_teams) {
+        crate::harness::plan::EmbeddedAdmission::Machine
+    } else {
+        embedded
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn launch_resume_layout(
     args: &LayoutRequest,
@@ -1971,29 +2050,10 @@ fn launch_resume_layout(
     let workspace = &ctx.workspace;
     let store = &ctx.store;
     let projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
-    let agents = match &scope {
-        ResumeScope::Worktree(target) => {
-            // A directory inside a checkout resumes that checkout's lane.
-            let lane = crate::worktree::own_lane(&workspace.project_root, target);
-            let target = PathBuf::from(lane.path());
-            projection
-                .agents
-                .iter()
-                .filter(|agent| agent_matches_worktree_filter(agent, &target))
-                .cloned()
-                .collect::<Vec<_>>()
-        }
-        ResumeScope::Lane(lane) => projection
-            .agents
-            .iter()
-            .filter(|agent| {
-                let lane = crate::address::LaneSelector::parse(Some(lane));
-                crate::address::agent_in_lane(agent, &lane)
-            })
-            .cloned()
-            .collect(),
-        ResumeScope::Room => projection.agents.clone(),
-    };
+    let agents: Vec<AgentState> = resume_scope_agents(&projection.agents, &scope, workspace)
+        .into_iter()
+        .cloned()
+        .collect();
     let LayoutAsk::Continue {
         overrides: launch_overrides,
         ..

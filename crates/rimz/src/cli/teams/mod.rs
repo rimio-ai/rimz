@@ -479,7 +479,6 @@ pub fn run(args: TeamsArgs, globals: &GlobalFlags) -> Result<()> {
         Some(TeamsSubcmd::Resume(mut args)) => {
             crate::cli::machine_config().require_readable_core_for_launch()?;
             (args.name, args.worktree) = team_lane(args.name, args.worktree)?;
-            ensure_defined(&args.name, globals)?;
             agents_cmd::run(args.into_agents_args(), globals)
         }
         Some(TeamsSubcmd::Stop(args)) => drive(args, globals, cohort::stop),
@@ -558,26 +557,19 @@ fn team_lane(name: String, worktree: Option<String>) -> Result<(String, Option<S
     Ok((team.to_owned(), Some(lane.to_owned())))
 }
 
-/// Run a drive verb (`stop`, `focus`, `restart`) on `team`, `team#lane`, or a
-/// bare `#lane`. A named team is checked before the room opens; a lane target
-/// is checked once its cohort names the team.
 fn drive(
     args: CohortArgs,
     globals: &GlobalFlags,
-    verb: fn(cohort::Target<'_>, Option<rimz::config::TeamsConfig>, &GlobalFlags) -> Result<()>,
+    verb: fn(cohort::Target<'_>, &GlobalFlags) -> Result<()>,
 ) -> Result<()> {
     let (team, lane) = show_target(Some(args.name), args.worktree)?;
-    let teams = team
-        .as_deref()
-        .map(|team| ensure_defined(team, globals))
-        .transpose()?;
     let target = match (team.as_deref(), lane.as_deref()) {
         (Some(team), lane) => cohort::Target::Team { team, lane },
         (None, Some(lane)) => cohort::Target::Lane(lane),
         // `show_target` returns a team or a lane for any present name.
         (None, None) => bail!("expected a team name or #lane"),
     };
-    verb(target, teams, globals)
+    verb(target, globals)
 }
 
 fn show_target(
@@ -688,23 +680,9 @@ pub(super) fn check_loop_launch(
     })
 }
 
-fn ensure_defined(name: &str, globals: &GlobalFlags) -> Result<rimz::config::TeamsConfig> {
-    ensure_defined_with(name, globals, false)
-}
-
 fn ensure_launch_defined(name: &str, globals: &GlobalFlags) -> Result<rimz::config::TeamsConfig> {
-    ensure_defined_with(name, globals, true)
-}
-
-fn ensure_defined_with(
-    name: &str,
-    globals: &GlobalFlags,
-    block_set: bool,
-) -> Result<rimz::config::TeamsConfig> {
     let (effective, commands) = list::effective_catalog(globals)?;
-    if block_set {
-        effective.block_set_failure()?;
-    }
+    effective.block_set_failure()?;
     effective.block_unavailable_team(name, &commands)?;
     validate_team_name(name, &effective.teams, &effective.profiles)?;
     Ok(effective.teams)
