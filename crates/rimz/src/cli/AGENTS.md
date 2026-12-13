@@ -22,5 +22,5 @@ Local contract for `crates/rimz/src/cli/`: argv to typed requests, the process e
 Read the linked doc before:
 
 - Writing to stdout or stderr, using color, or rendering agent prose: [Stdout and tracing](../../../../docs/contributing/rust-conventions.md#stdout-and-tracing).
-- Changing clap commands, flags, parser shapes, top-level help, or a command that starts refusing or prompting: [CLI shape](../../../../docs/contributing/rust-conventions.md#cli-shape) and [Snapshot tests](../../../../docs/contributing/rust-conventions.md#snapshot-tests).
+- Changing clap commands, flags, parser shapes, top-level help, or a command that starts refusing or prompting, or moving a refusal to another stage: [CLI shape](../../../../docs/contributing/rust-conventions.md#cli-shape) and [Snapshot tests](../../../../docs/contributing/rust-conventions.md#snapshot-tests).
 - Changing human rendering, a history or record listing, or `agents`/`teams`/`subagents` lists, verbs, exit codes, or nouns: [cli-scenes.md](../../../../docs/contributing/cli-scenes.md).
