@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, /rename Sample Task Title appending durable session/title (source.kind=user); DeepSeek adapter does not read session/title yet. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "ad6f916d9a693668",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033600967,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601060,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_SESSION_TITLE_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601065,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601068,
@@ -111,33 +75,6 @@
             }
           },
           {
-            "type": "session/title",
-            "seq": 15,
-            "time": 1797033601072,
-            "data": {
-              "title": "Reply with the single word",
-              "source": {
-                "kind": "fallback"
-              }
-            }
-          },
-          {
-            "type": "session/title",
-            "seq": 19,
-            "time": 1797033601738,
-            "data": {
-              "title": "Greeting",
-              "source": {
-                "kind": "provider",
-                "provider": "session-title-first-prompt-llm",
-                "model": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash"
-                }
-              }
-            }
-          },
-          {
             "type": "assistant/message",
             "seq": 20,
             "time": 1797033602319,
@@ -145,8 +82,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "hello"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -163,16 +99,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033602356,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -187,7 +113,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "hello",
           "reason": {
             "kind": "completed"
           },
@@ -207,19 +132,7 @@
       "channel": {
         "type": "session_file",
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "session/title",
-            "seq": 23,
-            "time": 1797033603321,
-            "data": {
-              "title": "Sample Task Title",
-              "source": {
-                "kind": "user"
-              }
-            }
-          }
-        ]
+        "rows": []
       }
     },
     {

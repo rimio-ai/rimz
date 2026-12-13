@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, one turn followed by /exit emitting session_end. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "94421ba373076cc3",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601138,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601247,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CLEAN_EXIT_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601254,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601257,
@@ -118,8 +82,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "ok"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -136,16 +99,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033602573,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -160,7 +113,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "ok",
           "reason": {
             "kind": "completed"
           },

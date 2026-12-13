@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#session-identity-storage-and-transcripts, #token-usage-pricing-estimates-and-context-occupancy); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), one standalone turn run without the RimZ plugin installed in a working directory outside /workspace/sample (/workspace/other), staging only the native v4 session log. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "22f7d8e34e137f8e",
   "steps": [
     {
       "kind": "input",
@@ -23,63 +24,6 @@
             "isSeeded": false
           },
           {
-            "type": "model/selection",
-            "seq": 3,
-            "time": 1797033600953,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601752,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601929,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_OUTSIDE_RIMZ_SPEND_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601939,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033601943,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "contextWindow": 1048576
-            }
-          },
-          {
             "type": "assistant/message",
             "seq": 20,
             "time": 1797033603004,
@@ -87,8 +31,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "alpha"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -100,21 +43,10 @@
               "usage": {
                 "inputTokens": 713,
                 "outputTokens": 2,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033603062,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }

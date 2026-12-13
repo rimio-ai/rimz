@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, Turn 1 on deepseek-account/deepseek-flash switched live via /model deepseek-account/deepseek-v4-pro before Turn 2. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "8c17064bc2e122cd",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033600851,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033600986,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_MODEL_SWITCH_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033600993,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033600997,
@@ -123,7 +87,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "flash",
           "reason": {
             "kind": "completed"
           },
@@ -152,8 +115,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "flash"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -165,46 +127,10 @@
               "usage": {
                 "inputTokens": 713,
                 "outputTokens": 2,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033601992,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
-          },
-          {
-            "type": "model/selection",
-            "seq": 23,
-            "time": 1797033603011,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-v4-pro"
-            }
-          },
-          {
-            "type": "model/selection",
-            "seq": 24,
-            "time": 1797033603016,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-v4-pro",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 26,
-            "time": 1797033604169,
-            "data": {}
           }
         ]
       }
@@ -233,47 +159,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
         "rows": [
           {
-            "type": "user/message",
-            "seq": 30,
-            "time": 1797033604241,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_MODEL_SWITCH_2>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 32,
-            "time": 1797033604246,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-v4-pro",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 33,
-            "time": 1797033604249,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-v4-pro",
-              "contextWindow": 1048576
-            }
-          },
-          {
             "type": "assistant/message",
             "seq": 35,
             "time": 1797033605804,
@@ -281,8 +166,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "pro"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -299,16 +183,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 37,
-            "time": 1797033605807,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -323,7 +197,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "pro",
           "reason": {
             "kind": "completed"
           },

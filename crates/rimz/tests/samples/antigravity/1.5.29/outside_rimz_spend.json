@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#transcripts, #cost); Antigravity CLI 1.5.29 file-only capture dated 2026-12-11 (standalone agy -p turn run without RimZ hooks or statusline in a separate directory, staging only brain/<id>/.system_generated/logs/transcript_full.jsonl for SpendingCapability::spending_sources).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "90ff67f8bff05d60",
   "steps": [
     {
       "kind": "input",
@@ -15,14 +16,6 @@
         "path": "brain/00000000-0000-4000-8000-000000000022/.system_generated/logs/transcript_full.jsonl",
         "rows": [
           {
-            "step_index": 0,
-            "source": "USER_EXPLICIT",
-            "type": "USER_INPUT",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:00Z",
-            "content": "<USER_REQUEST>\n<PROMPT_OUTSIDE_RIMZ_SPEND_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
-          },
-          {
             "step_index": 1,
             "source": "MODEL",
             "type": "PLANNER_RESPONSE",
@@ -30,9 +23,8 @@
             "created_at": "2026-12-11T00:00:00Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 10687,
-            "cache_read_tokens": 0,
             "output_tokens": 20,
-            "content": "OUTSIDE"
+            "content": "O"
           }
         ]
       }

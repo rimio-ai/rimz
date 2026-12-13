@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #questions-and-plan-approval); verified at openai/codex@rust-v0.163.0 (commit 83086188ae0614bd882818ff1aa23f3194962012, 2026-10-15): codex-rs/hooks/src/schema.rs::PreToolUseCommandInput, codex-rs/core/src/tools/handlers/request_user_input_spec.rs::RequestUserInputToolArgs, and codex-rs/protocol/src/request_user_input.rs::RequestUserInputQuestion.",
   "clock_epoch": "2026-10-15T12:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "19fbcc139bed0de7",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,6 @@
           "cwd": "/workspace/sample",
           "hook_event_name": "UserPromptSubmit",
           "model": "gpt-5.5-codex",
-          "permission_mode": "default",
           "prompt": "Pick the target option."
         }
       }
@@ -42,14 +42,12 @@
           "cwd": "/workspace/sample",
           "hook_event_name": "PreToolUse",
           "model": "gpt-5.5-codex",
-          "permission_mode": "default",
           "tool_name": "request_user_input",
           "tool_use_id": "call_sample_000004",
           "tool_input": {
             "questions": [
               {
                 "id": "route",
-                "header": "Route",
                 "question": "Pick a path?",
                 "options": [
                   {

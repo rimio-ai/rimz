@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #subagents); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash spawning a deepseek-v4-pro child that executes sequential read tool calls (working) and settles cleanly (finished); waiting and parked have no upstream surface for delegated children and plugin.mjs drops child session/tool events, so subagents.child_lifecycle_states stays untested. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "b461e7bf58bcb024",
   "steps": [
     {
       "kind": "input",
@@ -38,20 +39,9 @@
             "isSeeded": false
           },
           {
-            "type": "model/selection",
-            "seq": 4,
-            "time": 1797033600294,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
-          },
-          {
             "type": "turn/start",
             "seq": 6,
-            "time": 1797033600701,
-            "data": {}
+            "time": 1797033600701
           }
         ]
       }
@@ -79,23 +69,6 @@
         "type": "session_file",
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
         "rows": [
-          {
-            "type": "user/message",
-            "seq": 10,
-            "time": 1797033600771,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CHILD_LIFECYCLE_STATES_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
           {
             "type": "request/header",
             "seq": 14,
@@ -154,8 +127,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Checking workspace files and available models before spawning."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -167,20 +139,10 @@
               "usage": {
                 "inputTokens": 856,
                 "outputTokens": 265,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 22,
-            "time": 1797033602837,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "bash"
-            }
           }
         ]
       }
@@ -200,47 +162,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "bash"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 3452,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 25,
-            "time": 1797033603337,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 26,
-            "time": 1797033603340,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "list_subagent_models"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 27,
-            "time": 1797033603374,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -291,8 +212,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Spawning worker with the sequential-read prompt."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -309,15 +229,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 32,
-            "time": 1797033604940,
-            "data": {
-              "callId": "call_0000000000000000003",
-              "name": "subagent"
-            }
           }
         ]
       }
@@ -350,11 +261,8 @@
             "seq": 33,
             "time": 1797033605002,
             "data": {
-              "version": 3,
               "childId": "00000000-0000-4000-8000-000000000002",
-              "childCreatedAt": 1797033604978,
               "mode": "continuable",
-              "label": "Read chunks sequentially",
               "name": "worker"
             }
           },
@@ -399,14 +307,10 @@
         "type": "hook",
         "event": "subagent_start",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000002",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_start",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "spawn",
-          "run_id": "00000000-0000-4000-8000-100000000014",
           "session_id": "00000000-0000-4000-8000-000000000001"
         }
       }
@@ -423,80 +327,6 @@
           "phase": "reasoning"
         }
       ]
-    },
-    {
-      "kind": "input",
-      "offset_ms": 5137,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000002/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "subagent/descriptor",
-            "seq": 0,
-            "time": 1797033604982,
-            "data": {
-              "version": 3,
-              "mode": "continuable",
-              "provider": "spawn",
-              "label": "Read chunks sequentially",
-              "agentProvider": "deepseek-account",
-              "agentModel": "deepseek-v4-pro"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033604999,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033605119,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<user text>"
-                },
-                {
-                  "type": "text",
-                  "text": "<user text>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033605123,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-v4-pro",
-                  "reasoningEffort": "high"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033605125,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-v4-pro",
-              "contextWindow": 1048576
-            }
-          }
-        ]
-      }
     },
     {
       "kind": "input",
@@ -530,8 +360,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Worker started; waiting for its reply."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -548,15 +377,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 39,
-            "time": 1797033606061,
-            "data": {
-              "callId": "call_0000000000000000004",
-              "name": "wait_agent"
-            }
           }
         ]
       }
@@ -613,8 +433,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading chunk1.txt"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -626,28 +445,7 @@
               "usage": {
                 "inputTokens": 975,
                 "outputTokens": 83,
-                "cacheReadTokens": 7296,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 18,
-            "time": 1797033607371,
-            "data": {
-              "callId": "call_0000000000000000005",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 19,
-            "time": 1797033607469,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000005"
+                "cacheReadTokens": 7296
               }
             },
             "surfaceOp": "append"
@@ -660,8 +458,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading chunk2.txt"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -673,28 +470,7 @@
               "usage": {
                 "inputTokens": 1349,
                 "outputTokens": 54,
-                "cacheReadTokens": 8320,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 24,
-            "time": 1797033609048,
-            "data": {
-              "callId": "call_0000000000000000006",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 25,
-            "time": 1797033609074,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000006"
+                "cacheReadTokens": 8320
               }
             },
             "surfaceOp": "append"
@@ -707,8 +483,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading chunk3.txt"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -720,28 +495,7 @@
               "usage": {
                 "inputTokens": 1438,
                 "outputTokens": 54,
-                "cacheReadTokens": 9600,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 30,
-            "time": 1797033610705,
-            "data": {
-              "callId": "call_0000000000000000007",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 31,
-            "time": 1797033610719,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000007"
+                "cacheReadTokens": 9600
               }
             },
             "surfaceOp": "append"
@@ -754,8 +508,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "<assistant text>"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -767,21 +520,10 @@
               "usage": {
                 "inputTokens": 1399,
                 "outputTokens": 65,
-                "cacheReadTokens": 11008,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 11008
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 37,
-            "time": 1797033612108,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -793,15 +535,10 @@
         "type": "hook",
         "event": "subagent_end",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000002",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_end",
-          "last_assistant_message": "<assistant text>",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "spawn",
-          "run_id": "00000000-0000-4000-8000-100000000014",
           "session_id": "00000000-0000-4000-8000-000000000001",
           "stop_reason": "completed"
         }
@@ -852,8 +589,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "<assistant text>"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -870,16 +606,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 49,
-            "time": 1797033613800,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -894,7 +620,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "<assistant text>",
           "reason": {
             "kind": "completed"
           },

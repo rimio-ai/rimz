@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low switched live via /models to hy4-flash-free before Turn 2).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "a2f99a261b05f5a8",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -41,7 +41,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -63,7 +62,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -95,17 +93,7 @@
           "worktree_path": "/workspace/sample",
           "session_name": "Single-word reply instruction",
           "agent_version": "2.5.1",
-          "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
-          "effort": "low",
-          "model_display_name": "DeepSeek V4.1 Flash Free",
-          "context_window": 200000,
-          "context_capacity": 200000,
-          "input_tokens": 3489,
-          "output_tokens": 3,
-          "cache_read_input_tokens": 1408,
-          "cache_write_input_tokens": 0,
-          "total_tokens": 4900
+          "model_display_name": "DeepSeek V4.1 Flash Free"
         }
       }
     },
@@ -123,7 +111,6 @@
           "session_name": "Single-word reply instruction",
           "agent_version": "2.5.1",
           "model": "hy4-flash-free",
-          "provider_id": "opencode",
           "model_display_name": "Hy4 flash Free",
           "context_window": 983040,
           "context_capacity": 1048576,
@@ -155,7 +142,6 @@
           "session_name": "Single-word reply instruction",
           "agent_version": "2.5.1",
           "model": "hy4-flash-free",
-          "provider_id": "opencode",
           "effort": "default",
           "model_display_name": "Hy4 flash Free",
           "context_window": 983040,

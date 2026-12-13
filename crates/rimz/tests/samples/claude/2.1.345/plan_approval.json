@@ -3,9 +3,10 @@
   "version": "2.1.345",
   "scenario": "plan_approval",
   "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #per-launch-permissions-and-auto-mode, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session launched with --model haiku and --permission-mode plan, whose requests ran on model claude-sonnet-5-5: SessionStart names claude-haiku-5-5, and every later hook that names a model, every statusline frame and every assistant row of the transcript name claude-sonnet-5-5 (plan mode moves a Haiku session to Sonnet, https://code.claude.com/docs/en/model-config#opusplan-model-setting); the workspace held a three-line notes.txt; the Write of the plan file asked permission first, because this login keeps its plans directory behind a symlink that leaves the workspace, and was approved in the pane; the ExitPlanMode plan approval dialog was held, then dismissed with Escape. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Transcript rows keep the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
+  "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #per-launch-permissions-and-auto-mode, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session launched with --model haiku and --permission-mode plan, whose requests ran on model claude-sonnet-5-5: SessionStart names claude-haiku-5-5, and every later hook that names a model, every statusline frame and every assistant row of the transcript name claude-sonnet-5-5 (plan mode moves a Haiku session to Sonnet, https://code.claude.com/docs/en/model-config#opusplan-model-setting); the workspace held a three-line notes.txt; the Write of the plan file asked permission first, because this login keeps its plans directory behind a symlink that leaves the workspace, and was approved in the pane; the ExitPlanMode plan approval dialog was held, then dismissed with Escape. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T18:09:09Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "6176e09f51364585",
   "steps": [
     {
       "kind": "input",
@@ -15,19 +16,12 @@
         "payload": {
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-          "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
           "effort": {
             "level": "medium"
           },
           "model": {
             "id": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5"
-          },
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample",
-            "added_dirs": []
           },
           "version": "2.1.345",
           "output_style": {
@@ -41,12 +35,7 @@
             "total_lines_removed": 0
           },
           "context_window": {
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "context_window_size": 1000000,
-            "current_usage": null,
-            "used_percentage": null,
-            "remaining_percentage": null
+            "context_window_size": 1000000
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -66,7 +55,6 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
           "hook_event_name": "SessionStart",
           "source": "startup",
           "model": "claude-haiku-5-5"
@@ -81,19 +69,12 @@
         "payload": {
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-          "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
           "effort": {
             "level": "medium"
           },
           "model": {
             "id": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5"
-          },
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample",
-            "added_dirs": []
           },
           "version": "2.1.345",
           "output_style": {
@@ -107,12 +88,7 @@
             "total_lines_removed": 0
           },
           "context_window": {
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "context_window_size": 1000000,
-            "current_usage": null,
-            "used_percentage": null,
-            "remaining_percentage": null
+            "context_window_size": 1000000
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -132,8 +108,6 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "hook_event_name": "UserPromptSubmit",
           "prompt": "Plan how to append the word delta to notes.txt, then present the plan for approval."
@@ -150,135 +124,7 @@
       "channel": {
         "type": "transcript",
         "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-        "rows": [
-          {
-            "parentUuid": null,
-            "isSidechain": false,
-            "promptId": "00000000-0000-4000-8000-000000031002",
-            "type": "user",
-            "message": {
-              "role": "user",
-              "content": "Plan how to append the word delta to notes.txt, then present the plan for approval."
-            },
-            "uuid": "00000000-0000-4000-8000-000000031003",
-            "timestamp": "2026-12-11T18:09:12.105Z",
-            "permissionMode": "plan",
-            "origin": {
-              "kind": "human"
-            },
-            "promptSource": "typed",
-            "turnOrigin": "human",
-            "turnPromptId": "00000000-0000-4000-8000-000000031002",
-            "turnPosition": {
-              "promptIndex": 1,
-              "turnIndex": 1
-            },
-            "userType": "external",
-            "entrypoint": "cli",
-            "cwd": "/workspace/sample",
-            "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
-          },
-          {
-            "type": "api-request",
-            "sessionId": "00000000-0000-4000-8000-000000031001",
-            "id": "00000000-0000-4000-8000-000000031004",
-            "timestamp": "2026-12-11T18:09:12.217Z",
-            "version": "2.1.345",
-            "querySource": "repl_main_thread",
-            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000005",
-            "params": {
-              "model": "claude-sonnet-5-5",
-              "betas": [
-                "claude-code-20250219",
-                "oauth-2025-04-20",
-                "interleaved-thinking-2025-05-14",
-                "context-management-2025-06-27",
-                "prompt-caching-scope-2026-01-05",
-                "per-turn-control-2026-07-01",
-                "mid-conversation-tool-changes-2026-07-01",
-                "inline-tools-2026-09-15",
-                "advisor-tool-2026-03-01",
-                "thinking-token-count-2026-05-13",
-                "advanced-tool-use-2025-11-20",
-                "mid-conversation-system-clear-at-2026-08-21",
-                "effort-2025-11-24",
-                "dangerous-tool-use-2026-09-03",
-                "thinking-binding-controls-2026-08-01",
-                "thinking-display-updates-2026-08-18",
-                "afk-mode-2026-01-31",
-                "extended-cache-ttl-2025-04-11",
-                "cache-diagnosis-2026-04-07",
-                "message-threads-2026-12-01"
-              ],
-              "max_tokens": 128000,
-              "thinking": {
-                "type": "adaptive",
-                "display": "updates"
-              },
-              "context_management": {
-                "edits": [
-                  {
-                    "type": "clear_thinking_20251015",
-                    "keep": "all"
-                  }
-                ]
-              },
-              "output_config": {
-                "effort": "medium"
-              }
-            },
-            "thread": {
-              "type": "create"
-            },
-            "echoWireToolInputs": true,
-            "keep": 0,
-            "tail": [
-              "0000000000000000000000000000000000000000000000000000000000000006",
-              "0000000000000000000000000000000000000000000000000000000000000007"
-            ],
-            "account": "<redacted>",
-            "cacheControl": [
-              {
-                "path": [
-                  "system",
-                  1
-                ],
-                "value": {
-                  "type": "ephemeral",
-                  "ttl": "1h",
-                  "scope": "global"
-                }
-              },
-              {
-                "path": [
-                  "system",
-                  2
-                ],
-                "value": {
-                  "type": "ephemeral",
-                  "ttl": "1h"
-                }
-              },
-              {
-                "path": [
-                  "messages",
-                  1,
-                  "content",
-                  0
-                ],
-                "value": {
-                  "type": "ephemeral",
-                  "ttl": "1h"
-                }
-              }
-            ],
-            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000008"
-          }
-        ]
+        "rows": []
       }
     },
     {
@@ -289,9 +135,6 @@
         "payload": {
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-          "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "effort": {
             "level": "medium"
           },
@@ -299,11 +142,6 @@
           "model": {
             "id": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5"
-          },
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample",
-            "added_dirs": []
           },
           "version": "2.1.345",
           "output_style": {
@@ -317,12 +155,7 @@
             "total_lines_removed": 0
           },
           "context_window": {
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-            "context_window_size": 1000000,
-            "current_usage": null,
-            "used_percentage": null,
-            "remaining_percentage": null
+            "context_window_size": 1000000
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -342,22 +175,16 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
           },
-          "model": "claude-sonnet-5-5",
           "context_window": {
             "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "Bash",
-          "tool_input": {
-            "command": "ls -la && (test -f notes.txt && { cat -A notes.txt | tail -5; tail -c1 notes.txt | xxd; } || echo \"notes.txt missing\")",
-            "description": "Inspect notes.txt state"
-          },
+          "tool_input": {},
           "tool_use_id": "toolu_sample_0009"
         }
       }
@@ -370,9 +197,6 @@
         "payload": {
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-          "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "effort": {
             "level": "medium"
           },
@@ -380,11 +204,6 @@
           "model": {
             "id": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5"
-          },
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample",
-            "added_dirs": []
           },
           "version": "2.1.345",
           "output_style": {
@@ -398,8 +217,6 @@
             "total_lines_removed": 0
           },
           "context_window": {
-            "total_input_tokens": 35381,
-            "total_output_tokens": 16,
             "context_window_size": 1000000,
             "current_usage": {
               "input_tokens": 2,
@@ -407,8 +224,8 @@
               "cache_creation_input_tokens": 9771,
               "cache_read_input_tokens": 25608
             },
-            "used_percentage": 9,
-            "remaining_percentage": 91
+            "used_percentage": 0,
+            "remaining_percentage": 0
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -428,8 +245,6 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
@@ -440,19 +255,8 @@
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "Bash",
-          "tool_input": {
-            "command": "ls -la && (test -f notes.txt && { cat -A notes.txt | tail -5; tail -c1 notes.txt | xxd; } || echo \"notes.txt missing\")",
-            "description": "Inspect notes.txt state"
-          },
-          "tool_response": {
-            "stdout": "total 5\ndrwxrwxr-x 3 user user  4 Dec 11 12:09 .\ndrwxrwxr-x 6 user user  7 Dec 11 12:09 ..\ndrwxrwxr-x 2 user user  3 Dec 11 12:09 .claude\n-rw-rw-r-- 1 user user 17 Dec 11 12:09 notes.txt\nalpha$\nbeta$\ngamma$\n00000000: 0a                                       .",
-            "stderr": "",
-            "interrupted": false,
-            "isImage": false,
-            "noOutputExpected": false
-          },
-          "tool_use_id": "toolu_sample_0009",
-          "duration_ms": 156
+          "tool_input": {},
+          "tool_use_id": "toolu_sample_0009"
         }
       }
     },
@@ -466,22 +270,16 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
           },
-          "model": "claude-sonnet-5-5",
           "context_window": {
             "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "ToolSearch",
-          "tool_input": {
-            "query": "select:ExitPlanMode",
-            "max_results": 5
-          },
+          "tool_input": {},
           "tool_use_id": "toolu_sample_0010"
         }
       }
@@ -494,259 +292,39 @@
         "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
         "rows": [
           {
-            "parentUuid": "00000000-0000-4000-8000-000000031011",
             "isSidechain": false,
             "message": {
               "model": "claude-sonnet-5-5",
               "id": "msg_sample_0012",
-              "type": "message",
-              "role": "assistant",
               "content": [
                 {
                   "type": "tool_use",
-                  "id": "toolu_sample_0009",
-                  "name": "Bash",
-                  "input": {
-                    "command": "ls -la && (test -f notes.txt && { cat -A notes.txt | tail -5; tail -c1 notes.txt | xxd; } || echo \"notes.txt missing\")",
-                    "description": "Inspect notes.txt state"
-                  },
-                  "caller": {
-                    "type": "direct"
-                  }
+                  "name": "Bash"
                 }
               ],
-              "container": null,
-              "stop_reason": "tool_use",
-              "stop_sequence": null,
-              "stop_details": null,
               "usage": {
                 "input_tokens": 2,
                 "cache_creation_input_tokens": 9771,
                 "cache_read_input_tokens": 25608,
                 "output_tokens": 211,
-                "output_tokens_details": {
-                  "thinking_tokens": 0
-                },
-                "server_tool_use": {
-                  "web_search_requests": 0,
-                  "web_fetch_requests": 0
-                },
-                "service_tier": "standard",
                 "cache_creation": {
                   "ephemeral_1h_input_tokens": 9771,
                   "ephemeral_5m_input_tokens": 0
                 },
-                "inference_geo": "global",
                 "iterations": [
                   {
-                    "input_tokens": 2,
-                    "output_tokens": 211,
-                    "cache_read_input_tokens": 25608,
-                    "cache_creation_input_tokens": 9771,
-                    "cache_creation": {
-                      "ephemeral_5m_input_tokens": 0,
-                      "ephemeral_1h_input_tokens": 9771
-                    },
                     "type": "message"
                   }
                 ],
-                "speed": "standard",
-                "fallback_credit": null
-              },
-              "input_transformations": [],
-              "diagnostics": null,
-              "context_management": null
-            },
-            "toolInputStreamMs": 784,
-            "wireToolInputs": {
-              "toolu_sample_0009": {
-                "command": "cd /workspace/sample && ls -la && (test -f notes.txt && { cat -A notes.txt | tail -5; tail -c1 notes.txt | xxd; } || echo \"notes.txt missing\")",
-                "description": "Inspect notes.txt state"
+                "speed": "standard"
               }
             },
-            "wireIngestContext": {
-              "toolu_sample_0009": {
-                "cwd": "/workspace/sample"
-              }
-            },
-            "serverClassifierRequest": "00000000-0000-4000-8000-000000031013",
-            "apiBlockIndex": 0,
             "requestId": "req_sample_0014",
-            "requestRef": "00000000-0000-4000-8000-000000031004",
-            "requestedModel": "claude-sonnet-5-5",
-            "promptCacheRequested": "1h",
             "type": "assistant",
-            "uuid": "00000000-0000-4000-8000-000000031015",
             "timestamp": "2026-12-11T18:09:15.188Z",
-            "advisorModel": "claude-opus-5-5",
-            "effort": "medium",
-            "perTurnEffort": "medium",
-            "madeBy": "model",
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
             "cwd": "/workspace/sample",
             "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
-          },
-          {
-            "parentUuid": "00000000-0000-4000-8000-000000031015",
-            "isSidechain": false,
-            "message": {
-              "model": "claude-sonnet-5-5",
-              "id": "msg_sample_0012",
-              "type": "message",
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "tool_use",
-                  "id": "toolu_sample_0010",
-                  "name": "ToolSearch",
-                  "input": {
-                    "query": "select:ExitPlanMode"
-                  },
-                  "caller": {
-                    "type": "direct"
-                  }
-                }
-              ],
-              "container": null,
-              "stop_reason": "tool_use",
-              "stop_sequence": null,
-              "stop_details": null,
-              "usage": {
-                "input_tokens": 2,
-                "cache_creation_input_tokens": 9771,
-                "cache_read_input_tokens": 25608,
-                "output_tokens": 211,
-                "output_tokens_details": {
-                  "thinking_tokens": 0
-                },
-                "server_tool_use": {
-                  "web_search_requests": 0,
-                  "web_fetch_requests": 0
-                },
-                "service_tier": "standard",
-                "cache_creation": {
-                  "ephemeral_1h_input_tokens": 9771,
-                  "ephemeral_5m_input_tokens": 0
-                },
-                "inference_geo": "global",
-                "iterations": [
-                  {
-                    "input_tokens": 2,
-                    "output_tokens": 211,
-                    "cache_read_input_tokens": 25608,
-                    "cache_creation_input_tokens": 9771,
-                    "cache_creation": {
-                      "ephemeral_5m_input_tokens": 0,
-                      "ephemeral_1h_input_tokens": 9771
-                    },
-                    "type": "message"
-                  }
-                ],
-                "speed": "standard",
-                "fallback_credit": null
-              },
-              "input_transformations": [],
-              "diagnostics": null,
-              "context_management": null
-            },
-            "toolInputStreamMs": 166,
-            "wireToolInputs": {
-              "toolu_sample_0010": {
-                "query": "select:ExitPlanMode"
-              }
-            },
-            "serverClassifierRequest": "00000000-0000-4000-8000-000000031013",
-            "apiBlockIndex": 1,
-            "requestId": "req_sample_0014",
-            "requestRef": "00000000-0000-4000-8000-000000031004",
-            "requestedModel": "claude-sonnet-5-5",
-            "promptCacheRequested": "1h",
-            "type": "assistant",
-            "uuid": "00000000-0000-4000-8000-000000031016",
-            "timestamp": "2026-12-11T18:09:15.359Z",
-            "advisorModel": "claude-opus-5-5",
-            "effort": "medium",
-            "perTurnEffort": "medium",
-            "madeBy": "model",
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
-            "cwd": "/workspace/sample",
-            "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
-          },
-          {
-            "parentUuid": "00000000-0000-4000-8000-000000031015",
-            "isSidechain": false,
-            "promptId": "00000000-0000-4000-8000-000000031002",
-            "type": "user",
-            "message": {
-              "role": "user",
-              "content": [
-                {
-                  "tool_use_id": "toolu_sample_0009",
-                  "type": "tool_result",
-                  "content": "total 5\ndrwxrwxr-x 3 user user  4 Dec 11 12:09 .\ndrwxrwxr-x 6 user user  7 Dec 11 12:09 ..\ndrwxrwxr-x 2 user user  3 Dec 11 12:09 .claude\n-rw-rw-r-- 1 user user 17 Dec 11 12:09 notes.txt\nalpha$\nbeta$\ngamma$\n00000000: 0a                                       .",
-                  "is_error": false
-                }
-              ]
-            },
-            "uuid": "00000000-0000-4000-8000-000000031017",
-            "timestamp": "2026-12-11T18:09:16.274Z",
-            "toolUseResult": {
-              "stdout": "total 5\ndrwxrwxr-x 3 user user  4 Dec 11 12:09 .\ndrwxrwxr-x 6 user user  7 Dec 11 12:09 ..\ndrwxrwxr-x 2 user user  3 Dec 11 12:09 .claude\n-rw-rw-r-- 1 user user 17 Dec 11 12:09 notes.txt\nalpha$\nbeta$\ngamma$\n00000000: 0a                                       .",
-              "stderr": "",
-              "interrupted": false,
-              "isImage": false,
-              "noOutputExpected": false
-            },
-            "serverClassifierContext": {
-              "request": "00000000-0000-4000-8000-000000031013",
-              "context": {
-                "git_state": {
-                  "cwd": "/workspace/sample",
-                  "root": null,
-                  "branch": null,
-                  "default_branch": null,
-                  "status": null,
-                  "visibility": {
-                    "origin": null,
-                    "push_remote": null,
-                    "remotes": [],
-                    "visibility_cache": []
-                  },
-                  "error": "not_a_repo"
-                },
-                "live_cwd": "/workspace/sample",
-                "platform": "linux"
-              }
-            },
-            "sandboxed": false,
-            "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000031015",
-            "toolResultScreened": false,
-            "permissionDecision": {
-              "decision": "accept",
-              "source": "config",
-              "reasonType": "classifier"
-            },
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
-            "cwd": "/workspace/sample",
-            "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
+            "version": "2.1.345"
           }
         ]
       }
@@ -761,31 +339,17 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
           },
-          "model": "claude-sonnet-5-5",
           "context_window": {
             "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "ToolSearch",
-          "tool_input": {
-            "query": "select:ExitPlanMode",
-            "max_results": 5
-          },
-          "tool_response": {
-            "matches": [
-              "ExitPlanMode"
-            ],
-            "query": "select:ExitPlanMode",
-            "total_deferred_tools": 60
-          },
-          "tool_use_id": "toolu_sample_0010",
-          "duration_ms": 2
+          "tool_input": {},
+          "tool_use_id": "toolu_sample_0010"
         }
       }
     },
@@ -797,147 +361,11 @@
         "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
         "rows": [
           {
-            "parentUuid": "00000000-0000-4000-8000-000000031016",
-            "isSidechain": false,
-            "promptId": "00000000-0000-4000-8000-000000031002",
-            "type": "user",
-            "message": {
-              "role": "user",
-              "content": [
-                {
-                  "type": "tool_result",
-                  "tool_use_id": "toolu_sample_0010",
-                  "content": [
-                    {
-                      "type": "tool_reference",
-                      "tool_name": "ExitPlanMode"
-                    }
-                  ]
-                }
-              ]
-            },
-            "uuid": "00000000-0000-4000-8000-000000031018",
-            "timestamp": "2026-12-11T18:09:16.380Z",
-            "toolUseResult": {
-              "matches": [
-                "ExitPlanMode"
-              ],
-              "query": "select:ExitPlanMode",
-              "total_deferred_tools": 60
-            },
-            "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000031016",
-            "toolResultScreened": false,
-            "permissionDecision": {
-              "decision": "accept",
-              "source": "config"
-            },
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
-            "cwd": "/workspace/sample",
-            "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
-          },
-          {
             "type": "api-request",
             "sessionId": "00000000-0000-4000-8000-000000031001",
-            "id": "00000000-0000-4000-8000-000000031019",
             "timestamp": "2026-12-11T18:09:16.413Z",
             "version": "2.1.345",
-            "querySource": "repl_main_thread",
-            "shapeHash": "0000000000000000000000000000000000000000000000000000000000000020",
-            "params": {
-              "model": "claude-sonnet-5-5",
-              "betas": [
-                "claude-code-20250219",
-                "oauth-2025-04-20",
-                "interleaved-thinking-2025-05-14",
-                "context-management-2025-06-27",
-                "prompt-caching-scope-2026-01-05",
-                "per-turn-control-2026-07-01",
-                "mid-conversation-tool-changes-2026-07-01",
-                "inline-tools-2026-09-15",
-                "advisor-tool-2026-03-01",
-                "thinking-token-count-2026-05-13",
-                "advanced-tool-use-2025-11-20",
-                "mid-conversation-system-clear-at-2026-08-21",
-                "effort-2025-11-24",
-                "dangerous-tool-use-2026-09-03",
-                "thinking-binding-controls-2026-08-01",
-                "thinking-display-updates-2026-08-18",
-                "afk-mode-2026-01-31",
-                "extended-cache-ttl-2025-04-11",
-                "cache-diagnosis-2026-04-07",
-                "message-threads-2026-12-01"
-              ],
-              "max_tokens": 128000,
-              "thinking": {
-                "type": "adaptive",
-                "display": "updates"
-              },
-              "context_management": {
-                "edits": [
-                  {
-                    "type": "clear_thinking_20251015",
-                    "keep": "all"
-                  }
-                ]
-              },
-              "output_config": {
-                "effort": "medium"
-              }
-            },
-            "thread": {
-              "type": "create"
-            },
-            "echoWireToolInputs": true,
-            "base": "00000000-0000-4000-8000-000000031004",
-            "keep": 2,
-            "tail": [
-              "0000000000000000000000000000000000000000000000000000000000000021",
-              "0000000000000000000000000000000000000000000000000000000000000022",
-              "0000000000000000000000000000000000000000000000000000000000000023"
-            ],
-            "account": "<redacted>",
-            "cacheControl": [
-              {
-                "path": [
-                  "system",
-                  1
-                ],
-                "value": {
-                  "type": "ephemeral",
-                  "ttl": "1h",
-                  "scope": "global"
-                }
-              },
-              {
-                "path": [
-                  "system",
-                  2
-                ],
-                "value": {
-                  "type": "ephemeral",
-                  "ttl": "1h"
-                }
-              },
-              {
-                "path": [
-                  "messages",
-                  4,
-                  "content",
-                  10
-                ],
-                "value": {
-                  "type": "ephemeral",
-                  "ttl": "1h"
-                }
-              }
-            ],
-            "requestDigest": "0000000000000000000000000000000000000000000000000000000000000024"
+            "querySource": "repl_main_thread"
           }
         ]
       }
@@ -950,9 +378,6 @@
         "payload": {
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-          "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "effort": {
             "level": "medium"
           },
@@ -960,11 +385,6 @@
           "model": {
             "id": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5"
-          },
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample",
-            "added_dirs": []
           },
           "version": "2.1.345",
           "output_style": {
@@ -978,8 +398,6 @@
             "total_lines_removed": 0
           },
           "context_window": {
-            "total_input_tokens": 35381,
-            "total_output_tokens": 211,
             "context_window_size": 1000000,
             "current_usage": {
               "input_tokens": 2,
@@ -987,26 +405,10 @@
               "cache_creation_input_tokens": 9771,
               "cache_read_input_tokens": 25608
             },
-            "used_percentage": 9,
-            "remaining_percentage": 91
+            "used_percentage": 0,
+            "remaining_percentage": 0
           },
           "exceeds_200k_tokens": false,
-          "prompt_cache": {
-            "warm": true,
-            "caching_observed": true,
-            "ttl": "1h",
-            "expires_at": 1797016153,
-            "requests": 1,
-            "misses": 0,
-            "expected_rebuilds": 0,
-            "hit_ratio": 0.7237782990870807,
-            "cache_write_tokens": 9771,
-            "miss_recache_tokens": 0,
-            "last_miss_at": null,
-            "last_miss_cause": null,
-            "miss_causes": {},
-            "recache_tokens_if_cold": 35381
-          },
           "fast_mode": false,
           "thinking": {
             "enabled": true
@@ -1024,22 +426,16 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
           },
-          "model": "claude-sonnet-5-5",
           "context_window": {
             "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "Write",
-          "tool_input": {
-            "file_path": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md",
-            "content": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n"
-          },
+          "tool_input": {},
           "tool_use_id": "toolu_sample_0025"
         }
       }
@@ -1052,187 +448,39 @@
         "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
         "rows": [
           {
-            "parentUuid": "00000000-0000-4000-8000-000000031026",
             "isSidechain": false,
             "message": {
               "model": "claude-sonnet-5-5",
               "id": "msg_sample_0027",
-              "type": "message",
-              "role": "assistant",
               "content": [
                 {
                   "type": "tool_use",
-                  "id": "toolu_sample_0025",
-                  "name": "Write",
-                  "input": {
-                    "file_path": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md",
-                    "content": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n"
-                  },
-                  "caller": {
-                    "type": "direct"
-                  }
+                  "name": "Write"
                 }
               ],
-              "container": null,
-              "stop_reason": "tool_use",
-              "stop_sequence": null,
-              "stop_details": null,
               "usage": {
                 "input_tokens": 2,
                 "cache_creation_input_tokens": 11166,
                 "cache_read_input_tokens": 35379,
                 "output_tokens": 505,
-                "output_tokens_details": {
-                  "thinking_tokens": 0
-                },
-                "server_tool_use": {
-                  "web_search_requests": 0,
-                  "web_fetch_requests": 0
-                },
-                "service_tier": "standard",
                 "cache_creation": {
                   "ephemeral_1h_input_tokens": 11166,
                   "ephemeral_5m_input_tokens": 0
                 },
-                "inference_geo": "global",
                 "iterations": [
                   {
-                    "input_tokens": 2,
-                    "output_tokens": 505,
-                    "cache_read_input_tokens": 35379,
-                    "cache_creation_input_tokens": 11166,
-                    "cache_creation": {
-                      "ephemeral_5m_input_tokens": 0,
-                      "ephemeral_1h_input_tokens": 11166
-                    },
                     "type": "message"
                   }
                 ],
-                "speed": "standard",
-                "fallback_credit": null
-              },
-              "input_transformations": [],
-              "diagnostics": null,
-              "context_management": null
-            },
-            "toolInputStreamMs": 2913,
-            "namesPlanFile": "in_default_directory",
-            "wireToolInputs": {
-              "toolu_sample_0025": {
-                "file_path": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md",
-                "content": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n"
+                "speed": "standard"
               }
             },
-            "serverClassifierRequest": "00000000-0000-4000-8000-000000031028",
-            "apiBlockIndex": 0,
             "requestId": "req_sample_0029",
-            "requestRef": "00000000-0000-4000-8000-000000031019",
-            "requestedModel": "claude-sonnet-5-5",
-            "promptCacheRequested": "1h",
             "type": "assistant",
-            "uuid": "00000000-0000-4000-8000-000000031030",
             "timestamp": "2026-12-11T18:09:20.509Z",
-            "advisorModel": "claude-opus-5-5",
-            "effort": "medium",
-            "perTurnEffort": "medium",
-            "madeBy": "model",
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
             "cwd": "/workspace/sample",
             "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
-          },
-          {
-            "parentUuid": "00000000-0000-4000-8000-000000031030",
-            "isSidechain": false,
-            "message": {
-              "model": "claude-sonnet-5-5",
-              "id": "msg_sample_0027",
-              "type": "message",
-              "role": "assistant",
-              "content": [
-                {
-                  "type": "tool_use",
-                  "id": "toolu_sample_0031",
-                  "name": "ExitPlanMode",
-                  "input": {},
-                  "caller": {
-                    "type": "direct"
-                  }
-                }
-              ],
-              "container": null,
-              "stop_reason": "tool_use",
-              "stop_sequence": null,
-              "stop_details": null,
-              "usage": {
-                "input_tokens": 2,
-                "cache_creation_input_tokens": 11166,
-                "cache_read_input_tokens": 35379,
-                "output_tokens": 505,
-                "output_tokens_details": {
-                  "thinking_tokens": 0
-                },
-                "server_tool_use": {
-                  "web_search_requests": 0,
-                  "web_fetch_requests": 0
-                },
-                "service_tier": "standard",
-                "cache_creation": {
-                  "ephemeral_1h_input_tokens": 11166,
-                  "ephemeral_5m_input_tokens": 0
-                },
-                "inference_geo": "global",
-                "iterations": [
-                  {
-                    "input_tokens": 2,
-                    "output_tokens": 505,
-                    "cache_read_input_tokens": 35379,
-                    "cache_creation_input_tokens": 11166,
-                    "cache_creation": {
-                      "ephemeral_5m_input_tokens": 0,
-                      "ephemeral_1h_input_tokens": 11166
-                    },
-                    "type": "message"
-                  }
-                ],
-                "speed": "standard",
-                "fallback_credit": null
-              },
-              "input_transformations": [],
-              "diagnostics": null,
-              "context_management": null
-            },
-            "toolInputStreamMs": 126,
-            "wireToolInputs": {
-              "toolu_sample_0031": {}
-            },
-            "serverClassifierRequest": "00000000-0000-4000-8000-000000031028",
-            "apiBlockIndex": 1,
-            "requestId": "req_sample_0029",
-            "requestRef": "00000000-0000-4000-8000-000000031019",
-            "requestedModel": "claude-sonnet-5-5",
-            "promptCacheRequested": "1h",
-            "type": "assistant",
-            "uuid": "00000000-0000-4000-8000-000000031032",
-            "timestamp": "2026-12-11T18:09:20.639Z",
-            "advisorModel": "claude-opus-5-5",
-            "effort": "medium",
-            "perTurnEffort": "medium",
-            "madeBy": "model",
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
-            "cwd": "/workspace/sample",
-            "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
+            "version": "2.1.345"
           }
         ]
       }
@@ -1247,37 +495,18 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
           },
-          "model": "claude-sonnet-5-5",
           "context_window": {
             "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "Write",
           "tool_input": {
-            "file_path": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md",
-            "content": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n"
-          },
-          "permission_suggestions": [
-            {
-              "type": "setMode",
-              "mode": "acceptEdits",
-              "destination": "session"
-            },
-            {
-              "type": "addDirectories",
-              "directories": [
-                "{{provider_home}}/plans",
-                "{{home}}/.claude/plans"
-              ],
-              "destination": "session"
-            }
-          ]
+            "file_path": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md"
+          }
         }
       }
     },
@@ -1308,11 +537,7 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
-          "hook_event_name": "Notification",
-          "message": "Claude needs your permission",
-          "notification_type": "permission_prompt"
+          "hook_event_name": "Notification"
         }
       }
     },
@@ -1324,9 +549,6 @@
         "payload": {
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-          "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "effort": {
             "level": "medium"
           },
@@ -1334,11 +556,6 @@
           "model": {
             "id": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5"
-          },
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample",
-            "added_dirs": []
           },
           "version": "2.1.345",
           "output_style": {
@@ -1352,8 +569,6 @@
             "total_lines_removed": 0
           },
           "context_window": {
-            "total_input_tokens": 46547,
-            "total_output_tokens": 505,
             "context_window_size": 1000000,
             "current_usage": {
               "input_tokens": 2,
@@ -1361,26 +576,10 @@
               "cache_creation_input_tokens": 11166,
               "cache_read_input_tokens": 35379
             },
-            "used_percentage": 12,
-            "remaining_percentage": 88
+            "used_percentage": 0,
+            "remaining_percentage": 0
           },
           "exceeds_200k_tokens": false,
-          "prompt_cache": {
-            "warm": true,
-            "caching_observed": true,
-            "ttl": "1h",
-            "expires_at": 1797016157,
-            "requests": 2,
-            "misses": 0,
-            "expected_rebuilds": 0,
-            "hit_ratio": 0.7443975197734596,
-            "cache_write_tokens": 20937,
-            "miss_recache_tokens": 0,
-            "last_miss_at": null,
-            "last_miss_cause": null,
-            "miss_causes": {},
-            "recache_tokens_if_cold": 46547
-          },
           "fast_mode": false,
           "thinking": {
             "enabled": true
@@ -1398,32 +597,17 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
           },
-          "model": "claude-sonnet-5-5",
           "context_window": {
             "context_window_size": 1000000
           },
           "hook_event_name": "PostToolUse",
           "tool_name": "Write",
-          "tool_input": {
-            "file_path": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md",
-            "content": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n"
-          },
-          "tool_response": {
-            "type": "create",
-            "filePath": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md",
-            "content": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n",
-            "structuredPatch": [],
-            "originalFile": null,
-            "userModified": false
-          },
-          "tool_use_id": "toolu_sample_0025",
-          "duration_ms": 26
+          "tool_input": {},
+          "tool_use_id": "toolu_sample_0025"
         }
       }
     },
@@ -1446,21 +630,17 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
           },
-          "model": "claude-sonnet-5-5",
           "context_window": {
             "context_window_size": 1000000
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "ExitPlanMode",
           "tool_input": {
-            "plan": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n",
-            "planFilePath": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md"
+            "plan": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`)."
           },
           "tool_use_id": "toolu_sample_0031"
         }
@@ -1485,59 +665,6 @@
     },
     {
       "kind": "input",
-      "offset_ms": 39835,
-      "channel": {
-        "type": "transcript",
-        "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-        "rows": [
-          {
-            "parentUuid": "00000000-0000-4000-8000-000000031030",
-            "isSidechain": false,
-            "promptId": "00000000-0000-4000-8000-000000031002",
-            "type": "user",
-            "message": {
-              "role": "user",
-              "content": [
-                {
-                  "tool_use_id": "toolu_sample_0025",
-                  "type": "tool_result",
-                  "content": "File created successfully at: {{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md (file state is current in your context — no need to Read it back)"
-                }
-              ]
-            },
-            "uuid": "00000000-0000-4000-8000-000000031033",
-            "timestamp": "2026-12-11T18:09:48.783Z",
-            "toolUseResult": {
-              "type": "create",
-              "filePath": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md",
-              "content": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n",
-              "structuredPatch": [],
-              "originalFile": null,
-              "userModified": false
-            },
-            "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000031030",
-            "toolResultScreened": false,
-            "permissionDecision": {
-              "decision": "accept",
-              "source": "user_temporary",
-              "grantScope": "once",
-              "reasonCode": "safetyCheck"
-            },
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
-            "cwd": "/workspace/sample",
-            "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
       "offset_ms": 39862,
       "channel": {
         "type": "hook",
@@ -1546,22 +673,16 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "permission_mode": "plan",
           "effort": {
             "level": "medium"
           },
-          "model": "claude-sonnet-5-5",
           "context_window": {
             "context_window_size": 1000000
           },
           "hook_event_name": "PermissionRequest",
           "tool_name": "ExitPlanMode",
-          "tool_input": {
-            "plan": "# Plan: Append \"delta\" to notes.txt\n\n## Context\n`/workspace/sample/notes.txt` holds three lines (`alpha`, `beta`, `gamma`), 17 bytes, ending with a trailing newline. The goal is to add the word `delta` as a new fourth line.\n\n## Approach\nBecause the file already ends in a newline, appending `delta\\n` keeps one word per line with no blank line and no merged text.\n\n1. Read `notes.txt` to confirm it is still `alpha`, `beta`, `gamma`.\n2. Use the Edit tool to replace `gamma\\n` with `gamma\\ndelta\\n`. A shell `>>` append would also work. Edit is preferred because it is the dedicated tool and is exact.\n\n## Verification\n- Read `notes.txt`. It should show four lines: alpha, beta, gamma, delta.\n- Run `tail -c1 notes.txt | xxd` to confirm the file still ends with a newline (`0a`).\n",
-            "planFilePath": "{{provider_home}}/plans/plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001.md"
-          }
+          "tool_input": {}
         }
       }
     },
@@ -1575,11 +696,7 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
-          "hook_event_name": "Notification",
-          "message": "Claude Code needs your approval for the plan",
-          "notification_type": "permission_prompt"
+          "hook_event_name": "Notification"
         }
       }
     },
@@ -1608,9 +725,6 @@
         "payload": {
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-          "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031002",
           "effort": {
             "level": "medium"
           },
@@ -1618,11 +732,6 @@
           "model": {
             "id": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5"
-          },
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample",
-            "added_dirs": []
           },
           "version": "2.1.345",
           "output_style": {
@@ -1636,8 +745,6 @@
             "total_lines_removed": 0
           },
           "context_window": {
-            "total_input_tokens": 46547,
-            "total_output_tokens": 505,
             "context_window_size": 1000000,
             "current_usage": {
               "input_tokens": 2,
@@ -1645,26 +752,10 @@
               "cache_creation_input_tokens": 11166,
               "cache_read_input_tokens": 35379
             },
-            "used_percentage": 12,
-            "remaining_percentage": 88
+            "used_percentage": 0,
+            "remaining_percentage": 0
           },
           "exceeds_200k_tokens": false,
-          "prompt_cache": {
-            "warm": true,
-            "caching_observed": true,
-            "ttl": "1h",
-            "expires_at": 1797016157,
-            "requests": 2,
-            "misses": 0,
-            "expected_rebuilds": 0,
-            "hit_ratio": 0.7443975197734596,
-            "cache_write_tokens": 20937,
-            "miss_recache_tokens": 0,
-            "last_miss_at": null,
-            "last_miss_cause": null,
-            "miss_causes": {},
-            "recache_tokens_if_cold": 46547
-          },
           "fast_mode": false,
           "thinking": {
             "enabled": true
@@ -1680,63 +771,20 @@
         "path": "projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
         "rows": [
           {
-            "parentUuid": "00000000-0000-4000-8000-000000031032",
             "isSidechain": false,
-            "promptId": "00000000-0000-4000-8000-000000031002",
             "type": "user",
             "message": {
-              "role": "user",
-              "content": [
-                {
-                  "type": "tool_result",
-                  "content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.",
-                  "is_error": true,
-                  "tool_use_id": "toolu_sample_0031"
-                }
-              ]
-            },
-            "uuid": "00000000-0000-4000-8000-000000031034",
-            "timestamp": "2026-12-11T18:10:18.946Z",
-            "toolUseResult": "User rejected tool use",
-            "toolDenialKind": "user-rejected",
-            "toolDenialBeforeRun": true,
-            "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000031032",
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
-            "cwd": "/workspace/sample",
-            "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
-          },
-          {
-            "parentUuid": "00000000-0000-4000-8000-000000031034",
-            "isSidechain": false,
-            "promptId": "00000000-0000-4000-8000-000000031002",
-            "type": "user",
-            "message": {
-              "role": "user",
               "content": [
                 {
                   "type": "text",
-                  "text": "[Request interrupted by user for tool use]"
+                  "text": "[Request interrupted by user"
                 }
               ]
             },
-            "rowSource": "harness",
-            "uuid": "00000000-0000-4000-8000-000000031035",
             "timestamp": "2026-12-11T18:10:18.947Z",
-            "session_id": "00000000-0000-4000-8000-000000031001",
-            "userType": "external",
-            "entrypoint": "cli",
             "cwd": "/workspace/sample",
             "sessionId": "00000000-0000-4000-8000-000000031001",
-            "version": "2.1.345",
-            "gitBranch": "HEAD",
-            "slug": "plan-how-to-append-compressed-mountain-of-00000000-0000-4000-8000-000000031001",
-            "dataFlowOn": true
+            "version": "2.1.345"
           }
         ]
       }
@@ -1749,9 +797,6 @@
         "payload": {
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
-          "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031036",
           "effort": {
             "level": "medium"
           },
@@ -1759,11 +804,6 @@
           "model": {
             "id": "claude-sonnet-5-5",
             "display_name": "Sonnet 5.5"
-          },
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample",
-            "added_dirs": []
           },
           "version": "2.1.345",
           "output_style": {
@@ -1777,8 +817,6 @@
             "total_lines_removed": 0
           },
           "context_window": {
-            "total_input_tokens": 46547,
-            "total_output_tokens": 505,
             "context_window_size": 1000000,
             "current_usage": {
               "input_tokens": 2,
@@ -1786,26 +824,10 @@
               "cache_creation_input_tokens": 11166,
               "cache_read_input_tokens": 35379
             },
-            "used_percentage": 12,
-            "remaining_percentage": 88
+            "used_percentage": 0,
+            "remaining_percentage": 0
           },
           "exceeds_200k_tokens": false,
-          "prompt_cache": {
-            "warm": true,
-            "caching_observed": true,
-            "ttl": "1h",
-            "expires_at": 1797016157,
-            "requests": 2,
-            "misses": 0,
-            "expected_rebuilds": 0,
-            "hit_ratio": 0.7443975197734596,
-            "cache_write_tokens": 20937,
-            "miss_recache_tokens": 0,
-            "last_miss_at": null,
-            "last_miss_cause": null,
-            "miss_causes": {},
-            "recache_tokens_if_cold": 46547
-          },
           "fast_mode": false,
           "thinking": {
             "enabled": true
@@ -1828,10 +850,7 @@
           "session_id": "00000000-0000-4000-8000-000000031001",
           "transcript_path": "{{provider_home}}/projects/-workspace-sample/00000000-0000-4000-8000-000000031001.jsonl",
           "cwd": "/workspace/sample",
-          "scratchpad_dir": "/scratch/claude-1000/s/000000000001/scratchpad",
-          "prompt_id": "00000000-0000-4000-8000-000000031036",
-          "hook_event_name": "SessionEnd",
-          "reason": "prompt_input_exit"
+          "hook_event_name": "SessionEnd"
         }
       }
     }

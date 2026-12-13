@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events); verified at openai/codex@rust-v0.163.0 (commit 83086188ae0614bd882818ff1aa23f3194962012, 2026-10-15): codex-rs/hooks/src/schema.rs::UserPromptSubmitCommandInput.",
   "clock_epoch": "2026-10-15T12:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "27f5afd6960aea18",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,6 @@
           "cwd": "/workspace/sample",
           "hook_event_name": "UserPromptSubmit",
           "model": "gpt-5.5-codex",
-          "permission_mode": "default",
           "prompt": "Summarize the module layout."
         }
       }

@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; explicit edit ask rule without --auto holding at permission_ask for notes.txt).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "0c91a4aee6ef7a10",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -41,7 +41,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -63,7 +62,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -94,17 +92,7 @@
           "worktree_path": "/workspace/sample",
           "session_name": "Replace line in notes.txt",
           "agent_version": "2.5.1",
-          "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
-          "effort": "low",
-          "model_display_name": "DeepSeek V4.1 Flash Free",
-          "context_window": 200000,
-          "context_capacity": 200000,
-          "input_tokens": 3755,
-          "output_tokens": 39,
-          "cache_read_input_tokens": 1152,
-          "cache_write_input_tokens": 0,
-          "total_tokens": 4946
+          "model_display_name": "DeepSeek V4.1 Flash Free"
         }
       }
     },
@@ -122,7 +110,6 @@
           "session_name": "Replace line in notes.txt",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -134,9 +121,6 @@
           "total_tokens": 4946,
           "request_id": "per_sample_1",
           "tool_name": "edit",
-          "patterns": [
-            "notes.txt"
-          ],
           "title": "edit"
         }
       }

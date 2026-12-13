@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #resume-fork-new-and-clear-behavior); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, fresh session rotation via /new (/clear only clears TUI transcript rows without rotating session id). Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "a8c3a91cde827677",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033600817,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033600955,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_FRESH_CLEAR_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033600963,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033600967,
@@ -123,7 +87,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "Ready",
           "reason": {
             "kind": "completed"
           },
@@ -137,53 +100,6 @@
       "status": "success",
       "row_id": "00000000-0000-4000-8000-000000000001",
       "agent_row_count": 1
-    },
-    {
-      "kind": "input",
-      "offset_ms": 3907,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "assistant/message",
-            "seq": 20,
-            "time": 1797033602830,
-            "data": {
-              "message": {
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Ready"
-                  }
-                ],
-                "source": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash"
-                },
-                "id": "00000000-0000-4000-8000-100000000008"
-              },
-              "usage": {
-                "inputTokens": 713,
-                "outputTokens": 309,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033602877,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
-          }
-        ]
-      }
     },
     {
       "kind": "input",
@@ -234,22 +150,6 @@
             "createdAt": 1797033603784,
             "cwd": "/workspace/sample",
             "isSeeded": false
-          },
-          {
-            "type": "model/selection",
-            "seq": 3,
-            "time": 1797033603823,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033604740,
-            "data": {}
           }
         ]
       }
@@ -277,23 +177,6 @@
         "type": "session_file",
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000002/session.v4.jsonl",
         "rows": [
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033604779,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_FRESH_CLEAR_2>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
           {
             "type": "request/header",
             "seq": 13,
@@ -326,8 +209,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "second"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -344,16 +226,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033605834,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -368,7 +240,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "second",
           "reason": {
             "kind": "completed"
           },

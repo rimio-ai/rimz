@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #subagents); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), Turn 1 codeword followed by Turn 2 subagent_fork (provider=fork) producing a seeded child log (isSeeded=true, session/end-seed inherited=true) that answers from inherited context; subagents.replayed_turn_deduped stays untested because spend.rs::fold_log drops inherited rows ahead of collector dedup comparison. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "fafa78c97c74e19a",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601341,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601448,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_SUBAGENT_TURN_DEDUP_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601454,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601457,
@@ -118,8 +82,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "ok"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -131,21 +94,10 @@
               "usage": {
                 "inputTokens": 726,
                 "outputTokens": 2,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 21,
-            "time": 1797033602203,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -160,7 +112,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "ok",
           "reason": {
             "kind": "completed"
           },
@@ -179,8 +130,7 @@
           {
             "type": "turn/start",
             "seq": 24,
-            "time": 1797033602993,
-            "data": {}
+            "time": 1797033602993
           }
         ]
       }
@@ -209,23 +159,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
         "rows": [
           {
-            "type": "user/message",
-            "seq": 27,
-            "time": 1797033603035,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_SUBAGENT_TURN_DEDUP_2>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
             "type": "assistant/message",
             "seq": 29,
             "time": 1797033604186,
@@ -233,8 +166,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Forking a subagent to recall the codeword"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -251,15 +183,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 30,
-            "time": 1797033604220,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "subagent_fork"
-            }
           }
         ]
       }
@@ -298,100 +221,6 @@
             "origin": "subagent"
           },
           {
-            "type": "model/selection",
-            "seq": 3,
-            "time": 1797033600741,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601341,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601448,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_SUBAGENT_TURN_DEDUP_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601454,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033601457,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "contextWindow": 1048576
-            }
-          },
-          {
-            "type": "assistant/message",
-            "seq": 19,
-            "time": 1797033602171,
-            "data": {
-              "message": {
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "ok"
-                  }
-                ],
-                "source": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash"
-                },
-                "id": "00000000-0000-4000-8000-100000000008"
-              },
-              "usage": {
-                "inputTokens": 726,
-                "outputTokens": 2,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 21,
-            "time": 1797033602203,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
-          },
-          {
             "type": "session/end-seed",
             "seq": 22,
             "time": 1797033604256,
@@ -409,14 +238,10 @@
         "type": "hook",
         "event": "subagent_start",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000002",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_start",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "fork",
-          "run_id": "00000000-0000-4000-8000-100000000012",
           "session_id": "00000000-0000-4000-8000-000000000001"
         }
       }
@@ -446,54 +271,10 @@
             "seq": 31,
             "time": 1797033604288,
             "data": {
-              "version": 3,
               "childId": "00000000-0000-4000-8000-000000000002",
-              "childCreatedAt": 1797033604254,
               "mode": "continuable",
-              "label": "Recall codeword",
               "name": "forked"
             }
-          },
-          {
-            "type": "tool/result",
-            "seq": 32,
-            "time": 1797033604300,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 4359,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000002/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "subagent/descriptor",
-            "seq": 23,
-            "time": 1797033604267,
-            "data": {
-              "version": 3,
-              "mode": "continuable",
-              "provider": "fork",
-              "label": "Recall codeword",
-              "agentProvider": "deepseek-account",
-              "agentModel": "deepseek-flash",
-              "agentReasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 27,
-            "time": 1797033604285,
-            "data": {}
           }
         ]
       }
@@ -523,41 +304,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000002/session.v4.jsonl",
         "rows": [
           {
-            "type": "user/message",
-            "seq": 30,
-            "time": 1797033604370,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "What was the secret codeword from Turn 1? Reply with only the codeword."
-                },
-                {
-                  "type": "text",
-                  "text": "Your final answer is delivered automatically if your parent is still online. Include the result and relevant evidence in that answer; the parent does not receive your full transcript, tool output, or reasoning. If your last action is a message to your parent, the completion notice omits your final answer; include the result and relevant evidence in that message."
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 32,
-            "time": 1797033604372,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "assistant/message",
             "seq": 34,
             "time": 1797033605417,
@@ -565,8 +311,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "COBALT-7"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -578,21 +323,10 @@
               "usage": {
                 "inputTokens": 534,
                 "outputTokens": 6,
-                "cacheReadTokens": 7808,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7808
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 36,
-            "time": 1797033605420,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -604,15 +338,10 @@
         "type": "hook",
         "event": "subagent_end",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000002",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_end",
-          "last_assistant_message": "COBALT-7",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "fork",
-          "run_id": "00000000-0000-4000-8000-100000000012",
           "session_id": "00000000-0000-4000-8000-000000000001",
           "stop_reason": "completed"
         }
@@ -660,7 +389,6 @@
             "time": 1797033605778,
             "data": {
               "message": {
-                "content": [],
                 "source": {
                   "provider": "deepseek-account",
                   "model": "deepseek-flash"
@@ -670,28 +398,7 @@
               "usage": {
                 "inputTokens": 180,
                 "outputTokens": 116,
-                "cacheReadTokens": 7936,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 38,
-            "time": 1797033605780,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "wait_agent"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 39,
-            "time": 1797033605852,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
+                "cacheReadTokens": 7936
               }
             },
             "surfaceOp": "append"
@@ -731,8 +438,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "The forked subagent answered: **COBALT-7**"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -749,16 +455,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 47,
-            "time": 1797033606663,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -773,7 +469,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "The forked subagent answered: **COBALT-7**",
           "reason": {
             "kind": "completed"
           },

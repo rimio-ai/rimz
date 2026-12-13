@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#subagents-and-background-tasks, #human-waits, #tool-vocabulary, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (child step-0 transcript.jsonl and transcript_full.jsonl staged immediately before parent PreInvocation at offset_ms 5213 per the 1.5.29 file-presence observation: absent at the opener, present at the parent's next PreInvocation; SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "36d61964a95ee932",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,7 @@
             "type": "USER_INPUT",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:00Z",
-            "content": "<USER_REQUEST>\n<PROMPT_CHILD_QUESTION_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+            "content": "<USER_REQUEST>\n<PROMPT_CHILD_QUESTION_1>\n</USER_REQUEST>"
           }
         ]
       }
@@ -32,15 +33,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038",
           "conversationId": "00000000-0000-4000-8000-000000000038",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 1,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CHILD_QUESTION_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000038",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -57,23 +54,16 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "current_usage": null,
             "remaining_percentage": 100,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
             "used_percentage": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000038",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": null,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -83,28 +73,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9208356,
-              "reset_in_seconds": 5964,
               "reset_time": "2026-12-11T01:39:25Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43925053,
-              "reset_in_seconds": 101799,
               "reset_time": "2026-12-12T04:16:40Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000038",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -123,7 +99,6 @@
             "created_at": "2026-12-11T00:00:00Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 10724,
-            "cache_read_tokens": 0,
             "output_tokens": 150,
             "tool_calls": [
               {
@@ -146,23 +121,12 @@
         "type": "hook",
         "event": "PostToolUse:observed",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038",
           "conversationId": "00000000-0000-4000-8000-000000000038",
-          "cwd": "{{workspace}}",
           "error": "",
-          "hookEventName": "PostToolUse",
-          "lastUserInput": "<PROMPT_CHILD_QUESTION_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000039\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000039/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.",
-          "rootConversationId": "00000000-0000-4000-8000-000000000038",
           "stepIdx": 2,
           "toolCall": {
-            "args": {
-              "Prompt": "Call the ask_question tool with one question: 'Pick Alpha or Beta?' and options ['Alpha', 'Beta']. Return the user's answer.",
-              "Role": "ask user",
-              "TypeName": "self"
-            },
-            "id": "call_0000000000000000001",
             "name": "invoke_subagent"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038/.system_generated/logs/transcript_full.jsonl",
@@ -185,7 +149,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:02Z",
-            "content": "Created At: 2026-12-11T00:00:02Z\nCompleted At: 2026-12-11T00:00:05Z\nCreated the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000039\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000039/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response."
+            "content": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000039\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000039/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}"
           }
         ]
       }
@@ -197,15 +161,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038",
           "conversationId": "00000000-0000-4000-8000-000000000038",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 1,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CHILD_QUESTION_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000038",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -220,15 +179,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000039",
           "conversationId": "00000000-0000-4000-8000-000000000039",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 0,
           "invocationNum": 0,
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000038",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000039/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -242,16 +197,7 @@
       "channel": {
         "type": "transcript",
         "path": "brain/00000000-0000-4000-8000-000000000039/.system_generated/logs/transcript.jsonl",
-        "rows": [
-          {
-            "step_index": 0,
-            "source": "SYSTEM",
-            "type": "SYSTEM_MESSAGE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:05Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:05Z sender=00000000-0000-4000-8000-000000000038 priority=MESSAGE_PRIORITY_HIGH content=Call the ask_question tool with one question: 'Pick Alpha or Beta?' and options ['Alpha', 'Beta']. Return the user's answer.\n</SYSTEM_MESSAGE>"
-          }
-        ]
+        "rows": []
       }
     },
     {
@@ -260,16 +206,7 @@
       "channel": {
         "type": "transcript",
         "path": "brain/00000000-0000-4000-8000-000000000039/.system_generated/logs/transcript_full.jsonl",
-        "rows": [
-          {
-            "step_index": 0,
-            "source": "SYSTEM",
-            "type": "SYSTEM_MESSAGE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:05Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:05Z sender=00000000-0000-4000-8000-000000000038 priority=MESSAGE_PRIORITY_HIGH content=Call the ask_question tool with one question: 'Pick Alpha or Beta?' and options ['Alpha', 'Beta']. Return the user's answer.\n</SYSTEM_MESSAGE>"
-          }
-        ]
+        "rows": []
       }
     },
     {
@@ -279,15 +216,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038",
           "conversationId": "00000000-0000-4000-8000-000000000038",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_CHILD_QUESTION_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000038",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -311,22 +243,15 @@
               "output_tokens": 150
             },
             "remaining_percentage": 98.52924346923828,
-            "total_input_tokens": 15422,
-            "total_output_tokens": 150,
             "used_percentage": 1.4707565307617188
           },
           "conversation_id": "00000000-0000-4000-8000-000000000038",
-          "conversation_title": "Invoke Self Subagent Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -336,36 +261,19 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9208356,
-              "reset_in_seconds": 5959,
               "reset_time": "2026-12-11T01:39:25Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43925053,
-              "reset_in_seconds": 101794,
               "reset_time": "2026-12-12T04:16:40Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000038",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "self",
-              "role": "Call the ask_question tool with one question: 'Pick Alpha or Beta?' and options ['Alpha', 'Beta']. Return the user's answer.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -386,7 +294,7 @@
             "input_tokens": 2399,
             "cache_read_tokens": 8675,
             "output_tokens": 70,
-            "content": "Launched the `ask user` subagent (`00000000-0000-4000-8000-000000000039`) to ask the question. Waiting for it to finish."
+            "content": "L"
           }
         ]
       }
@@ -398,15 +306,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038",
           "conversationId": "00000000-0000-4000-8000-000000000038",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_CHILD_QUESTION_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000038",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -421,17 +324,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000038",
-          "cwd": "{{workspace}}",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": false,
-          "hookEventName": "Stop",
-          "lastUserInput": "<PROMPT_CHILD_QUESTION_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000038",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000038/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -456,22 +353,15 @@
               "output_tokens": 70
             },
             "remaining_percentage": 98.50006103515625,
-            "total_input_tokens": 15728,
-            "total_output_tokens": 220,
             "used_percentage": 1.49993896484375
           },
           "conversation_id": "00000000-0000-4000-8000-000000000038",
-          "conversation_title": "Invoke Self Subagent Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -481,75 +371,20 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9208356,
-              "reset_in_seconds": 5958,
               "reset_time": "2026-12-11T01:39:25Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43925053,
-              "reset_in_seconds": 101793,
               "reset_time": "2026-12-12T04:16:40Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000038",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "self",
-              "role": "Call the ask_question tool with one question: 'Pick Alpha or Beta?' and options ['Alpha', 'Beta']. Return the user's answer.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 8351,
-      "channel": {
-        "type": "transcript",
-        "path": "brain/00000000-0000-4000-8000-000000000039/.system_generated/logs/transcript_full.jsonl",
-        "rows": [
-          {
-            "step_index": 1,
-            "source": "MODEL",
-            "type": "PLANNER_RESPONSE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:05Z",
-            "model": "gemini-4-hydrogen-low",
-            "input_tokens": 10846,
-            "cache_read_tokens": 0,
-            "output_tokens": 134,
-            "tool_calls": [
-              {
-                "name": "ask_question",
-                "args": {
-                  "questions": [
-                    {
-                      "is_multi_select": false,
-                      "options": [
-                        "Alpha",
-                        "Beta"
-                      ],
-                      "question": "Pick Alpha or Beta?"
-                    }
-                  ]
-                }
-              }
-            ]
-          }
-        ]
       }
     },
     {
@@ -568,22 +403,15 @@
               "output_tokens": 70
             },
             "remaining_percentage": 98.50006103515625,
-            "total_input_tokens": 15728,
-            "total_output_tokens": 220,
             "used_percentage": 1.49993896484375
           },
           "conversation_id": "00000000-0000-4000-8000-000000000038",
-          "conversation_title": "Invoke Self Subagent Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -593,37 +421,20 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9208356,
-              "reset_in_seconds": 5956,
               "reset_time": "2026-12-11T01:39:25Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43925053,
-              "reset_in_seconds": 101791,
               "reset_time": "2026-12-12T04:16:40Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000038",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "self",
-              "role": "Call the ask_question tool with one question: 'Pick Alpha or Beta?' and options ['Alpha', 'Beta']. Return the user's answer.",
               "status": "waiting"
             }
           ],
-          "terminal_width": 120,
           "tool_confirmation_pending": true,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },

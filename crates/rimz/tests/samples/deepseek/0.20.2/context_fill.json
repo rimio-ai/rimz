@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), two turns reading a seeded workspace file so turn 1 fills >1% of the 1048576-token window and turn 2 hits prompt cache. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "d00cca0613c0d19f",
   "steps": [
     {
       "kind": "input",
@@ -64,52 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601632,
-            "data": {}
-          },
-          {
-            "type": "step/start",
-            "seq": 7,
-            "time": 1797033601750,
-            "data": {
-              "turn": 1,
-              "step": 1
-            }
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601756,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CONTEXT_FILL_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601762,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601765,
@@ -153,8 +108,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading notes.txt to find the final ENTRY id"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -166,51 +120,21 @@
               "usage": {
                 "inputTokens": 719,
                 "outputTokens": 64,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               },
               "stream": [
                 {
-                  "type": "text-chunks",
-                  "time0": 1797033602684,
-                  "index": 1,
-                  "dt": [
-                    2,
-                    21,
-                    1,
-                    0,
-                    10,
-                    1,
-                    1,
-                    0,
-                    8,
-                    0
-                  ]
+                  "type": "text-chunks"
                 },
                 {
-                  "type": "tool-call-chunks",
-                  "time0": 1797033602739,
-                  "index": 2,
-                  "dt": []
+                  "type": "tool-call-chunks"
                 },
                 {
-                  "type": "tool-call-chunks",
-                  "time0": 1797033602740,
-                  "index": 2,
-                  "dt": []
+                  "type": "tool-call-chunks"
                 }
               ]
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602849,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "read"
-            }
           }
         ]
       }
@@ -236,43 +160,12 @@
       "kind": "input",
       "offset_ms": 4559,
       "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000005/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 22,
-            "time": 1797033603317,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "step/start",
-            "seq": 24,
-            "time": 1797033603377,
-            "data": {
-              "turn": 1,
-              "step": 2
-            }
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 4559,
-      "channel": {
         "type": "hook",
         "event": "turn_end",
         "payload": {
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "ENTRY-360",
           "reason": {
             "kind": "completed"
           },
@@ -296,8 +189,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "ENTRY-360"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -314,55 +206,14 @@
               },
               "stream": [
                 {
-                  "type": "reasoning-chunks",
-                  "time0": 1797033604256,
-                  "index": 0,
-                  "dt": [
-                    151,
-                    10,
-                    1,
-                    13,
-                    0,
-                    1,
-                    0,
-                    0,
-                    6,
-                    1,
-                    0,
-                    1,
-                    0,
-                    18
-                  ]
+                  "type": "reasoning-chunks"
                 },
                 {
-                  "type": "text-chunks",
-                  "time0": 1797033604460,
-                  "index": 1,
-                  "dt": [
-                    1,
-                    0,
-                    3
-                  ]
+                  "type": "text-chunks"
                 }
               ]
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 28,
-            "time": 1797033604513,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 30,
-            "time": 1797033605591,
-            "data": {}
           }
         ]
       }
@@ -404,32 +255,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000005/session.v4.jsonl",
         "rows": [
           {
-            "type": "step/start",
-            "seq": 32,
-            "time": 1797033605631,
-            "data": {
-              "turn": 2,
-              "step": 1
-            }
-          },
-          {
-            "type": "user/message",
-            "seq": 33,
-            "time": 1797033605634,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CONTEXT_FILL_2>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
             "type": "assistant/message",
             "seq": 35,
             "time": 1797033606629,
@@ -437,8 +262,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "ENTRY-001"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -455,28 +279,11 @@
               },
               "stream": [
                 {
-                  "type": "text-chunks",
-                  "time0": 1797033606619,
-                  "index": 1,
-                  "dt": [
-                    7,
-                    0,
-                    1
-                  ]
+                  "type": "text-chunks"
                 }
               ]
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 37,
-            "time": 1797033606631,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -491,7 +298,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "ENTRY-001",
           "reason": {
             "kind": "completed"
           },

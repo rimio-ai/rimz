@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #permissions-sandboxing-and-approval-flow); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, read-only), truncated at approval_request after edit retries with sandbox_permissions=workspace-write. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "a70527ff4e939de7",
   "steps": [
     {
       "kind": "input",
@@ -68,43 +69,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601602,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601713,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_EDIT_PERMISSION_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601719,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601722,
@@ -122,8 +86,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading note.txt before editing\nLet me first look at the file."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -135,20 +98,10 @@
               "usage": {
                 "inputTokens": 755,
                 "outputTokens": 67,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033603428,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "read"
-            }
           }
         ]
       }
@@ -167,27 +120,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "read"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 3538,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 22,
-            "time": 1797033603476,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -222,8 +154,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Attempting the edit under the standing read-only policy"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -235,20 +166,10 @@
               "usage": {
                 "inputTokens": 238,
                 "outputTokens": 111,
-                "cacheReadTokens": 7808,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7808
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 27,
-            "time": 1797033604705,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "edit"
-            }
           }
         ]
       }
@@ -267,27 +188,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "edit"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 4827,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 28,
-            "time": 1797033604742,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -322,8 +222,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Retrying the same edit with workspace-write escalation"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -340,15 +239,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 33,
-            "time": 1797033606198,
-            "data": {
-              "callId": "call_0000000000000000003",
-              "name": "edit"
-            }
           }
         ]
       }

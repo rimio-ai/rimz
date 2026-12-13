@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, configured with unlisted model falling back to deepseek-official/deepseek-flash without DEEPSEEK_API_KEY so the turn ends with reason.kind=error (MISSING_CREDENTIAL). Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "4cec6fd2e1038532",
   "steps": [
     {
       "kind": "input",
@@ -68,43 +69,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601817,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033602034,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_TURN_ERROR_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033602042,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-official",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033602046,
@@ -112,28 +76,6 @@
               "provider": "deepseek-official",
               "model": "deepseek-flash",
               "contextWindow": 1048576
-            }
-          },
-          {
-            "type": "assistant/attempt",
-            "seq": 17,
-            "time": 1797033602087,
-            "data": {
-              "stream": []
-            }
-          },
-          {
-            "type": "turn/end",
-            "seq": 19,
-            "time": 1797033602092,
-            "data": {
-              "reason": {
-                "kind": "error",
-                "error": {
-                  "message": "llm-deepseek: no API key for provider route \"deepseek-official\"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment",
-                  "code": "MISSING_CREDENTIAL"
-                }
-              }
             }
           }
         ]
@@ -151,7 +93,6 @@
           "hook_event_name": "turn_end",
           "reason": {
             "error": {
-              "code": "MISSING_CREDENTIAL",
               "message": "llm-deepseek: no API key for provider route \"deepseek-official\"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment"
             },
             "kind": "error"

@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #stdin-json-payload); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "d165cc4dee2af4c3",
   "steps": [
     {
       "kind": "input",
@@ -29,25 +30,13 @@
       "kind": "input",
       "offset_ms": 315,
       "channel": {
-        "type": "file",
-        "path": "agent-host/sessions/00000000-0000-4000-8000-000000000001/meta.json",
-        "content": "{\n  \"schemaVersion\": 1,\n  \"sessionId\": \"00000000-0000-4000-8000-000000000001\",\n  \"origin\": \"host-native\",\n  \"createdAtMs\": 1797033599928,\n  \"isArchived\": false,\n  \"workspacePaths\": [\n    \"/workspace/sample\"\n  ],\n  \"latestRootBlobIdHex\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\n}\n"
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 315,
-      "channel": {
         "type": "hook",
         "event": "SessionStart",
         "payload": {
           "cwd": "/workspace/sample",
           "hookEventName": "session_start",
-          "hook_event_name": "SessionStart",
           "permissionMode": "default",
-          "permission_mode": "default",
           "sessionId": "00000000-0000-4000-8000-000000000001",
-          "session_id": "00000000-0000-4000-8000-000000000001",
           "source": "new",
           "timestamp": "2026-12-12T00:00:00.278Z",
           "workspaceRoot": "/workspace/sample"
@@ -61,15 +50,8 @@
         "type": "statusline",
         "payload": {
           "context_window": {
-            "context_window_size": 256000,
-            "session_input_tokens": 0,
-            "session_output_tokens": 0
+            "context_window_size": 256000
           },
-          "cost": {
-            "total_api_duration_ms": 0,
-            "total_duration_ms": 143
-          },
-          "cwd": "/workspace/sample",
           "effort": {
             "level": "low"
           },
@@ -77,15 +59,9 @@
             "display_name": "Grok 4.6",
             "id": "grok-4.6"
           },
-          "schema_version": 1,
           "session_id": "00000000-0000-4000-8000-000000000001",
           "trigger": "state",
-          "version": "2.0.15",
-          "workspace": {
-            "branch": "master",
-            "current_dir": "/workspace/sample",
-            "repo_root": "/workspace/sample"
-          }
+          "version": "2.0.15"
         }
       }
     },
@@ -98,13 +74,10 @@
         "payload": {
           "cwd": "/workspace/sample",
           "hookEventName": "user_prompt_submit",
-          "hook_event_name": "UserPromptSubmit",
           "permissionMode": "default",
-          "permission_mode": "default",
           "prompt": "<PROMPT_TURN_STARTS_1>",
           "promptId": "00000000-0000-4000-9000-000000000001",
           "sessionId": "00000000-0000-4000-8000-000000000001",
-          "session_id": "00000000-0000-4000-8000-000000000001",
           "timestamp": "2026-12-12T00:00:01.101Z",
           "workspaceRoot": "/workspace/sample"
         }
@@ -117,15 +90,8 @@
         "type": "statusline",
         "payload": {
           "context_window": {
-            "context_window_size": 256000,
-            "session_input_tokens": 0,
-            "session_output_tokens": 0
+            "context_window_size": 256000
           },
-          "cost": {
-            "total_api_duration_ms": 0,
-            "total_duration_ms": 991
-          },
-          "cwd": "/workspace/sample",
           "effort": {
             "level": "low"
           },
@@ -133,19 +99,9 @@
             "display_name": "Grok 4.6",
             "id": "grok-4.6"
           },
-          "prompt_id": "00000000-0000-4000-9000-000000000002",
-          "schema_version": 1,
           "session_id": "00000000-0000-4000-8000-000000000001",
           "trigger": "state",
-          "turn": {
-            "started_at_ms": 1797033601099
-          },
-          "version": "2.0.15",
-          "workspace": {
-            "branch": "master",
-            "current_dir": "/workspace/sample",
-            "repo_root": "/workspace/sample"
-          }
+          "version": "2.0.15"
         }
       }
     },

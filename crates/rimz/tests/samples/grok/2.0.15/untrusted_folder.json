@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#folder-trust-trustedfolderstoml); Grok Build 2.0.15 file-only capture dated 2026-12-12 (staged provider-home trusted_folders.toml carrying another workspace and omitting /workspace/sample, verified live on 2.0.15 to gate hooks behind the startup folder-trust prompt and write [folders.\"<ws>\"] trusted = true with Unix-second decided_at on acceptance).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "ad6a36da4d22efc5",
   "steps": [
     {
       "kind": "input",

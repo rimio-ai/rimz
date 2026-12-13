@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #subagents); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write) with dsh-tui-subagent-model-selection-settings allowing deepseek-official/deepseek-flash, spawning one succeeding child (stop_reason=completed) and one failing child (stop_reason=error, MISSING_CREDENTIAL) in the same session. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "588488bd191025b0",
   "steps": [
     {
       "kind": "input",
@@ -36,22 +37,6 @@
             "createdAt": 1797033600792,
             "cwd": "/workspace/sample",
             "isSeeded": false
-          },
-          {
-            "type": "model/selection",
-            "seq": 4,
-            "time": 1797033601028,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 6,
-            "time": 1797033601475,
-            "data": {}
           }
         ]
       }
@@ -79,23 +64,6 @@
         "type": "session_file",
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
         "rows": [
-          {
-            "type": "user/message",
-            "seq": 10,
-            "time": 1797033601840,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CHILD_STOP_OUTCOME_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
           {
             "type": "request/header",
             "seq": 14,
@@ -154,8 +122,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Spawning two subagents with different routes"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -172,15 +139,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 22,
-            "time": 1797033603518,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "subagent"
-            }
           }
         ]
       }
@@ -205,36 +163,13 @@
       "kind": "input",
       "offset_ms": 4520,
       "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/call",
-            "seq": 23,
-            "time": 1797033603536,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "subagent"
-            }
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 4520,
-      "channel": {
         "type": "hook",
         "event": "subagent_start",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000002",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_start",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "spawn",
-          "run_id": "00000000-0000-4000-8000-100000000009",
           "session_id": "00000000-0000-4000-8000-000000000001"
         }
       }
@@ -251,48 +186,10 @@
             "seq": 24,
             "time": 1797033604481,
             "data": {
-              "version": 3,
               "childId": "00000000-0000-4000-8000-000000000002",
-              "childCreatedAt": 1797033604435,
               "mode": "continuable",
-              "label": "Say ok",
               "name": "ok-child"
             }
-          },
-          {
-            "type": "tool/result",
-            "seq": 25,
-            "time": 1797033604502,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "subagent/catalog",
-            "seq": 26,
-            "time": 1797033604549,
-            "data": {
-              "version": 3,
-              "childId": "00000000-0000-4000-8000-000000000003",
-              "childCreatedAt": 1797033604437,
-              "mode": "continuable",
-              "label": "Test missing key route",
-              "name": "err-child"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 27,
-            "time": 1797033604560,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
-              }
-            },
-            "surfaceOp": "append"
           }
         ]
       }
@@ -321,14 +218,10 @@
         "type": "hook",
         "event": "subagent_start",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000003",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_start",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "spawn",
-          "run_id": "00000000-0000-4000-8000-100000000012",
           "session_id": "00000000-0000-4000-8000-000000000001"
         }
       }
@@ -386,176 +279,6 @@
             "parentSession": "00000000-0000-4000-8000-000000000001",
             "isSeeded": false,
             "origin": "subagent"
-          },
-          {
-            "type": "subagent/descriptor",
-            "seq": 0,
-            "time": 1797033604440,
-            "data": {
-              "version": 3,
-              "mode": "continuable",
-              "provider": "spawn",
-              "label": "Say ok",
-              "agentProvider": "deepseek-account",
-              "agentModel": "deepseek-flash"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033604477,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033605330,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "Reply with just: ok"
-                },
-                {
-                  "type": "text",
-                  "text": "Your final answer is delivered automatically if your parent is still online. Include the result and relevant evidence in that answer; the parent does not receive your full transcript, tool output, or reasoning. If your last action is a message to your parent, the completion notice omits your final answer; include the result and relevant evidence in that message."
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033605335,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "high"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033605336,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "contextWindow": 1048576
-            }
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 5469,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000003/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "session",
-            "version": 4,
-            "id": "00000000-0000-4000-8000-000000000003",
-            "createdAt": 1797033604437,
-            "cwd": "/workspace/sample",
-            "parentSession": "00000000-0000-4000-8000-000000000001",
-            "isSeeded": false,
-            "origin": "subagent"
-          },
-          {
-            "type": "subagent/descriptor",
-            "seq": 0,
-            "time": 1797033604449,
-            "data": {
-              "version": 3,
-              "mode": "continuable",
-              "provider": "spawn",
-              "label": "Test missing key route",
-              "agentProvider": "deepseek-official",
-              "agentModel": "deepseek-flash"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033604547,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033605354,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "Reply with just: ok"
-                },
-                {
-                  "type": "text",
-                  "text": "Your final answer is delivered automatically if your parent is still online. Include the result and relevant evidence in that answer; the parent does not receive your full transcript, tool output, or reasoning. If your last action is a message to your parent, the completion notice omits your final answer; include the result and relevant evidence in that message."
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033605358,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-official",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "max"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033605359,
-            "data": {
-              "provider": "deepseek-official",
-              "model": "deepseek-flash",
-              "contextWindow": 1048576
-            }
-          },
-          {
-            "type": "assistant/attempt",
-            "seq": 16,
-            "time": 1797033605392,
-            "data": {
-              "stream": []
-            }
-          },
-          {
-            "type": "turn/end",
-            "seq": 18,
-            "time": 1797033605395,
-            "data": {
-              "reason": {
-                "kind": "error",
-                "error": {
-                  "message": "llm-deepseek: no API key for provider route \"deepseek-official\"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment",
-                  "code": "MISSING_CREDENTIAL"
-                }
-              }
-            }
           }
         ]
       }
@@ -567,14 +290,10 @@
         "type": "hook",
         "event": "subagent_end",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000003",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_end",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "spawn",
-          "run_id": "00000000-0000-4000-8000-100000000012",
           "session_id": "00000000-0000-4000-8000-000000000001",
           "stop_reason": "error"
         }
@@ -595,8 +314,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "ok"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -608,21 +326,10 @@
               "usage": {
                 "inputTokens": 946,
                 "outputTokens": 2,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 19,
-            "time": 1797033606349,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -658,8 +365,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Waiting for both children to finish"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -671,28 +377,7 @@
               "usage": {
                 "inputTokens": 170,
                 "outputTokens": 119,
-                "cacheReadTokens": 8064,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 33,
-            "time": 1797033606375,
-            "data": {
-              "callId": "call_0000000000000000003",
-              "name": "wait_agent"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 35,
-            "time": 1797033606480,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000003"
+                "cacheReadTokens": 8064
               }
             },
             "surfaceOp": "append"
@@ -707,15 +392,10 @@
         "type": "hook",
         "event": "subagent_end",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000002",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_end",
-          "last_assistant_message": "ok",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "spawn",
-          "run_id": "00000000-0000-4000-8000-100000000009",
           "session_id": "00000000-0000-4000-8000-000000000001",
           "stop_reason": "completed"
         }
@@ -753,8 +433,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Checking child statuses and the failed child's details"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -766,20 +445,10 @@
               "usage": {
                 "inputTokens": 218,
                 "outputTokens": 69,
-                "cacheReadTokens": 8192,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 8192
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 43,
-            "time": 1797033607632,
-            "data": {
-              "callId": "call_0000000000000000004",
-              "name": "list_agents"
-            }
           }
         ]
       }
@@ -798,27 +467,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "list_agents"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 7807,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 44,
-            "time": 1797033607772,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000004"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -853,8 +501,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "<assistant text>"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -871,16 +518,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 50,
-            "time": 1797033609441,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -895,7 +532,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "<assistant text>",
           "reason": {
             "kind": "completed"
           },

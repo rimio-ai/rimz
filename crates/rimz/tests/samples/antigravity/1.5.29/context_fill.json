@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (two-turn session on gemini-4-hydrogen with a read_file tool call after a 674-output-token response spanning 4s for response timing, nonzero context_window pushes, and cache hits on follow-up invocations; SessionStart omitted as uninstalled by RimZ; statusline minimized to turn-state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "26fbbe58193d6aa9",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,7 @@
             "type": "USER_INPUT",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:00Z",
-            "content": "<USER_REQUEST>\n<PROMPT_CONTEXT_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+            "content": "<USER_REQUEST>\n<PROMPT_CONTEXT_1>\n</USER_REQUEST>"
           }
         ]
       }
@@ -32,15 +33,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 1,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CONTEXT_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "/workspace/sample"
@@ -57,23 +54,16 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "current_usage": null,
             "remaining_percentage": 100,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
             "used_percentage": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": null,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -83,28 +73,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9839979,
-              "reset_in_seconds": 15825,
               "reset_time": "2026-12-11T04:23:47Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.20648822,
-              "reset_in_seconds": 87814,
               "reset_time": "2026-12-12T00:23:36Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000005",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -131,16 +107,11 @@
             "created_at": "2026-12-11T00:00:01Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 10741,
-            "cache_read_tokens": 0,
             "output_tokens": 674,
-            "content": "Prompt caching reduces input latency across multi-turn sessions by storing the intermediate key-value attention states of shared prompt prefixes\u2014such as system instructions, tool definitions, and earlier conversation turns\u2014in fast server memory. When a subsequent turn arrives with an identical prefix, the inference engine skips recomputing those prefill tokens and loads the cached states directly, dramatically cutting time-to-first-token. Instead of processing the entire growing context from scratch on every request, the model only computes prefill for the newly appended user message and recent tool outputs. This keeps response times predictable even as conversation history expands, lowers redundant compute overhead per turn, and enables faster, more responsive interactive agent workflows without sacrificing full-context awareness across long sessions.",
-            "thinking": "Prompt caching mitigates input latency across multi-turn sessions by preserving previously computed attention keys and values in memory, bypassing redundant token processing steps. Reusing these cached states significantly accelerates inference cycles, especially for large conversational contexts where system instructions and historical dialogue remain static between interactions. \n\nInitial plan requires executing a file read alongside the explanation, but instructions present a potential ordering contradiction between the text generation and the file access operation. Resolving this by delivering the required conceptual summary first while simultaneously dispatching the file read request to satisfy all constraints concurrently.\n\n",
+            "content": "P",
             "tool_calls": [
               {
-                "name": "read_file",
-                "args": {
-                  "Path": "/workspace/sample/README.md"
-                }
+                "name": "read_file"
               }
             ]
           }
@@ -154,21 +125,12 @@
         "type": "hook",
         "event": "PostToolUse:observed",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
           "error": "",
-          "hookEventName": "PostToolUse",
-          "lastUserInput": "<PROMPT_CONTEXT_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Showing lines 1-1 of 1\n1: # sample",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
           "stepIdx": 2,
           "toolCall": {
-            "args": {
-              "Path": "/workspace/sample/README.md"
-            },
-            "id": "call_0000000000000000001",
             "name": "read_file"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
@@ -191,7 +153,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:05Z",
-            "content": "Created At: 2026-12-11T00:00:05Z\nCompleted At: 2026-12-11T00:00:05Z\nShowing lines 1-1 of 1\n1: # sample"
+            "content": "C"
           }
         ]
       }
@@ -203,15 +165,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 1,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CONTEXT_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "/workspace/sample"
@@ -226,15 +183,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_CONTEXT_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "/workspace/sample"
@@ -258,22 +210,15 @@
               "output_tokens": 674
             },
             "remaining_percentage": 98.52781295776367,
-            "total_input_tokens": 15437,
-            "total_output_tokens": 674,
             "used_percentage": 1.4721870422363281
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
-          "conversation_title": "Prompt Caching Reduces Input Latency",
-          "cwd": "/workspace/sample",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -283,28 +228,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9839979,
-              "reset_in_seconds": 15821,
               "reset_time": "2026-12-11T04:23:47Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.20648822,
-              "reset_in_seconds": 87810,
               "reset_time": "2026-12-12T00:23:36Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000005",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -325,7 +256,7 @@
             "input_tokens": 2757,
             "cache_read_tokens": 8692,
             "output_tokens": 12,
-            "content": "DONE1"
+            "content": "D"
           }
         ]
       }
@@ -337,15 +268,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_CONTEXT_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "/workspace/sample"
@@ -360,17 +286,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": true,
-          "hookEventName": "Stop",
-          "lastUserInput": "<PROMPT_CONTEXT_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -395,22 +315,15 @@
               "output_tokens": 12
             },
             "remaining_percentage": 98.4619140625,
-            "total_input_tokens": 16128,
-            "total_output_tokens": 686,
             "used_percentage": 1.5380859375
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
-          "conversation_title": "Prompt Caching Reduces Input Latency",
-          "cwd": "/workspace/sample",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -420,28 +333,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9839979,
-              "reset_in_seconds": 15810,
               "reset_time": "2026-12-11T04:23:47Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.20648822,
-              "reset_in_seconds": 87799,
               "reset_time": "2026-12-12T00:23:36Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000005",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -474,7 +373,7 @@
             "type": "USER_INPUT",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:17Z",
-            "content": "<USER_REQUEST>\n<PROMPT_CONTEXT_2>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>"
+            "content": "<USER_REQUEST>\n<PROMPT_CONTEXT_2>\n</USER_REQUEST>"
           }
         ]
       }
@@ -486,15 +385,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 5,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CONTEXT_2>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "/workspace/sample"
@@ -518,22 +413,15 @@
               "output_tokens": 12
             },
             "remaining_percentage": 98.4619140625,
-            "total_input_tokens": 16128,
-            "total_output_tokens": 686,
             "used_percentage": 1.5380859375
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
-          "conversation_title": "Prompt Caching Reduces Input Latency",
-          "cwd": "/workspace/sample",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -543,28 +431,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9839979,
-              "reset_in_seconds": 15809,
               "reset_time": "2026-12-11T04:23:47Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.20648822,
-              "reset_in_seconds": 87798,
               "reset_time": "2026-12-12T00:23:36Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000005",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -601,7 +475,7 @@
             "input_tokens": 2137,
             "cache_read_tokens": 9400,
             "output_tokens": 9,
-            "content": "SECOND"
+            "content": "S"
           }
         ]
       }
@@ -613,15 +487,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 5,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CONTEXT_2>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "/workspace/sample"
@@ -636,17 +505,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000005",
-          "cwd": "/workspace/sample",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": true,
-          "hookEventName": "Stop",
-          "lastUserInput": "<PROMPT_CONTEXT_2>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000005",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -671,22 +534,15 @@
               "output_tokens": 9
             },
             "remaining_percentage": 98.45542907714844,
-            "total_input_tokens": 16196,
-            "total_output_tokens": 695,
             "used_percentage": 1.5445709228515625
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
-          "conversation_title": "Prompt Caching Reduces Input Latency",
-          "cwd": "/workspace/sample",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -696,28 +552,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.9839979,
-              "reset_in_seconds": 15807,
               "reset_time": "2026-12-11T04:23:47Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.20648822,
-              "reset_in_seconds": 87796,
               "reset_time": "2026-12-12T00:23:36Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000005",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "/workspace/sample",
-            "project_dir": "/workspace/sample"
-          }
+          "version": "1.5.29"
         }
       }
     },

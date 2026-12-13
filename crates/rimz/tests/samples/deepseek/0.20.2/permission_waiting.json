@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #permissions-sandboxing-and-approval-flow); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, read-only), truncated at approval_request while bash sandbox escalation waits for approval. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "03aa105682913026",
   "steps": [
     {
       "kind": "input",
@@ -68,43 +69,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601385,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601517,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_PERMISSION_WAITING_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601524,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601526,
@@ -148,8 +112,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Attempting the requested touch command"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -161,20 +124,10 @@
               "usage": {
                 "inputTokens": 730,
                 "outputTokens": 118,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602776,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "bash"
-            }
           }
         ]
       }
@@ -204,17 +157,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000003/session.v4.jsonl",
         "rows": [
           {
-            "type": "tool/result",
-            "seq": 24,
-            "time": 1797033603254,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
             "type": "assistant/message",
             "seq": 28,
             "time": 1797033604679,
@@ -222,8 +164,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Retrying with workspace-write after read-only denial"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -240,15 +181,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 29,
-            "time": 1797033604687,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "bash"
-            }
           }
         ]
       }

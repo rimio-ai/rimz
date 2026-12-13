@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#session-identity-storage-and-transcripts, #token-usage-pricing-estimates-and-context-occupancy); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), two standalone turns run without the RimZ plugin under one DSH_HOME across two working directories (/workspace/sample and /workspace/other). Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "32bd89cfb3a35331",
   "steps": [
     {
       "kind": "input",
@@ -23,63 +24,6 @@
             "isSeeded": false
           },
           {
-            "type": "model/selection",
-            "seq": 3,
-            "time": 1797033600915,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601539,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601711,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_SPEND_PROJECT_ORIGIN_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601721,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033601725,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "contextWindow": 1048576
-            }
-          },
-          {
             "type": "assistant/message",
             "seq": 20,
             "time": 1797033603392,
@@ -87,8 +31,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Replying with the requested word\nalpha"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -100,21 +43,10 @@
               "usage": {
                 "inputTokens": 709,
                 "outputTokens": 12,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033603443,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -135,63 +67,6 @@
             "isSeeded": false
           },
           {
-            "type": "model/selection",
-            "seq": 3,
-            "time": 1797033613559,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033614366,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033614528,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_SPEND_PROJECT_ORIGIN_2>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033614540,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033614547,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "contextWindow": 1048576
-            }
-          },
-          {
             "type": "assistant/message",
             "seq": 20,
             "time": 1797033615834,
@@ -199,8 +74,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "beta"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -212,21 +86,10 @@
               "usage": {
                 "inputTokens": 713,
                 "outputTokens": 2,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033615872,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }

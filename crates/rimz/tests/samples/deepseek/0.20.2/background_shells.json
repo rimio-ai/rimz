@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #built-in-tools-in-the-standard-preset); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), running bash with run_in_background=true (job/registered) then collecting via job_output wait=true (job/settled); subagents.background_shells_listed and subagents.background_shell_removed stay untested because DeepSeek plugin/adapter does not map job/registered or job/settled. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "4dfc3cbf39776854",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601192,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601295,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_BACKGROUND_SHELLS_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601301,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601304,
@@ -144,8 +108,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Starting the background command and waiting for its output"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -162,15 +125,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602473,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "bash"
-            }
           }
         ]
       }
@@ -204,33 +158,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
         "rows": [
           {
-            "type": "job/registered",
-            "seq": 22,
-            "time": 1797033602841,
-            "data": {
-              "jobId": "bash-e4f2773847af43a3",
-              "owner": "00000000-0000-4000-8000-000000000001",
-              "kind": "bash",
-              "label": "sleep 2 && echo bg-ok",
-              "startedAt": 1797033602841,
-              "toolCall": {
-                "callId": "call_0000000000000000001",
-                "rootCallId": "call_0000000000000000001"
-              }
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 23,
-            "time": 1797033602871,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
             "type": "assistant/message",
             "seq": 27,
             "time": 1797033604115,
@@ -238,8 +165,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Waiting for the background job to finish"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -251,20 +177,10 @@
               "usage": {
                 "inputTokens": 233,
                 "outputTokens": 75,
-                "cacheReadTokens": 7808,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7808
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 28,
-            "time": 1797033604120,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "job_output"
-            }
           }
         ]
       }
@@ -283,48 +199,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "job_output"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 4927,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "job/settled",
-            "seq": 29,
-            "time": 1797033604887,
-            "data": {
-              "jobId": "bash-e4f2773847af43a3",
-              "owner": "00000000-0000-4000-8000-000000000001",
-              "kind": "bash",
-              "label": "sleep 2 && echo bg-ok",
-              "startedAt": 1797033602841,
-              "toolCall": {
-                "callId": "call_0000000000000000001",
-                "rootCallId": "call_0000000000000000001"
-              },
-              "finishedAt": 1797033604886,
-              "status": "completed",
-              "cause": "producer",
-              "producerReported": true,
-              "detail": "exit code: 0"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 30,
-            "time": 1797033604897,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -359,8 +233,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "bg-ok"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -377,16 +250,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 36,
-            "time": 1797033605693,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -401,7 +264,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "bg-ok",
           "reason": {
             "kind": "completed"
           },
