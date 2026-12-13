@@ -40,9 +40,9 @@ use super::actions::{
     TeamSeatLoadState, classify_card_place, extract_card_cohort, target_actions,
 };
 use super::launch::{
-    ContinueFocusTarget, ContinuePlan, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
-    ContinueStopKind, LaunchDataState, LaunchSetup, PendingLaunch, Place, PlaceOption, Profile,
-    RecentDisplay, RecentRow, SeatOutcomeKind, Team, canonicalize_pin_key,
+    ContinueFocusTarget, ContinuePlan, ContinueReason, ContinueReport, ContinueRunKind,
+    ContinueSeatOutcome, ContinueStopKind, LaunchDataState, LaunchSetup, PendingLaunch, Place,
+    PlaceOption, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team, canonicalize_pin_key,
     classify_continue_reason, fold_model_name, opener_place, push_catalog_aliases, recent_display,
     recent_entry_id, resolve_cwd_path, root_checkout_name, same_path, split_new_query,
     worktree_flag_text,
@@ -739,6 +739,7 @@ pub(super) enum LaunchChildOutcome {
     ContinueRefused {
         refusal: LaunchRefusal,
         report: Box<ContinueReport>,
+        resume_plan: Box<ContinuePlan>,
     },
 }
 
@@ -2256,6 +2257,7 @@ pub(super) struct LaunchRefusedState {
     pub(super) scroll: usize,
     pub(super) in_agents_mode: bool,
     pub(super) continue_report: Option<ContinueReport>,
+    pub(super) continue_plan: Option<ContinuePlan>,
 }
 
 impl LaunchRefusedState {
@@ -2263,6 +2265,7 @@ impl LaunchRefusedState {
         refusal: LaunchRefusal,
         in_agents_mode: bool,
         continue_report: Option<ContinueReport>,
+        continue_plan: Option<ContinuePlan>,
     ) -> Self {
         match refusal {
             LaunchRefusal::WorkInProgress {
@@ -2296,6 +2299,7 @@ impl LaunchRefusedState {
                     scroll: 0,
                     in_agents_mode,
                     continue_report,
+                    continue_plan,
                 }
             }
         }
@@ -3618,17 +3622,26 @@ impl PaletteState {
                 let in_agents_mode = self.mode() != Mode::New;
                 self.launch_exec = LaunchExecState::Idle;
                 self.takeover = Some(BodyTakeover::LaunchRefused(Box::new(
-                    LaunchRefusedState::from_refusal(refusal, in_agents_mode, None),
+                    LaunchRefusedState::from_refusal(refusal, in_agents_mode, None, None),
                 )));
                 self.notice = None;
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
                 self.closed = false;
             }
-            LaunchChildOutcome::ContinueRefused { refusal, report } => {
+            LaunchChildOutcome::ContinueRefused {
+                refusal,
+                report,
+                resume_plan,
+            } => {
                 self.launch_exec = LaunchExecState::Idle;
                 self.takeover = Some(BodyTakeover::LaunchRefused(Box::new(
-                    LaunchRefusedState::from_refusal(refusal, true, Some(*report)),
+                    LaunchRefusedState::from_refusal(
+                        refusal,
+                        true,
+                        Some(*report),
+                        Some(*resume_plan),
+                    ),
                 )));
                 self.notice = None;
                 self.history_load_notice = None;
@@ -6060,10 +6073,18 @@ impl PaletteState {
                     refused
                         .selected_option()
                         .cloned()
-                        .map(|opt| (refused.name.clone(), opt))
+                        .map(|opt| (refused.name.clone(), opt, refused.continue_plan.clone()))
                 });
-                let Some((worktree_name, option)) = chosen else {
+                let Some((worktree_name, option, continue_plan)) = chosen else {
                     return KeyOutcome::Continue;
+                };
+                let continue_summary = |plan: &ContinuePlan| match &plan.kind {
+                    ContinueRunKind::Reopen { handle, .. } => {
+                        LaunchingSummary::for_reopen(handle.clone())
+                    }
+                    ContinueRunKind::Continue => {
+                        LaunchingSummary::for_continue(plan.team.clone(), plan.lane.clone())
+                    }
                 };
                 match option {
                     RefusalOption::Back => {
@@ -6071,8 +6092,27 @@ impl PaletteState {
                         KeyOutcome::Continue
                     }
                     RefusalOption::Resume {
-                        target, tag, args, ..
+                        target,
+                        tag,
+                        mut args,
+                        ..
                     } => {
+                        if let Some(mut plan) = continue_plan
+                            && !plan.steps.is_empty()
+                        {
+                            if args.first().map(String::as_str) == Some("agents")
+                                && !args.iter().any(|arg| arg == "--bg")
+                            {
+                                args.push("--bg".to_owned());
+                            }
+                            plan.steps[0].resume_args = args;
+                            plan.first_step_fresh_reason = None;
+                            let summary = continue_summary(&plan);
+                            self.close_takeover();
+                            return KeyOutcome::ResumeLaunch(Box::new(
+                                PendingLaunch::continue_seats(plan, summary),
+                            ));
+                        }
                         self.close_takeover();
                         let place = if tag == "teams resume" {
                             String::new()
@@ -6086,8 +6126,29 @@ impl PaletteState {
                     }
                     RefusalOption::RetryFresh {
                         name,
-                        fallback_args,
+                        mut fallback_args,
                     } => {
+                        if let Some(mut plan) = continue_plan
+                            && !plan.steps.is_empty()
+                        {
+                            if fallback_args.is_empty() {
+                                return KeyOutcome::Continue;
+                            }
+                            if fallback_args.first().map(String::as_str) == Some("agents")
+                                && !fallback_args.iter().any(|arg| arg == "--bg")
+                            {
+                                fallback_args.push("--bg".to_owned());
+                            }
+                            plan.steps[0].resume_args = fallback_args;
+                            plan.steps[0].fresh_args = None;
+                            plan.first_step_fresh_reason =
+                                Some(ContinueReason::fresh_after_refusal());
+                            let summary = continue_summary(&plan);
+                            self.close_takeover();
+                            return KeyOutcome::ResumeLaunch(Box::new(
+                                PendingLaunch::continue_seats(plan, summary),
+                            ));
+                        }
                         if self.mode() != Mode::New {
                             if fallback_args.is_empty() {
                                 return KeyOutcome::Continue;

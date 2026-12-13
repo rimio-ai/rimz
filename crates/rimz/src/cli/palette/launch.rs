@@ -1334,6 +1334,8 @@ pub(super) struct ContinuePlan {
     pub(super) opener_label: String,
     pub(super) steps: Vec<ContinueSeatStep>,
     pub(super) live_roles: Vec<String>,
+    pub(super) prior_outcomes: Vec<ContinueSeatOutcome>,
+    pub(super) first_step_fresh_reason: Option<ContinueReason>,
 }
 
 impl ContinuePlan {
@@ -1351,6 +1353,8 @@ impl ContinuePlan {
             opener_label,
             steps,
             live_roles,
+            prior_outcomes: Vec::new(),
+            first_step_fresh_reason: None,
         }
     }
 
@@ -1367,6 +1371,8 @@ impl ContinuePlan {
             opener_label: row.agent.handle.clone(),
             steps: vec![step],
             live_roles: Vec::new(),
+            prior_outcomes: Vec::new(),
+            first_step_fresh_reason: None,
         }
     }
 
@@ -1391,6 +1397,8 @@ impl ContinuePlan {
             opener_label: "@coder".to_owned(),
             steps,
             live_roles: Vec::new(),
+            prior_outcomes: Vec::new(),
+            first_step_fresh_reason: None,
         }
     }
 }
@@ -1420,6 +1428,14 @@ impl ContinueReason {
         Self {
             short: "launch refused".to_owned(),
             detail: "The launch refused because this worktree has work in progress.".to_owned(),
+        }
+    }
+
+    pub(super) fn fresh_after_refusal() -> Self {
+        Self {
+            short: "launched fresh after refusal".to_owned(),
+            detail: "You chose to launch this seat fresh after work in progress refused it."
+                .to_owned(),
         }
     }
 
@@ -1826,12 +1842,13 @@ impl LaunchPlan {
                     Some(first) => {
                         let seat_name = first.seat.clone();
                         let unattempted = plan.steps.len().saturating_sub(1);
-                        let mut seats = vec![ContinueSeatOutcome::from_step(
+                        let mut seats = plan.prior_outcomes.clone();
+                        seats.push(ContinueSeatOutcome::from_step(
                             first,
                             SeatOutcomeKind::NotReopened {
                                 reason: classify_continue_reason(&message),
                             },
-                        )];
+                        ));
                         for rest in plan.steps.iter().skip(1) {
                             seats.push(ContinueSeatOutcome::from_step(
                                 rest,
@@ -2046,12 +2063,12 @@ impl ContinueRun {
             .collect()
     }
 
-    fn finish_report(
-        &mut self,
+    fn build_report(
+        &self,
+        mut seats: Vec<ContinueSeatOutcome>,
         stop: ContinueStopKind,
         current_outcome: Option<ContinueSeatOutcome>,
     ) -> ContinueReport {
-        let mut seats = std::mem::take(&mut self.completed);
         if let Some(current) = current_outcome {
             seats.push(current);
             for rest in self.plan.steps.iter().skip(self.index + 1) {
@@ -2072,6 +2089,23 @@ impl ContinueRun {
             seats,
             stop,
         }
+    }
+
+    fn snapshot_report(
+        &self,
+        stop: ContinueStopKind,
+        current_outcome: Option<ContinueSeatOutcome>,
+    ) -> ContinueReport {
+        self.build_report(self.completed.clone(), stop, current_outcome)
+    }
+
+    fn finish_report(
+        &mut self,
+        stop: ContinueStopKind,
+        current_outcome: Option<ContinueSeatOutcome>,
+    ) -> ContinueReport {
+        let seats = std::mem::take(&mut self.completed);
+        self.build_report(seats, stop, current_outcome)
     }
 
     fn seat_failed(&mut self, exit_code: Option<i32>, stderr: String) -> LaunchChildOutcome {
@@ -2181,6 +2215,11 @@ impl RunningLaunch {
                         return Err(LaunchPlan::ContinueSeats(plan).spawn_error_outcome(err));
                     }
                 };
+                let phase = match plan.first_step_fresh_reason.clone() {
+                    Some(continue_reason) => ContinuePhase::Fresh { continue_reason },
+                    None => ContinuePhase::Resume,
+                };
+                let completed = plan.prior_outcomes.clone();
                 Ok(Self {
                     spawner,
                     active: Some(active),
@@ -2188,8 +2227,8 @@ impl RunningLaunch {
                     continue_run: Some(ContinueRun {
                         plan: *plan,
                         index: 0,
-                        phase: ContinuePhase::Resume,
-                        completed: Vec::new(),
+                        phase,
+                        completed,
                     }),
                     record_last_launch: false,
                     declining: false,
@@ -2343,11 +2382,22 @@ impl RunningLaunch {
                 let stop = ContinueStopKind::Refused {
                     seat: run.current_seat().to_owned(),
                 };
-                let report = run.finish_report(stop, Some(refused));
+                let report = run.snapshot_report(stop, Some(refused));
+                let resume_plan = ContinuePlan {
+                    kind: run.plan.kind,
+                    team: run.plan.team,
+                    lane: run.plan.lane,
+                    opener_label: run.plan.opener_label,
+                    steps: run.plan.steps.split_off(run.index),
+                    live_roles: run.plan.live_roles,
+                    prior_outcomes: run.completed,
+                    first_step_fresh_reason: None,
+                };
                 Some(LaunchPollEvent::Exited(
                     LaunchChildOutcome::ContinueRefused {
                         refusal,
                         report: Box::new(report),
+                        resume_plan: Box::new(resume_plan),
                     },
                 ))
             }
