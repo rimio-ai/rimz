@@ -313,6 +313,8 @@ Use `proptest` for parsers (TOML override values, agent payloads, framing), seri
 - A change that extends a negative test adds its new step after the step the test guards, or in a test of its own: a step that changes the state the guarded step reads (a sweep, a cache fill, a lock) makes the rest of the test prove the new step instead.
 - A change that edits a test's body greps the test name across `docs/` (`rg -n '<test_name>' docs`): a contributing page can cite it as the shape of a rule the edit breaks.
 - A change that adds, removes, or resizes snapshots or a test sweep rereads the `## Tests` section of its subsystem's internals page (`rg -n '^## Tests' docs/internals`), which counts snapshot sizes and sweep widths in prose.
+- A change that adds a rule keyed on a leaf or entry path under `rimz config set` or `unset` (`crates/rimz/src/config/edit.rs::validate_set_key`, `crates/rimz/src/config/edit.rs::validate_unset_key`) applies it to every such path under a table key, and adds a test in `crates/rimz/src/config/edit/tests.rs` that names the parent table key under both verbs: a test of the named key alone passes while the parent path skips the rule.
+- A change that adds a string-typed config key a user can type as a bare number (a byte size, a duration, a budget) lists it in `crates/rimz/src/config/edit.rs::is_string_set_key` and gives it a branch in `crates/rimz/src/config/edit.rs::validate_set_value`, pinned beside the `gc.tmp_floor_min` cases in `crates/rimz/src/config/edit/tests.rs`: otherwise `rimz config set <key> 1024` parses an integer and is refused.
 
 ## Dependency budget
 
