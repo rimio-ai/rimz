@@ -649,13 +649,15 @@ fn broken_machine_files_reports_switched_on_notifications_even_with_broken_theme
 
 #[test]
 fn lenient_load_preserves_notifications_enabled_when_resetting_invalid_table() {
-    for (enabled, body) in [
+    for (enabled, expected_handlers, body) in [
         (
             false,
+            1,
             "[notifications]\nenabled = false\n\n[[notifications.handler]]\nname = \"bad\"\ncommand = \"\"\n",
         ),
         (
             true,
+            0,
             "[notifications]\nenabled = true\n\n[[notifications.handler]]\nname = \"bad\"\ncommand = \"\"\n",
         ),
     ] {
@@ -668,11 +670,19 @@ fn lenient_load_preserves_notifications_enabled_when_resetting_invalid_table() {
             &BTreeMap::new(),
         );
         assert_eq!(loaded.notifications.enabled, enabled, "{body}");
-        assert!(loaded.notifications.handler.is_empty(), "{body}");
+        assert_eq!(
+            loaded.notifications.handler.len(),
+            expected_handlers,
+            "{body}"
+        );
 
         let settings = MachineConfig::load_settings_lenient_from(&path, &theme_path);
         assert_eq!(settings.notifications.enabled, enabled, "{body}");
-        assert!(settings.notifications.handler.is_empty(), "{body}");
+        assert_eq!(
+            settings.notifications.handler.len(),
+            expected_handlers,
+            "{body}"
+        );
     }
 }
 
@@ -4985,4 +4995,25 @@ fn overridden_pack_duplicate_names_do_not_leave_empty_failed_definitions() {
         follower_err.contains("crew:coder") && follower_err.contains("declared by both"),
         "{follower_err}"
     );
+}
+
+#[test]
+fn disabled_notifications_stay_off_and_unvalidated_across_strict_and_lenient_loads() {
+    let dir = tempdir().expect("tempdir");
+    let raw = "[notifications]\nenabled = false\n\n[[notifications.handler]]\nname = \"bad\"\ncommand = \"\"\n";
+    let path = write(&dir, raw);
+    let theme_path = dir.path().join(THEME_FILE);
+    let agents_home = dir.path().join("agents-home");
+
+    let lenient = MachineConfig::load_lenient_from(&path, &agents_home, &BTreeMap::new());
+    assert!(!lenient.notifications.enabled);
+
+    let settings = MachineConfig::load_settings_lenient_from(&path, &theme_path);
+    assert!(!settings.notifications.enabled);
+
+    let strict = MachineConfig::load_from(&path, &agents_home).expect("strict load");
+    assert!(!strict.notifications.enabled);
+
+    let parsed = MachineConfig::parse_text(&path, raw, &agents_home).expect("parse_text");
+    assert!(!parsed.notifications.enabled);
 }

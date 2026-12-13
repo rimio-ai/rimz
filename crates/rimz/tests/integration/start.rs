@@ -1256,8 +1256,6 @@ fn start_opens_the_room_when_the_invalid_notifications_table_is_switched_off() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
-    // The lenient loader still warns and falls back, as it does at runtime; what
-    // a switched-off table must not do is refuse the room.
     assert!(
         !stderr.contains("error: invalid per-machine notifications config"),
         "a switched-off table is a precondition of nothing: {stderr}"
