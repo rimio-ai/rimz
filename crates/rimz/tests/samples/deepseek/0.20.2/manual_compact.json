@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #compaction); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, nonzero context fill from reading notes.txt followed by manual /compact emitting compaction_start/compaction_end (auto=false) and compaction/summary. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "98022628311f5a5c",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601040,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601153,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_MANUAL_COMPACT_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601163,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601167,
@@ -116,7 +80,6 @@
             "time": 1797033602263,
             "data": {
               "message": {
-                "content": [],
                 "source": {
                   "provider": "deepseek-account",
                   "model": "deepseek-flash"
@@ -126,20 +89,10 @@
               "usage": {
                 "inputTokens": 718,
                 "outputTokens": 45,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602268,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "read"
-            }
           }
         ]
       }
@@ -185,17 +138,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
         "rows": [
           {
-            "type": "tool/result",
-            "seq": 22,
-            "time": 1797033602323,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
             "type": "assistant/message",
             "seq": 26,
             "time": 1797033603726,
@@ -203,8 +145,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "loaded."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -221,16 +162,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 28,
-            "time": 1797033603759,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -245,7 +176,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "loaded.",
           "reason": {
             "kind": "completed"
           },
@@ -264,31 +194,11 @@
       "kind": "input",
       "offset_ms": 4851,
       "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "compaction/start",
-            "seq": 29,
-            "time": 1797033604803,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000012",
-              "turn": null
-            }
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 4851,
-      "channel": {
         "type": "hook",
         "event": "compaction_start",
         "payload": {
           "agent_version": "0.2.2-rc.5",
           "auto": false,
-          "compaction_id": "00000000-0000-4000-8000-100000000012",
           "cwd": "/workspace/sample",
           "hook_event_name": "compaction_start",
           "session_id": "00000000-0000-4000-8000-000000000001"
@@ -316,40 +226,8 @@
               "model": "deepseek-flash",
               "usage": {
                 "inputTokens": 15561,
-                "outputTokens": 340,
-                "cacheReadTokens": 0,
-                "cacheWriteTokens": 0
+                "outputTokens": 340
               }
-            }
-          },
-          {
-            "type": "user/message",
-            "seq": 32,
-            "time": 1797033607149,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<compaction summary>"
-                }
-              ],
-              "source": {
-                "kind": "compact-checkpoint"
-              }
-            },
-            "surfaceOp": {
-              "op": "replace",
-              "startSeq": 9,
-              "endSeq": 22
-            }
-          },
-          {
-            "type": "compaction/end",
-            "seq": 33,
-            "time": 1797033607151,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000012",
-              "turn": null
             }
           }
         ]
@@ -364,7 +242,6 @@
         "payload": {
           "agent_version": "0.2.2-rc.5",
           "auto": false,
-          "compaction_id": "00000000-0000-4000-8000-100000000012",
           "cwd": "/workspace/sample",
           "failed": false,
           "hook_event_name": "compaction_end",

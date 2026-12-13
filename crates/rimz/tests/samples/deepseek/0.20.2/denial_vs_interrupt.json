@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, Turn 1 on deepseek-flash interrupted with Escape (reason.kind=aborted, user); no provider denial or refusal was triggered on 0.20.2 (declining an approval ends the turn completed), so state.denial_vs_interrupt stays untested and control.interrupt_confirmed stays met. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "809101e03c295160",
   "steps": [
     {
       "kind": "input",
@@ -68,43 +69,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601855,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601980,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_DENIAL_VS_INTERRUPT_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601985,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601988,
@@ -148,8 +112,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Running the sleep-and-echo command"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -166,39 +129,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 20,
-            "time": 1797033602895,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "bash"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 24,
-            "time": 1797033603720,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 26,
-            "time": 1797033603723,
-            "data": {
-              "reason": {
-                "kind": "aborted",
-                "reason": {
-                  "kind": "user"
-                }
-              }
-            }
           }
         ]
       }
@@ -230,12 +160,8 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "\u23f5 Running the sleep-and-echo command",
           "reason": {
-            "kind": "aborted",
-            "reason": {
-              "kind": "user"
-            }
+            "kind": "aborted"
           },
           "session_id": "00000000-0000-4000-8000-000000000001",
           "turn": 1

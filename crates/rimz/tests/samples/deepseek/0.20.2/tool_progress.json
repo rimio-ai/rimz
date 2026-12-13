@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, single turn running non-editing read calls before editing tracked note.txt with edit. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "4c26f59a1c8d87a3",
   "steps": [
     {
       "kind": "input",
@@ -64,12 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601104,
-            "data": {}
-          },
-          {
             "type": "user/message",
             "seq": 9,
             "time": 1797033601209,
@@ -85,20 +80,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601215,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
           },
           {
             "type": "request/context",
@@ -171,7 +152,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\u23f5 Reading README.md"
+                    "text": "⏵ Reading README.md"
                   }
                 ],
                 "source": {
@@ -183,20 +164,10 @@
               "usage": {
                 "inputTokens": 733,
                 "outputTokens": 46,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602189,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "read"
-            }
           }
         ]
       }
@@ -209,17 +180,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
         "rows": [
           {
-            "type": "tool/result",
-            "seq": 22,
-            "time": 1797033602583,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
             "type": "assistant/message",
             "seq": 26,
             "time": 1797033603714,
@@ -228,7 +188,7 @@
                 "content": [
                   {
                     "type": "text",
-                    "text": "\u23f5 Editing note.txt, alpha to beta"
+                    "text": "⏵ Editing note.txt, alpha to beta"
                   }
                 ],
                 "source": {
@@ -240,20 +200,10 @@
               "usage": {
                 "inputTokens": 197,
                 "outputTokens": 57,
-                "cacheReadTokens": 7808,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7808
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 27,
-            "time": 1797033603721,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "read"
-            }
           }
         ]
       }
@@ -272,27 +222,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "read"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 3808,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 28,
-            "time": 1797033603752,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -325,7 +254,6 @@
             "time": 1797033605201,
             "data": {
               "message": {
-                "content": [],
                 "source": {
                   "provider": "deepseek-account",
                   "model": "deepseek-flash"
@@ -340,15 +268,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 33,
-            "time": 1797033605204,
-            "data": {
-              "callId": "call_0000000000000000003",
-              "name": "edit"
-            }
           }
         ]
       }
@@ -367,27 +286,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "edit"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 5310,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 34,
-            "time": 1797033605254,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000003"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -449,16 +347,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 40,
-            "time": 1797033606243,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -473,7 +361,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "done.",
           "reason": {
             "kind": "completed"
           },
@@ -496,11 +383,11 @@
         },
         {
           "role": "assistant",
-          "text": "\u23f5 Reading README.md"
+          "text": "⏵ Reading README.md"
         },
         {
           "role": "assistant",
-          "text": "\u23f5 Editing note.txt, alpha to beta"
+          "text": "⏵ Editing note.txt, alpha to beta"
         },
         {
           "role": "assistant",

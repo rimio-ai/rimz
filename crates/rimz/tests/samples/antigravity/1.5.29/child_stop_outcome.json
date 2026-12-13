@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#subagents-and-background-tasks, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (both children's step-0 transcript.jsonl and transcript_full.jsonl staged immediately before parent PreInvocation at offset_ms 3255 per the 1.5.29 file-presence observation: absent at the opener, present at the parent's next PreInvocation; SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "e8b669e83d0e8188",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,7 @@
             "type": "USER_INPUT",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:00Z",
-            "content": "<USER_REQUEST>\n<PROMPT_CHILD_STOP_OUTCOME_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+            "content": "<USER_REQUEST>\n<PROMPT_CHILD_STOP_OUTCOME_1>\n</USER_REQUEST>"
           }
         ]
       }
@@ -32,15 +33,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 1,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -57,23 +54,16 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "current_usage": null,
             "remaining_percentage": 100,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
             "used_percentage": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": null,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -83,28 +73,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6263,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102098,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -124,22 +100,15 @@
               "output_tokens": 223
             },
             "remaining_percentage": 98.52724075317383,
-            "total_input_tokens": 15443,
-            "total_output_tokens": 223,
             "used_percentage": 1.4727592468261719
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -149,28 +118,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6260,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102095,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -189,7 +144,6 @@
             "created_at": "2026-12-11T00:00:00Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 10767,
-            "cache_read_tokens": 0,
             "output_tokens": 223,
             "tool_calls": [
               {
@@ -220,23 +174,12 @@
         "type": "hook",
         "event": "PostToolUse:observed",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
           "error": "",
-          "hookEventName": "PostToolUse",
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000034\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "stepIdx": 2,
           "toolCall": {
-            "args": {
-              "Prompt": "Read {{workspace}}/README.md using read_file and reply OK.",
-              "Role": "read readme",
-              "TypeName": "research"
-            },
-            "id": "call_0000000000000000001",
             "name": "invoke_subagent"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
@@ -259,7 +202,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:02Z",
-            "content": "Created At: 2026-12-11T00:00:02Z\nCompleted At: 2026-12-11T00:00:03Z\nCreated the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000034\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response."
+            "content": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000034\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}"
           }
         ]
       }
@@ -271,15 +214,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 0,
           "invocationNum": 0,
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -294,23 +233,12 @@
         "type": "hook",
         "event": "PostToolUse:observed",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
           "error": "",
-          "hookEventName": "PostToolUse",
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000035\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "stepIdx": 3,
           "toolCall": {
-            "args": {
-              "Prompt": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
-              "Role": "read pdf",
-              "TypeName": "research"
-            },
-            "id": "call_0000000000000000002",
             "name": "invoke_subagent"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
@@ -333,7 +261,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:02Z",
-            "content": "Created At: 2026-12-11T00:00:02Z\nCompleted At: 2026-12-11T00:00:03Z\nCreated the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000035\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response."
+            "content": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000035\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}"
           }
         ]
       }
@@ -345,15 +273,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035",
           "conversationId": "00000000-0000-4000-8000-000000000035",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 0,
           "invocationNum": 0,
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -368,15 +292,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 1,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -390,16 +309,7 @@
       "channel": {
         "type": "transcript",
         "path": "brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript.jsonl",
-        "rows": [
-          {
-            "step_index": 0,
-            "source": "SYSTEM",
-            "type": "SYSTEM_MESSAGE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:03Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:03Z sender=00000000-0000-4000-8000-000000000033 priority=MESSAGE_PRIORITY_HIGH content=Read {{workspace}}/README.md using read_file and reply OK.\n</SYSTEM_MESSAGE>"
-          }
-        ]
+        "rows": []
       }
     },
     {
@@ -415,7 +325,7 @@
             "type": "SYSTEM_MESSAGE",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:03Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:03Z sender=00000000-0000-4000-8000-000000000033 priority=MESSAGE_PRIORITY_HIGH content=Read {{workspace}}/README.md using read_file and reply OK.\n</SYSTEM_MESSAGE>"
+            "content": "T"
           }
         ]
       }
@@ -426,16 +336,7 @@
       "channel": {
         "type": "transcript",
         "path": "brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript.jsonl",
-        "rows": [
-          {
-            "step_index": 0,
-            "source": "SYSTEM",
-            "type": "SYSTEM_MESSAGE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:03Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:03Z sender=00000000-0000-4000-8000-000000000033 priority=MESSAGE_PRIORITY_HIGH content=Read {{workspace}}/corrupt.pdf using read_file and describe it.\n</SYSTEM_MESSAGE>"
-          }
-        ]
+        "rows": []
       }
     },
     {
@@ -451,7 +352,7 @@
             "type": "SYSTEM_MESSAGE",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:03Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:03Z sender=00000000-0000-4000-8000-000000000033 priority=MESSAGE_PRIORITY_HIGH content=Read {{workspace}}/corrupt.pdf using read_file and describe it.\n</SYSTEM_MESSAGE>"
+            "content": "T"
           }
         ]
       }
@@ -463,15 +364,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 4,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -495,22 +391,15 @@
               "output_tokens": 223
             },
             "remaining_percentage": 98.52724075317383,
-            "total_input_tokens": 15443,
-            "total_output_tokens": 223,
             "used_percentage": 1.4727592468261719
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -520,42 +409,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6260,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102095,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -576,7 +445,7 @@
             "input_tokens": 2697,
             "cache_read_tokens": 8718,
             "output_tokens": 38,
-            "content": "I have launched both `research` subagents in parallel and am waiting for their results."
+            "content": "I"
           }
         ]
       }
@@ -588,15 +457,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 4,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -611,17 +475,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": false,
-          "hookEventName": "Stop",
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -645,14 +503,10 @@
             "created_at": "2026-12-11T00:00:03Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 3215,
-            "cache_read_tokens": 0,
             "output_tokens": 118,
             "tool_calls": [
               {
-                "name": "read_file",
-                "args": {
-                  "Path": "{{workspace}}/README.md"
-                }
+                "name": "read_file"
               }
             ]
           }
@@ -666,21 +520,12 @@
         "type": "hook",
         "event": "PostToolUse:observed",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
           "error": "",
-          "hookEventName": "PostToolUse",
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Showing lines 1-1 of 1\n1: # sample",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "stepIdx": 2,
           "toolCall": {
-            "args": {
-              "Path": "{{workspace}}/README.md"
-            },
-            "id": "call_0000000000000000003",
             "name": "read_file"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
@@ -703,7 +548,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:04Z",
-            "content": "Created At: 2026-12-11T00:00:04Z\nCompleted At: 2026-12-11T00:00:04Z\nShowing lines 1-1 of 1\n1: # sample"
+            "content": "C"
           }
         ]
       }
@@ -715,15 +560,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 0,
           "invocationNum": 0,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -747,22 +587,15 @@
               "output_tokens": 38
             },
             "remaining_percentage": 98.4762191772461,
-            "total_input_tokens": 15978,
-            "total_output_tokens": 261,
             "used_percentage": 1.5237808227539062
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -772,42 +605,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6259,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102094,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -818,15 +631,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -850,22 +658,15 @@
               "output_tokens": 38
             },
             "remaining_percentage": 98.4762191772461,
-            "total_input_tokens": 15978,
-            "total_output_tokens": 261,
             "used_percentage": 1.5237808227539062
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -875,42 +676,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6258,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102093,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "running"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -929,14 +710,10 @@
             "created_at": "2026-12-11T00:00:03Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 3216,
-            "cache_read_tokens": 0,
             "output_tokens": 155,
             "tool_calls": [
               {
-                "name": "read_file",
-                "args": {
-                  "Path": "{{workspace}}/corrupt.pdf"
-                }
+                "name": "read_file"
               }
             ]
           }
@@ -950,21 +727,12 @@
         "type": "hook",
         "event": "PostToolUse:observed",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035",
           "conversationId": "00000000-0000-4000-8000-000000000035",
-          "cwd": "{{workspace}}",
           "error": "",
-          "hookEventName": "PostToolUse",
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Showing binary file of type application/pdf",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "stepIdx": 2,
           "toolCall": {
-            "args": {
-              "Path": "{{workspace}}/corrupt.pdf"
-            },
-            "id": "call_0000000000000000004",
             "name": "read_file"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript_full.jsonl",
@@ -987,13 +755,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:05Z",
-            "content": "Created At: 2026-12-11T00:00:05Z\nCompleted At: 2026-12-11T00:00:05Z\nShowing binary file of type application/pdf",
-            "media": [
-              {
-                "mime_type": "application/pdf",
-                "uri": "file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/media/step_2_media_0.pdf"
-              }
-            ]
+            "content": "C"
           }
         ]
       }
@@ -1005,15 +767,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035",
           "conversationId": "00000000-0000-4000-8000-000000000035",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 0,
           "invocationNum": 0,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1028,15 +785,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035",
           "conversationId": "00000000-0000-4000-8000-000000000035",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1060,22 +812,15 @@
               "output_tokens": 38
             },
             "remaining_percentage": 98.4762191772461,
-            "total_input_tokens": 15978,
-            "total_output_tokens": 261,
             "used_percentage": 1.5237808227539062
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -1085,42 +830,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6258,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102093,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -1131,17 +856,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000035",
-          "cwd": "{{workspace}}",
           "error": "generating and executing: transport error (InvalidArgument, HTTP 400): Unable to process input: the file or media data is empty, corrupted, or malformed.: INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.",
-          "executionNum": 0,
           "fullyIdle": true,
-          "hookEventName": "Stop",
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "terminationReason": "ERROR",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000035/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -1157,15 +876,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 5,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1189,22 +903,15 @@
               "output_tokens": 38
             },
             "remaining_percentage": 98.4762191772461,
-            "total_input_tokens": 15978,
-            "total_output_tokens": 261,
             "used_percentage": 1.5237808227539062
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -1214,42 +921,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6258,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102093,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "completed"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -1269,22 +956,15 @@
               "output_tokens": 38
             },
             "remaining_percentage": 98.4762191772461,
-            "total_input_tokens": 15978,
-            "total_output_tokens": 261,
             "used_percentage": 1.5237808227539062
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -1294,42 +974,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6257,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102092,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "completed"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -1348,15 +1008,10 @@
             "created_at": "2026-12-11T00:00:04Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 2201,
-            "cache_read_tokens": 1166,
             "output_tokens": 103,
             "tool_calls": [
               {
-                "name": "send_message",
-                "args": {
-                  "Message": "OK",
-                  "Recipient": "00000000-0000-4000-8000-000000000033"
-                }
+                "name": "send_message"
               }
             ]
           }
@@ -1370,22 +1025,12 @@
         "type": "hook",
         "event": "PostToolUse:observed",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
           "error": "",
-          "hookEventName": "PostToolUse",
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Message sent to \"00000000-0000-4000-8000-000000000033\".",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "stepIdx": 4,
           "toolCall": {
-            "args": {
-              "Message": "OK",
-              "Recipient": "00000000-0000-4000-8000-000000000033"
-            },
-            "id": "call_0000000000000000005",
             "name": "send_message"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
@@ -1408,7 +1053,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:06Z",
-            "content": "Created At: 2026-12-11T00:00:06Z\nCompleted At: 2026-12-11T00:00:07Z\nMessage sent to \"00000000-0000-4000-8000-000000000033\"."
+            "content": "C"
           }
         ]
       }
@@ -1420,15 +1065,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1443,15 +1083,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 5,
           "invocationNum": 2,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1475,22 +1110,15 @@
               "output_tokens": 38
             },
             "remaining_percentage": 98.4762191772461,
-            "total_input_tokens": 15978,
-            "total_output_tokens": 411,
             "used_percentage": 1.5237808227539062
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -1500,42 +1128,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6255,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102090,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "completed"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -1552,7 +1160,7 @@
             "type": "SYSTEM_MESSAGE",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:05Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:05Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent read pdf (research) with id \"00000000-0000-4000-8000-000000000035\" encountered an error and has either stopped or failed to start execution: INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.\n</SYSTEM_MESSAGE>"
+            "content": "T"
           }
         ]
       }
@@ -1574,7 +1182,7 @@
             "input_tokens": 2267,
             "cache_read_tokens": 9366,
             "output_tokens": 150,
-            "content": "The `read pdf` subagent encountered an error (`INVALID_ARGUMENT` / code 400: unable to process `corrupt.pdf` as it is empty, corrupted, or malformed). Waiting for the `read readme` subagent to finish."
+            "content": "T"
           }
         ]
       }
@@ -1586,15 +1194,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 5,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1609,15 +1212,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 7,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1641,22 +1239,15 @@
               "output_tokens": 150
             },
             "remaining_percentage": 98.45504760742188,
-            "total_input_tokens": 16200,
-            "total_output_tokens": 411,
             "used_percentage": 1.544952392578125
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -1666,65 +1257,23 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6255,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102090,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "completed"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 8806,
-      "channel": {
-        "type": "transcript",
-        "path": "brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
-        "rows": [
-          {
-            "step_index": 5,
-            "source": "MODEL",
-            "type": "PLANNER_RESPONSE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:07Z",
-            "model": "gemini-4-hydrogen-low",
-            "input_tokens": 2211,
-            "cache_read_tokens": 1318,
-            "output_tokens": 5,
-            "content": "Done."
-          }
-        ]
       }
     },
     {
@@ -1734,15 +1283,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 5,
           "invocationNum": 2,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1766,22 +1310,15 @@
               "output_tokens": 150
             },
             "remaining_percentage": 98.45504760742188,
-            "total_input_tokens": 16200,
-            "total_output_tokens": 411,
             "used_percentage": 1.544952392578125
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -1791,42 +1328,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6255,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102090,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "completed"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -1837,17 +1354,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000034",
-          "cwd": "{{workspace}}",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": true,
-          "hookEventName": "Stop",
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000034/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -1872,22 +1383,15 @@
               "output_tokens": 150
             },
             "remaining_percentage": 98.45504760742188,
-            "total_input_tokens": 16200,
-            "total_output_tokens": 411,
             "used_percentage": 1.544952392578125
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -1897,61 +1401,23 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6254,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102089,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "completed"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "completed"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 10648,
-      "channel": {
-        "type": "transcript",
-        "path": "brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
-        "rows": [
-          {
-            "step_index": 7,
-            "source": "SYSTEM",
-            "type": "SYSTEM_MESSAGE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:08Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:06Z sender=00000000-0000-4000-8000-000000000034 priority=MESSAGE_PRIORITY_HIGH content=OK\n</SYSTEM_MESSAGE>"
-          }
-        ]
       }
     },
     {
@@ -1971,7 +1437,7 @@
             "input_tokens": 2326,
             "cache_read_tokens": 9584,
             "output_tokens": 213,
-            "content": "Both subagents have finished:\n\n1. **`read readme`** ([conversation](conversation://00000000-0000-4000-8000-000000000034)): Succeeded and replied `OK` after reading [README.md](file://{{workspace}}/README.md).\n2. **`read pdf`** ([conversation](conversation://00000000-0000-4000-8000-000000000035)): Failed with `INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed` when attempting to process [corrupt.pdf](file://{{workspace}}/corrupt.pdf)."
+            "content": "B"
           }
         ]
       }
@@ -1983,15 +1449,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 7,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -2006,17 +1467,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000033",
-          "cwd": "{{workspace}}",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": true,
-          "hookEventName": "Stop",
-          "lastUserInput": "<PROMPT_CHILD_STOP_OUTCOME_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000033",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000033/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -2041,22 +1496,15 @@
               "output_tokens": 213
             },
             "remaining_percentage": 98.43053817749023,
-            "total_input_tokens": 16457,
-            "total_output_tokens": 624,
             "used_percentage": 1.5694618225097656
           },
           "conversation_id": "00000000-0000-4000-8000-000000000033",
-          "conversation_title": "Parallel Subagent Research Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -2066,42 +1514,22 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92694795,
-              "reset_in_seconds": 6253,
               "reset_time": "2026-12-11T01:44:24Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.44021204,
-              "reset_in_seconds": 102088,
               "reset_time": "2026-12-12T04:21:39Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000033",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/corrupt.pdf using read_file and describe it.",
               "status": "completed"
             },
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Read {{workspace}}/README.md using read_file and reply OK.",
               "status": "completed"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },

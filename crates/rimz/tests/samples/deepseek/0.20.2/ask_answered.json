@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #permissions-sandboxing-and-approval-flow); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), answering ask_user_question in the pane (user_questions_request -> user_questions_resolved -> tool_end -> turn_end completed); user_questions_resolved carries no answer payload so asks.pane_answers_recorded remains untested. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "4f4c080d063e28a8",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601107,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601219,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_ASK_ANSWERED_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601225,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601228,
@@ -118,8 +82,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Asking which fruit you prefer\nI'll ask you now."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -136,16 +99,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602911,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "ask_user_question",
-              "arguments": "{\"questions\": [{\"id\": \"fruit\", \"question\": \"Which fruit do you prefer?\", \"header\": \"Fruit Preference\", \"options\": [{\"label\": \"Apple\", \"description\": \"Crisp and sweet, great for a quick snack.\"}, {\"label\": \"Banana\", \"description\": \"Soft and creamy, packed with potassium.\"}]}]}"
-            }
           }
         ]
       }
@@ -176,11 +129,9 @@
           "agent_version": "0.2.2-rc.5",
           "ask_kind": "question",
           "cwd": "/workspace/sample",
-          "detail": "Which fruit do you prefer?",
           "hook_event_name": "user_questions_request",
           "questions": [
             {
-              "header": "Fruit Preference",
               "options": [
                 {
                   "description": "Crisp and sweet, great for a quick snack.",
@@ -230,33 +181,6 @@
           ]
         }
       ]
-    },
-    {
-      "kind": "input",
-      "offset_ms": 3947,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 22,
-            "time": 1797033603921,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "{\"answers\":[{\"id\":\"fruit\",\"selected\":[\"Apple\"]}]}"
-                  }
-                ]
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
-      }
     },
     {
       "kind": "input",
@@ -315,8 +239,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Confirming your choice\nYou chose the Apple \u2014 crisp and sweet, a great pick."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -333,16 +256,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 28,
-            "time": 1797033605088,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -357,7 +270,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "\u23f5 Confirming your choice\nYou chose the Apple \u2014 crisp and sweet, a great pick.",
           "reason": {
             "kind": "completed"
           },

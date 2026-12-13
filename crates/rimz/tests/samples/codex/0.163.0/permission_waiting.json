@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #tool-names); verified at openai/codex@rust-v0.163.0 (commit 83086188ae0614bd882818ff1aa23f3194962012, 2026-10-15): codex-rs/hooks/src/schema.rs::PermissionRequestCommandInput, codex-rs/core/src/tools/sandboxing.rs::PermissionRequestPayload::bash, and codex-rs/core/src/tools/hook_names.rs::HookToolName::bash.",
   "clock_epoch": "2026-10-15T12:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "80a46d5bb28964cc",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,6 @@
           "cwd": "/workspace/sample",
           "hook_event_name": "UserPromptSubmit",
           "model": "gpt-5.5-codex",
-          "permission_mode": "default",
           "prompt": "Run the smoke check."
         }
       }
@@ -42,11 +42,8 @@
           "cwd": "/workspace/sample",
           "hook_event_name": "PermissionRequest",
           "model": "gpt-5.5-codex",
-          "permission_mode": "default",
           "tool_name": "Bash",
-          "tool_input": {
-            "command": "echo ok"
-          }
+          "tool_input": {}
         }
       }
     },

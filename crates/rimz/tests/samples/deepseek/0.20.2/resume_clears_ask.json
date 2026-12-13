@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #resume-fork-new-and-clear-behavior); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), killed while held at user_questions_request and restarted with dsh-tui --resume <id> (session_start source=resume clearing the stale ask). Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "743abf565ef14f58",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601017,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601126,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_RESUME_CLEARS_ASK_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601132,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601135,
@@ -144,8 +108,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Asking which fruit you prefer"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -162,16 +125,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602643,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "ask_user_question",
-              "arguments": "{\"questions\": [{\"id\": \"fruit\", \"header\": \"Fruit Choice\", \"question\": \"Which fruit do you prefer?\", \"options\": [{\"label\": \"Apple\", \"description\": \"A crisp, sweet fruit that's easy to snack on.\"}, {\"label\": \"Banana\", \"description\": \"A soft, sweet fruit packed with potassium.\"}]}]}"
-            }
           }
         ]
       }
@@ -186,11 +139,9 @@
           "agent_version": "0.2.2-rc.5",
           "ask_kind": "question",
           "cwd": "/workspace/sample",
-          "detail": "Which fruit do you prefer?",
           "hook_event_name": "user_questions_request",
           "questions": [
             {
-              "header": "Fruit Choice",
               "options": [
                 {
                   "description": "A crisp, sweet fruit that's easy to snack on.",
@@ -216,43 +167,6 @@
         "state": "present",
         "kind": "question",
         "ordinal": 1
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 9286,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 22,
-            "time": 1797033602643,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 24,
-            "time": 1797033602643,
-            "data": {
-              "reason": {
-                "kind": "interrupted"
-              }
-            }
-          },
-          {
-            "type": "session/end-seed",
-            "seq": 25,
-            "time": 1797033609228,
-            "data": {}
-          }
-        ]
       }
     },
     {

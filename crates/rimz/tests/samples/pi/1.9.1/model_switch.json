@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/pi-reference.md (#extension-events, #events-the-adapter-wires, #cli-and-environment); Pi 1.9.1 live capture dated 2026-12-12 (startup on anthropic/claude-haiku-4-5 followed by live /model anthropic/claude-sonnet-4-6 emitting model_select).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "6d51fb7a8ac479ff",
   "steps": [
     {
       "kind": "input",
@@ -23,7 +24,6 @@
           "model": "claude-haiku-4-5",
           "model_provider": "anthropic",
           "provider": "anthropic",
-          "reason": "startup",
           "session_id": "00000000-0000-4000-8000-000000000006",
           "total_tokens": 0
         }
@@ -50,8 +50,7 @@
           "model": "claude-sonnet-4-6",
           "model_provider": "anthropic",
           "provider": "anthropic",
-          "session_id": "00000000-0000-4000-8000-000000000006",
-          "total_tokens": 0
+          "session_id": "00000000-0000-4000-8000-000000000006"
         }
       }
     },

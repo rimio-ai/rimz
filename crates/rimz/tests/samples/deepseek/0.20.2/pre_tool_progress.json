@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, truncated after non-editing read tool_start before tool_end. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "abbb5204e9d78eea",
   "steps": [
     {
       "kind": "input",
@@ -58,81 +59,6 @@
       "kind": "checkpoint",
       "status": "running",
       "last_activity_offset_ms": 2714
-    },
-    {
-      "kind": "input",
-      "offset_ms": 2714,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "session",
-            "version": 4,
-            "id": "00000000-0000-4000-8000-000000000001",
-            "createdAt": 1797033600782,
-            "cwd": "/workspace/sample",
-            "isSeeded": false
-          },
-          {
-            "type": "model/selection",
-            "seq": 3,
-            "time": 1797033600894,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601458,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601556,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_PRE_TOOL_PROGRESS_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601563,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033601566,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "contextWindow": 1048576
-            }
-          }
-        ]
-      }
     }
   ]
 }

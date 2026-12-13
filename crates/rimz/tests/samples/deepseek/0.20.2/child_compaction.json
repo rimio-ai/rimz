@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #compaction, #subagents); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash spawning a deepseek-v4-pro child with modelOverrides.deepseek-v4-pro (contextWindow=83000, maxTokens=4000) that triggers real compaction/start -> compaction/summary -> compaction/end cycles while the parent never compacts; subagents.child_compacting_isolated and subagents.child_compaction_count stay untested because plugin.mjs drops child session/event hooks. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "8c88459e40957d4a",
   "steps": [
     {
       "kind": "input",
@@ -36,16 +37,6 @@
             "createdAt": 1797033600380,
             "cwd": "/workspace/sample",
             "isSeeded": false
-          },
-          {
-            "type": "model/selection",
-            "seq": 4,
-            "time": 1797033600683,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-flash",
-              "reasoningEffort": "low"
-            }
           }
         ]
       }
@@ -76,25 +67,7 @@
           {
             "type": "turn/start",
             "seq": 6,
-            "time": 1797033601214,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 10,
-            "time": 1797033601320,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CHILD_COMPACTION_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
+            "time": 1797033601214
           },
           {
             "type": "request/header",
@@ -154,8 +127,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Spawning compactor subagent and checking the workspace files"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -172,15 +144,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 22,
-            "time": 1797033603293,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "subagent"
-            }
           }
         ]
       }
@@ -192,14 +155,10 @@
         "type": "hook",
         "event": "subagent_start",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000002",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_start",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "spawn",
-          "run_id": "00000000-0000-4000-8000-100000000009",
           "session_id": "00000000-0000-4000-8000-000000000001"
         }
       }
@@ -229,32 +188,9 @@
             "seq": 23,
             "time": 1797033604071,
             "data": {
-              "version": 3,
               "childId": "00000000-0000-4000-8000-000000000002",
-              "childCreatedAt": 1797033604020,
               "mode": "continuable",
-              "label": "Read twelve parts in pairs",
               "name": "compactor"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 24,
-            "time": 1797033604094,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 25,
-            "time": 1797033604098,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "bash"
             }
           }
         ]
@@ -309,46 +245,6 @@
             "parentSession": "00000000-0000-4000-8000-000000000001",
             "isSeeded": false,
             "origin": "subagent"
-          },
-          {
-            "type": "subagent/descriptor",
-            "seq": 0,
-            "time": 1797033604025,
-            "data": {
-              "version": 3,
-              "mode": "continuable",
-              "provider": "spawn",
-              "label": "Read twelve parts in pairs",
-              "agentProvider": "deepseek-account",
-              "agentModel": "deepseek-v4-pro"
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033604067,
-            "data": {}
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 4365,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 28,
-            "time": 1797033604273,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
-              }
-            },
-            "surfaceOp": "append"
           }
         ]
       }
@@ -368,61 +264,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "bash"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 5278,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000002/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033604409,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<user text>"
-                },
-                {
-                  "type": "text",
-                  "text": "<user text>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033604415,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-v4-pro",
-                  "reasoningEffort": "high"
-                }
-              }
-            }
-          },
-          {
-            "type": "request/context",
-            "seq": 14,
-            "time": 1797033604417,
-            "data": {
-              "provider": "deepseek-account",
-              "model": "deepseek-v4-pro",
-              "contextWindow": 83000
-            }
-          }
-        ]
       }
     },
     {
@@ -456,8 +297,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading c1.txt and c2.txt (Step 1)"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -469,48 +309,7 @@
               "usage": {
                 "inputTokens": 986,
                 "outputTokens": 376,
-                "cacheReadTokens": 7296,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 18,
-            "time": 1797033609155,
-            "data": {
-              "callId": "call_0000000000000000004",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/call",
-            "seq": 19,
-            "time": 1797033609158,
-            "data": {
-              "callId": "call_0000000000000000005",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 20,
-            "time": 1797033609189,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000004"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/result",
-            "seq": 21,
-            "time": 1797033609208,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000005"
+                "cacheReadTokens": 7296
               }
             },
             "surfaceOp": "append"
@@ -523,8 +322,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading c3.txt and c4.txt (Step 2)"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -536,48 +334,7 @@
               "usage": {
                 "inputTokens": 3306,
                 "outputTokens": 112,
-                "cacheReadTokens": 8576,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 26,
-            "time": 1797033611305,
-            "data": {
-              "callId": "call_0000000000000000006",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/call",
-            "seq": 27,
-            "time": 1797033611307,
-            "data": {
-              "callId": "call_0000000000000000007",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 28,
-            "time": 1797033611331,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000006"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/result",
-            "seq": 29,
-            "time": 1797033611344,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000007"
+                "cacheReadTokens": 8576
               }
             },
             "surfaceOp": "append"
@@ -590,8 +347,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading c5.txt and c6.txt (Step 3)"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -603,48 +359,7 @@
               "usage": {
                 "inputTokens": 3314,
                 "outputTokens": 93,
-                "cacheReadTokens": 11904,
-                "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 34,
-            "time": 1797033613704,
-            "data": {
-              "callId": "call_0000000000000000008",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/call",
-            "seq": 35,
-            "time": 1797033613707,
-            "data": {
-              "callId": "call_0000000000000000009",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 36,
-            "time": 1797033613726,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000008"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/result",
-            "seq": 37,
-            "time": 1797033613736,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000009"
+                "cacheReadTokens": 11904
               }
             },
             "surfaceOp": "append"
@@ -657,8 +372,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading c7.txt and c8.txt (Step 4)"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -670,60 +384,10 @@
               "usage": {
                 "inputTokens": 3303,
                 "outputTokens": 93,
-                "cacheReadTokens": 15232,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 15232
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 42,
-            "time": 1797033615478,
-            "data": {
-              "callId": "call_0000000000000000010",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/call",
-            "seq": 43,
-            "time": 1797033615480,
-            "data": {
-              "callId": "call_0000000000000000011",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 44,
-            "time": 1797033615501,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000010"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/result",
-            "seq": 45,
-            "time": 1797033615515,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000011"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "compaction/start",
-            "seq": 47,
-            "time": 1797033615546,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000033",
-              "turn": 1
-            }
           },
           {
             "type": "compaction/summary",
@@ -736,48 +400,8 @@
               "usage": {
                 "inputTokens": 468,
                 "outputTokens": 2560,
-                "cacheReadTokens": 8192,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 8192
               }
-            }
-          },
-          {
-            "type": "user/message",
-            "seq": 50,
-            "time": 1797033638863,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<compaction summary>"
-                }
-              ],
-              "source": {
-                "kind": "compact-checkpoint"
-              }
-            },
-            "surfaceOp": {
-              "op": "replace",
-              "startSeq": 9,
-              "endSeq": 12
-            }
-          },
-          {
-            "type": "compaction/end",
-            "seq": 51,
-            "time": 1797033638864,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000033",
-              "turn": 1
-            }
-          },
-          {
-            "type": "compaction/start",
-            "seq": 52,
-            "time": 1797033638866,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000035",
-              "turn": 1
             }
           },
           {
@@ -791,52 +415,7 @@
               "usage": {
                 "inputTokens": 1046,
                 "outputTokens": 1070,
-                "cacheReadTokens": 7296,
-                "cacheWriteTokens": 0
-              }
-            }
-          },
-          {
-            "type": "user/message",
-            "seq": 55,
-            "time": 1797033648110,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<compaction summary>"
-                }
-              ],
-              "source": {
-                "kind": "compact-checkpoint"
-              }
-            },
-            "surfaceOp": {
-              "op": "replace",
-              "startSeq": 50,
-              "endSeq": 50
-            }
-          },
-          {
-            "type": "compaction/end",
-            "seq": 56,
-            "time": 1797033648110,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000035",
-              "turn": 1
-            }
-          },
-          {
-            "type": "request/header",
-            "seq": 60,
-            "time": 1797033648124,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-v4-pro",
-                  "reasoningEffort": "high"
-                }
+                "cacheReadTokens": 7296
               }
             }
           },
@@ -848,8 +427,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading c9.txt and c10.txt (Step 5)"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -861,60 +439,10 @@
               "usage": {
                 "inputTokens": 14836,
                 "outputTokens": 138,
-                "cacheReadTokens": 7296,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7296
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 63,
-            "time": 1797033651849,
-            "data": {
-              "callId": "call_0000000000000000012",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/call",
-            "seq": 64,
-            "time": 1797033651851,
-            "data": {
-              "callId": "call_0000000000000000013",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 65,
-            "time": 1797033651880,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000012"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/result",
-            "seq": 66,
-            "time": 1797033651893,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000013"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "compaction/start",
-            "seq": 68,
-            "time": 1797033651926,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000043",
-              "turn": 1
-            }
           },
           {
             "type": "compaction/summary",
@@ -927,48 +455,8 @@
               "usage": {
                 "inputTokens": 4479,
                 "outputTokens": 621,
-                "cacheReadTokens": 7424,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7424
               }
-            }
-          },
-          {
-            "type": "user/message",
-            "seq": 71,
-            "time": 1797033657759,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<compaction summary>"
-                }
-              ],
-              "source": {
-                "kind": "compact-checkpoint"
-              }
-            },
-            "surfaceOp": {
-              "op": "replace",
-              "startSeq": 55,
-              "endSeq": 21
-            }
-          },
-          {
-            "type": "compaction/end",
-            "seq": 72,
-            "time": 1797033657761,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000043",
-              "turn": 1
-            }
-          },
-          {
-            "type": "compaction/start",
-            "seq": 73,
-            "time": 1797033657763,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000045",
-              "turn": 1
             }
           },
           {
@@ -982,52 +470,7 @@
               "usage": {
                 "inputTokens": 973,
                 "outputTokens": 1636,
-                "cacheReadTokens": 7424,
-                "cacheWriteTokens": 0
-              }
-            }
-          },
-          {
-            "type": "user/message",
-            "seq": 76,
-            "time": 1797033671265,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<compaction summary>"
-                }
-              ],
-              "source": {
-                "kind": "compact-checkpoint"
-              }
-            },
-            "surfaceOp": {
-              "op": "replace",
-              "startSeq": 71,
-              "endSeq": 71
-            }
-          },
-          {
-            "type": "compaction/end",
-            "seq": 77,
-            "time": 1797033671266,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000045",
-              "turn": 1
-            }
-          },
-          {
-            "type": "request/header",
-            "seq": 79,
-            "time": 1797033671286,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-v4-pro",
-                  "reasoningEffort": "high"
-                }
+                "cacheReadTokens": 7424
               }
             }
           },
@@ -1039,8 +482,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Reading c11.txt and c12.txt (Step 6)"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -1052,60 +494,10 @@
               "usage": {
                 "inputTokens": 14532,
                 "outputTokens": 93,
-                "cacheReadTokens": 7424,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7424
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 82,
-            "time": 1797033674634,
-            "data": {
-              "callId": "call_0000000000000000014",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/call",
-            "seq": 83,
-            "time": 1797033674637,
-            "data": {
-              "callId": "call_0000000000000000015",
-              "name": "read"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 84,
-            "time": 1797033674664,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000014"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/result",
-            "seq": 85,
-            "time": 1797033674681,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000015"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "compaction/start",
-            "seq": 87,
-            "time": 1797033674708,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000051",
-              "turn": 1
-            }
           },
           {
             "type": "compaction/summary",
@@ -1118,71 +510,7 @@
               "usage": {
                 "inputTokens": 4149,
                 "outputTokens": 615,
-                "cacheReadTokens": 7552,
-                "cacheWriteTokens": 0
-              }
-            }
-          },
-          {
-            "type": "user/message",
-            "seq": 90,
-            "time": 1797033679796,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<compaction summary>"
-                }
-              ],
-              "source": {
-                "kind": "compact-checkpoint"
-              }
-            },
-            "surfaceOp": {
-              "op": "replace",
-              "startSeq": 76,
-              "endSeq": 29
-            }
-          },
-          {
-            "type": "compaction/end",
-            "seq": 91,
-            "time": 1797033679796,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000051",
-              "turn": 1
-            }
-          },
-          {
-            "type": "compaction/start",
-            "seq": 92,
-            "time": 1797033679798,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000053",
-              "turn": 1
-            }
-          },
-          {
-            "type": "compaction/end",
-            "seq": 94,
-            "time": 1797033696412,
-            "data": {
-              "compactionId": "00000000-0000-4000-8000-100000000053",
-              "turn": 1,
-              "error": "summary is not smaller than the shadowed content (624 estimated framed tokens >= 624)"
-            }
-          },
-          {
-            "type": "request/header",
-            "seq": 96,
-            "time": 1797033696431,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-v4-pro",
-                  "reasoningEffort": "high"
-                }
+                "cacheReadTokens": 7552
               }
             }
           },
@@ -1194,8 +522,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "<assistant text>"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -1207,21 +534,10 @@
               "usage": {
                 "inputTokens": 14335,
                 "outputTokens": 155,
-                "cacheReadTokens": 7680,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7680
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 100,
-            "time": 1797033700251,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -1241,8 +557,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Waiting for compactor to finish its six read steps"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -1259,15 +574,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 33,
-            "time": 1797033605213,
-            "data": {
-              "callId": "call_0000000000000000003",
-              "name": "wait_agent"
-            }
           },
           {
             "type": "tool/result",
@@ -1290,15 +596,10 @@
         "type": "hook",
         "event": "subagent_end",
         "payload": {
-          "agent_version": "0.2.2-rc.5",
           "child_id": "00000000-0000-4000-8000-000000000002",
           "cwd": "/workspace/sample",
           "hook_event_name": "subagent_end",
-          "last_assistant_message": "<assistant text>",
-          "local": true,
           "parent_session_id": "00000000-0000-4000-8000-000000000001",
-          "provider": "spawn",
-          "run_id": "00000000-0000-4000-8000-100000000009",
           "session_id": "00000000-0000-4000-8000-000000000001",
           "stop_reason": "completed"
         }
@@ -1349,8 +650,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "<assistant text>"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -1367,16 +667,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 43,
-            "time": 1797033702365,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -1391,7 +681,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "<assistant text>",
           "reason": {
             "kind": "completed"
           },

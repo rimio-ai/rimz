@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/pi-reference.md (#auth-file, #cli-authentication, #extension-events, #events-the-adapter-wires); Pi 1.9.1 live capture dated 2026-12-12 (isolated scratch agent dir seeded with a placeholder anthropic api_key entry in auth.json, then logged out offline with pi auth logout anthropic which writes {}; placeholder value replaced with <REDACTED_API_KEY>).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "62c50185c566d6e9",
   "steps": [
     {
       "kind": "input",
@@ -13,7 +14,7 @@
       "channel": {
         "type": "file",
         "path": "auth.json",
-        "content": "{\"anthropic\":{\"type\":\"api_key\",\"key\":\"<REDACTED_API_KEY>\"}}\n"
+        "content": "{\"anthropic\":{\"type\":\"api_key\"}}"
       }
     },
     {
@@ -32,7 +33,6 @@
           "model": "claude-haiku-4-5",
           "model_provider": "anthropic",
           "provider": "anthropic",
-          "reason": "startup",
           "session_id": "00000000-0000-4000-8000-000000000009",
           "total_tokens": 0
         }

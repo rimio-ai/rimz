@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; single turn followed by /exit emitting session_ended with reason dispose).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "c4cf36abac606c98",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -41,7 +41,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -63,12 +62,7 @@
           "worktree_path": "/workspace/sample",
           "session_name": "Reply with just \"ok\"",
           "agent_version": "2.5.1",
-          "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
-          "effort": "low",
-          "model_display_name": "DeepSeek V4.1 Flash Free",
-          "context_window": 200000,
-          "context_capacity": 200000
+          "model_display_name": "DeepSeek V4.1 Flash Free"
         }
       }
     },
@@ -86,7 +80,6 @@
           "session_name": "Reply with just \"ok\"",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -119,7 +112,6 @@
           "session_name": "Reply with just \"ok\"",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -128,8 +120,7 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 1408,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4900,
-          "reason": "dispose"
+          "total_tokens": 4900
         }
       }
     },

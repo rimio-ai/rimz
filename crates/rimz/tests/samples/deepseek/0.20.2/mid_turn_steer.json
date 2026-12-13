@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, follow-up steering prompt queued mid-turn during bash execution emitting turn_start state_snapshot. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "fa3f4c3581186b72",
   "steps": [
     {
       "kind": "input",
@@ -71,43 +72,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033600675,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033600782,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_MID_TURN_STEER_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033600788,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033600791,
@@ -151,8 +115,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Running the sleep command and capturing output\nI'll run that command now."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -166,26 +129,6 @@
                 "outputTokens": 81,
                 "cacheReadTokens": 7168,
                 "cacheWriteTokens": 0
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602045,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "bash"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 25,
-            "time": 1797033607180,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
               }
             },
             "surfaceOp": "append"
@@ -208,33 +151,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "bash"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 7258,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "user/message",
-            "seq": 29,
-            "time": 1797033607210,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_MID_TURN_STEER_2>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -276,8 +192,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Appending STEERED to the command output\nI'll re-run it with `STEERED` appended."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -289,20 +204,10 @@
               "usage": {
                 "inputTokens": 191,
                 "outputTokens": 216,
-                "cacheReadTokens": 7808,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7808
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 32,
-            "time": 1797033608939,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "bash"
-            }
           }
         ]
       }
@@ -321,27 +226,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "bash"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 14110,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 35,
-            "time": 1797033614078,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -376,8 +260,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "Done. Output:\n\n```\nready\nSTEERED\n```"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -394,16 +277,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 41,
-            "time": 1797033614993,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -418,7 +291,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "Done. Output:\n\n```\nready\nSTEERED\n```",
           "reason": {
             "kind": "completed"
           },

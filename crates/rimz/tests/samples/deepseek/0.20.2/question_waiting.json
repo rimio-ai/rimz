@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #permissions-sandboxing-and-approval-flow, #session-identity-storage-and-transcripts); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), truncated at user_questions_request with preceding assistant text and labeled/described options. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "b3431a8364fef858",
   "steps": [
     {
       "kind": "input",
@@ -68,43 +69,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601119,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601239,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_QUESTION_WAITING_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601245,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601247,
@@ -122,8 +86,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "We need to choose a config format before we proceed."
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -140,16 +103,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033602733,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "ask_user_question",
-              "arguments": "{\"questions\": [{\"id\": \"config_format\", \"header\": \"Config Format\", \"question\": \"Which config format should we use?\", \"options\": [{\"label\": \"JSON\", \"description\": \"Strict, widely supported, and easy for machines to parse.\"}, {\"label\": \"YAML\", \"description\": \"Human-friendly with comments and less punctuation.\"}], \"multi_select\": false}]}"
-            }
           }
         ]
       }
@@ -180,11 +133,9 @@
           "agent_version": "0.2.2-rc.5",
           "ask_kind": "question",
           "cwd": "/workspace/sample",
-          "detail": "Which config format should we use?",
           "hook_event_name": "user_questions_request",
           "questions": [
             {
-              "header": "Config Format",
               "options": [
                 {
                   "description": "Strict, widely supported, and easy for machines to parse.",

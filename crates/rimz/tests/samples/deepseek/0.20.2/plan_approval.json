@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #permission-presets-and-plan-mode); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), /plan toggled on (plan/mode active=true) then exit_plan_mode held at user_questions_request (ask_kind=plan_approval, request_id=plan-review). Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "0fc874bc249b6a7b",
   "steps": [
     {
       "kind": "input",
@@ -68,51 +69,6 @@
             }
           },
           {
-            "type": "plan/mode",
-            "seq": 5,
-            "time": 1797033602082,
-            "data": {
-              "active": true
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 8,
-            "time": 1797033603245,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 12,
-            "time": 1797033603385,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_PLAN_APPROVAL_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 16,
-            "time": 1797033603391,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 17,
             "time": 1797033603393,
@@ -156,8 +112,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Inspecting README.md to ground the plan"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -168,41 +123,10 @@
               },
               "usage": {
                 "inputTokens": 8482,
-                "outputTokens": 149,
-                "cacheReadTokens": 0,
-                "cacheWriteTokens": 0
+                "outputTokens": 149
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 24,
-            "time": 1797033604959,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "bash"
-            }
-          },
-          {
-            "type": "tool/result",
-            "seq": 27,
-            "time": 1797033605435,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000001"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 28,
-            "time": 1797033605438,
-            "data": {
-              "callId": "call_0000000000000000002",
-              "name": "read"
-            }
           }
         ]
       }
@@ -222,27 +146,6 @@
           "session_id": "00000000-0000-4000-8000-000000000001",
           "tool_name": "bash"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 5524,
-      "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "tool/result",
-            "seq": 29,
-            "time": 1797033605471,
-            "data": {
-              "message": {
-                "toolCallId": "call_0000000000000000002"
-              }
-            },
-            "surfaceOp": "append"
-          }
-        ]
       }
     },
     {
@@ -293,8 +196,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Planning the two-step README edit and verification"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -311,16 +213,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 34,
-            "time": 1797033609564,
-            "data": {
-              "callId": "call_0000000000000000003",
-              "name": "exit_plan_mode",
-              "arguments": "{\"plan\": \"# Add a One-Line Bullet to README.md\"}"
-            }
           }
         ]
       }
@@ -351,11 +243,9 @@
           "agent_version": "0.2.2-rc.5",
           "ask_kind": "plan_approval",
           "cwd": "/workspace/sample",
-          "detail": "Approve this plan and leave plan mode?",
           "hook_event_name": "user_questions_request",
           "questions": [
             {
-              "header": "Plan review",
               "options": [
                 {
                   "description": "Leave plan mode; the plan is carried out from the next step.",

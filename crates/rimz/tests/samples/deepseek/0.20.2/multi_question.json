@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #permissions-sandboxing-and-approval-flow); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write), truncated at user_questions_request carrying two questions with multi_select=true on the second question. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "4e5d2e63a72b0270",
   "steps": [
     {
       "kind": "input",
@@ -68,43 +69,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601656,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601755,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_MULTI_QUESTION_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601762,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601765,
@@ -148,8 +112,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "\u23f5 Asking the user about color and toppings in one call"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -166,16 +129,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "tool/call",
-            "seq": 21,
-            "time": 1797033604125,
-            "data": {
-              "callId": "call_0000000000000000001",
-              "name": "ask_user_question",
-              "arguments": "{\"questions\": [{\"id\": \"color\", \"header\": \"Color\", \"question\": \"Which color do you prefer?\", \"options\": [{\"label\": \"Red\", \"description\": \"A bold, warm color often linked to energy and passion.\"}, {\"label\": \"Blue\", \"description\": \"A cool, calm color often linked to trust and stability.\"}], \"multi_select\": false}, {\"id\": \"toppings\", \"header\": \"Toppings\", \"question\": \"Which toppings do you want?\", \"options\": [{\"label\": \"Cheese\", \"description\": \"A rich, melty topping that adds a savory flavor.\"}, {\"label\": \"Peppers\", \"description\": \"A zesty vegetable topping that adds a bit of heat.\"}], \"multi_select\": true}]}"
-            }
           }
         ]
       }
@@ -190,11 +143,9 @@
           "agent_version": "0.2.2-rc.5",
           "ask_kind": "question",
           "cwd": "/workspace/sample",
-          "detail": "Which color do you prefer?",
           "hook_event_name": "user_questions_request",
           "questions": [
             {
-              "header": "Color",
               "options": [
                 {
                   "description": "A bold, warm color often linked to energy and passion.",
@@ -208,7 +159,6 @@
               "question": "Which color do you prefer?"
             },
             {
-              "header": "Toppings",
               "multi_select": true,
               "options": [
                 {

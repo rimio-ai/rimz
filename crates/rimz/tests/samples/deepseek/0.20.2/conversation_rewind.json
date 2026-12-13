@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #resume-fork-new-and-clear-behavior); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, /rewind to Turn 2 followed by replacement Turn 3; dsh-tui implements /rewind by ending the parent session and promoting a seeded forked child session (parentSession, forked=true), which rotates the session id so state.rewind_updates_card stays untested. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "a1d86a86d9c20bfe",
   "steps": [
     {
       "kind": "input",
@@ -64,43 +65,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601125,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601272,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CONVERSATION_REWIND_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601281,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601285,
@@ -123,7 +87,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "ALPHA",
           "reason": {
             "kind": "completed"
           },
@@ -147,8 +110,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "ALPHA"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -160,27 +122,10 @@
               "usage": {
                 "inputTokens": 713,
                 "outputTokens": 4,
-                "cacheReadTokens": 7168,
-                "cacheWriteTokens": 0
+                "cacheReadTokens": 7168
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033602450,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
-          },
-          {
-            "type": "turn/start",
-            "seq": 24,
-            "time": 1797033603276,
-            "data": {}
           }
         ]
       }
@@ -209,23 +154,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000001/session.v4.jsonl",
         "rows": [
           {
-            "type": "user/message",
-            "seq": 27,
-            "time": 1797033603326,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CONVERSATION_REWIND_2>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
             "type": "assistant/message",
             "seq": 29,
             "time": 1797033604139,
@@ -233,8 +161,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "BETA"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -251,16 +178,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 31,
-            "time": 1797033604143,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -275,7 +192,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "BETA",
           "reason": {
             "kind": "completed"
           },
@@ -317,43 +233,6 @@
             }
           },
           {
-            "type": "turn/start",
-            "seq": 5,
-            "time": 1797033601125,
-            "data": {}
-          },
-          {
-            "type": "user/message",
-            "seq": 9,
-            "time": 1797033601272,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CONVERSATION_REWIND_1>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 13,
-            "time": 1797033601281,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "request/context",
             "seq": 14,
             "time": 1797033601285,
@@ -371,8 +250,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "ALPHA"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -389,16 +267,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 22,
-            "time": 1797033602450,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           },
           {
             "type": "session/end-seed",
@@ -450,22 +318,6 @@
       "kind": "input",
       "offset_ms": 8100,
       "channel": {
-        "type": "session_file",
-        "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000002/session.v4.jsonl",
-        "rows": [
-          {
-            "type": "turn/start",
-            "seq": 28,
-            "time": 1797033608034,
-            "data": {}
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 8100,
-      "channel": {
         "type": "hook",
         "event": "turn_start",
         "payload": {
@@ -486,37 +338,6 @@
         "path": "sessions/--workspace-sample--/00000000-0000-4000-8000-000000000002/session.v4.jsonl",
         "rows": [
           {
-            "type": "user/message",
-            "seq": 31,
-            "time": 1797033608104,
-            "data": {
-              "content": [
-                {
-                  "type": "text",
-                  "text": "<PROMPT_CONVERSATION_REWIND_3>"
-                }
-              ],
-              "source": {
-                "kind": "user"
-              }
-            },
-            "surfaceOp": "append"
-          },
-          {
-            "type": "request/header",
-            "seq": 32,
-            "time": 1797033608108,
-            "data": {
-              "header": {
-                "config": {
-                  "provider": "deepseek-account",
-                  "model": "deepseek-flash",
-                  "reasoningEffort": "low"
-                }
-              }
-            }
-          },
-          {
             "type": "assistant/message",
             "seq": 34,
             "time": 1797033609074,
@@ -524,8 +345,7 @@
               "message": {
                 "content": [
                   {
-                    "type": "text",
-                    "text": "GAMMA"
+                    "type": "text"
                   }
                 ],
                 "source": {
@@ -542,16 +362,6 @@
               }
             },
             "surfaceOp": "append"
-          },
-          {
-            "type": "turn/end",
-            "seq": 36,
-            "time": 1797033609079,
-            "data": {
-              "reason": {
-                "kind": "completed"
-              }
-            }
           }
         ]
       }
@@ -566,7 +376,6 @@
           "agent_version": "0.2.2-rc.5",
           "cwd": "/workspace/sample",
           "hook_event_name": "turn_end",
-          "last_assistant_message": "GAMMA",
           "reason": {
             "kind": "completed"
           },

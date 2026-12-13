@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#subagents-and-background-tasks, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (child step-0 transcript.jsonl and transcript_full.jsonl staged immediately before parent PreInvocation at offset_ms 2769 per the 1.5.29 file-presence observation: absent at the opener, present at the parent's next PreInvocation; SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "c2e259307619f3ad",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,7 @@
             "type": "USER_INPUT",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:00Z",
-            "content": "<USER_REQUEST>\n<PROMPT_PARENT_PARKED_CHILD_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-11T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Hydrogen (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+            "content": "<USER_REQUEST>\n<PROMPT_PARENT_PARKED_CHILD_1>\n</USER_REQUEST>"
           }
         ]
       }
@@ -32,15 +33,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 1,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -57,36 +54,17 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "current_usage": null,
             "remaining_percentage": 100,
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
             "used_percentage": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": null,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000031",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -105,7 +83,6 @@
             "created_at": "2026-12-11T00:00:00Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 10784,
-            "cache_read_tokens": 0,
             "output_tokens": 196,
             "tool_calls": [
               {
@@ -128,23 +105,12 @@
         "type": "hook",
         "event": "PostToolUse:observed",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
           "error": "",
-          "hookEventName": "PostToolUse",
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000032\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "stepIdx": 2,
           "toolCall": {
-            "args": {
-              "Prompt": "Run the command `sleep 6 && echo child_done` using `run_command`, then end your turn with the final text `CHILD_DONE`. Do not call `send_message`.",
-              "Role": "sleep task",
-              "TypeName": "research"
-            },
-            "id": "call_0000000000000000001",
             "name": "invoke_subagent"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
@@ -167,7 +133,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:02Z",
-            "content": "Created At: 2026-12-11T00:00:02Z\nCompleted At: 2026-12-11T00:00:02Z\nCreated the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000032\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response."
+            "content": "Created the following subagent:\n{\n  \"conversationId\":  \"00000000-0000-4000-8000-000000000032\",\n  \"logAbsoluteUri\":  \"file://{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript.jsonl\",\n  \"workspaceUris\":  [\n    \"file://{{workspace}}\"\n  ]\n}"
           }
         ]
       }
@@ -179,15 +145,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 1,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -202,15 +163,11 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032",
           "conversationId": "00000000-0000-4000-8000-000000000032",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 0,
           "invocationNum": 0,
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -224,16 +181,7 @@
       "channel": {
         "type": "transcript",
         "path": "brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript.jsonl",
-        "rows": [
-          {
-            "step_index": 0,
-            "source": "SYSTEM",
-            "type": "SYSTEM_MESSAGE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:02Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:02Z sender=00000000-0000-4000-8000-000000000031 priority=MESSAGE_PRIORITY_HIGH content=Run the command `sleep 6 && echo child_done` using `run_command`, then end your turn with the final text `CHILD_DONE`. Do not call `send_message`.\n</SYSTEM_MESSAGE>"
-          }
-        ]
+        "rows": []
       }
     },
     {
@@ -249,7 +197,7 @@
             "type": "SYSTEM_MESSAGE",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:02Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:02Z sender=00000000-0000-4000-8000-000000000031 priority=MESSAGE_PRIORITY_HIGH content=Run the command `sleep 6 && echo child_done` using `run_command`, then end your turn with the final text `CHILD_DONE`. Do not call `send_message`.\n</SYSTEM_MESSAGE>"
+            "content": "T"
           }
         ]
       }
@@ -261,15 +209,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -293,22 +236,15 @@
               "output_tokens": 196
             },
             "remaining_percentage": 98.52590560913086,
-            "total_input_tokens": 15457,
-            "total_output_tokens": 196,
             "used_percentage": 1.4740943908691406
           },
           "conversation_id": "00000000-0000-4000-8000-000000000031",
-          "conversation_title": "Spawn Research Subagent For Sleep Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -318,28 +254,14 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92064095,
-              "reset_in_seconds": 5896,
               "reset_time": "2026-12-11T01:38:19Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43920186,
-              "reset_in_seconds": 101731,
               "reset_time": "2026-12-12T04:15:34Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000031",
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -359,22 +281,15 @@
               "output_tokens": 196
             },
             "remaining_percentage": 98.52590560913086,
-            "total_input_tokens": 15457,
-            "total_output_tokens": 196,
             "used_percentage": 1.4740943908691406
           },
           "conversation_id": "00000000-0000-4000-8000-000000000031",
-          "conversation_title": "Spawn Research Subagent For Sleep Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -384,36 +299,19 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92064095,
-              "reset_in_seconds": 5895,
               "reset_time": "2026-12-11T01:38:19Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43920186,
-              "reset_in_seconds": 101730,
               "reset_time": "2026-12-12T04:15:34Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000031",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Run the command `sleep 6 && echo child_done` using `run_command`, then end your turn with the final text `CHILD_DONE`. Do not call `send_message`.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -434,7 +332,7 @@
             "input_tokens": 2459,
             "cache_read_tokens": 8735,
             "output_tokens": 23,
-            "content": "WAITING_FOR_CHILD"
+            "content": "W"
           }
         ]
       }
@@ -446,15 +344,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -469,17 +362,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": false,
-          "hookEventName": "Stop",
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -504,22 +391,15 @@
               "output_tokens": 23
             },
             "remaining_percentage": 98.49233627319336,
-            "total_input_tokens": 15809,
-            "total_output_tokens": 219,
             "used_percentage": 1.5076637268066406
           },
           "conversation_id": "00000000-0000-4000-8000-000000000031",
-          "conversation_title": "Spawn Research Subagent For Sleep Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -529,36 +409,19 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92064095,
-              "reset_in_seconds": 5894,
               "reset_time": "2026-12-11T01:38:19Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43920186,
-              "reset_in_seconds": 101729,
               "reset_time": "2026-12-12T04:15:34Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000031",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Run the command `sleep 6 && echo child_done` using `run_command`, then end your turn with the final text `CHILD_DONE`. Do not call `send_message`.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -592,16 +455,10 @@
             "created_at": "2026-12-11T00:00:02Z",
             "model": "gemini-4-hydrogen-low",
             "input_tokens": 3228,
-            "cache_read_tokens": 0,
             "output_tokens": 182,
             "tool_calls": [
               {
-                "name": "run_command",
-                "args": {
-                  "CommandLine": "sleep 6 && echo child_done",
-                  "WaitMsBeforeAsync": 10000,
-                  "toolSummary": "Sleep and echo child_done"
-                }
+                "name": "run_command"
               }
             ]
           }
@@ -615,23 +472,12 @@
         "type": "hook",
         "event": "PostToolUse:mutating",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032",
           "conversationId": "00000000-0000-4000-8000-000000000032",
-          "cwd": "{{workspace}}",
           "error": "",
-          "hookEventName": "PostToolUse",
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "result": "Command exited with code 0.\n\nCommand output:\nchild_done\r\n",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "stepIdx": 2,
           "toolCall": {
-            "args": {
-              "CommandLine": "sleep 6 && echo child_done",
-              "WaitMsBeforeAsync": 10000,
-              "toolSummary": "Sleep and echo child_done"
-            },
-            "id": "call_0000000000000000002",
             "name": "run_command"
           },
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript_full.jsonl",
@@ -654,7 +500,7 @@
             "type": "GENERIC",
             "status": "DONE",
             "created_at": "2026-12-11T00:00:04Z",
-            "content": "Created At: 2026-12-11T00:00:04Z\nCompleted At: 2026-12-11T00:00:11Z\nCommand exited with code 0.\n\nCommand output:\nchild_done\r\n"
+            "content": "C"
           }
         ]
       }
@@ -666,15 +512,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032",
           "conversationId": "00000000-0000-4000-8000-000000000032",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 0,
           "invocationNum": 0,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -689,15 +530,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032",
           "conversationId": "00000000-0000-4000-8000-000000000032",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -709,40 +545,13 @@
       "kind": "input",
       "offset_ms": 14928,
       "channel": {
-        "type": "transcript",
-        "path": "brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript_full.jsonl",
-        "rows": [
-          {
-            "step_index": 3,
-            "source": "MODEL",
-            "type": "PLANNER_RESPONSE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:11Z",
-            "model": "gemini-4-hydrogen-low",
-            "input_tokens": 2267,
-            "cache_read_tokens": 1179,
-            "output_tokens": 34,
-            "content": "CHILD_DONE"
-          }
-        ]
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 14928,
-      "channel": {
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032",
           "conversationId": "00000000-0000-4000-8000-000000000032",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 3,
           "invocationNum": 1,
           "lastUserInput": "",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -757,17 +566,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000032",
-          "cwd": "{{workspace}}",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": true,
-          "hookEventName": "Stop",
           "lastUserInput": "",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000032/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -783,15 +586,10 @@
         "type": "hook",
         "event": "PreInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PreInvocation",
           "initialNumSteps": 4,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -815,22 +613,15 @@
               "output_tokens": 23
             },
             "remaining_percentage": 98.49233627319336,
-            "total_input_tokens": 15809,
-            "total_output_tokens": 219,
             "used_percentage": 1.5076637268066406
           },
           "conversation_id": "00000000-0000-4000-8000-000000000031",
-          "conversation_title": "Spawn Research Subagent For Sleep Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -840,36 +631,19 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92064095,
-              "reset_in_seconds": 5883,
               "reset_time": "2026-12-11T01:38:19Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43920186,
-              "reset_in_seconds": 101718,
               "reset_time": "2026-12-12T04:15:34Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000031",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Run the command `sleep 6 && echo child_done` using `run_command`, then end your turn with the final text `CHILD_DONE`. Do not call `send_message`.",
               "status": "running"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     },
@@ -889,22 +663,15 @@
               "output_tokens": 23
             },
             "remaining_percentage": 98.49233627319336,
-            "total_input_tokens": 15809,
-            "total_output_tokens": 219,
             "used_percentage": 1.5076637268066406
           },
           "conversation_id": "00000000-0000-4000-8000-000000000031",
-          "conversation_title": "Spawn Research Subagent For Sleep Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -914,55 +681,20 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92064095,
-              "reset_in_seconds": 5883,
               "reset_time": "2026-12-11T01:38:19Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43920186,
-              "reset_in_seconds": 101718,
               "reset_time": "2026-12-12T04:15:34Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000031",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Run the command `sleep 6 && echo child_done` using `run_command`, then end your turn with the final text `CHILD_DONE`. Do not call `send_message`.",
               "status": "completed"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 16508,
-      "channel": {
-        "type": "transcript",
-        "path": "brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
-        "rows": [
-          {
-            "step_index": 4,
-            "source": "SYSTEM",
-            "type": "SYSTEM_MESSAGE",
-            "status": "DONE",
-            "created_at": "2026-12-11T00:00:15Z",
-            "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T00:00:14Z sender=system priority=MESSAGE_PRIORITY_HIGH content=Subagent 00000000-0000-4000-8000-000000000032 has gone idle. This was the subagent's most recent response: CHILD_DONE\n</SYSTEM_MESSAGE>"
-          }
-        ]
       }
     },
     {
@@ -982,7 +714,7 @@
             "input_tokens": 2219,
             "cache_read_tokens": 9145,
             "output_tokens": 23,
-            "content": "ALL_DONE"
+            "content": "A"
           }
         ]
       }
@@ -994,15 +726,10 @@
         "type": "hook",
         "event": "PostInvocation",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
-          "hookEventName": "PostInvocation",
           "initialNumSteps": 4,
           "invocationNum": 0,
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
-          "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
+          "lastUserInput": "<",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
             "{{workspace}}"
@@ -1017,17 +744,11 @@
         "type": "hook",
         "event": "Stop",
         "payload": {
-          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031",
-          "continuationActive": false,
           "conversationId": "00000000-0000-4000-8000-000000000031",
-          "cwd": "{{workspace}}",
           "error": "",
-          "executionNum": 0,
           "fullyIdle": true,
-          "hookEventName": "Stop",
-          "lastUserInput": "<PROMPT_PARENT_PARKED_CHILD_1>",
+          "lastUserInput": "<",
           "modelName": "gemini-4-hydrogen-low",
-          "rootConversationId": "00000000-0000-4000-8000-000000000031",
           "terminationReason": "NO_TOOL_CALL",
           "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000031/.system_generated/logs/transcript_full.jsonl",
           "workspacePaths": [
@@ -1067,22 +788,15 @@
               "output_tokens": 23
             },
             "remaining_percentage": 98.47726821899414,
-            "total_input_tokens": 15967,
-            "total_output_tokens": 242,
             "used_percentage": 1.5227317810058594
           },
           "conversation_id": "00000000-0000-4000-8000-000000000031",
-          "conversation_title": "Spawn Research Subagent For Sleep Task",
-          "cwd": "{{workspace}}",
           "cycle_mode": "auto",
-          "exceeds_200k_tokens": false,
           "model": {
             "display_name": "Gemini 4 Hydrogen (Low)",
-            "effort": "low",
             "id": "Gemini 4 Hydrogen (Low)"
           },
           "plan_tier": "Google AI Ultra",
-          "product": "antigravity",
           "quota": {
             "3p-5h": {
               "remaining_fraction": 1
@@ -1092,36 +806,19 @@
             },
             "gemini-5h": {
               "remaining_fraction": 0.92064095,
-              "reset_in_seconds": 5882,
               "reset_time": "2026-12-11T01:38:19Z"
             },
             "gemini-weekly": {
               "remaining_fraction": 0.43920186,
-              "reset_in_seconds": 101717,
               "reset_time": "2026-12-12T04:15:34Z"
             }
           },
-          "sandbox": {
-            "enabled": false
-          },
-          "session_id": "00000000-0000-4000-8000-000000000031",
           "subagents": [
             {
-              "model": "Gemini 4 Hydrogen (Low)",
-              "name": "research",
-              "role": "Run the command `sleep 6 && echo child_done` using `run_command`, then end your turn with the final text `CHILD_DONE`. Do not call `send_message`.",
               "status": "completed"
             }
           ],
-          "terminal_width": 120,
-          "vcs": {
-            "type": "git"
-          },
-          "version": "1.5.29",
-          "workspace": {
-            "current_dir": "{{workspace}}",
-            "project_dir": "{{workspace}}"
-          }
+          "version": "1.5.29"
         }
       }
     }

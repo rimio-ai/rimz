@@ -6,6 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; second chat_message submitted mid-turn while shell tool runs, followed by tool_after(shell) and session_idle).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
+  "trim_stamp": "300f248cdabbdf28",
   "steps": [
     {
       "kind": "input",
@@ -20,7 +21,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -41,7 +41,6 @@
           "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -63,12 +62,7 @@
           "worktree_path": "/workspace/sample",
           "session_name": "Sleep 5 echo output",
           "agent_version": "2.5.1",
-          "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
-          "effort": "low",
-          "model_display_name": "DeepSeek V4.1 Flash Free",
-          "context_window": 200000,
-          "context_capacity": 200000
+          "model_display_name": "DeepSeek V4.1 Flash Free"
         }
       }
     },
@@ -86,7 +80,6 @@
           "session_name": "Sleep 5 echo output",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -115,7 +108,6 @@
           "session_name": "Sleep 5 echo output",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
@@ -140,7 +132,6 @@
           "session_name": "Sleep 5 echo output",
           "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "provider_id": "opencode",
           "effort": "low",
           "model_display_name": "DeepSeek V4.1 Flash Free",
           "context_window": 200000,
