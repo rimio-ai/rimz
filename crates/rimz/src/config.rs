@@ -1331,11 +1331,9 @@ fn broken_machine_files_in(files: &MachineConfigFiles) -> Vec<ConfigErr> {
                         source: Box::new(source),
                     }),
             );
-            if core.notifications.enabled {
-                errors.extend(
-                    validate_notifications_config(&core.notifications, files.core_path()).err(),
-                );
-            }
+            errors.extend(
+                validate_notifications_config(&core.notifications, files.core_path()).err(),
+            );
             errors.extend(validate_worktree_config(&core.agents.worktree, files.core_path()).err());
         }
         Ok(None) => {}
@@ -1755,9 +1753,7 @@ fn parse_core_text_collecting(path: &Path, text: &str) -> Result<Parsed<CoreConf
 fn parse_core_text_strict(path: &Path, text: &str) -> Result<CoreConfig> {
     let core = parse_core_text(path, text)?;
     validate_account_budgets(&core.accounts, path)?;
-    if core.notifications.enabled {
-        validate_notifications_config(&core.notifications, path)?;
-    }
+    validate_notifications_config(&core.notifications, path)?;
     Ok(core)
 }
 
@@ -2128,6 +2124,9 @@ fn validate_subagent_profiles_config(
 }
 
 fn validate_notifications_config(notifications: &NotificationsPrefs, path: &Path) -> Result<()> {
+    if !notifications.enabled {
+        return Ok(());
+    }
     notifications
         .validate()
         .map_err(|source| ConfigErr::Notifications {

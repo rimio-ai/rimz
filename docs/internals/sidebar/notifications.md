@@ -182,15 +182,13 @@ Handler commands and the `title` and `body` templates substitute `{{name}}` from
 
 ### Validation
 
-`NotificationsPrefs::validate` rejects an unknown variable name, `{{title}}` or `{{body}}` inside the `title` and `body` templates, an empty handler command, and an invalid glob. Each loader treats the error differently:
+`NotificationsPrefs::validate` rejects an unknown variable name, `{{title}}` or `{{body}}` inside the `title` and `body` templates, an empty handler command, and an invalid glob. Every loader skips validation when `enabled = false`, leaving a disabled table off and inert. When `enabled = true`, each loader handles an invalid table differently:
 
-| Loader | On an invalid `[notifications]` table |
+| Loader | On an invalid enabled `[notifications]` table |
 | --- | --- |
-| Strict load (`MachineConfig::load`): subagent launches, `rimz teams list`, `rimz accounts add`, and the other commands that propagate its error | Fails with the error, whatever `enabled` says. Room entry calls it too, but warns and continues |
-| Lenient load (`MachineConfig::load_lenient`): the sidebar, `launcher::task_fire` (`loop_disabled`), `notify-test`, the remote supervisor | Logs a warning and resets to the built-in defaults (no handlers), keeping the parsed `enabled` flag |
-| The per-file health check (`config::broken_machine_files`): room entry and `rimz doctor` | Reports the error, even beside a parse-broken theme file, and room entry opens with a warning. It validates the table only when `enabled = true` |
-
-A disabled table with an invalid template is therefore missing from the health check and `rimz doctor`, yet it fails the commands that load strictly, while the lenient load resets it to handler-free defaults with `enabled = false`.
+| Strict load (`MachineConfig::load`): subagent launches, `rimz teams list`, `rimz accounts add`, and the other commands that propagate its error | Fails with the error. Room entry calls it too, but warns and continues |
+| Lenient load (`MachineConfig::load_lenient`): the sidebar, `launcher::task_fire` (`loop_disabled`), `notify-test`, the remote supervisor | Logs a warning and resets to the built-in defaults (no handlers), keeping `enabled = true` |
+| The per-file health check (`config::broken_machine_files`): room entry and `rimz doctor` | Reports the error, even beside a parse-broken theme file, and room entry opens with a warning |
 
 ### Environment
 
