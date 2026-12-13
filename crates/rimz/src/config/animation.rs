@@ -4,23 +4,11 @@ use std::fmt;
 
 use super::{PaletteRole, parse_hex};
 
-/// `[theme.animations]`: per-machine status-head animation overrides. Each
-/// role is optional and each field inside a role is optional, so a user can
-/// change one glyph run without copying the shipped color or cadence. `unread`
-/// is the one cross-cutting knob: it picks how unread attention rows read,
-/// shared across the lead glyph, the card name, the description, and the
-/// make-up buckets.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ThemeAnimationsConfig {
-    /// How an unread attention row carries its signal — a flowing `shimmer`
-    /// (default), a constant `bright`, or the hard 2-pole `blink`. Unset keeps
-    /// the default shimmer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<UnreadEffect>,
-    /// Whether the banked reset-credit marker's glyph breathes while a credit
-    /// is worth redeeming and an agent on that account is stopped on a limit.
-    /// Unset keeps it on; `false` holds the marker still.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redeem_breath: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,7 +34,6 @@ pub struct ThemeAnimationsConfig {
 }
 
 impl ThemeAnimationsConfig {
-    /// Whether every role is unset — the serialized config omits the section.
     pub fn is_unset(&self) -> bool {
         *self == Self::default()
     }
@@ -114,7 +101,6 @@ impl AnimationRole {
     }
 }
 
-/// One role override under `[theme.animations.<role>]`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AnimationSpec {
@@ -128,8 +114,6 @@ pub struct AnimationSpec {
     pub speed: Option<AnimationSpeed>,
 }
 
-/// The glyph frames for one animation. A TOML string splits into Unicode
-/// scalar values; an array keeps explicit multi-scalar glyphs intact.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct AnimationFrames(Vec<String>);
 
@@ -166,9 +150,6 @@ fn validate_single_cell(value: &str) -> Result<(), String> {
     validate_cell_width(value, 1, "exactly one terminal cell")
 }
 
-/// A glyph occupies one cell, or two when a double-width Nerd Font icon reserves
-/// its second cell with a trailing space. Empty, zero-width, and over-wide
-/// values are rejected so a glyph never bleeds past two columns.
 pub(super) fn validate_glyph_cells(value: &str) -> Result<(), String> {
     validate_cell_width(value, 2, "one or two terminal cells")
 }
@@ -193,7 +174,6 @@ impl<'de> Deserialize<'de> for AnimationFrames {
     }
 }
 
-/// A semantic animation tone or a raw 256-color index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnimationColor {
     Good,
@@ -318,19 +298,12 @@ pub enum AnimationEffect {
     Breathe,
 }
 
-/// How an unread attention row carries its signal, shared by the lead glyph, the
-/// card name, the description, and the cockpit make-up buckets. A per-role
-/// `effect = "static"` quiet still wins over any of these, falling back to a
-/// constant bold tone.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum UnreadEffect {
-    /// A light beam flows left-to-right across each element on its own.
     #[default]
     Shimmer,
-    /// The bright crest held constant — brighter and bold, no motion.
     Bright,
-    /// The hard 2-pole brightness toggle between the resting tone and the crest.
     Blink,
 }
 

@@ -3,17 +3,12 @@ use std::fmt;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Palette depth the sidebar renderer may emit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorDepth {
     Indexed,
     Truecolor,
 }
 
-/// The thirteen semantic palette tones, as raw RGB. One neutral home shared by
-/// the sidebar renderer (which quantizes these to the active [`ColorDepth`])
-/// and the CLI presentation layer (which emits them as ANSI). Pure data: no
-/// renderer or terminal dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Semantic {
     pub good: (u8, u8, u8),
@@ -28,20 +23,10 @@ pub struct Semantic {
     pub faint: (u8, u8, u8),
     pub rule: (u8, u8, u8),
     pub selection: (u8, u8, u8),
-    /// The selected card's background band. Derived from the scheme's
-    /// `colors.selection.background`, subdued toward the background, or a blue
-    /// tint when the scheme ships none. Used by the sidebar renderer's band fill
-    /// and by CLI chips as their contrasting foreground.
     pub selection_bg: (u8, u8, u8),
 }
 
 impl Semantic {
-    /// The derived `TokyoNight Night` tones, written out by hand so
-    /// `default_const_matches_bundled_default` can prove the derivation still
-    /// reproduces the bundled default scheme. Production derives the same tones
-    /// from `RawPalette::DEFAULT` (pinned equal to `explicit_scheme(DEFAULT_SCHEME)`
-    /// by `default_raw_palette_matches_default_bundled_scheme`), so this mirror
-    /// is a test fixture.
     #[cfg(test)]
     pub const DEFAULT: Self = Self {
         good: (0x9e, 0xce, 0x6a),
@@ -60,7 +45,6 @@ impl Semantic {
     };
 }
 
-/// `[theme] mode`: how the renderer chooses palette color depth.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemeMode {
     #[default]
@@ -147,7 +131,6 @@ impl<'de> Deserialize<'de> for ThemeMode {
     }
 }
 
-/// A named Alacritty palette role accepted anywhere RimZ accepts a theme color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaletteRole {
@@ -193,8 +176,6 @@ impl PaletteRole {
     }
 }
 
-/// A user-provided display color: a palette role, a 256-color index, or an RGB
-/// hex tone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeColor {
     Role(PaletteRole),
