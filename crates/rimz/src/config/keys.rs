@@ -1,5 +1,3 @@
-//! Backend-neutral room keys, action vocabulary, and machine-only overlays.
-
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::LazyLock;
@@ -15,7 +13,6 @@ pub mod sidebar;
 #[serde(default)]
 pub struct KeysConfig {
     keymap: Value,
-    /// Null when unset, so the selected keymap's own prefix applies.
     #[serde(skip_serializing_if = "Value::is_null")]
     prefix: Value,
     bind: Value,
@@ -34,12 +31,10 @@ impl Default for KeysConfig {
 }
 
 impl KeysConfig {
-    /// The stored `keys.keymap` value as written, which need not name a bundled keymap.
     pub fn keymap(&self) -> &Value {
         &self.keymap
     }
 
-    /// Select a keymap by name, as `keys.keymap = "<name>"` would.
     pub fn set_keymap(&mut self, name: &str) {
         self.keymap = Value::String(name.to_owned());
     }
@@ -108,7 +103,6 @@ impl KeyChord {
         )
     }
 
-    /// A room prefix is `Alt` or `Ctrl` with one ASCII graphic character.
     pub(super) fn parse_prefix(raw: &str) -> Option<Self> {
         Self::parse(raw)
             .filter(|key| matches!(key, Self::Alt(_) | Self::Ctrl(_)) && !key.is_terminal_control())
@@ -119,7 +113,6 @@ impl KeyChord {
     }
 }
 
-/// The modifier names both key grammars accept, in any case.
 #[derive(Clone, Copy)]
 enum Modifier {
     Alt,
@@ -136,8 +129,6 @@ impl Modifier {
     }
 }
 
-/// Whether `Ctrl` with this key reaches a program as the terminal's Enter, Esc,
-/// Tab, or Backspace byte, so the chord cannot be told apart from that key.
 fn is_terminal_control(key: char) -> bool {
     matches!(
         key.to_ascii_lowercase(),
@@ -259,9 +250,7 @@ pub enum KeyActionName {
     PaneResize(KeyDirection),
     PaneClose,
     PaneSendPrefix,
-    /// Close the card that owns the pane the key was pressed in.
     CardClose,
-    /// Close the tab of the pane the key was pressed in, with every card in it.
     TabClose,
     TabNew,
     TabNext,
@@ -381,7 +370,6 @@ impl KeyActionName {
         matches!(self, Self::Mode(_) | Self::Scrollback)
     }
 
-    /// Whether a pane, tab, resize, or move mode stays entered after this action.
     pub fn is_motion(self) -> bool {
         match self {
             Self::PaneFocus(_)
@@ -460,7 +448,6 @@ impl fmt::Display for KeyAction {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomKeymap {
     pub modes: BTreeMap<KeyMode, BTreeMap<KeyChord, KeyAction>>,
-    /// The RimZ-style facts the backends compile from; `None` in native style.
     pub style: Option<RoomKeyStyle>,
 }
 
@@ -470,24 +457,18 @@ pub struct RoomKeyStyle {
     pub scrollback: KeyScrollback,
 }
 
-/// Which keys a RimZ-style room's scrollback answers to.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyScrollback {
-    /// RimZ's vi-style table on both backends.
     Vi,
-    /// The multiplexer's own stock keys, as the user configured them.
     Native,
 }
 
 impl MachineConfig {
-    /// Resolve machine-only room keys without consulting a running multiplexer.
     pub fn room_keymap(&self) -> RoomKeymap {
         self.resolve_room_keymap(&mut BTreeMap::new())
     }
 
-    /// Resolve the sidebar's in-pane keymap: the defaults with `[keys.sidebar]`
-    /// applied, under either room style.
     pub fn sidebar_keymap(&self) -> sidebar::SidebarKeymap {
         sidebar::SidebarKeymap::resolve(&self.keys.sidebar, &mut BTreeMap::new())
     }
@@ -593,9 +574,6 @@ impl MachineConfig {
     }
 }
 
-/// One bundled keymap file: its default prefix (`default_prefix`, since `prefix`
-/// names the prefix-mode table), its scrollback flavour, and its
-/// mode tables, where `<prefix>` stands for the resolved prefix chord.
 #[derive(Deserialize)]
 struct BundledKeymap {
     #[serde(deserialize_with = "deserialize_prefix")]
@@ -643,7 +621,6 @@ pub(super) fn is_bundled_keymap(name: &str) -> bool {
         .any(|(candidate, _)| *candidate == name)
 }
 
-/// The bundled keymap names as a sentence list: `rimz, tmux, zellij, or vim`.
 pub(super) fn bundled_keymap_names() -> String {
     let names: Vec<_> = BUNDLED_KEYMAP_FILES.iter().map(|(name, _)| *name).collect();
     match names.split_last() {

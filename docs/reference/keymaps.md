@@ -19,11 +19,11 @@ The in-pane `[keys.sidebar]` keys are separate and stay the same under every key
 
 ## Keys
 
-A key is one ASCII graphic character, or one of `Left`, `Right`, `Up`, `Down`, `Esc`, `Enter`, optionally modified with one `Alt+` or `Ctrl+` (`meta`/`m` and `control`/`c` are aliases, and `-` may replace `+`). Case matters. Arrows display as written (`Alt+Left`).
+A key is one ASCII graphic character or one of `Left`, `Right`, `Up`, `Down`, optionally modified with one `Alt+` or `Ctrl+` (`meta`/`m` and `control`/`c` are aliases, and `-` may replace `+`), or a bare `Esc` or `Enter`. Case matters. Arrows display as written (`Alt+Left`).
 
 - Every normal-mode key needs a modifier, so a bare `Left` in `[keys.bind.normal]` is refused.
 - The prefix is `Alt` or `Ctrl` plus one ASCII graphic character. An arrow prefix is refused.
-- Ctrl chords that alias Enter, Esc, Tab or Backspace (`Ctrl+m`, `Ctrl+[`, `Ctrl+i`, `Ctrl+h`) are refused in normal and prefix modes.
+- Ctrl chords that alias Enter, Esc, Tab or Backspace (`Ctrl+h`, `Ctrl+i`, `Ctrl+j`, `Ctrl+m`, `Ctrl+[`, `Ctrl+{`, `Ctrl+?`, `Ctrl+3`, `Ctrl+8`, case-insensitively) are refused in normal and prefix modes.
 
 ## Modes
 

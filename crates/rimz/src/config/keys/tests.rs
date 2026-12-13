@@ -534,7 +534,6 @@ const MOVE: &str = concat!(
     "Esc mode.exit\nEnter mode.exit\n"
 );
 
-/// Resolve `keymap` with no `[keys] prefix` and compare all six modes row for row.
 fn assert_bundled(keymap: &str, prefix: KeyChord, scrollback: KeyScrollback, modes: [&str; 6]) {
     let machine = config(&format!(
         "[room]\nstyle='rimz'\n[keys]\nkeymap='{keymap}'\n"
