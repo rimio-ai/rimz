@@ -3,14 +3,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use super::{Interaction, Notice, Starter};
-use crate::agents::{AgentState, RoomLoginErr, RoomLoginSet};
-use crate::config::{
-    AccountsConfig, MachineConfig, ThrottleConfig, WorktreeConfig, effective::LaunchAgents,
-};
-use crate::harness::spec::LayoutSpec;
+use crate::agents::AgentState;
+use crate::config::{ThrottleConfig, WorktreeConfig};
 use crate::harness::throttle::{StartRequest, Turn, admit_blocking, admit_once};
-use crate::ids::{AgentKind, LaneName, LoginName};
-use crate::store::writer::LaunchLogin;
+use crate::ids::AgentKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartClass {
@@ -38,134 +34,20 @@ pub(super) fn classify_start(
     }
 }
 
-pub(super) fn should_forecast(class: StartClass) -> bool {
+pub(super) fn should_gate(class: StartClass) -> bool {
     matches!(class, StartClass::Automated | StartClass::WorkflowStep)
 }
 
-struct ForecastSeat {
-    kind: AgentKind,
-    account: Option<LoginName>,
-}
+pub(super) type StartGroupSpec = (AgentKind, usize);
 
-pub(super) type StartGroupSpec = (AgentKind, Option<LoginName>, usize);
-
-pub(super) struct LayoutForecast {
-    pub(super) groups: Vec<StartGroupSpec>,
-    pub(super) layout: LayoutSpec,
-    pub(super) team_name: Option<String>,
-    pub(super) qualified_spec: Option<String>,
-}
-
-pub(super) fn forecast_account(
-    kind: &AgentKind,
-    requested: &LaunchLogin,
-    room_logins: &RoomLoginSet,
-    accounts: &AccountsConfig,
-) -> std::result::Result<Option<LoginName>, RoomLoginErr> {
-    match requested {
-        LaunchLogin::RoomDefault => Ok(room_logins
-            .default_login(kind.as_str())
-            .map(|login| login.name().clone())),
-        LaunchLogin::Pinned(name) => crate::agents::session_login(kind, Some(name), accounts)
-            .map(|login| Some(login.name().clone())),
-    }
-}
-
-fn forecast_layout_seats(
-    layout: &LayoutSpec,
-    state: &crate::StatePaths,
-    project_root: &Path,
-    machine: &MachineConfig,
-    override_login: Option<&LoginName>,
-) -> Result<Vec<ForecastSeat>> {
-    let room_logins = RoomLoginSet::resolve(&state.workspace_record, Some(project_root), machine);
-    layout
-        .agent_cells()
-        .map(|cell| {
-            let requested = override_login
-                .or(cell.launch.login.as_ref())
-                .cloned()
-                .map_or(LaunchLogin::RoomDefault, LaunchLogin::Pinned);
-            let account =
-                forecast_account(&cell.kind, &requested, &room_logins, &machine.accounts)?;
-            Ok(ForecastSeat {
-                kind: cell.kind.clone(),
-                account,
-            })
-        })
-        .collect()
-}
-
-pub(super) fn forecast_layout_groups(
-    snapshot: Option<&crate::store::snapshot::SidebarSnapshot>,
-    machine: &MachineConfig,
-    effective: &LaunchAgents,
-    request: &super::LayoutRequest,
-    lane: Option<&LaneName>,
-    state: &crate::StatePaths,
-    project_root: &Path,
-) -> Result<LayoutForecast> {
-    let embedded = request.embedded_workflow.as_deref().map_or(
-        crate::harness::plan::EmbeddedAdmission::None,
-        crate::harness::plan::EmbeddedAdmission::Workflow,
-    );
-    let overrides = request.launch.ask.resolve_overrides();
-    let (forecast, qualified_spec) = super::resolve::forecast_layout(
-        snapshot,
-        machine,
-        effective,
-        request.launch.profile_scope(),
-        request.launch.ask.spec(),
-        request.launch.prompt.as_deref(),
-        &overrides,
-        request.launch.qualifying_lane(lane),
-        request.launch.name.is_some(),
-        embedded,
-        request.launch.teams_scene,
-    )?;
-    let spec = request.launch.ask.spec().unwrap_or_default();
-    if request.launch.one_seat {
-        super::require_one_seat(spec, &forecast.layout, forecast.team_name.as_deref())?;
-    }
-    if request
-        .launch
-        .call
-        .as_ref()
-        .is_some_and(crate::harness::call::CallSpec::asks)
-        && forecast.layout.agent_cells().next().is_none()
-    {
-        return Err(crate::harness::call::SeatRefusal::NoAgent {
-            spec: spec.to_owned(),
-        }
-        .into());
-    }
-    let seats = forecast_layout_seats(
-        &forecast.layout,
-        state,
-        project_root,
-        machine,
-        overrides.login.as_ref(),
-    )?;
-    let groups = group_forecast(seats.iter().map(|seat| (&seat.kind, seat.account.as_ref())));
-    Ok(LayoutForecast {
-        groups,
-        layout: forecast.layout,
-        team_name: forecast.team_name,
-        qualified_spec,
-    })
-}
-
-fn group_forecast<'a>(
-    seats: impl IntoIterator<Item = (&'a AgentKind, Option<&'a LoginName>)>,
+pub(super) fn group_seat_kinds<'a>(
+    kinds: impl IntoIterator<Item = &'a AgentKind>,
 ) -> Vec<StartGroupSpec> {
     let mut groups: Vec<StartGroupSpec> = Vec::new();
-    for (kind, account) in seats {
-        match groups
-            .iter_mut()
-            .find(|(k, a, _)| k == kind && a.as_ref() == account)
-        {
-            Some(group) => group.2 += 1,
-            None => groups.push((kind.clone(), account.cloned(), 1)),
+    for kind in kinds {
+        match groups.iter_mut().find(|(existing, _)| existing == kind) {
+            Some(group) => group.1 += 1,
+            None => groups.push((kind.clone(), 1)),
         }
     }
     groups
@@ -221,14 +103,10 @@ pub(super) fn run_gate(
     if groups.is_empty() {
         return Ok(None);
     }
-    let groups = groups
-        .iter()
-        .map(|(kind, _, agents)| (kind.clone(), *agents))
-        .collect::<Vec<_>>();
     let request = StartRequest {
         root: ctx.root,
         checkout: ctx.checkout,
-        groups: &groups,
+        groups,
         task: ctx.task,
         automation_stamped: ctx.automation_stamped,
     };

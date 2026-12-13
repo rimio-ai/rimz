@@ -278,7 +278,7 @@ surface-budget = 78
 
 [[module]]
 path = "crates/rimz/src/launcher"
-surface-budget = 287
+surface-budget = 286
 
 [[module]]
 path = "crates/rimz/src/main.rs"
@@ -709,15 +709,10 @@ allowed-dependencies = [
     "disk::paths",
     "harness::ancestry",
     "harness::budget",
-    # A call's run refuses a seat it cannot open with the call's typed refusal.
-    "harness::call",
     # The resume launch identity copies a row's stored channel through the lane reader.
     "harness::lanes",
     "harness::launch",
     "harness::prompt_compose",
-    "harness::run",
-    # Supervised launch planning reads fresh seat choices through SeatRequest's conversion and re-exports preset normalization.
-    "harness::seat",
     "harness::spec",
     # Launch availability reads each login's step from the shared spend ladder.
     "harness::spend_ladder",
@@ -732,7 +727,6 @@ allowed-dependencies = [
     "store::writer",
     # Short warning summaries format reset clocks in the shared vocabulary.
     "theme::fmt",
-    "workspace",
 ]
 surface-budget = 70
 

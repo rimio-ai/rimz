@@ -1,6 +1,8 @@
-use super::resolve::{check_supervised_subagent_allowed, launch_login, supervised_prompt};
+use super::resolve::supervised_prompt;
 use super::*;
-use crate::agents::{AgentDefinition, HookPreflightErr, TurnLifecycleNeed, preflight_hooks};
+use crate::agents::{
+    AgentDefinition, HookPreflightErr, ProviderLogin, TurnLifecycleNeed, preflight_hooks,
+};
 use crate::harness::run::SupervisedRunRequest;
 use std::time::Duration;
 
@@ -220,12 +222,12 @@ fn prepare(
         checkout::anchor_caller_workspace(workspace, caller.as_ref(), context.root.as_deref())?;
     let caller_lane =
         super::context::caller_lane(&workspace.project_root, caller.as_ref(), harness_owned);
-    let raw_spec = request.seat.to_seat_inputs().spec.unwrap_or_default();
+    let raw_spec = request.seat.profile.as_deref().unwrap_or_default();
     let subagent_resolved = request
         .subagent
         .then(|| {
             resolve_subagent_request(
-                &raw_spec,
+                raw_spec,
                 caller.as_ref(),
                 &effective,
                 &machine_config.agents.commands,
@@ -234,38 +236,18 @@ fn prepare(
         })
         .transpose()?;
     let qualified_request = subagent_resolved.as_ref().and_then(|resolved| {
-        (resolved.spec.as_ref() != raw_spec.as_str()).then(|| {
+        (resolved.spec.as_ref() != raw_spec).then(|| {
             let mut next = request.clone();
             next.seat.profile = Some(resolved.spec.as_ref().to_owned());
             next
         })
     });
     let request = qualified_request.as_ref().unwrap_or(request);
-    let seat_inputs = request.seat.to_seat_inputs();
     let embedded = subagent_resolved
         .as_ref()
         .map_or(crate::harness::plan::EmbeddedAdmission::None, |resolved| {
             resolved.embedded
         });
-    check_supervised_subagent_allowed(
-        request,
-        caller.as_ref(),
-        &effective.profiles,
-        &effective.subagent_profiles,
-    )?;
-    let worktree_name = request
-        .worktree
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| crate::worktree::parse_requested_name(name).map(|requested| requested.name))
-        .transpose()?;
-    crate::harness::lanes::admit_launch_worktree_name(
-        &workspace,
-        &machine_config.agents.worktree,
-        &projection.agents,
-        request.worktree.as_deref(),
-    )?;
     let lane = request
         .channel
         .as_deref()
@@ -321,158 +303,74 @@ fn prepare(
         })
         .transpose()?
         .flatten();
+    let parent_isolation = crate::config::Isolation::ambient(&crate::agents::ambient_env());
+    let start_class = start_gate::classify_start(
+        starter,
+        caller.is_some(),
+        has_loop_fire,
+        crate::harness::ancestry::workflow_run_env().is_some(),
+    );
+    let should_gate = !is_resume && start_gate::should_gate(start_class);
+    let gate_task = start_gate::gate_task(
+        request.loop_task.as_deref(),
+        caller.as_ref(),
+        fire_env
+            .as_ref()
+            .filter(|_| !matches!(starter, Starter::Workflow)),
+    );
+    let skip_capacity = run_layout
+        .as_ref()
+        .is_some_and(|(args, _)| args.skip_capacity);
     let mut throttle_turn = None;
-    let mut gated = false;
-    if !is_resume {
-        let start_class = start_gate::classify_start(
-            starter,
-            caller.is_some(),
-            has_loop_fire,
-            crate::harness::ancestry::workflow_run_env().is_some(),
-        );
-        if start_gate::should_forecast(start_class) {
-            let groups = if let Some((args, _)) = &run_layout {
-                start_gate::forecast_layout_groups(
-                    snapshot.as_ref(),
-                    &machine_config,
-                    &effective,
-                    args,
-                    lane.as_ref(),
-                    store.paths(),
-                    &workspace.project_root,
-                )?
-                .groups
-            } else {
-                let forecast_team_lane =
-                    super::resolve::lane_team_context(snapshot.as_ref(), lane.as_ref());
-                let forecast_caller = hydrated_caller.as_ref().or(caller.as_ref());
-                let cell = crate::harness::plan::forecast_supervised_cell(
-                    request,
-                    forecast_caller,
-                    forecast_team_lane,
-                    &machine_config,
-                    &effective,
-                    embedded,
-                )?;
-                let room_logins = crate::agents::RoomLoginSet::resolve(
-                    &store.paths().workspace_record,
-                    Some(&workspace.project_root),
-                    &machine_config,
-                );
-                let asked = start_gate::forecast_account(
-                    &cell.kind,
-                    &launch_login(request, forecast_caller, &cell.kind),
-                    &room_logins,
-                    &machine_config.accounts,
-                )?;
-                vec![(cell.kind, asked, 1)]
-            };
-            let gate_task = start_gate::gate_task(
-                request.loop_task.as_deref(),
-                caller.as_ref(),
-                fire_env
-                    .as_ref()
-                    .filter(|_| !matches!(starter, Starter::Workflow)),
-            );
-            let checkout = start_gate::existing_checkout(
-                cwd.as_deref().or(run_layout
-                    .as_ref()
-                    .and_then(|(args, _)| args.workflow_base.as_deref())),
+    let worktree_name;
+    let (mut layout, team_name, inferred_lane, leader_index, login, isolation, companion_seats) =
+        if let Some((args, leader)) = &run_layout
+            && let Some(session) = leader.resume.as_ref()
+        {
+            worktree_name = parse_worktree_name(request.worktree.as_deref())?;
+            crate::harness::lanes::admit_launch_worktree_name(
                 &workspace,
                 &machine_config.agents.worktree,
-                worktree_name.as_deref(),
+                &projection.agents,
+                request.worktree.as_deref(),
             )?;
-            let skip_capacity = run_layout
-                .as_ref()
-                .is_some_and(|(args, _)| args.skip_capacity);
-            if let Some(turn) = start_gate::run_gate(
-                start_class,
-                &start_gate::GateContext {
-                    throttle: &machine_config.throttle,
-                    root: &workspace.project_root,
-                    checkout: &checkout,
-                    task: &gate_task,
-                    automation_stamped: automation.is_some(),
-                    skip_capacity,
-                },
-                &groups,
-                interaction,
-            )? {
-                throttle_turn = Some(turn);
+            let run_embedded = args.embedded_workflow.as_deref().map_or(
+                crate::harness::plan::EmbeddedAdmission::None,
+                crate::harness::plan::EmbeddedAdmission::Workflow,
+            );
+            let overrides = args.launch.ask.resolve_overrides();
+            let finalized = super::resolve::resolve_finalized_layout(
+                snapshot.as_ref(),
+                &machine_config,
+                &effective,
+                crate::config::effective::ProfileScope::Agents,
+                args.launch.ask.spec(),
+                args.launch.prompt.as_deref(),
+                overrides.as_ref(),
+                args.launch.cohort.budget,
+                args.launch.ask.max_turns(),
+                lane.as_ref(),
+                args.launch.name.is_some(),
+                Some((store.runtime_paths(), store.paths())),
+                run_embedded,
+                jiff::Timestamp::now(),
+            )?;
+            for warning in &finalized.warnings {
+                interaction.notice(Notice::LaunchWarning(warning))?;
             }
-            gated = true;
-        }
-    }
-    if gated {
-        projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
-        crate::harness::lanes::admit_launch_worktree_name(
-            &workspace,
-            &machine_config.agents.worktree,
-            &projection.agents,
-            request.worktree.as_deref(),
-        )?;
-        snapshot = lane
-            .is_some()
-            .then(|| store.snapshot_cached())
-            .transpose()
-            .context("reading agent snapshot")?;
-        if run_layout.is_none() && request.subagent {
-            hydrated_caller = caller
-                .as_ref()
-                .map(|caller| hydrate_subagent_parent(&store, caller))
-                .transpose()?;
-        }
-    }
-    let team_lane = super::resolve::lane_team_context(snapshot.as_ref(), lane.as_ref());
-    let plan_caller = hydrated_caller.as_ref().or(caller.as_ref());
-    let mut loaded_effective = None;
-    let mut history_effective = None;
-    let (layout, team_name, inferred_lane, leader_index) = if let Some((args, _)) = &run_layout {
-        let embedded = args.embedded_workflow.as_deref().map_or(
-            crate::harness::plan::EmbeddedAdmission::None,
-            crate::harness::plan::EmbeddedAdmission::Workflow,
-        );
-        let overrides = args.launch.ask.resolve_overrides();
-        let finalized = super::resolve::resolve_finalized_layout(
-            snapshot.as_ref(),
-            &machine_config,
-            &effective,
-            crate::config::effective::ProfileScope::Agents,
-            args.launch.ask.spec(),
-            args.launch.prompt.as_deref(),
-            overrides.as_ref(),
-            args.launch.cohort.budget,
-            args.launch.ask.max_turns(),
-            lane.as_ref(),
-            args.launch.name.is_some(),
-            Some((store.runtime_paths(), store.paths())),
-            embedded,
-            jiff::Timestamp::now(),
-        )?;
-        for warning in &finalized.warnings {
-            interaction.notice(Notice::LaunchWarning(warning))?;
-        }
-        if finalized.resolved.team_name.is_some() {
-            bail!("a run-bearing layout cannot launch a team; use an agent layout instead");
-        }
-        let mut layout = finalized.resolved.layout;
-        let leader_index = crate::harness::spec::prompt_leader(&layout)?;
-        for (index, cell) in layout
-            .columns
-            .iter_mut()
-            .flat_map(|column| &mut column.rows)
-            .filter_map(|row| match row {
-                Cell::Agent(cell) => Some(cell),
-                _ => None,
-            })
-            .enumerate()
-        {
-            if index == leader_index && cell.launch.mode.is_none() {
-                let adapter = crate::agents::find_definition(&cell.kind)
-                    .with_context(|| format!("unknown agent kind `{}`", cell.kind))?;
+            if finalized.resolved.team_name.is_some() {
+                bail!("a run-bearing layout cannot launch a team; use an agent layout instead");
+            }
+            let mut layout = finalized.resolved.layout;
+            let leader_index = crate::harness::spec::prompt_leader(&layout)?;
+            if let Some(leader_cell) = layout.agent_cells_mut().nth(leader_index)
+                && leader_cell.launch.mode.is_none()
+            {
+                let adapter = crate::agents::find_definition(&leader_cell.kind)
+                    .with_context(|| format!("unknown agent kind `{}`", leader_cell.kind))?;
                 if let Some(warning) =
                     crate::harness::plan::LaunchFinalizeWarning::settle_permission_mode(
-                        cell,
+                        leader_cell,
                         adapter,
                         None,
                         Some(PermissionMode::Auto),
@@ -481,90 +379,321 @@ fn prepare(
                     interaction.notice(Notice::LaunchWarning(&warning))?;
                 }
             }
-        }
-        loaded_effective = Some(effective);
-        (layout, None, finalized.inferred_lane, leader_index)
-    } else {
-        let mut warnings = Vec::new();
-        if history_origin.is_some() {
-            history_effective = Some(effective.clone());
-        }
-        let planned = crate::harness::plan::plan_supervised_launch(
-            request,
-            plan_caller,
-            team_lane,
-            crate::config::Isolation::ambient(&crate::agents::ambient_env()),
-            &workspace,
-            &machine_config,
-            effective,
-            |kind| launch_login(request, plan_caller, kind),
-            &mut warnings,
-            embedded,
-        );
-        let printed = warnings
-            .iter()
-            .try_for_each(|warning| interaction.notice(Notice::LaunchWarning(warning)));
-        let crate::harness::plan::SupervisedLaunch {
-            layout,
-            team_name,
-            inferred_lane,
-            clamped,
-            permission_clamp,
-            yolo_sandbox,
-        } = planned?;
-        printed?;
-        // The plan guarantees exactly one cell, an agent cell.
-        let agent_cell = layout
-            .agent_cells()
-            .next()
-            .expect("a supervised launch plan holds exactly one agent cell");
-        let profile = agent_cell
-            .launch
-            .profile
-            .as_deref()
-            .unwrap_or(&agent_cell.kind);
-        if let Some(source) = &clamped {
-            interaction.notice(Notice::IsolationClamp { profile, source })?;
-        }
-        if let Some(clamp) = &permission_clamp {
-            interaction.notice(Notice::PermissionClamp { profile, clamp })?;
-        }
-        if yolo_sandbox {
-            interaction.notice(Notice::YoloSandbox(profile))?;
-        }
-        (layout, team_name, inferred_lane, 0)
-    };
-    let mut layout = layout;
-    // Only the plain supervised branch clones for history, and it never resumes a session.
-    let history = history_effective.as_ref().and_then(|effective| {
-        history::compute_candidate(history::CandidateInputs {
-            origin: history_origin,
-            effective,
-            machine_config: &machine_config,
-            layout: &layout,
-            raw_spec: Some(seat_inputs.spec.as_deref().unwrap_or_default()),
-            team_name: team_name.as_deref(),
-            teams_scene: false,
-            subagent: request.subagent,
-            subagent_profile: request.subagent_profile,
-            selection: Selection::Fresh,
-            starter: if harness_owned {
-                Starter::Workflow
-            } else {
-                Starter::Human
-            },
-            ancestry: ancestry.as_ref(),
-            automation: automation.as_ref(),
-            loop_fire: request.loop_fire.as_ref(),
-            loop_task: request.loop_task.as_deref(),
-            typed_model: seat_inputs.overrides.preset.model.as_deref(),
-            typed_tier: seat_inputs.overrides.tier,
-            typed_harness: seat_inputs.overrides.harness,
-            typed_effort: seat_inputs.overrides.preset.effort.as_deref(),
-            typed_fast: seat_inputs.overrides.preset.fast,
-            typed_mode: seat_inputs.overrides.mode,
+            let leader_cell = layout
+                .agent_cells()
+                .nth(leader_index)
+                .context("run-bearing layout needs an agent leader")?;
+            let previous =
+                crate::store::snapshot::find_agent(&projection.agents, &leader_cell.kind, session)
+                    .with_context(|| {
+                        format!(
+                            "no recorded {} session {session}; restart fresh instead",
+                            leader_cell.kind
+                        )
+                    })?;
+            let login = crate::harness::resume::relaunch_login(
+                previous,
+                None,
+                true,
+                &machine_config.accounts,
+            )?;
+            if !crate::harness::resume::resume_session_present(previous) {
+                bail!("session {session} is no longer available; restart fresh instead");
+            }
+            let isolation = crate::config::Isolation::resolve(
+                leader_cell.launch.isolation,
+                leader_cell.isolation_default,
+                machine_config.agents.isolation,
+            );
+            let mut companions = Vec::new();
+            for cell in companion_cells(&layout, leader_index) {
+                let companion_login = seat_resolver::replay_cell_login(
+                    &cell.kind,
+                    cell.launch.login.as_ref(),
+                    store.paths(),
+                    &workspace.project_root,
+                    &machine_config,
+                )?;
+                let companion_isolation = crate::config::Isolation::resolve(
+                    cell.launch.isolation,
+                    cell.isolation_default,
+                    machine_config.agents.isolation,
+                );
+                companions.push((companion_login, companion_isolation));
+            }
+            (
+                layout,
+                None,
+                finalized.inferred_lane,
+                leader_index,
+                login,
+                isolation,
+                companions,
+            )
+        } else if let Some((args, _)) = &run_layout {
+            let LayoutAsk::Fresh { seat, knobs } = &args.launch.ask else {
+                bail!("a run-bearing layout requires a fresh launch");
+            };
+            let run_embedded = args.embedded_workflow.as_deref().map_or(
+                crate::harness::plan::EmbeddedAdmission::None,
+                crate::harness::plan::EmbeddedAdmission::Workflow,
+            );
+            let pass_request = seat_resolver::LayoutPassRequest {
+                seat,
+                knobs,
+                scope: crate::config::effective::ProfileScope::Agents,
+                prompt: args.launch.prompt.as_deref(),
+                budget: args.launch.cohort.budget,
+                lane: args.launch.qualifying_lane(lane.as_ref()),
+                enforce_name_cardinality: args.launch.name.is_some(),
+                embedded: run_embedded,
+                teams_scene: args.launch.teams_scene,
+                one_seat: args.launch.one_seat,
+                call: args.launch.call.as_ref(),
+            };
+            let run_pass = |snapshot: Option<&crate::store::snapshot::SidebarSnapshot>,
+                            interaction: &mut dyn Interaction| {
+                let facts = seat_resolver::ResolveFacts::read(
+                    store.runtime_paths(),
+                    store.paths(),
+                    &workspace.project_root,
+                    &machine_config,
+                    jiff::Timestamp::now(),
+                );
+                resolve_run_layout_pass(
+                    &pass_request,
+                    snapshot,
+                    &machine_config,
+                    &effective,
+                    &facts,
+                )
+                .map_err(|err| emit_resolve_error(err, interaction))
+            };
+            let (mut pass, mut leader_index) = run_pass(snapshot.as_ref(), interaction)?;
+            worktree_name = parse_worktree_name(request.worktree.as_deref())?;
+            crate::harness::lanes::admit_launch_worktree_name(
+                &workspace,
+                &machine_config.agents.worktree,
+                &projection.agents,
+                request.worktree.as_deref(),
+            )?;
+            if should_gate {
+                let groups =
+                    start_gate::group_seat_kinds(pass.seats.iter().map(|seat| &seat.cell.kind));
+                let checkout = start_gate::existing_checkout(
+                    cwd.as_deref().or(args.workflow_base.as_deref()),
+                    &workspace,
+                    &machine_config.agents.worktree,
+                    worktree_name.as_deref(),
+                )?;
+                if let Some(turn) = start_gate::run_gate(
+                    start_class,
+                    &start_gate::GateContext {
+                        throttle: &machine_config.throttle,
+                        root: &workspace.project_root,
+                        checkout: &checkout,
+                        task: &gate_task,
+                        automation_stamped: automation.is_some(),
+                        skip_capacity,
+                    },
+                    &groups,
+                    interaction,
+                )? {
+                    throttle_turn = Some(turn);
+                }
+                projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
+                crate::harness::lanes::admit_launch_worktree_name(
+                    &workspace,
+                    &machine_config.agents.worktree,
+                    &projection.agents,
+                    request.worktree.as_deref(),
+                )?;
+                snapshot = lane
+                    .is_some()
+                    .then(|| store.snapshot_cached())
+                    .transpose()
+                    .context("reading agent snapshot")?;
+                (pass, leader_index) = run_pass(snapshot.as_ref(), interaction)?;
+            }
+            for warning in &pass.warnings {
+                interaction.notice(Notice::LaunchWarning(warning))?;
+            }
+            let mut leader_seat = None;
+            let mut companions = Vec::with_capacity(pass.seats.len().saturating_sub(1));
+            for (index, seat) in pass.seats.into_iter().enumerate() {
+                if index == leader_index {
+                    leader_seat = Some((seat.login, seat.isolation));
+                } else {
+                    companions.push((seat.login, seat.isolation));
+                }
+            }
+            let (login, isolation) =
+                leader_seat.context("run-bearing layout needs an agent leader")?;
+            (
+                pass.layout,
+                None,
+                pass.inferred_lane,
+                leader_index,
+                login,
+                isolation,
+                companions,
+            )
+        } else {
+            let knobs = LaunchKnobs {
+                auto_compact: None,
+                system_prompt_file: request.system_prompt_file.clone(),
+                append_system_prompt_files: request.append_system_prompt_files.clone(),
+                passthrough: request.passthrough.clone(),
+            };
+            let resolve_standalone =
+                |snapshot: Option<&crate::store::snapshot::SidebarSnapshot>,
+                 hydrated_caller: Option<&crate::agents::AgentState>,
+                 interaction: &mut dyn Interaction| {
+                    let facts = seat_resolver::ResolveFacts::read(
+                        store.runtime_paths(),
+                        store.paths(),
+                        &workspace.project_root,
+                        &machine_config,
+                        jiff::Timestamp::now(),
+                    );
+                    let team_lane = super::resolve::lane_team_context(snapshot, lane.as_ref());
+                    let plan_caller = hydrated_caller.or(caller.as_ref());
+                    seat_resolver::resolve_seat(
+                        &request.seat,
+                        seat_resolver::SeatContext::Supervised(
+                            seat_resolver::SupervisedSeatContext {
+                                prompt: &request.prompt,
+                                subagent: request.subagent,
+                                subagent_profile: request.subagent_profile,
+                                background: request.background,
+                                team_seat_alone: request.team_seat_alone,
+                                call: request.call.as_ref(),
+                                knobs: &knobs,
+                                caller: plan_caller,
+                                lane: team_lane,
+                                parent_isolation,
+                                machine: &machine_config,
+                                effective: &effective,
+                                embedded,
+                            },
+                        ),
+                        &facts,
+                    )
+                    .map_err(|err| emit_resolve_error(err, interaction))
+                };
+            let mut resolved =
+                resolve_standalone(snapshot.as_ref(), hydrated_caller.as_ref(), interaction)?;
+            worktree_name = parse_worktree_name(request.worktree.as_deref())?;
+            crate::harness::lanes::admit_launch_worktree_name(
+                &workspace,
+                &machine_config.agents.worktree,
+                &projection.agents,
+                request.worktree.as_deref(),
+            )?;
+            if should_gate {
+                let groups = vec![(resolved.cell.kind.clone(), 1)];
+                let checkout = start_gate::existing_checkout(
+                    cwd.as_deref(),
+                    &workspace,
+                    &machine_config.agents.worktree,
+                    worktree_name.as_deref(),
+                )?;
+                if let Some(turn) = start_gate::run_gate(
+                    start_class,
+                    &start_gate::GateContext {
+                        throttle: &machine_config.throttle,
+                        root: &workspace.project_root,
+                        checkout: &checkout,
+                        task: &gate_task,
+                        automation_stamped: automation.is_some(),
+                        skip_capacity,
+                    },
+                    &groups,
+                    interaction,
+                )? {
+                    throttle_turn = Some(turn);
+                }
+                projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
+                crate::harness::lanes::admit_launch_worktree_name(
+                    &workspace,
+                    &machine_config.agents.worktree,
+                    &projection.agents,
+                    request.worktree.as_deref(),
+                )?;
+                snapshot = lane
+                    .is_some()
+                    .then(|| store.snapshot_cached())
+                    .transpose()
+                    .context("reading agent snapshot")?;
+                if request.subagent {
+                    hydrated_caller = caller
+                        .as_ref()
+                        .map(|caller| hydrate_subagent_parent(&store, caller))
+                        .transpose()?;
+                }
+                resolved =
+                    resolve_standalone(snapshot.as_ref(), hydrated_caller.as_ref(), interaction)?;
+            }
+            for warning in &resolved.warnings {
+                interaction.notice(Notice::LaunchWarning(warning))?;
+            }
+            let profile = resolved
+                .cell
+                .launch
+                .profile
+                .as_deref()
+                .unwrap_or(&resolved.cell.kind);
+            if let Some(source) = &resolved.isolation_clamp {
+                interaction.notice(Notice::IsolationClamp { profile, source })?;
+            }
+            if let Some(clamp) = &resolved.permission_clamp {
+                interaction.notice(Notice::PermissionClamp { profile, clamp })?;
+            }
+            if resolved.yolo_sandbox {
+                interaction.notice(Notice::YoloSandbox(profile))?;
+            }
+            (
+                LayoutSpec::single(Cell::Agent(resolved.cell)),
+                resolved.team_name,
+                resolved.inferred_lane,
+                0,
+                resolved.login,
+                resolved.isolation,
+                Vec::new(),
+            )
+        };
+    let seat_inputs = request.seat.to_seat_inputs();
+    let history = (run_layout.is_none() && history_origin.is_some())
+        .then(|| {
+            history::compute_candidate(history::CandidateInputs {
+                origin: history_origin,
+                effective: &effective,
+                machine_config: &machine_config,
+                layout: &layout,
+                raw_spec: Some(request.seat.profile.as_deref().unwrap_or_default()),
+                team_name: team_name.as_deref(),
+                teams_scene: false,
+                subagent: request.subagent,
+                subagent_profile: request.subagent_profile,
+                selection: Selection::Fresh,
+                starter: if harness_owned {
+                    Starter::Workflow
+                } else {
+                    Starter::Human
+                },
+                ancestry: ancestry.as_ref(),
+                automation: automation.as_ref(),
+                loop_fire: request.loop_fire.as_ref(),
+                loop_task: request.loop_task.as_deref(),
+                typed_model: seat_inputs.overrides.preset.model.as_deref(),
+                typed_tier: seat_inputs.overrides.tier,
+                typed_harness: seat_inputs.overrides.harness,
+                typed_effort: seat_inputs.overrides.preset.effort.as_deref(),
+                typed_fast: seat_inputs.overrides.preset.fast,
+                typed_mode: seat_inputs.overrides.mode,
+            })
         })
-    });
+        .flatten();
     for row in layout
         .columns
         .iter_mut()
@@ -589,7 +718,7 @@ fn prepare(
         (Some(ladder.timeout), ladder.warn, Some(ladder.grace))
     } else {
         (
-            seat_inputs.timeout,
+            request.seat.timeout,
             request.warn.clone().unwrap_or_default(),
             request.grace,
         )
@@ -604,11 +733,6 @@ fn prepare(
     {
         interaction.notice(Notice::Warning(&warning.to_string()))?;
     }
-    let isolation = crate::config::Isolation::resolve(
-        agent_cell.launch.isolation,
-        agent_cell.isolation_default,
-        machine_config.agents.isolation,
-    );
     crate::sandbox::preflight_launch(
         isolation,
         &agent_cell.kind,
@@ -616,51 +740,8 @@ fn prepare(
         adapter.manual_skill(),
     )?;
     let prompt = supervised_prompt(request, adapter, agent_cell);
-    let resume = run_layout
-        .as_ref()
-        .and_then(|(_, leader)| leader.resume.as_ref());
-    let login = if let Some(session) = resume {
-        let previous =
-            crate::store::snapshot::find_agent(&projection.agents, &agent_cell.kind, session)
-                .with_context(|| {
-                    format!(
-                        "no recorded {} session {session}; restart fresh instead",
-                        agent_cell.kind
-                    )
-                })?;
-        let login =
-            crate::harness::resume::relaunch_login(previous, None, true, &machine_config.accounts)?;
-        if !crate::harness::resume::resume_session_present(previous) {
-            bail!("session {session} is no longer available; restart fresh instead");
-        }
-        login
-    } else {
-        let logins = crate::agents::room_accounts(
-            &store.paths().workspace_record,
-            Some(&workspace.project_root),
-            &machine_config,
-        )?;
-        let requested_login = if run_layout.is_some() {
-            agent_cell.launch.login.clone().map_or(
-                crate::store::writer::LaunchLogin::RoomDefault,
-                crate::store::writer::LaunchLogin::Pinned,
-            )
-        } else {
-            launch_login(request, caller.as_ref(), &agent_cell.kind)
-        };
-        requested_login.resolve(&agent_cell.kind, &logins, &machine_config.accounts)?
-    };
     let hook_fix = || {
         let profile = agent_cell.launch.profile.as_deref();
-        let fallback_effective = if loaded_effective.is_none() && profile.is_some() {
-            crate::config::effective::load(&machine_config, &workspace.project_root).ok()
-        } else {
-            None
-        };
-        let profiles = loaded_effective
-            .as_ref()
-            .or(fallback_effective.as_ref())
-            .map(|effective| &effective.profiles);
         let account = trust::non_room_account(
             &store.paths().workspace_record,
             &workspace.project_root,
@@ -670,7 +751,7 @@ fn prepare(
         crate::config::definitions::hook_trust_fix(
             &agent_cell.kind,
             profile,
-            profiles,
+            Some(&effective.profiles),
             account,
             team_name.is_some(),
             None,
@@ -699,7 +780,6 @@ fn prepare(
     });
     let mut checked_folder_trust = HashSet::new();
     let mut noticed_hook_trust = HashSet::new();
-    let mut companion_logins = Vec::new();
     if let Some(unattended) = companion_unattended {
         let mut prospective = cwd
             .as_deref()
@@ -714,17 +794,12 @@ fn prepare(
             &machine_config.agents.worktree,
             worktree_name.as_deref(),
         )?;
-        companion_logins = check_companions(
+        check_companions(
             launch_worktree.as_ref().unwrap_or(&prospective),
             store.runtime_paths(),
-            (
-                &layout,
-                leader_index,
-                loaded_effective
-                    .as_ref()
-                    .map(|effective| &effective.profiles),
-            ),
-            &machine_config,
+            (&layout, leader_index, Some(&effective.profiles)),
+            &companion_seats,
+            &machine_config.accounts,
             (&mut checked_folder_trust, &mut noticed_hook_trust),
             (
                 unattended,
@@ -749,7 +824,7 @@ fn prepare(
             &machine_config,
             &store,
             &name,
-            seat_inputs.spec.as_deref().unwrap_or_default(),
+            request.seat.profile.as_deref().unwrap_or_default(),
             team_name.as_deref(),
             None,
             request.existing,
@@ -920,19 +995,12 @@ fn prepare(
     })?;
     let mut preflighted_logins = Vec::new();
     let mut managed_launches = Vec::new();
-    let mut companion_logins = companion_logins.into_iter();
-    for (index, cell) in layout.agent_cells().enumerate() {
-        if index == leader_index {
-            preflighted_logins.push(login.name().clone());
-            managed_launches.push(managed_launch.clone());
-            continue;
-        }
-        // Preflight skips this same leader and returns one login per companion.
-        let login = companion_logins
-            .next()
-            .expect("each companion preflight returned one login");
+    for (cell, (companion_login, companion_isolation)) in
+        companion_cells(&layout, leader_index).zip(companion_seats)
+    {
+        let login_name = companion_login.name().clone();
         let mut params = cell.launch.clone();
-        params.login = Some(login.clone());
+        params.login = Some(login_name.clone());
         let invocation = crate::harness::launch::ExecRequest::fresh(
             cell,
             crate::harness::launch::ExecIdentity {
@@ -942,21 +1010,18 @@ fn prepare(
             None,
             false,
         );
-        let isolation = crate::config::Isolation::resolve(
-            cell.launch.isolation,
-            cell.isolation_default,
-            machine_config.agents.isolation,
-        );
         let (_, managed) = crate::harness::launch::compile_managed_agent_process(
             &workspace.project_root,
             &invocation,
             &launch.cwd,
             &crate::agents::ManagedLaunchState::PendingResolution,
-            (!isolation.is_scoped()).then_some(store.runtime_paths()),
+            (!companion_isolation.is_scoped()).then_some(store.runtime_paths()),
         )?;
-        preflighted_logins.push(login);
+        preflighted_logins.push(login_name);
         managed_launches.push(managed);
     }
+    preflighted_logins.insert(leader_index, login.name().clone());
+    managed_launches.insert(leader_index, managed_launch.clone());
     let mut fallback_assist = None;
     if fallback.is_some() {
         // Required placement can return neither Skip nor a successful Fallback.
@@ -1092,13 +1157,91 @@ fn prepare(
     })))
 }
 
-/// Preflight each companion cell of a run-bearing layout at `workspace`, the leader aside,
-/// answering their logins in cell order.
+fn parse_worktree_name(worktree: Option<&str>) -> Result<Option<String>> {
+    worktree
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| crate::worktree::parse_requested_name(name).map(|requested| requested.name))
+        .transpose()
+        .map_err(Into::into)
+}
+
+fn emit_resolve_error(
+    err: seat_resolver::ResolveSeatError,
+    interaction: &mut dyn Interaction,
+) -> anyhow::Error {
+    for warning in &err.warnings {
+        let _ = interaction.notice(Notice::LaunchWarning(warning));
+    }
+    err.source
+}
+
+fn resolve_run_layout_pass(
+    pass_request: &seat_resolver::LayoutPassRequest<'_>,
+    snapshot: Option<&crate::store::snapshot::SidebarSnapshot>,
+    machine: &crate::config::MachineConfig,
+    effective: &crate::config::effective::LaunchAgents,
+    facts: &seat_resolver::ResolveFacts,
+) -> std::result::Result<(seat_resolver::ResolvedLayoutPass, usize), seat_resolver::ResolveSeatError>
+{
+    let mut pass =
+        seat_resolver::resolve_layout_pass(pass_request, snapshot, machine, effective, facts)?;
+    if pass.team_name.is_some() {
+        return Err(seat_resolver::ResolveSeatError {
+            source: anyhow::anyhow!(
+                "a run-bearing layout cannot launch a team; use an agent layout instead"
+            ),
+            warnings: pass.warnings,
+        });
+    }
+    let leader_index = crate::harness::spec::prompt_leader(&pass.layout).map_err(|source| {
+        seat_resolver::ResolveSeatError {
+            source: source.into(),
+            warnings: pass.warnings.clone(),
+        }
+    })?;
+    if let Some(leader_cell) = pass.layout.agent_cells_mut().nth(leader_index)
+        && leader_cell.launch.mode.is_none()
+    {
+        let adapter = crate::agents::find_definition(&leader_cell.kind)
+            .with_context(|| format!("unknown agent kind `{}`", leader_cell.kind))
+            .map_err(|source| seat_resolver::ResolveSeatError {
+                source,
+                warnings: pass.warnings.clone(),
+            })?;
+        if let Some(warning) = crate::harness::plan::LaunchFinalizeWarning::settle_permission_mode(
+            leader_cell,
+            adapter,
+            None,
+            Some(PermissionMode::Auto),
+        ) {
+            pass.warnings.push(warning);
+        }
+        pass.seats[leader_index].cell = leader_cell.clone();
+    }
+    Ok((pass, leader_index))
+}
+
+fn companion_cells(
+    layout: &LayoutSpec,
+    leader_index: usize,
+) -> impl Iterator<Item = &crate::harness::spec::AgentCell> {
+    layout
+        .agent_cells()
+        .enumerate()
+        .filter_map(move |(index, cell)| (index != leader_index).then_some(cell))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "preflight passes the resolved companion seats, accounts, and shared trust caches explicitly"
+)]
 fn check_companions(
     workspace: &crate::ResolvedWorkspace,
     runtime: &crate::RuntimePaths,
     (layout, leader_index, profiles): (&LayoutSpec, usize, Option<&crate::config::ProfilesConfig>),
-    machine_config: &crate::config::MachineConfig,
+    companions: &[(ProviderLogin, crate::config::Isolation)],
+    accounts: &crate::config::AccountsConfig,
     (checked_folder_trust, noticed_hook_trust): (
         &mut HashSet<(crate::ids::LoginKey, PathBuf)>,
         &mut HashSet<crate::ids::LoginKey>,
@@ -1108,25 +1251,15 @@ fn check_companions(
         crate::harness::launch::PreflightCheckout,
     ),
     interaction: &mut dyn Interaction,
-) -> Result<Vec<crate::ids::LoginName>> {
-    let mut logins = Vec::new();
-    for (index, cell) in layout.agent_cells().enumerate() {
-        if index == leader_index {
-            continue;
-        }
-        let (login, _) = check_cell(
+) -> Result<()> {
+    for (cell, (login, isolation)) in companion_cells(layout, leader_index).zip(companions) {
+        check_cell(
             workspace,
             runtime,
             cell,
-            cell.launch.login.clone().map_or(
-                crate::store::writer::LaunchLogin::RoomDefault,
-                crate::store::writer::LaunchLogin::Pinned,
-            ),
-            crate::config::Isolation::resolve(
-                cell.launch.isolation,
-                cell.isolation_default,
-                machine_config.agents.isolation,
-            ),
+            login,
+            accounts,
+            *isolation,
             CellStart::Launch(None),
             checked_folder_trust,
             noticed_hook_trust,
@@ -1148,9 +1281,8 @@ fn check_companions(
             checkout,
             interaction,
         )?;
-        logins.push(login);
     }
-    Ok(logins)
+    Ok(())
 }
 
 fn preflight_agent(
@@ -1227,7 +1359,7 @@ pub(super) fn resolve_deadline_ladder(
         crate::utils::time::parse_compact_duration(raw)
             .with_context(|| format!("parsing agents.subagents.{key}"))
     };
-    let timeout = match request.seat.to_seat_inputs().timeout.or(definition_timeout) {
+    let timeout = match request.seat.timeout.or(definition_timeout) {
         Some(timeout) => timeout,
         None => parse(&defaults.timeout, "timeout")?,
     };

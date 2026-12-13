@@ -1077,8 +1077,6 @@ pub(super) struct PlannedTeamTab {
     /// Resolved accounts for each [`CohortSeed::Fresh`] seat in cell order, pinned at
     /// materialization.
     pub fresh_logins: Vec<LoginName>,
-    #[cfg(test)]
-    pub fresh_requests: Vec<crate::harness::seat::SeatRequest>,
     pub freshest: Timestamp,
     /// The seed index of the leader that resumes with its held workflow step's run, and that run.
     pub leader_run: Option<(usize, CarriedRun)>,
@@ -2652,7 +2650,7 @@ fn plan_team_restore_tabs(
             cohort
         };
         // Failed stamped renders leave the cohort to flat recovery with its stored providers.
-        let (warnings, _fresh_requests) = match restore_routed_cells_with_requests(
+        let warnings = match restore_routed_cells(
             &mut layout,
             &cohort.seeds,
             profiles,
@@ -2663,13 +2661,10 @@ fn plan_team_restore_tabs(
                 ..Default::default()
             },
         ) {
-            Ok((warnings, requests)) => (
-                warnings
-                    .into_iter()
-                    .map(|warning| warning.to_string())
-                    .collect(),
-                requests,
-            ),
+            Ok(warnings) => warnings
+                .into_iter()
+                .map(|warning| warning.to_string())
+                .collect(),
             Err(reason) => {
                 plan.warnings.push(failure_warning(
                     &team,
@@ -2706,8 +2701,6 @@ fn plan_team_restore_tabs(
             layout,
             cohort,
             fresh_logins: Vec::new(),
-            #[cfg(test)]
-            fresh_requests: _fresh_requests,
             freshest: newest.last_activity,
             leader_run: None,
         });
@@ -3831,25 +3824,7 @@ pub fn restore_routed_cells(
     subagent_profiles: Option<&ProfilesConfig>,
     overrides: &ResumeOverrides<'_>,
 ) -> Result<Vec<crate::harness::plan::LaunchFinalizeWarning>, PostureDegrade> {
-    restore_routed_cells_with_requests(layout, seeds, profiles, subagent_profiles, overrides)
-        .map(|(warnings, _)| warnings)
-}
-
-fn restore_routed_cells_with_requests(
-    layout: &mut LayoutSpec,
-    seeds: &[CohortSeed],
-    profiles: &ProfilesConfig,
-    subagent_profiles: Option<&ProfilesConfig>,
-    overrides: &ResumeOverrides<'_>,
-) -> Result<
-    (
-        Vec<crate::harness::plan::LaunchFinalizeWarning>,
-        Vec<crate::harness::seat::SeatRequest>,
-    ),
-    PostureDegrade,
-> {
     let mut warnings = Vec::new();
-    let mut fresh_requests = Vec::new();
     for (cell, seed) in layout.agent_cells_mut().zip(seeds) {
         let (kind, profile) = match seed {
             CohortSeed::Resume(agent) => (agent.kind.clone(), agent.profile.clone()),
@@ -3932,11 +3907,10 @@ fn restore_routed_cells_with_requests(
                     None,
                     false,
                 )?);
-                fresh_requests.push(seat_request);
             }
         }
     }
-    Ok((warnings, fresh_requests))
+    Ok(warnings)
 }
 
 #[expect(

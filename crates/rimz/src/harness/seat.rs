@@ -104,7 +104,6 @@ pub(crate) struct SeatInputs {
     pub(crate) overrides: LaunchOverrides,
     pub(crate) budget: Option<BudgetSpec>,
     pub(crate) max_turns: Option<u32>,
-    pub(crate) timeout: Option<Duration>,
 }
 
 impl SeatRequest {
@@ -182,7 +181,6 @@ impl SeatRequest {
             },
             budget: self.budget,
             max_turns: self.max_turns,
-            timeout: self.timeout,
         }
     }
 }

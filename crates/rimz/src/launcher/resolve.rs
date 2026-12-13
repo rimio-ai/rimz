@@ -113,51 +113,8 @@ pub(super) fn resolve_finalized_launch(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared launch inputs match `resolve_finalized_layout` without availability routing"
-)]
-pub(super) fn forecast_layout(
-    snapshot: Option<&SidebarSnapshot>,
-    machine_config: &MachineConfig,
-    effective: &LaunchAgents,
-    scope: ProfileScope,
-    spec: Option<&str>,
-    prompt: Option<&str>,
-    overrides: &LaunchOverrides,
-    lane: Option<&LaneName>,
-    enforce_name_cardinality: bool,
-    embedded: EmbeddedAdmission<'_>,
-    team_only: bool,
-) -> Result<(ResolvedLaunch, Option<String>)> {
-    let selection = selection_of(machine_config, overrides);
-    let (resolved, _, qualified_spec) = qualify_and_resolve(
-        snapshot,
-        machine_config,
-        effective,
-        scope,
-        spec,
-        lane,
-        &selection,
-        embedded,
-        team_only,
-    )?;
-    let spec = qualified_spec.as_deref().or(spec);
-    validate_resolved_launch_inputs(
-        spec,
-        prompt,
-        overrides,
-        effective,
-        scope,
-        &machine_config.agents.commands,
-        &resolved,
-        enforce_name_cardinality,
-    )?;
-    Ok((resolved, qualified_spec))
-}
-
 /// The launch's `--harness`, `--model` and `--tier` over the machine's tier table.
-fn selection_of(
+pub(super) fn selection_of(
     machine_config: &MachineConfig,
     overrides: &LaunchOverrides,
 ) -> crate::config::Selection {
@@ -237,7 +194,7 @@ pub(super) fn lane_team_context<'a>(
     clippy::too_many_arguments,
     reason = "shared launch inputs keep channel qualification and routing selection explicit"
 )]
-fn qualify_and_resolve(
+pub(super) fn qualify_and_resolve(
     snapshot: Option<&SidebarSnapshot>,
     machine_config: &MachineConfig,
     effective: &LaunchAgents,
@@ -419,7 +376,7 @@ pub fn resolve_launch_prompt_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     clippy::too_many_arguments,
     reason = "validation keeps the selected profile scope beside its effective configuration"
 )]
-fn validate_resolved_launch_inputs(
+pub(super) fn validate_resolved_launch_inputs(
     spec: Option<&str>,
     prompt: Option<&str>,
     overrides: &LaunchOverrides,
@@ -465,8 +422,6 @@ pub(super) fn multi_provider_account_error<'a>(
 }
 
 use crate::harness::run::SupervisedRunRequest;
-use crate::ids::AgentKind;
-use crate::store::writer::LaunchLogin;
 
 /// Whether the adapter's system text channel delivers the launch text to `cell`. An agent-file
 /// channel carries it only for a launch whose prompt sources plan the file; a resumed
@@ -517,43 +472,4 @@ pub(super) fn call_prompt(
         return prompt;
     }
     format!("{prompt}\n\n{reminder}")
-}
-
-pub fn check_supervised_subagent_allowed(
-    request: &SupervisedRunRequest,
-    caller: Option<&crate::agents::AgentState>,
-    profiles: &crate::config::ProfilesConfig,
-    subagent_profiles: &crate::config::ProfilesConfig,
-) -> Result<()> {
-    if !request.subagent {
-        return Ok(());
-    }
-    let Some(caller) = caller else {
-        return Ok(());
-    };
-    let seat = request.seat.to_seat_inputs();
-    crate::harness::subagent_policy::check_allowed(
-        caller,
-        profiles,
-        subagent_profiles,
-        seat.spec.as_deref().unwrap_or_default(),
-    )?;
-    Ok(())
-}
-
-/// The account a supervised launch of `kind` runs under: the request's pin,
-/// else a subagent's same-kind parent's account, else the room default.
-pub fn launch_login(
-    request: &SupervisedRunRequest,
-    caller: Option<&crate::agents::AgentState>,
-    kind: &AgentKind,
-) -> LaunchLogin {
-    let seat = request.seat.to_seat_inputs();
-    if let Some(account) = seat.overrides.login {
-        return LaunchLogin::Pinned(account);
-    }
-    match caller.filter(|caller| request.subagent && &caller.kind == kind) {
-        Some(caller) => LaunchLogin::Pinned(caller.login.clone().unwrap_or_default()),
-        None => LaunchLogin::RoomDefault,
-    }
 }

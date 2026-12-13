@@ -451,9 +451,9 @@ fn classify_start_covers_automated_signals_and_typed_fallback() {
         classify_start(Starter::Human, false, false, false),
         StartClass::Typed
     );
-    assert!(should_forecast(StartClass::Automated));
-    assert!(!should_forecast(StartClass::Typed));
-    assert!(should_forecast(StartClass::WorkflowStep));
+    assert!(should_gate(StartClass::Automated));
+    assert!(!should_gate(StartClass::Typed));
+    assert!(should_gate(StartClass::WorkflowStep));
 }
 
 #[test]
@@ -922,7 +922,10 @@ fn multi_provider_account_refuses_before_gate_and_workflow_team_step_gates_once(
         panic!("expected prepared workflow team step");
     };
     let ticket = read_only_ticket();
-    assert_eq!(ticket["kinds"], serde_json::json!(["claude", "codex"]));
+    assert_eq!(
+        ticket["kinds"],
+        serde_json::json!(["antigravity", "claude"])
+    );
     assert_eq!(ticket["agents"], 2);
     let PreparedState::Layout(wf_team) = prepared_team.state else {
         panic!("expected layout state for workflow team step");
@@ -1944,14 +1947,14 @@ fn typed_launch_never_gates() {
 }
 
 #[test]
-fn repo_caller_bare_subagent_forecasts_repo_cell_kind() {
+fn repo_caller_bare_subagent_resolves_repo_cell_kind() {
     let name = concat!(
         module_path!(),
-        "::repo_caller_bare_subagent_forecasts_repo_cell_kind"
+        "::repo_caller_bare_subagent_resolves_repo_cell_kind"
     );
     if !run_isolated(
         name,
-        "RIMZ_TEST_START_GATE_REPO_SUBAGENT_FORECAST",
+        "RIMZ_TEST_START_GATE_REPO_SUBAGENT_RESOLVES",
         &[
             ("RIMZ_AGENT_KIND", "claude"),
             ("RIMZ_AGENT_ID", "parent-repo"),
@@ -2515,4 +2518,125 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         drop(prepared);
         assert_eq!(queue_tickets(), vec![blocker.clone()]);
     }
+}
+
+#[test]
+fn automated_supervised_unsupported_max_turns_refuses_before_gate() {
+    let name = concat!(
+        module_path!(),
+        "::automated_supervised_unsupported_max_turns_refuses_before_gate"
+    );
+    if !run_isolated(name, "RIMZ_TEST_START_GATE_MAX_TURNS_PRE_GATE", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    let machine = room.write_config("[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n");
+    room.setup_provider("codex", "default", &machine);
+
+    let blocker = write_live_admitted_ticket(&room.repo);
+    let mut seat = crate::harness::seat::SeatRequest::for_profile("codex");
+    seat.max_turns = Some(3);
+    let mut sup_req = SupervisedRunRequest::new(
+        seat,
+        "work".into(),
+        crate::agents::ManagedLaunchState::PendingResolution,
+    );
+    sup_req.loop_task = Some("nightly".into());
+    sup_req.loop_fire = Some(FireId::new(&TaskId::new()));
+    let mut interaction = RecordingInteraction::default();
+    let err = prepare_supervised(
+        &sup_req,
+        room.supervised_context(machine),
+        None,
+        &mut interaction,
+    )
+    .err()
+    .expect("automated supervised launch with unsupported --max-turns must refuse before gate");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("--max-turns"),
+        "expected unsupported --max-turns refusal before throttle wait, got: {msg}"
+    );
+    assert!(
+        !interaction
+            .notices
+            .iter()
+            .any(|line| line.contains("waiting to start")),
+        "refusal before gate must not wait on throttle: {:?}",
+        interaction.notices
+    );
+    assert_eq!(
+        queue_tickets(),
+        vec![blocker],
+        "refusal before gate must write no queue ticket"
+    );
+}
+
+#[test]
+fn workflow_agent_step_refuses_multi_cell_layout_with_require_one_seat() {
+    let name = concat!(
+        module_path!(),
+        "::workflow_agent_step_refuses_multi_cell_layout_with_require_one_seat"
+    );
+    if !run_isolated(name, "RIMZ_TEST_START_GATE_WF_ONE_SEAT", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/lead.md"),
+        "---\ndescription: Lead\nmodel: sonnet\n---\nLead.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/builder.md"),
+        "---\ndescription: Builder\nmodel: sonnet\n---\nBuild.\n",
+    )
+    .unwrap();
+    let machine = room.write_config("[throttle]\nmax-parallel-agents = 1\nwait-timeout = \"1s\"\n");
+    room.setup_provider("claude", "default", &machine);
+
+    let wf_run = WorkflowRunId::new();
+    let wf_paths = room.store.paths().workflow_run(&wf_run);
+    std::fs::create_dir_all(&wf_paths.home).unwrap();
+    let wf_record = crate::store::workflow_run::Record::sample(wf_run.clone(), &room.repo);
+    std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();
+    let wf_room = WorkflowRoom::new(room.store.paths(), &wf_run);
+
+    let blocker = write_live_admitted_ticket(&room.repo);
+    let pin = crate::harness::workflow_run::Pin {
+        run: wf_run,
+        step: 1,
+        attempt: 1,
+    };
+    let req = wf_room
+        .build_open_request_for_test(
+            crate::harness::block::BlockName::Agent,
+            &serde_json::json!({
+                "profile": "lead,builder",
+                "prompt": "do work"
+            }),
+            &room.repo,
+            &pin,
+            false,
+            None,
+        )
+        .unwrap();
+    let err = prepare_layout(req, &mut RecordingInteraction::default())
+        .err()
+        .expect("workflow agent step on a two-cell layout must refuse");
+    assert!(
+        err.chain().any(|cause| matches!(
+            cause.downcast_ref::<crate::harness::call::SeatRefusal>(),
+            Some(crate::harness::call::SeatRefusal::Layout { spec }) if spec == "lead,builder"
+        )),
+        "expected SeatRefusal::Layout from require_one_seat, got: {err:#}"
+    );
+    assert_eq!(
+        queue_tickets(),
+        vec![blocker],
+        "refused multi-cell workflow agent step must write no queue ticket"
+    );
 }

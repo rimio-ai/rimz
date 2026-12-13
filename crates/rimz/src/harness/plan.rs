@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use crate::agents::account::{ProviderStatus, read_accounts_cache};
+use crate::agents::account::ProviderStatus;
 use crate::agents::definition::LaunchPermissionArgs;
 use crate::agents::{PermissionMode, TierSkipReason, pane_title};
 use crate::disk::paths::{RuntimePaths, StatePaths};
@@ -43,11 +43,18 @@ pub struct AccountCheck {
     pub checked_at: Option<jiff::Timestamp>,
 }
 
+#[derive(Clone, Debug)]
+struct LoginStatusEntry {
+    status: ProviderStatus,
+    checked_at: Option<jiff::Timestamp>,
+}
+
 pub struct LaunchAvailability {
     defaults: BTreeMap<AgentKind, crate::ids::LoginKey>,
+    families: BTreeSet<String>,
     spend: BTreeMap<crate::ids::LoginKey, SpendFacts>,
     auto_redeem: crate::config::AutoRedeemConfig,
-    login_status: BTreeMap<crate::ids::LoginKey, (ProviderStatus, Option<jiff::Timestamp>)>,
+    login_status: BTreeMap<crate::ids::LoginKey, LoginStatusEntry>,
     daily_caps: BTreeMap<crate::ids::LoginKey, TierSkipReason>,
     model_pins: BTreeMap<AgentKind, BTreeMap<String, String>>,
     now: jiff::Timestamp,
@@ -65,6 +72,35 @@ impl LaunchAvailability {
         })
     }
 
+    pub(crate) fn read_with_room(
+        runtime: &RuntimePaths,
+        state: &StatePaths,
+        config: &crate::config::MachineConfig,
+        now: jiff::Timestamp,
+        room: Option<&crate::agents::RoomAccounts>,
+        accounts: &crate::agents::account::AccountsCache,
+        extra_keys: impl IntoIterator<Item = crate::ids::LoginKey>,
+    ) -> Self {
+        let defaults: BTreeMap<AgentKind, crate::ids::LoginKey> = crate::agents::known_kinds()
+            .filter_map(|kind| {
+                let kind = AgentKind::new_unchecked(kind);
+                let login = room?.login(&kind, &config.accounts).ok()?;
+                Some((kind, login.key()))
+            })
+            .collect();
+        let mut keys: BTreeSet<crate::ids::LoginKey> = defaults.values().cloned().collect();
+        for key in extra_keys {
+            if let Ok(login) =
+                crate::agents::session_login(&key.kind, Some(&key.name), &config.accounts)
+            {
+                keys.insert(login.key());
+            }
+        }
+        let mut result = Self::from_accounts(runtime, state, config, now, accounts, keys);
+        result.defaults = defaults;
+        result
+    }
+
     /// Judge each kind's room default and every extra `LoginKey` in `logins`
     /// independently, reading the shared caches once; an unresolvable login
     /// contributes no facts.
@@ -76,22 +112,16 @@ impl LaunchAvailability {
         logins: impl IntoIterator<Item = crate::ids::LoginKey>,
     ) -> Self {
         let room = crate::agents::room_accounts(&state.workspace_record, None, config).ok();
-        let defaults: BTreeMap<AgentKind, crate::ids::LoginKey> = crate::agents::known_kinds()
-            .filter_map(|kind| {
-                let kind = AgentKind::new_unchecked(kind);
-                let login = room.as_ref()?.login(&kind, &config.accounts).ok()?;
-                Some((kind, login.key()))
-            })
-            .collect();
-        let mut keys: BTreeSet<crate::ids::LoginKey> = defaults.values().cloned().collect();
-        for key in logins {
-            if let Ok(login) =
-                crate::agents::session_login(&key.kind, Some(&key.name), &config.accounts)
-            {
-                keys.insert(login.key());
-            }
-        }
-        Self::read_keys(runtime, state, config, now, defaults, keys)
+        let accounts = crate::agents::account::read_accounts_cache(&runtime.shared_accounts_path());
+        Self::read_with_room(
+            runtime,
+            state,
+            config,
+            now,
+            room.as_ref(),
+            &accounts,
+            logins,
+        )
     }
 
     /// Judge each kind on the account `login` names for it; a kind where that
@@ -119,31 +149,8 @@ impl LaunchAvailability {
             })
             .collect();
         let keys: BTreeSet<crate::ids::LoginKey> = defaults.values().cloned().collect();
-        Self::read_keys(runtime, state, config, now, defaults, keys)
-    }
-
-    fn read_keys(
-        runtime: &RuntimePaths,
-        state: &StatePaths,
-        config: &crate::config::MachineConfig,
-        now: jiff::Timestamp,
-        defaults: BTreeMap<AgentKind, crate::ids::LoginKey>,
-        keys: BTreeSet<crate::ids::LoginKey>,
-    ) -> Self {
-        let accounts = read_accounts_cache(&runtime.shared_accounts_path());
-        let families: BTreeSet<_> = config
-            .tiers
-            .entries(crate::config::tiers::ModelTier::Intern)
-            .filter_map(|(_, kind, _)| kind)
-            .chain(
-                crate::agents::known_kinds()
-                    .filter(|kind| crate::agents::runs_other_providers_models(kind)),
-            )
-            .collect();
-        let mut result =
-            Self::from_accounts(runtime, state, config, now, &accounts, keys, |login| {
-                families.contains(login.kind.as_str())
-            });
+        let accounts = crate::agents::account::read_accounts_cache(&runtime.shared_accounts_path());
+        let mut result = Self::from_accounts(runtime, state, config, now, &accounts, keys);
         result.defaults = defaults;
         result
     }
@@ -155,7 +162,6 @@ impl LaunchAvailability {
         now: jiff::Timestamp,
         accounts: &crate::agents::account::AccountsCache,
         keys: impl IntoIterator<Item = crate::ids::LoginKey>,
-        check_status: impl Fn(&crate::ids::LoginKey) -> bool,
     ) -> Self {
         let now_ms = u64::try_from(now.as_millisecond()).unwrap_or_default();
         let provider = crate::agents::spending::read_provider_spending_cache(
@@ -167,16 +173,13 @@ impl LaunchAvailability {
         let mut daily_caps = BTreeMap::new();
         for login in keys {
             spend.insert(login.clone(), SpendFacts::read(runtime, &login, now));
-            if !check_status(&login) {
-                continue;
-            }
             let record = accounts.logins.get(&login);
             login_status.insert(
                 login.clone(),
-                (
-                    ProviderStatus::at_launch(record, now_ms),
-                    record.and_then(login_checked_at),
-                ),
+                LoginStatusEntry {
+                    status: ProviderStatus::at_launch(record, now_ms),
+                    checked_at: record.and_then(login_checked_at),
+                },
             );
             if let Some(reason) =
                 daily_cap_for(&catalog, &login, runtime, state, config, now, &provider)
@@ -186,6 +189,7 @@ impl LaunchAvailability {
         }
         Self {
             defaults: BTreeMap::new(),
+            families: tier_families(config),
             spend,
             auto_redeem: config.harness.auto_redeem.clone(),
             login_status,
@@ -199,11 +203,13 @@ impl LaunchAvailability {
         &self,
         key: &crate::ids::LoginKey,
         model: Option<&str>,
+        check_login_and_caps: bool,
     ) -> Option<TierSkipReason> {
-        if self
-            .login_status
-            .get(key)
-            .is_some_and(|(status, _)| *status == ProviderStatus::LoggedOut)
+        if check_login_and_caps
+            && self
+                .login_status
+                .get(key)
+                .is_some_and(|entry| entry.status == ProviderStatus::LoggedOut)
         {
             return Some(TierSkipReason::LoggedOut);
         }
@@ -221,7 +227,10 @@ impl LaunchAvailability {
                 until: capacity.latest_spent_window_reset_for_model(self.now, resolved_model),
             });
         }
-        self.daily_caps.get(key).cloned()
+        if check_login_and_caps {
+            return self.daily_caps.get(key).cloned();
+        }
+        None
     }
 
     /// Whether `model` on `kind` is unavailable under `login`, or under the
@@ -239,7 +248,8 @@ impl LaunchAvailability {
             )),
             None => Cow::Borrowed(self.defaults.get(kind)?),
         };
-        self.unavailable_for_key(key.as_ref(), Some(model))
+        let in_family = self.families.contains(key.kind.as_str());
+        self.unavailable_for_key(key.as_ref(), Some(model), in_family)
     }
 
     pub fn unavailable(&self, kind: &str, model: &str) -> Option<TierSkipReason> {
@@ -264,7 +274,6 @@ impl LaunchAvailability {
             now,
             &accounts,
             std::iter::once(key),
-            |_| true,
         ))
     }
 
@@ -277,20 +286,30 @@ impl LaunchAvailability {
         model: Option<&str>,
     ) -> AccountCheck {
         let key = crate::ids::LoginKey::new(kind.clone(), login.clone());
-        let (provider_status, checked_at) = self
-            .login_status
-            .get(&key)
-            .copied()
-            .unwrap_or((ProviderStatus::Unavailable, None));
-        let status = if let Some(reason) = self.unavailable_for_key(&key, model) {
+        let entry = self.login_status.get(&key);
+        let checked_at = entry.and_then(|entry| entry.checked_at);
+        let status = if let Some(reason) = self.unavailable_for_key(&key, model, true) {
             CachedAccountStatus::Unavailable(reason)
-        } else if provider_status == ProviderStatus::LoggedIn {
+        } else if entry.is_some_and(|entry| entry.status == ProviderStatus::LoggedIn) {
             CachedAccountStatus::Ready
         } else {
             CachedAccountStatus::Unknown
         };
         AccountCheck { status, checked_at }
     }
+}
+
+fn tier_families(config: &crate::config::MachineConfig) -> BTreeSet<String> {
+    config
+        .tiers
+        .entries(crate::config::tiers::ModelTier::Intern)
+        .filter_map(|(_, kind, _)| kind.map(str::to_owned))
+        .chain(
+            crate::agents::known_kinds()
+                .filter(|kind| crate::agents::runs_other_providers_models(kind))
+                .map(str::to_owned),
+        )
+        .collect()
 }
 
 fn login_checked_at(record: &crate::agents::account::ProviderRecord) -> Option<jiff::Timestamp> {
@@ -940,7 +959,7 @@ fn parent_launch_fix(requested: PermissionMode) -> String {
     }
 }
 
-fn cap_child_permission(
+pub(crate) fn cap_child_permission(
     child_kind: &AgentKind,
     caller: Option<&crate::agents::AgentState>,
     explicit: Option<PermissionMode>,
@@ -1620,35 +1639,12 @@ pub fn reject_prompt_that_looks_like_spec(
     Ok(())
 }
 
-/// One supervised run's launch: a layout holding exactly one cell, an agent cell.
-#[derive(Debug)]
-pub struct SupervisedLaunch {
-    pub layout: LayoutSpec,
-    pub team_name: Option<String>,
-    /// The lane a bare team role was qualified in; set only when qualification
-    /// rewrote the spec.
-    pub inferred_lane: Option<LaneName>,
-    /// Why a subagent's isolation was capped at its sandbox parent's.
-    pub clamped: Option<ClampSource>,
-    /// A higher default permission grant lowered to the caller's recorded mode.
-    pub permission_clamp: Option<PermissionClamp>,
-    /// A yolo child resolves to scoped isolation and needs the view's sudo/setuid note.
-    pub yolo_sandbox: bool,
-}
-
 /// Whether launch `spec` names its resolved team `team` whole, with or without a `#lane`, rather
 /// than one of the team's seats.
 pub(crate) fn names_team(spec: &str, team: Option<&str>) -> bool {
     let spec = spec.trim();
     let spec = spec.split_once('#').map_or(spec, |(team, _)| team);
     team.is_some_and(|team| team == spec)
-}
-
-struct ResolvedSupervisedCell<'a> {
-    scope: crate::config::effective::ProfileScope,
-    spec: Cow<'a, str>,
-    inferred_lane: Option<LaneName>,
-    resolved: ResolvedLaunch,
 }
 
 pub(crate) fn qualify_spec_in_lane<'a>(
@@ -1704,321 +1700,6 @@ pub(crate) fn qualify_spec_in_lane<'a>(
         }
         Cow::Borrowed(_) => Ok((Cow::Borrowed(spec), None, embedded)),
     }
-}
-
-fn resolve_supervised_cell<'a>(
-    request: &'a crate::harness::run::SupervisedRunRequest,
-    caller: Option<&crate::agents::AgentState>,
-    lane: Option<(&LaneName, &str, &[crate::agents::AgentState])>,
-    machine_config: &crate::config::MachineConfig,
-    effective: &crate::config::effective::LaunchAgents,
-    embedded: EmbeddedAdmission<'a>,
-    availability: Option<LaunchAvailability>,
-) -> Result<ResolvedSupervisedCell<'a>> {
-    let seat = request.seat.to_seat_inputs();
-    let raw_spec = seat.spec.as_deref().unwrap_or_default();
-    let scope = if request.subagent || request.subagent_profile {
-        crate::config::effective::ProfileScope::Subagents
-    } else {
-        crate::config::effective::ProfileScope::Agents
-    };
-    let commands = &machine_config.agents.commands;
-    if request.subagent_profile {
-        check_subagent_profile_spec(effective, commands, Some(raw_spec), embedded)?;
-    }
-    let mut spec = Cow::Owned(raw_spec.to_owned());
-    let mut inferred_lane = None;
-    let mut resolve_embedded = embedded;
-    // --subagent-profile already names one profile, so a lane's team role never claims it.
-    if let Some(lane_ctx) = lane.filter(|_| !request.subagent_profile) {
-        let (qualified, inferred, next_embedded) =
-            qualify_spec_in_lane(raw_spec, lane_ctx, effective, scope, commands, embedded)?;
-        if let Cow::Owned(qualified) = qualified {
-            spec = Cow::Owned(qualified);
-            inferred_lane = inferred;
-            resolve_embedded = next_embedded;
-        }
-    }
-    let parent_engine = caller.filter(|_| request.subagent).map(|parent| {
-        let kind = parent.kind.as_str();
-        match crate::agents::find_definition(kind) {
-            Some(adapter) => match adapter.inherit_model(parent) {
-                Ok(model) => crate::config::engine::ParentEngine::Resolved {
-                    kind: kind.to_owned(),
-                    model,
-                },
-                Err(reason) => crate::config::engine::ParentEngine::Unsupported {
-                    kind: kind.to_owned(),
-                    reason,
-                },
-            },
-            None => crate::config::engine::ParentEngine::Unsupported {
-                kind: kind.to_owned(),
-                reason: format!(
-                    "`model: inherit` is not supported for {kind} parents; pass `model` at launch"
-                ),
-            },
-        }
-    });
-    let mut selection = crate::config::Selection::new(&machine_config.tiers)
-        .harness(seat.overrides.harness)
-        .model(seat.overrides.preset.model.as_deref())
-        .tier(seat.overrides.tier)
-        .parent(parent_engine);
-    if let Some(availability) = availability {
-        selection =
-            selection.availability(move |kind, model| availability.unavailable(kind, model));
-    }
-    let resolved = resolve_launch(
-        effective,
-        scope,
-        commands,
-        Some(&spec),
-        &selection,
-        resolve_embedded,
-    )?;
-    reject_prompt_that_looks_like_spec(
-        Some(&spec),
-        Some(&request.prompt),
-        effective.profiles_for(scope),
-        commands,
-        &resolved.teams,
-    )?;
-    // An `agent` call's run refuses as the call's peer launch does, in the tool's terms; the CLI's
-    // `--stay false` runs a team seat alone, as `-p --bg` did.
-    let cells: usize = resolved
-        .layout
-        .columns
-        .iter()
-        .map(|column| column.rows.len())
-        .sum();
-    let agents = resolved.layout.agent_cells().count();
-    let one_agent = request
-        .call
-        .as_ref()
-        .is_some_and(|call| request.background || call.schema.is_some());
-    if one_agent && names_team(&spec, resolved.team_name.as_deref()) {
-        let spec = spec.clone().into_owned();
-        return Err(crate::harness::call::SeatRefusal::Team { spec }.into());
-    }
-    if request.call.is_some() && request.background {
-        use crate::harness::call::SeatRefusal;
-        let spec = spec.clone().into_owned();
-        if cells > 1 {
-            return Err(SeatRefusal::Layout { spec }.into());
-        }
-        if agents == 0 {
-            return Err(SeatRefusal::NoAgent { spec }.into());
-        }
-        // A seat run alone would take the team's lane with no team run behind it.
-        if !request.team_seat_alone
-            && let Some(team) = resolved.team_name.clone()
-        {
-            return Err(SeatRefusal::TeamSeat { spec, team }.into());
-        }
-    }
-    if agents != 1 {
-        bail!("--print requires a layout with exactly one agent cell");
-    }
-    let mut cells = resolved
-        .layout
-        .columns
-        .iter()
-        .flat_map(|column| &column.rows);
-    let (Some(Cell::Agent(_)), None) = (cells.next(), cells.next()) else {
-        bail!("--print requires a single-cell agent layout");
-    };
-    Ok(ResolvedSupervisedCell {
-        scope,
-        spec,
-        inferred_lane,
-        resolved,
-    })
-}
-
-pub(crate) fn forecast_supervised_cell(
-    request: &crate::harness::run::SupervisedRunRequest,
-    caller: Option<&crate::agents::AgentState>,
-    lane: Option<(&LaneName, &str, &[crate::agents::AgentState])>,
-    machine_config: &crate::config::MachineConfig,
-    effective: &crate::config::effective::LaunchAgents,
-    embedded: EmbeddedAdmission<'_>,
-) -> Result<AgentCell> {
-    let resolved = resolve_supervised_cell(
-        request,
-        caller,
-        lane,
-        machine_config,
-        effective,
-        embedded,
-        None,
-    )?;
-    let cell = resolved
-        .resolved
-        .layout
-        .columns
-        .into_iter()
-        .flat_map(|column| column.rows)
-        .find_map(|row| match row {
-            Cell::Agent(cell) => Some(cell),
-            Cell::Command { .. } => None,
-        })
-        // Provably impossible: `resolve_supervised_cell` verified a single `Cell::Agent`.
-        .expect("resolve_supervised_cell checked that layout holds one agent cell");
-    Ok(cell)
-}
-
-/// Plan a supervised run's one-cell launch over the caller's one effective
-/// config load. `lane` is the launch channel and the team it belongs to;
-/// `parent_isolation` is the isolation the launching process runs under;
-/// `login` names the account each kind's tier availability is judged on.
-/// Finalize warnings land in `warnings`, also when a later refusal returns.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each input is a distinct caller-resolved fact; the planner has one caller"
-)]
-pub fn plan_supervised_launch(
-    request: &crate::harness::run::SupervisedRunRequest,
-    caller: Option<&crate::agents::AgentState>,
-    lane: Option<(&LaneName, &str, &[crate::agents::AgentState])>,
-    parent_isolation: Option<crate::config::Isolation>,
-    workspace: &crate::workspace::ResolvedWorkspace,
-    machine_config: &crate::config::MachineConfig,
-    effective: crate::config::effective::LaunchAgents,
-    login: impl Fn(&AgentKind) -> crate::store::writer::LaunchLogin,
-    warnings: &mut Vec<LaunchFinalizeWarning>,
-    embedded: EmbeddedAdmission<'_>,
-) -> Result<SupervisedLaunch> {
-    let knobs = crate::harness::seat::LaunchKnobs {
-        auto_compact: None,
-        system_prompt_file: request.system_prompt_file.clone(),
-        append_system_prompt_files: request.append_system_prompt_files.clone(),
-        passthrough: request.passthrough.clone(),
-    };
-    let seat = request.seat.to_seat_inputs_with_knobs(Some(&knobs));
-    let isolation = seat.overrides.isolation.or_else(|| {
-        caller
-            .filter(|_| request.subagent)
-            .and_then(|caller| caller.isolation)
-    });
-    // An explicit account pin binds the provider too, without availability fallback.
-    let availability = if seat.overrides.login.is_some() {
-        None
-    } else {
-        let state = StatePaths::for_project_root(&workspace.project_root)?;
-        let runtime = RuntimePaths::for_state(&state)?;
-        Some(LaunchAvailability::read_as(
-            &runtime,
-            &state,
-            machine_config,
-            jiff::Timestamp::now(),
-            login,
-        ))
-    };
-    let ResolvedSupervisedCell {
-        scope,
-        spec,
-        inferred_lane,
-        mut resolved,
-    } = resolve_supervised_cell(
-        request,
-        caller,
-        lane,
-        machine_config,
-        &effective,
-        embedded,
-        availability,
-    )?;
-    let commands = &machine_config.agents.commands;
-    let cell = resolved
-        .layout
-        .agent_cells()
-        .next()
-        // Provably impossible: `resolve_supervised_cell` verified a single `Cell::Agent`.
-        .expect("resolve_supervised_cell checked that layout holds one agent cell");
-    let profiles = effective.profiles_for(scope);
-    let (cell_spec, _) = crate::harness::spec::split_inline_role(spec.trim(), profiles, commands);
-    let mode_cell = crate::harness::spec::fast_suffix_base(cell_spec).unwrap_or(cell_spec);
-    let source = if cell.launch.mode.is_none() {
-        PermissionClampSource::AutoDefault
-    } else if !profiles.0.contains_key(cell_spec)
-        && !profiles.0.contains_key(mode_cell)
-        && crate::harness::spec::virtual_agent_parts(mode_cell).is_some()
-    {
-        PermissionClampSource::ModeCell
-    } else {
-        PermissionClampSource::ProfileDefault
-    };
-    let (permission_mode, permission_clamp) = cap_child_permission(
-        &cell.kind,
-        caller.filter(|_| request.subagent),
-        seat.overrides.mode,
-        cell.launch.mode,
-        source,
-    )?;
-    let finalized = finalize_launch_layout(
-        &mut resolved.layout,
-        LaunchFinalizeOptions {
-            smart_compact: Some(LaunchCompactPolicy::new(
-                &effective,
-                &machine_config.harness,
-                scope,
-                resolved.team_name.as_deref(),
-            )),
-            harness: seat.overrides.harness,
-            permission_mode: Some(permission_mode),
-            isolation,
-            preset: &seat.overrides.preset,
-            passthrough: &seat.overrides.passthrough,
-            budget: seat.budget,
-            max_turns: seat.max_turns,
-            machine_config: Some(machine_config),
-        },
-    );
-    match finalized {
-        Ok(finalize_warnings) => warnings.extend(finalize_warnings),
-        Err(err) => {
-            warnings.extend_from_slice(err.warnings());
-            return Err(err.into());
-        }
-    }
-    let mut layout = resolved.layout;
-    let cell = layout
-        .agent_cells_mut()
-        .next()
-        .expect("the supervised layout was checked to hold exactly one agent cell");
-    if request.subagent_profile {
-        cell.launch.profile_scope = Some(scope);
-    }
-    let mut clamped = None;
-    if request.subagent {
-        let capped = cap_child_isolation(
-            parent_isolation,
-            cell.launch.isolation,
-            cell.isolation_default,
-            machine_config.agents.isolation,
-        )?;
-        cell.launch.isolation = capped.isolation;
-        clamped = capped.clamped;
-    }
-    let yolo_sandbox = request.subagent
-        && cell.launch.mode.is_some_and(|mode| {
-            LaunchPermissionArgs::of_kind(&cell.kind).transport_mode(mode) == PermissionMode::Yolo
-        })
-        && crate::config::Isolation::resolve(
-            cell.launch.isolation,
-            cell.isolation_default,
-            machine_config.agents.isolation,
-        )
-        .is_scoped();
-    Ok(SupervisedLaunch {
-        layout,
-        team_name: resolved.team_name,
-        inferred_lane,
-        clamped,
-        permission_clamp,
-        yolo_sandbox,
-    })
 }
 
 /// Launch form row a finalize or preview warning applies to, ordered as the launch form displays
@@ -2566,6 +2247,49 @@ fn validate_launch_preset(
         .collect())
 }
 
+pub(crate) fn finalize_launch_cell(
+    cell: &mut AgentCell,
+    options: LaunchFinalizeOptions<'_>,
+    cohort_cells: &[(Option<String>, Option<String>)],
+    warnings: &mut Vec<LaunchFinalizeWarning>,
+) -> std::result::Result<(), LaunchFinalizeError> {
+    finalize_agent_cell(cell, options, false, warnings)?;
+    if let Some(policy) = options.smart_compact {
+        policy.append_warnings(cell, cohort_cells, warnings);
+    }
+    if let Some(stamp) = cell.launch.tier.as_ref().filter(|stamp| stamp.moved()) {
+        warnings.push(LaunchFinalizeWarning::TierMoved {
+            profile: cell
+                .launch
+                .role
+                .as_deref()
+                .or_else(|| {
+                    cell.launch
+                        .profile
+                        .as_deref()
+                        .map(crate::config::public_profile_name)
+                })
+                .map_or_else(|| cell.kind.to_string(), str::to_owned),
+            stamp: stamp.as_ref().clone(),
+        });
+    }
+    if let Some(limit) = options.max_turns {
+        let adapter = crate::agents::find_definition(&cell.kind).ok_or_else(|| {
+            LaunchFinalizeError::UnknownAdapter {
+                kind: cell.kind.to_string(),
+            }
+        })?;
+        let Some(turn_args) = adapter.spec().launch.max_turns_args(limit) else {
+            return Err(LaunchFinalizeError::UnsupportedMaxTurns {
+                agent: adapter.spec().kind,
+                warnings: std::mem::take(warnings),
+            });
+        };
+        cell.args.extend(turn_args);
+    }
+    Ok(())
+}
+
 /// Apply launch-wide CLI options and provider preset reconciliation to a
 /// resolved layout. Command cells remain unchanged.
 pub fn finalize_launch_layout(
@@ -2581,46 +2305,23 @@ pub fn finalize_launch_layout(
         Vec::new()
     };
     let mut warnings = Vec::new();
+    let mut unsupported_max_turns = None;
     for cell in layout.agent_cells_mut() {
-        finalize_agent_cell(cell, options, false, &mut warnings)?;
-        if let Some(policy) = options.smart_compact {
-            policy.append_warnings(cell, &cohort_cells, &mut warnings);
-        }
-        if let Some(stamp) = cell.launch.tier.as_ref().filter(|stamp| stamp.moved()) {
-            warnings.push(LaunchFinalizeWarning::TierMoved {
-                profile: cell
-                    .launch
-                    .role
-                    .as_deref()
-                    .or_else(|| {
-                        cell.launch
-                            .profile
-                            .as_deref()
-                            .map(crate::config::public_profile_name)
-                    })
-                    .map_or_else(|| cell.kind.to_string(), str::to_owned),
-                stamp: stamp.as_ref().clone(),
-            });
+        match finalize_launch_cell(cell, options, &cohort_cells, &mut warnings) {
+            Ok(()) => {}
+            Err(LaunchFinalizeError::UnsupportedMaxTurns {
+                agent,
+                warnings: carried,
+            }) => {
+                warnings = carried;
+                unsupported_max_turns.get_or_insert(agent);
+            }
+            Err(err) => return Err(err),
         }
     }
-
-    if let Some(limit) = options.max_turns {
-        for cell in layout.agent_cells_mut() {
-            let adapter = crate::agents::find_definition(&cell.kind).ok_or_else(|| {
-                LaunchFinalizeError::UnknownAdapter {
-                    kind: cell.kind.to_string(),
-                }
-            })?;
-            let Some(turn_args) = adapter.spec().launch.max_turns_args(limit) else {
-                return Err(LaunchFinalizeError::UnsupportedMaxTurns {
-                    agent: adapter.spec().kind,
-                    warnings,
-                });
-            };
-            cell.args.extend(turn_args);
-        }
+    if let Some(agent) = unsupported_max_turns {
+        return Err(LaunchFinalizeError::UnsupportedMaxTurns { agent, warnings });
     }
-
     Ok(warnings)
 }
 
