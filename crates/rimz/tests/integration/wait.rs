@@ -3332,6 +3332,69 @@ fn watcher_survives_retiring_its_own_row_mid_fire() {
     );
 }
 
+#[test]
+fn shadowed_running_instance_watch_settles_on_completion() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    register_calling_agent(&env);
+
+    let release = env.home_root.join("release");
+    let receipt = wait_ok(
+        &env,
+        &[
+            "shell",
+            "--json",
+            "--",
+            &format!(
+                "while [ ! -e {} ]; do sleep 0.05; done; echo done-from-watch",
+                shlex::try_quote(release.to_str().unwrap()).unwrap()
+            ),
+        ],
+    );
+    let receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+    let name = receipt["name"].as_str().unwrap().to_owned();
+    wait_until(&env, "watcher did not start", || {
+        rimz::harness::schedule::signal::watcher_info(env.store().runtime_paths(), &name)
+            .unwrap()
+            .is_some()
+    });
+
+    let project_config_path = env.project_root.join(".rimz/config.toml");
+    let project_config =
+        format!("[tasks.{name}]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n");
+    std::fs::create_dir_all(project_config_path.parent().unwrap()).unwrap();
+    std::fs::write(&project_config_path, &project_config).unwrap();
+
+    std::fs::write(&release, "").unwrap();
+
+    let records = wait_for_wait_records(&env, 1);
+    assert_eq!(records[0].task, name, "{records:?}");
+    assert_eq!(
+        records[0].result,
+        rimz::harness::schedule::run_log::LoopRunResult::Delivered,
+        "{records:?}"
+    );
+    let messages = wait_for_wait_messages(&env, 1);
+    assert_eq!(messages.len(), 1);
+    wait_for_no_wait_instances(&env);
+    assert_eq!(
+        std::fs::read_to_string(&project_config_path).unwrap(),
+        project_config
+    );
+    let list_output = env
+        .rimz()
+        .args(["loop", "list"])
+        .output()
+        .expect("rimz loop list");
+    assert!(list_output.status.success());
+    let listed = String::from_utf8_lossy(&list_output.stdout);
+    assert!(
+        listed.contains(&format!("blocked · task:{name} new")),
+        "{listed}"
+    );
+}
+
 fn stamp_session_ended(env: &Env, session_id: &str) {
     let workspace = env.resolve_workspace(&env.project_root);
     let observation = AgentLifecycleObservation::new(
