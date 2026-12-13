@@ -125,9 +125,6 @@ impl Host for FakeHost {
         self.clock.load(Ordering::SeqCst)
     }
 
-    fn sleep(&self, duration: Duration) {
-        FakeHost::sleep(self, duration);
-    }
     fn queue_dir(&self) -> PathBuf {
         self.dir.path().join("queue")
     }
@@ -992,131 +989,6 @@ fn system_host_ticket_gate_refuses_foreign_pid_ns_and_allows_unstamped_pre_upgra
 }
 
 #[test]
-fn blocking_gate_retries_until_holds_clear_and_reports_hold_changes() {
-    let configured = config("stagger = '2s'\nwait-timeout = '10s'\n");
-    let fake = FakeHost::new();
-
-    let (holder, _) = admitted(admit_quiet(&fake, &config(""), &run("first")));
-    fake.set_agents(&workspace(), Vec::new());
-    fake.on_sleep(move |fake| {
-        let elapsed = fake.elapsed_ms();
-        if elapsed == 1_500 {
-            fake.set_agents(&workspace(), vec![launched("launch_a")]);
-            holder.report_launch(&workspace(), &AgentSessionId::from("launch_a"));
-        }
-        if elapsed == 2_000 {
-            let mut adopted = launched("provider-a");
-            adopted.launch_id = Some(AgentSessionId::from("launch_a"));
-            fake.set_agents(&workspace(), vec![adopted]);
-        }
-    });
-
-    fake.become_owner(2);
-    let groups = [(AgentKind::new_unchecked("claude"), 1)];
-    let request = StartRequest {
-        root: Path::new("/repo"),
-        checkout: Path::new("/repo"),
-        groups: &groups,
-        task: "nightly",
-        automation_stamped: true,
-    };
-    let mut reported = Vec::new();
-    let turn = admit_blocking_in(&fake.host(), &configured, &request, |k, s| {
-        reported.push((k, s.to_owned()));
-    })
-    .expect("blocking gate must admit once queue and stagger clear");
-
-    assert_eq!(
-        fake.elapsed_ms(),
-        3_500,
-        "must retry across several polls until both queue and stagger clear"
-    );
-    assert_eq!(
-        reported,
-        vec![
-            (HoldKind::Queue, "queued: 1 start ahead".to_owned()),
-            (HoldKind::Stagger, "next start in 2s".to_owned()),
-        ],
-        "must report each hold change without spamming unchanged holds or stagger ticks"
-    );
-    drop(turn);
-    assert_eq!(fake.tickets(), 0);
-}
-
-#[test]
-fn blocking_gate_fails_at_wait_timeout_naming_the_last_hold() {
-    let configured = config("wait-timeout = '3s'\n");
-    let fake = FakeHost::new();
-    let _holder = admitted(admit_quiet(&fake, &config(""), &run("first"))).0;
-
-    fake.become_owner(2);
-    let groups = [(AgentKind::new_unchecked("claude"), 1)];
-    let request = StartRequest {
-        root: Path::new("/repo"),
-        checkout: Path::new("/repo"),
-        groups: &groups,
-        task: "",
-        automation_stamped: false,
-    };
-    let mut reported = Vec::new();
-    let err = admit_blocking_in(&fake.host(), &configured, &request, |k, s| {
-        reported.push((k, s.to_owned()));
-    })
-    .expect_err("must time out when hold never clears");
-
-    assert_eq!(
-        fake.elapsed_ms(),
-        3_000,
-        "giving up must wait the full wait-timeout bound"
-    );
-    assert!(
-        matches!(
-            &err,
-            ThrottleError::TimedOut {
-                waited,
-                kind: HoldKind::Queue,
-                hold,
-            } if *waited == Duration::from_secs(3) && hold == "queued: 1 start ahead"
-        ),
-        "unexpected timeout error: {err:?}"
-    );
-    assert_eq!(err.to_string(), "start held for 3s: queued: 1 start ahead");
-    assert_eq!(
-        reported,
-        vec![(HoldKind::Queue, "queued: 1 start ahead".to_owned())]
-    );
-    assert_eq!(
-        fake.tickets(),
-        1,
-        "only the original holder's ticket remains"
-    );
-}
-
-#[test]
-fn blocking_gate_refuses_oversized_starts_at_once() {
-    let configured = config("max-parallel-agents = 2\nwait-timeout = '4m'\n");
-    let fake = FakeHost::new();
-    let groups = [(AgentKind::new_unchecked("claude"), 3)];
-    let request = StartRequest {
-        root: Path::new("/repo"),
-        checkout: Path::new("/repo"),
-        groups: &groups,
-        task: "",
-        automation_stamped: false,
-    };
-    let mut reported = Vec::new();
-    let err = admit_blocking_in(&fake.host(), &configured, &request, |k, s| {
-        reported.push((k, s.to_owned()));
-    })
-    .expect_err("oversized start must fail at once");
-
-    assert!(matches!(err, ThrottleError::Oversized { .. }), "{err:?}");
-    assert_eq!(fake.elapsed_ms(), 0, "Oversized must never sleep");
-    assert!(reported.is_empty());
-    assert_eq!(fake.tickets(), 0);
-}
-
-#[test]
 fn automation_cap_applies_only_to_automation_stamped_starts() {
     let fake = FakeHost::new();
     let mut automated = agent("auto-1", AgentStatus::Running);
@@ -1246,5 +1118,108 @@ fn admit_once_holds_refuses_oversized_and_honours_skip() {
     );
     assert_eq!(fake.tickets(), 1);
     drop(skipped);
+    assert_eq!(fake.tickets(), 0);
+}
+
+#[test]
+fn try_admit_returns_turn_or_hold_enforces_deadline_and_propagates_hard_errors() {
+    let configured = config("stagger = '2s'\nmax-parallel-agents = 2\n");
+    let fake = FakeHost::new();
+    let (holder, _) = admitted(admit_quiet(&fake, &config(""), &run("first")));
+    fake.set_agents(&workspace(), Vec::new());
+    fake.become_owner(2);
+
+    let groups = [(AgentKind::new_unchecked("claude"), 1)];
+    let request = StartRequest {
+        root: Path::new("/repo"),
+        checkout: Path::new("/repo"),
+        groups: &groups,
+        task: "nightly",
+        automation_stamped: true,
+    };
+
+    let deadline = fake.now_ms() + 10_000;
+    let held = try_admit_request(&fake.host(), &configured, &request, Some(deadline))
+        .expect("queue hold must return AdmitOutcome::Held");
+    assert!(
+        matches!(
+            held,
+            AdmitOutcome::Held {
+                kind: HoldKind::Queue,
+                ref text,
+            } if text == "queued: 1 start ahead"
+        ),
+        "expected queue hold, got: {held:?}"
+    );
+
+    fake.sleep(Duration::from_millis(1_500));
+    fake.set_agents(&workspace(), vec![launched("launch_a")]);
+    holder.report_launch(&workspace(), &AgentSessionId::from("launch_a"));
+    fake.sleep(Duration::from_millis(500));
+    let mut adopted = launched("provider-a");
+    adopted.launch_id = Some(AgentSessionId::from("launch_a"));
+    fake.set_agents(&workspace(), vec![adopted]);
+
+    let staggered = try_admit_request(&fake.host(), &configured, &request, Some(deadline))
+        .expect("stagger hold must return AdmitOutcome::Held");
+    assert!(
+        matches!(
+            staggered,
+            AdmitOutcome::Held {
+                kind: HoldKind::Stagger,
+                ref text,
+            } if text == "next start in 2s"
+        ),
+        "expected stagger hold, got: {staggered:?}"
+    );
+
+    fake.sleep(Duration::from_millis(1_500));
+    let expired = try_admit_request(&fake.host(), &configured, &request, Some(fake.now_ms()))
+        .expect("elapsed give-up instant must return Capacity hold");
+    assert!(
+        matches!(
+            expired,
+            AdmitOutcome::Held {
+                kind: HoldKind::Capacity,
+                ref text,
+            } if text == "wait deadline reached"
+        ),
+        "expected deadline hold, got: {expired:?}"
+    );
+    assert_eq!(
+        fake.tickets(),
+        0,
+        "dropped expired turn must leave no ticket"
+    );
+
+    let granted = try_admit_request(&fake.host(), &configured, &request, Some(deadline))
+        .expect("clear queue and stagger must grant a turn");
+    let AdmitOutcome::Turn(turn) = granted else {
+        panic!("expected turn, got: {granted:?}");
+    };
+    assert_eq!(fake.tickets(), 1);
+    drop(turn);
+    assert_eq!(fake.tickets(), 0);
+
+    let big_groups = [(AgentKind::new_unchecked("claude"), 3)];
+    let big_request = StartRequest {
+        groups: &big_groups,
+        ..request
+    };
+    let oversized = try_admit_request(&fake.host(), &configured, &big_request, Some(deadline))
+        .expect_err("oversized group must propagate ThrottleError::Oversized");
+    assert!(
+        matches!(oversized, ThrottleError::Oversized { .. }),
+        "expected Oversized, got: {oversized:?}"
+    );
+
+    let psi_cfg = config("cpu-pressure = 80\n");
+    *fake.pressure.lock().unwrap() = Err("no PSI".to_owned());
+    let unreadable = try_admit_request(&fake.host(), &psi_cfg, &request, Some(deadline))
+        .expect_err("unreadable PSI must propagate ThrottleError::Unreadable");
+    assert!(
+        matches!(unreadable, ThrottleError::Unreadable(_)),
+        "expected Unreadable, got: {unreadable:?}"
+    );
     assert_eq!(fake.tickets(), 0);
 }

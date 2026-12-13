@@ -2640,3 +2640,515 @@ fn workflow_agent_step_refuses_multi_cell_layout_with_require_one_seat() {
         "refused multi-cell workflow agent step must write no queue ticket"
     );
 }
+
+struct FakeGateClock {
+    start_ms: u64,
+    now_ms: std::sync::atomic::AtomicU64,
+    sleeps: std::sync::Mutex<Vec<Duration>>,
+}
+
+impl FakeGateClock {
+    fn now() -> Self {
+        Self::at(crate::utils::time::unix_now_ms())
+    }
+
+    fn at(start_ms: u64) -> Self {
+        Self {
+            start_ms,
+            now_ms: std::sync::atomic::AtomicU64::new(start_ms),
+            sleeps: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.now_ms
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .saturating_sub(self.start_ms)
+    }
+
+    fn sleep_count(&self) -> usize {
+        self.sleeps.lock().unwrap().len()
+    }
+
+    fn advance_ms(&self, delta: u64) {
+        self.now_ms
+            .fetch_add(delta, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl GateClock for FakeGateClock {
+    fn now_ms(&self) -> u64 {
+        self.now_ms.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.sleeps.lock().unwrap().push(duration);
+        let delta = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.now_ms
+            .fetch_add(delta, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn throttle_config_from_toml(body: &str) -> crate::config::ThrottleConfig {
+    let full = format!("[throttle]\n{body}");
+    let cfg: crate::config::MachineConfig = toml::from_str(&full).unwrap();
+    cfg.throttle
+}
+
+#[test]
+fn attempt_loop_retries_until_holds_clear_and_reports_hold_changes() {
+    let throttle = throttle_config_from_toml("stagger = '2s'\nwait-timeout = '10s'\n");
+    let clock = FakeGateClock::at(1_700_000_000_000);
+    let mut interaction = RecordingInteraction::default();
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "nightly",
+        automation_stamped: true,
+        skip_capacity: false,
+    };
+    let mut seen_times = Vec::new();
+    let mut attempts = 0usize;
+    let (winning_attempt, turn) = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut interaction,
+        &clock,
+        |_cfg, req, call| {
+            assert!(
+                matches!(call, AdmissionCall::AutomatedShot { gives_up_ms } if gives_up_ms == 1_700_000_010_000),
+                "expected automated single-shot call with deadline"
+            );
+            assert_eq!(req.groups, &[(AgentKind::new_unchecked("claude"), 1)]);
+            let elapsed = clock.elapsed_ms();
+            if elapsed < 2_000 {
+                Ok(AdmissionResult::Held {
+                    kind: HoldKind::Queue,
+                    text: "queued: 1 start ahead".to_owned(),
+                })
+            } else if elapsed < 3_500 {
+                let secs = (3_500 - elapsed).div_ceil(1_000);
+                Ok(AdmissionResult::Held {
+                    kind: HoldKind::Stagger,
+                    text: format!("next start in {secs}s"),
+                })
+            } else {
+                Ok(AdmissionResult::Turn(None))
+            }
+        },
+        |now, _| {
+            attempts += 1;
+            seen_times.push(now.as_millisecond());
+            Ok(AttemptStep::Ready {
+                value: attempts,
+                admission: Some(MachineAdmission {
+                    checkout: PathBuf::from("/repo"),
+                    groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                }),
+            })
+        },
+    )
+    .expect("attempt loop must admit once queue and stagger clear");
+
+    assert_eq!(clock.elapsed_ms(), 3_500);
+    assert_eq!(attempts, 8, "attempt closure must run once per poll");
+    assert_eq!(
+        winning_attempt, 8,
+        "winning attempt's value must be returned without re-resolving after admission"
+    );
+    assert_eq!(
+        seen_times,
+        (0..8)
+            .map(|step| 1_700_000_000_000 + step * 500)
+            .collect::<Vec<_>>()
+    );
+    assert!(turn.is_none());
+    assert_eq!(
+        interaction.notices,
+        vec![
+            "rimz: waiting to start: queued: 1 start ahead".to_owned(),
+            "rimz: waiting to start: next start in 2s".to_owned(),
+        ],
+        "must report hold changes while collapsing repeated holds and stagger ticks"
+    );
+}
+
+#[test]
+fn attempt_loop_fails_at_wait_timeout_naming_the_last_hold() {
+    let throttle = throttle_config_from_toml("wait-timeout = '3s'\n");
+    let clock = FakeGateClock::now();
+    let mut interaction = RecordingInteraction::default();
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+
+    let err = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut interaction,
+        &clock,
+        |_cfg, _req, _call| {
+            Ok(AdmissionResult::Held {
+                kind: HoldKind::Queue,
+                text: "queued: 1 start ahead".to_owned(),
+            })
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: Some(MachineAdmission {
+                    checkout: PathBuf::from("/repo"),
+                    groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                }),
+            })
+        },
+    )
+    .expect_err("must time out when hold never clears");
+
+    assert_eq!(clock.elapsed_ms(), 3_000);
+    let throttle_err = err
+        .downcast_ref::<crate::harness::throttle::ThrottleError>()
+        .expect("timeout must return ThrottleError::TimedOut");
+    assert!(
+        matches!(
+            throttle_err,
+            crate::harness::throttle::ThrottleError::TimedOut {
+                waited,
+                kind: Some(HoldKind::Queue),
+                hold,
+            } if *waited == Duration::from_secs(3) && hold == "queued: 1 start ahead"
+        ),
+        "unexpected timeout error: {throttle_err:?}"
+    );
+    assert_eq!(
+        throttle_err.to_string(),
+        "start held for 3s: queued: 1 start ahead"
+    );
+    assert_eq!(
+        interaction.notices,
+        vec!["rimz: waiting to start: queued: 1 start ahead".to_owned()]
+    );
+}
+
+#[test]
+fn attempt_loop_refuses_hard_throttle_errors_at_once() {
+    let throttle = throttle_config_from_toml("max-parallel-agents = 2\nwait-timeout = '4m'\n");
+    let clock = FakeGateClock::now();
+    let mut interaction = RecordingInteraction::default();
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+
+    let err = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut interaction,
+        &clock,
+        |_cfg, _req, _call| {
+            Err(crate::harness::throttle::ThrottleError::Oversized {
+                agents: 3,
+                key: "max-parallel-agents",
+                cap: 2,
+                fix: "raise it in ~/.rimz/config.toml".into(),
+            })
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: Some(MachineAdmission {
+                    checkout: PathBuf::from("/repo"),
+                    groups: vec![(AgentKind::new_unchecked("claude"), 3)],
+                }),
+            })
+        },
+    )
+    .expect_err("oversized start must fail at once");
+
+    assert!(
+        matches!(
+            err.downcast_ref::<crate::harness::throttle::ThrottleError>(),
+            Some(crate::harness::throttle::ThrottleError::Oversized { .. })
+        ),
+        "expected Oversized, got: {err:?}"
+    );
+    assert_eq!(clock.elapsed_ms(), 0, "hard errors must never sleep");
+    assert_eq!(clock.sleep_count(), 0);
+    assert!(interaction.notices.is_empty());
+}
+
+#[test]
+fn attempt_loop_handles_non_machine_holds_by_start_class() {
+    let throttle = throttle_config_from_toml("wait-timeout = '2s'\n");
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+
+    let clock = FakeGateClock::at(1_700_000_000_000);
+    let mut interaction = RecordingInteraction::default();
+    let mut admit_calls = 0usize;
+    let (value, turn) = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut interaction,
+        &clock,
+        |_cfg, _req, _call| {
+            admit_calls += 1;
+            Ok(AdmissionResult::Turn(None))
+        },
+        |now, _| {
+            if now.as_millisecond() < 1_700_000_001_000 {
+                Ok(AttemptStep::Hold {
+                    reason: "policy.js: maintenance window".to_owned(),
+                })
+            } else {
+                Ok(AttemptStep::Ready {
+                    value: "ready-at-1s",
+                    admission: Some(MachineAdmission {
+                        checkout: PathBuf::from("/repo"),
+                        groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                    }),
+                })
+            }
+        },
+    )
+    .expect("typed launch must succeed once non-machine hold clears");
+    assert_eq!(value, "ready-at-1s");
+    assert!(turn.is_none());
+    assert_eq!(
+        admit_calls, 0,
+        "typed launch must never call machine admission"
+    );
+    assert_eq!(clock.elapsed_ms(), 1_000);
+    assert_eq!(
+        interaction.notices,
+        vec!["rimz: waiting to start: policy.js: maintenance window".to_owned()]
+    );
+
+    let clock_to = FakeGateClock::now();
+    let mut interaction_to = RecordingInteraction::default();
+    let err = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut interaction_to,
+        &clock_to,
+        |_cfg, _req, _call| panic!("typed launch must never call machine admission"),
+        |_now, _| {
+            Ok::<AttemptStep<()>, anyhow::Error>(AttemptStep::Hold {
+                reason: "policy.js: still closed".to_owned(),
+            })
+        },
+    )
+    .expect_err("typed launch must time out when non-machine hold persists");
+    assert_eq!(clock_to.elapsed_ms(), 2_000);
+    assert_eq!(
+        err.to_string(),
+        "start held for 2s: policy.js: still closed"
+    );
+
+    let clock_wf = FakeGateClock::now();
+    let mut interaction_wf = RecordingInteraction::default();
+    let err_wf = run_attempts_with(
+        StartClass::WorkflowStep,
+        &ctx,
+        &mut interaction_wf,
+        &clock_wf,
+        |_cfg, _req, _call| panic!("held workflow attempt must not call machine admission"),
+        |_now, _| {
+            Ok::<AttemptStep<()>, anyhow::Error>(AttemptStep::Hold {
+                reason: "policy.js: hold step".to_owned(),
+            })
+        },
+    )
+    .expect_err("workflow step must fail immediately on non-machine hold");
+    assert_eq!(clock_wf.elapsed_ms(), 0);
+    assert!(
+        err_wf
+            .downcast_ref::<crate::harness::throttle::ThrottleError>()
+            .is_none(),
+        "workflow non-machine hold must fail the step, not map to ThrottleError::Held"
+    );
+    assert_eq!(err_wf.to_string(), "policy.js: hold step");
+}
+
+#[test]
+fn attempt_loop_workflow_step_machine_hold_and_bypass_follow_single_shot_rules() {
+    let throttle = throttle_config_from_toml("wait-timeout = '5s'\n");
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "wf-task",
+        automation_stamped: true,
+        skip_capacity: false,
+    };
+
+    let clock = FakeGateClock::now();
+    let mut interaction = RecordingInteraction::default();
+    let err = run_attempts_with(
+        StartClass::WorkflowStep,
+        &ctx,
+        &mut interaction,
+        &clock,
+        |_cfg, _req, call| {
+            assert!(matches!(call, AdmissionCall::WorkflowOnce { skip: false }));
+            Err(crate::harness::throttle::ThrottleError::Held {
+                kind: Some(HoldKind::MachineCap),
+                hold: "1 of 1 agents open".to_owned(),
+            })
+        },
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: (),
+                admission: Some(MachineAdmission {
+                    checkout: PathBuf::from("/repo"),
+                    groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                }),
+            })
+        },
+    )
+    .expect_err("workflow step machine hold must propagate ThrottleError::Held");
+    assert_eq!(clock.elapsed_ms(), 0);
+    assert!(matches!(
+        err.downcast_ref::<crate::harness::throttle::ThrottleError>(),
+        Some(crate::harness::throttle::ThrottleError::Held {
+            kind: Some(HoldKind::MachineCap),
+            hold,
+        }) if hold == "1 of 1 agents open"
+    ));
+
+    let clock_bypass = FakeGateClock::now();
+    let mut interaction_bypass = RecordingInteraction::default();
+    let (val, turn) = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut interaction_bypass,
+        &clock_bypass,
+        |_cfg, _req, _call| panic!("bypassed admission must not call machine admitter"),
+        |_now, _| {
+            Ok(AttemptStep::Ready {
+                value: "reconcile-only",
+                admission: None,
+            })
+        },
+    )
+    .expect("bypassed admission must succeed immediately");
+    assert_eq!(val, "reconcile-only");
+    assert!(turn.is_none());
+    assert_eq!(clock_bypass.elapsed_ms(), 0);
+}
+
+#[test]
+fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
+    let throttle = throttle_config_from_toml("wait-timeout = '2s'\n");
+    let ctx = GateContext {
+        throttle: &throttle,
+        root: Path::new("/repo"),
+        task: "loop-task",
+        automation_stamped: false,
+        skip_capacity: false,
+    };
+
+    let clock_typed = FakeGateClock::now();
+    let mut interaction_typed = RecordingInteraction::default();
+    let mut typed_attempts = 0usize;
+    let err_typed = run_attempts_with(
+        StartClass::Typed,
+        &ctx,
+        &mut interaction_typed,
+        &clock_typed,
+        |_cfg, _req, _call| panic!("typed launch must not call machine admission"),
+        |_now, _| {
+            typed_attempts += 1;
+            if typed_attempts == 1 {
+                Ok(AttemptStep::Hold {
+                    reason: "policy.js: maintenance".to_owned(),
+                })
+            } else {
+                clock_typed.advance_ms(2_000);
+                Ok(AttemptStep::Ready {
+                    value: "late-ready",
+                    admission: Some(MachineAdmission {
+                        checkout: PathBuf::from("/repo"),
+                        groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                    }),
+                })
+            }
+        },
+    )
+    .expect_err("typed launch turning ready past wait-timeout after a hold must time out");
+    assert_eq!(
+        err_typed.to_string(),
+        "start held for 2s: policy.js: maintenance"
+    );
+    assert!(matches!(
+        err_typed.downcast_ref::<crate::harness::throttle::ThrottleError>(),
+        Some(crate::harness::throttle::ThrottleError::TimedOut {
+            kind: None,
+            hold,
+            ..
+        }) if hold == "policy.js: maintenance"
+    ));
+
+    let clock_auto = FakeGateClock::now();
+    let mut interaction_auto = RecordingInteraction::default();
+    let mut auto_attempts = 0usize;
+    let mut admit_calls = 0usize;
+    let err_auto = run_attempts_with(
+        StartClass::Automated,
+        &ctx,
+        &mut interaction_auto,
+        &clock_auto,
+        |_cfg, _req, _call| {
+            admit_calls += 1;
+            Ok(AdmissionResult::Held {
+                kind: HoldKind::Capacity,
+                text: "wait deadline reached".to_owned(),
+            })
+        },
+        |_now, _| {
+            auto_attempts += 1;
+            if auto_attempts == 1 {
+                Ok(AttemptStep::Hold {
+                    reason: "policy.js: maintenance".to_owned(),
+                })
+            } else {
+                clock_auto.advance_ms(2_000);
+                Ok(AttemptStep::Ready {
+                    value: "late-ready",
+                    admission: Some(MachineAdmission {
+                        checkout: PathBuf::from("/repo"),
+                        groups: vec![(AgentKind::new_unchecked("claude"), 1)],
+                    }),
+                })
+            }
+        },
+    )
+    .expect_err("automated launch turning ready past wait-timeout must keep last middleware hold");
+    assert_eq!(
+        admit_calls, 0,
+        "expired re-evaluated ready must time out before calling machine admission"
+    );
+    assert_eq!(
+        err_auto.to_string(),
+        "start held for 2s: policy.js: maintenance"
+    );
+    assert!(matches!(
+        err_auto.downcast_ref::<crate::harness::throttle::ThrottleError>(),
+        Some(crate::harness::throttle::ThrottleError::TimedOut {
+            kind: None,
+            hold,
+            ..
+        }) if hold == "policy.js: maintenance"
+    ));
+}

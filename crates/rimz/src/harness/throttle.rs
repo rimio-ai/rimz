@@ -34,8 +34,7 @@ pub fn probe_queue_lock() -> Result<(), LockErr> {
     crate::disk::lock::ensure_lock_file(&paths::loop_throttle_queue_lock())
 }
 
-const SAMPLE_EVERY_MS: u64 = 5_000;
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const TURN_CEILING: Duration = Duration::from_secs(10);
 const NAMED_AGENTS: usize = 2;
 
@@ -83,7 +82,7 @@ pub enum ThrottleError {
     #[error("start held for {}: {hold}", format_duration_compact(*waited))]
     TimedOut {
         waited: Duration,
-        kind: HoldKind,
+        kind: Option<HoldKind>,
         hold: String,
     },
 }
@@ -127,7 +126,6 @@ struct Owner {
 /// [`SystemHost`] is the machine.
 trait Host: Send + Sync {
     fn now_ms(&self) -> u64;
-    fn sleep(&self, duration: Duration);
     fn queue_dir(&self) -> PathBuf;
     fn queue_lock(&self) -> PathBuf;
     fn start_stamps(&self) -> PathBuf;
@@ -153,10 +151,6 @@ impl Host for SystemHost {
 
     fn now_ms(&self) -> u64 {
         crate::utils::time::unix_now_ms()
-    }
-
-    fn sleep(&self, duration: Duration) {
-        std::thread::sleep(duration);
     }
 
     fn queue_dir(&self) -> PathBuf {
@@ -253,7 +247,6 @@ struct Run {
     workspace: WorkspaceId,
     /// The provider kind and agent count of each group this start opens.
     groups: Vec<StartGroup>,
-    /// Absolute UNIX milliseconds, or no bound for blocking admission.
     gives_up_ms: Option<u64>,
     /// The start was given `capacity = "skip"`: it launches past every hold it meets and
     /// carries each one to its attempt.
@@ -277,9 +270,44 @@ struct StartGroup {
 }
 
 #[derive(Debug)]
+pub(crate) enum AdmitOutcome {
+    Turn(Turn),
+    Held { kind: HoldKind, text: String },
+}
+
+#[derive(Debug)]
 enum Attempt {
     Turn(Turn),
     Held(Hold),
+}
+
+pub(crate) fn try_admit(
+    config: &ThrottleConfig,
+    request: &StartRequest<'_>,
+    gives_up_ms: Option<u64>,
+) -> Result<AdmitOutcome> {
+    try_admit_request(
+        &(Arc::new(SystemHost) as Arc<dyn Host>),
+        config,
+        request,
+        gives_up_ms,
+    )
+}
+
+fn try_admit_request(
+    host: &Arc<dyn Host>,
+    config: &ThrottleConfig,
+    request: &StartRequest<'_>,
+    gives_up_ms: Option<u64>,
+) -> Result<AdmitOutcome> {
+    let run = run_from_request(request, gives_up_ms, false);
+    match try_admit_in(host, config, &run)? {
+        Attempt::Turn(turn) => Ok(AdmitOutcome::Turn(turn)),
+        Attempt::Held(hold) => Ok(AdmitOutcome::Held {
+            kind: hold.kind,
+            text: hold.text,
+        }),
+    }
 }
 
 pub(crate) fn admit_once(
@@ -301,23 +329,8 @@ fn admit_once_in(
     request: &StartRequest<'_>,
     skip: bool,
 ) -> Result<Option<Turn>> {
-    let run = Run {
-        task: request.task.to_owned(),
-        root: request.root.to_owned(),
-        checkout: request.checkout.to_owned(),
-        disk: request.checkout.to_owned(),
-        workspace: WorkspaceId::from_project_root(request.root),
-        groups: start_groups(request.groups),
-        gives_up_ms: None,
-        skip,
-        automation_stamped: request.automation_stamped,
-    };
-    let attempt = if skip {
-        try_admit_in(host, config, &run)
-    } else {
-        check_group_size(config, &run).and_then(|()| try_admit_in(host, config, &run))
-    };
-    match attempt {
+    let run = run_from_request(request, None, skip);
+    match try_admit_in(host, config, &run) {
         Ok(Attempt::Turn(turn)) => Ok(Some(turn)),
         _ if skip => Ok(None),
         Ok(Attempt::Held(hold)) => Err(ThrottleError::Held {
@@ -332,6 +345,20 @@ fn admit_once_in(
     }
 }
 
+fn run_from_request(request: &StartRequest<'_>, gives_up_ms: Option<u64>, skip: bool) -> Run {
+    Run {
+        task: request.task.to_owned(),
+        root: request.root.to_owned(),
+        checkout: request.checkout.to_owned(),
+        disk: request.checkout.to_owned(),
+        workspace: WorkspaceId::from_project_root(request.root),
+        groups: start_groups(request.groups),
+        gives_up_ms,
+        skip,
+        automation_stamped: request.automation_stamped,
+    }
+}
+
 fn start_groups(groups: &[(AgentKind, usize)]) -> Vec<StartGroup> {
     groups
         .iter()
@@ -342,80 +369,10 @@ fn start_groups(groups: &[(AgentKind, usize)]) -> Vec<StartGroup> {
         .collect()
 }
 
-pub(crate) fn admit_blocking(
-    config: &ThrottleConfig,
-    request: &StartRequest<'_>,
-    on_hold: impl FnMut(HoldKind, &str),
-) -> Result<Turn> {
-    admit_blocking_in(
-        &(Arc::new(SystemHost) as Arc<dyn Host>),
-        config,
-        request,
-        on_hold,
-    )
-}
-
-fn admit_blocking_in(
-    host: &Arc<dyn Host>,
-    config: &ThrottleConfig,
-    request: &StartRequest<'_>,
-    mut on_hold: impl FnMut(HoldKind, &str),
-) -> Result<Turn> {
-    let wait = config.wait_timeout();
-    let deadline_ms = host.now_ms().saturating_add(duration_ms(wait));
-    let run = Run {
-        task: request.task.to_owned(),
-        root: request.root.to_owned(),
-        checkout: request.checkout.to_owned(),
-        disk: request.checkout.to_owned(),
-        workspace: WorkspaceId::from_project_root(request.root),
-        groups: start_groups(request.groups),
-        gives_up_ms: Some(deadline_ms),
-        skip: false,
-        automation_stamped: request.automation_stamped,
-    };
-    check_group_size(config, &run)?;
-    let mut last_reported: Option<(HoldKind, String)> = None;
-    loop {
-        match try_admit_in(host, config, &run)? {
-            Attempt::Turn(turn) => return Ok(turn),
-            Attempt::Held(hold) => {
-                let now = host.now_ms();
-                if now >= deadline_ms {
-                    return Err(ThrottleError::TimedOut {
-                        waited: wait,
-                        kind: hold.kind,
-                        hold: hold.text,
-                    });
-                }
-                let changed = match &last_reported {
-                    None => true,
-                    Some((kind, _))
-                        if hold.kind == HoldKind::Stagger && *kind == HoldKind::Stagger =>
-                    {
-                        false
-                    }
-                    Some((kind, text)) => *kind != hold.kind || text != &hold.text,
-                };
-                if changed {
-                    on_hold(hold.kind, &hold.text);
-                    last_reported = Some((hold.kind, hold.text.clone()));
-                }
-                let remaining = Duration::from_millis(deadline_ms.saturating_sub(now));
-                host.sleep(POLL_INTERVAL.min(remaining));
-                if host.now_ms() >= deadline_ms {
-                    return Err(ThrottleError::TimedOut {
-                        waited: wait,
-                        kind: hold.kind,
-                        hold: hold.text,
-                    });
-                }
-            }
-        }
-    }
-}
-
 fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Result<Attempt> {
+    if !run.skip {
+        check_group_size(config, run)?;
+    }
     // A skipped start meets an unreadable reading in its pass, which records it.
     if !run.skip
         && let Some(problem) = unreadable(host.as_ref(), config)
@@ -431,7 +388,7 @@ fn try_admit_in(host: &Arc<dyn Host>, config: &ThrottleConfig, run: &Run) -> Res
             ));
         }
         let now = host.now_ms();
-        if let Pass::Held(hold) = pass(host.as_ref(), config, run, now, &mut None)? {
+        if let Pass::Held(hold) = pass(host.as_ref(), config, run, now)? {
             return Ok(Attempt::Held(hold));
         }
         let path = paths::loop_throttle_ticket_in(&host.queue_dir(), now);
@@ -665,16 +622,7 @@ enum Pass {
 }
 
 /// One pass over the queue, under its lock. A skipped start is admitted past every hold.
-fn pass(
-    host: &dyn Host,
-    config: &ThrottleConfig,
-    run: &Run,
-    now: u64,
-    blocked: &mut Option<(u64, Hold)>,
-) -> Result<Pass> {
-    if !run.skip {
-        check_group_size(config, run)?;
-    }
+fn pass(host: &dyn Host, config: &ThrottleConfig, run: &Run, now: u64) -> Result<Pass> {
     let queue = match sweep(host, Some(TURN_CEILING), now) {
         Ok(queue) => queue,
         Err(_) if run.skip => return Ok(Pass::Admitted),
@@ -693,18 +641,7 @@ fn pass(
     };
     let mut hold = queue_hold(&queue, &ticket);
     if hold.is_none() {
-        hold = match blocked {
-            Some((at, hold))
-                if hold.kind != HoldKind::Stagger && now.saturating_sub(*at) < SAMPLE_EVERY_MS =>
-            {
-                Some(hold.clone())
-            }
-            _ => {
-                let sampled = limit_hold(host, config, run, in_flight())?;
-                *blocked = sampled.clone().map(|hold| (now, hold));
-                sampled
-            }
-        };
+        hold = limit_hold(host, config, run, in_flight())?;
     }
     // The caller's record names the providers this run waits for.
     if let Some(hold) = &mut hold {
