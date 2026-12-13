@@ -585,7 +585,7 @@ fn serve_mcp(
         arguments,
         start_dir: host_start_dir,
         pinned_room: host_pinned_room,
-        caller_view: context.caller_view.clone(),
+        caller_view: Some(context.caller_view.clone()),
         view_cwd: Some(start_dir),
     };
     let payload_bytes = serde_json::to_vec(&payload).context("encoding MCP one-shot request")?;
