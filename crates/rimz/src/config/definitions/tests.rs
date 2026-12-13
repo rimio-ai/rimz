@@ -9225,7 +9225,6 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
             )
         )]
     );
-    let gp = path("agents/gp.md");
     definition(
         root.path(),
         "agents/gp.md",
@@ -9249,10 +9248,9 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
         [(
             Capability::Subagents,
             format!(
-                "one of {probe}, {parent}, {gp}, {base} lists `Agent` in `tools:` and gets \
-                 `rimz-subagents` from RimZ's default (no `mcps`); using native delegation. To \
-                 delegate through RimZ instead, remove `Agent` from `tools:` in one of {probe}, \
-                 {parent}, {gp}, {base}"
+                "{base} lists `Agent` in `tools:` and gets `rimz-subagents` from RimZ's default \
+                 (no `mcps`); using native delegation. To delegate through RimZ instead, remove \
+                 `Agent` from `tools:` in {base}"
             )
         )]
     );
@@ -12499,5 +12497,215 @@ fn harness_base_probe_restores_first_error_for_failed_agent_parent_of_subagent()
         ),
         "{:?}",
         parent_err.cause
+    );
+}
+
+#[test]
+fn contested_plus_chain_names_and_fixes_every_contributing_layer() {
+    let root = fixture();
+    let path = |rel: &str| root.path().join(rel).display().to_string();
+    let probe = path("agents/probe.md");
+    let parent = path("agents/parent.md");
+    let load_all = |root: &Path| {
+        load(
+            root,
+            SkillCheck::Skip,
+            &CommandsConfig::default(),
+            &root.join("config.toml"),
+            &crate::config::tiers::TierConfig::default(),
+            Some(272_000),
+        )
+    };
+    let probe_err = |root: &Path| {
+        let loaded = load_all(root);
+        let probe_path = root.join("agents/probe.md");
+        loaded
+            .errors
+            .into_iter()
+            .find(|err| err.path == probe_path)
+            .expect("probe refusal")
+            .message
+    };
+
+    definition(
+        root.path(),
+        "agents/parent.md",
+        "harness: claude\ntools: [Read, Agent]",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/probe.md",
+        "extends: parent\ntools: [+Agent(Explore)]\nmcps: [rimz-subagents]",
+        "",
+    );
+    assert_eq!(
+        probe_err(root.path()),
+        format!(
+            "lists `Agent(Explore)` and `Agent` in `tools:` of {probe} and {parent} and names \
+             `rimz-subagents` in `mcps:`; each says how this seat delegates, so keep the one it \
+             uses: delete the `tools:` line in {probe} and remove `Agent` from `tools:` in \
+             {parent}, or remove `rimz-subagents` from `mcps:` in {probe}"
+        )
+    );
+
+    definition(
+        root.path(),
+        "agents/probe.md",
+        "extends: parent\ntools: [+Agent(Explore), +Bash]",
+        "",
+    );
+    let loaded = clean(root.path());
+    let wins: Vec<(crate::mcp::catalog::Capability, String)> = loaded.agent_profiles.0["probe"]
+        .native_wins(true)
+        .into_iter()
+        .map(|win| (win.capability, win.message))
+        .collect();
+    assert_eq!(
+        wins,
+        [(
+            crate::mcp::catalog::Capability::Subagents,
+            format!(
+                "{probe} and {parent} list `Agent(Explore)` and `Agent` in `tools:` and get \
+                 `rimz-subagents` from RimZ's default (no `mcps`); using native delegation. To \
+                 delegate through RimZ instead, remove `Agent(Explore)` from `tools:` in {probe} \
+                 (`tools: [+Agent(Explore), +Bash]` becomes `tools: [+Bash]`) and remove `Agent` \
+                 from `tools:` in {parent}"
+            )
+        )]
+    );
+
+    definition(
+        root.path(),
+        "agents/parent.md",
+        "harness: claude\ntools: [Read]\nmcps: [rimz-subagents, rimz-lsp]",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/probe.md",
+        "extends: parent\ntools: [Read, Agent]\nmcps: [+rimz-subagents]",
+        "",
+    );
+    assert_eq!(
+        probe_err(root.path()),
+        format!(
+            "lists `Agent` in `tools:` and names `rimz-subagents` in `mcps:` of {probe} and \
+             {parent}; each says how this seat delegates, so keep the one it uses: remove \
+             `Agent` from `tools:` in {probe}, or delete the `mcps:` line in {probe} and remove \
+             `rimz-subagents` from `mcps:` in {parent}"
+        )
+    );
+
+    for name in ["base_sub", "helper", "scout"] {
+        definition(
+            root.path(),
+            &format!("subagents/{name}.md"),
+            "harness: claude\ntools: [Read]",
+            "",
+        );
+    }
+    write(
+        root.path(),
+        "agents/claude.md",
+        "---\ndescription: Foundation.\nsubagents: [base_sub]\n---\nBase.",
+    );
+    definition(
+        root.path(),
+        "agents/parent.md",
+        "harness: claude\ntools: [Read]\nsubagents: [scout]",
+        "",
+    );
+    for child_subagents in ["subagents: [+helper]", "subagents: [helper]"] {
+        definition(
+            root.path(),
+            "agents/probe.md",
+            &format!("extends: parent\ntools: [Read, Agent]\n{child_subagents}"),
+            "",
+        );
+        assert_eq!(
+            probe_err(root.path()),
+            format!(
+                "lists `Agent` in `tools:` and sets `subagents:` of {probe} and {parent}; each \
+                 says how this seat delegates, so keep the one it uses: remove `Agent` from \
+                 `tools:` in {probe}, or drop `subagents:` from {probe} and {parent}"
+            ),
+            "{child_subagents}"
+        );
+    }
+
+    definition(
+        root.path(),
+        "agents/parent.md",
+        "harness: claude\ntools: [Read, Agent]",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/probe.md",
+        "extends: parent\ntools: [Bash, Agent]\nmcps: [rimz-subagents]",
+        "",
+    );
+    assert_eq!(
+        probe_err(root.path()),
+        format!(
+            "lists `Agent` in `tools:` and names `rimz-subagents` in `mcps:`; each says how this \
+             seat delegates, so keep the one it uses: remove `Agent` from `tools:` in {probe}, \
+             or remove `rimz-subagents` from `mcps:` in {probe}"
+        )
+    );
+
+    write(
+        root.path(),
+        "agents/claude.md",
+        "---\ndescription: Foundation.\ntools: [Read]\n---\nBase.",
+    );
+    definition(
+        root.path(),
+        "agents/grandparent.md",
+        "harness: claude\ntools: [Read, Agent]",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/parent.md",
+        "extends: grandparent\ncapabilities: [read]",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/probe.md",
+        "extends: parent\ntools: [+Agent(Explore)]\nmcps: [rimz-subagents]",
+        "",
+    );
+    assert_eq!(
+        probe_err(root.path()),
+        format!(
+            "lists `Agent(Explore)` in `tools:` and names `rimz-subagents` in `mcps:`; each says \
+             how this seat delegates, so keep the one it uses: delete the `tools:` line in \
+             {probe}, or remove `rimz-subagents` from `mcps:` in {probe}"
+        )
+    );
+
+    let claude = path("agents/claude.md");
+    write(
+        root.path(),
+        "agents/claude.md",
+        "---\ndescription: Foundation.\ntools: [Read, Agent]\n---\nBase.",
+    );
+    definition(
+        root.path(),
+        "agents/probe.md",
+        "extends: parent\ntools: [+Agent(Explore), +Bash]\nmcps: [rimz-subagents]",
+        "",
+    );
+    assert_eq!(
+        probe_err(root.path()),
+        format!(
+            "lists `Agent(Explore)` and `Agent` in `tools:` of {probe} and {claude} and names \
+             `rimz-subagents` in `mcps:`; each says how this seat delegates, so keep the one it \
+             uses: remove `Agent(Explore)` from `tools:` in {probe} and remove `Agent` from \
+             `tools:` in {claude}, or remove `rimz-subagents` from `mcps:` in {probe}"
+        )
     );
 }
