@@ -1163,3 +1163,249 @@ fn minimal_plugin_without_context_claim_keeps_turn_end_gauge_and_thresholds() {
     assert!(AutoCompact::Percent(70).triggered(&state));
     assert!(AutoCompact::Tokens(70_000).triggered(&state));
 }
+
+#[test]
+fn plugin_context_and_hook_paths_produce_identical_marked_readings() {
+    use crate::agents::context::reading::{OccupancyMeasure, ReadingBody, ReadingShapeMarker};
+
+    let adapter = adapter();
+    let cases = [
+        (
+            "tokens_and_call",
+            json!({
+                "total_tokens": 70_000,
+                "input_tokens": 40_000,
+                "cache_read_input_tokens": 10_000,
+                "output_tokens": 2_000,
+            }),
+            Some(ReadingShapeMarker::ProviderAndCall),
+            Some(70_000),
+            None,
+            None,
+            Some((40_000, 0, 10_000, 2_000)),
+            None,
+        ),
+        (
+            "tokens_and_zero_call_r8",
+            json!({
+                "total_tokens": 70_000,
+                "input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 0,
+            }),
+            Some(ReadingShapeMarker::OccupancyProviderFigure),
+            Some(70_000),
+            None,
+            None,
+            None,
+            None,
+        ),
+        (
+            "call_only",
+            json!({
+                "input_tokens": 40_000,
+                "cache_write_input_tokens": 5_000,
+                "cache_read_input_tokens": 10_000,
+                "output_tokens": 2_000,
+            }),
+            Some(ReadingShapeMarker::Call),
+            Some(55_000),
+            None,
+            None,
+            Some((40_000, 5_000, 10_000, 2_000)),
+            None,
+        ),
+        (
+            "tokens_with_companion_percent_no_window",
+            json!({
+                "total_tokens": 70_000,
+                "context_pct": 70,
+            }),
+            Some(ReadingShapeMarker::OccupancyCallInput),
+            Some(70_000),
+            None,
+            Some(70.0),
+            None,
+            None,
+        ),
+        (
+            "tokens_with_percent_and_window_drops_companion",
+            json!({
+                "total_tokens": 70_000,
+                "context_pct": 70,
+                "context_window": 200_000,
+            }),
+            Some(ReadingShapeMarker::OccupancyCallInput),
+            Some(70_000),
+            None,
+            None,
+            None,
+            Some(200_000),
+        ),
+        (
+            "percent_only_clamps_above_100",
+            json!({
+                "context_pct": 145,
+            }),
+            Some(ReadingShapeMarker::OccupancyProviderFigure),
+            None,
+            Some(100.0),
+            None,
+            None,
+            None,
+        ),
+        (
+            "window_only_has_no_reading",
+            json!({
+                "context_window": 200_000,
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(200_000),
+        ),
+    ];
+
+    for (
+        label,
+        extra,
+        expected_shape,
+        expected_tokens,
+        expected_pct,
+        expected_companion,
+        expected_call,
+        expected_window,
+    ) in cases
+    {
+        let mut ctx_payload = json!({
+            "protocol": 1,
+            "hook_event_name": "context",
+            "session_id": "root",
+        });
+        let mut hook_payload = json!({
+            "protocol": 1,
+            "hook_event_name": "turn_end",
+            "session_id": "root",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            ctx_payload[k] = v.clone();
+            hook_payload[k] = v.clone();
+        }
+
+        let ctx_tokens = adapter
+            .observe_context("testbot", &ctx_payload)
+            .expect(label)
+            .context
+            .tokens
+            .expect(label);
+        let hook_usage = adapter
+            .decode_hook("turn_end", &hook_payload, &BTreeMap::new())
+            .expect(label)
+            .lifecycle()
+            .expect(label)
+            .usage
+            .clone();
+
+        assert_eq!(ctx_tokens.reading_shape, expected_shape, "{label} sidecar");
+        assert_eq!(hook_usage.reading_shape, expected_shape, "{label} hook");
+        assert_eq!(ctx_tokens.context_window_size, expected_window, "{label}");
+        assert_eq!(hook_usage.context_window, expected_window, "{label}");
+
+        let ctx_reading = ctx_tokens.decode_reading(Timestamp::UNIX_EPOCH).reading;
+        let hook_reading = hook_usage.decode_reading(Timestamp::UNIX_EPOCH).reading;
+        assert_eq!(ctx_reading.is_some(), expected_shape.is_some(), "{label}");
+        assert_eq!(hook_reading.is_some(), expected_shape.is_some(), "{label}");
+        if let (Some(c), Some(h)) = (ctx_reading, hook_reading) {
+            assert_eq!(c.body(), h.body(), "{label} body parity");
+            assert_eq!(
+                c.companion_percent(),
+                h.companion_percent(),
+                "{label} companion parity"
+            );
+            assert_eq!(c.occupancy_tokens(), expected_tokens, "{label}");
+            assert_eq!(c.occupancy_percent(), expected_pct, "{label}");
+            assert_eq!(c.companion_percent(), expected_companion, "{label}");
+            assert_eq!(
+                c.call()
+                    .map(crate::agents::context::reading::CallSplit::normalized_parts),
+                expected_call,
+                "{label}"
+            );
+            if expected_shape == Some(ReadingShapeMarker::OccupancyCallInput) {
+                assert!(matches!(
+                    c.body(),
+                    ReadingBody::OccupancyOnly {
+                        measure: OccupancyMeasure::CallInput,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn plugin_nested_tokens_strips_smuggled_internal_reading_keys() {
+    use crate::agents::context::reading::ReadingShapeMarker;
+
+    let adapter = adapter();
+    let smuggled = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "tokens": {
+            "context_window_size": 200_000,
+            "current_context_tokens": 70_000,
+            "used_percentage": 70,
+            "current_usage": {
+                "input_tokens": 40_000,
+                "output_tokens": 1_000,
+            },
+            "reading_shape": "call",
+            "reading_observed_at": "2099-01-01T00:00:00Z",
+            "used_percentage_exact": 99.5,
+            "reading_is_estimate": true,
+            "remaining_percentage": 5,
+            "reading_cleared": true,
+        }
+    });
+    let obs = adapter
+        .observe_context("testbot", &smuggled)
+        .expect("context event with nested tokens");
+    let tokens = obs.context.tokens.as_ref().expect("normalized tokens");
+    assert_eq!(
+        tokens.reading_shape,
+        Some(ReadingShapeMarker::ProviderAndCall)
+    );
+    assert!(!tokens.reading_is_estimate);
+    assert_eq!(tokens.reading_observed_at, Some(obs.context.observed_at));
+    assert_eq!(tokens.context_window_size, Some(200_000));
+    let reading = tokens
+        .decode_reading(obs.context.observed_at)
+        .reading
+        .expect("normalized reading");
+    assert_eq!(reading.occupancy_tokens(), Some(70_000));
+    assert_eq!(reading.companion_percent(), None);
+    assert_eq!(
+        reading.call().unwrap().normalized_parts(),
+        (40_000, 0, 0, 1_000)
+    );
+
+    let forged_only = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "tokens": {
+            "reading_shape": "occupancy_provider_figure",
+            "reading_observed_at": "2099-01-01T00:00:00Z",
+            "used_percentage_exact": 88.8,
+            "reading_is_estimate": true,
+        }
+    });
+    let forged_obs = adapter
+        .observe_context("testbot", &forged_only)
+        .expect("forged-only context event still parses envelope");
+    assert_eq!(forged_obs.context.tokens, None);
+}

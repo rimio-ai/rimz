@@ -26,7 +26,11 @@ use super::AskKind;
 #[cfg(test)]
 use super::LaunchPreset;
 use super::account::AccountProbe;
-use super::context::reading::{ChannelReadingShape, ContextReadingShape};
+use super::context::reading::{
+    CallSplit, ChannelReadingShape, ContextReading, ContextReadingShape, Occupancy,
+    OccupancyMeasure, positive_window,
+};
+use super::context::{AgentCurrentUsage, AgentSessionUsage, AgentTokenUsage};
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, CodeModeSwitch, ConcernCoverage,
     CoverageAnnotations, FastSwitch, HookCoverage, HookInstallSupport, LaunchPermissionArgs,
@@ -35,7 +39,7 @@ use super::definition::{
     RequestStartRecord, StaticPresetMatcher, ThreadKey, ToolClassification, TurnLifecycleReadiness,
     UserCoverage,
 };
-use super::observation::{payload_context_pct, payload_total_tokens};
+use super::observation::{AgentUsageSummary, payload_context_pct, payload_total_tokens};
 use super::spending::{SpendCursor, SpendParse};
 use super::{
     AgentContext, AgentHookClass, AgentLifecycleObservation, ClassifiedHook, ContextObservation,
@@ -232,16 +236,11 @@ impl crate::agents::capabilities::HookCapability for PluginAdapter {
         let mut observation =
             AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
         observation.parent_agent_id = parent_agent_id;
+        if let Some(wire) = envelope_token_wire(payload, &envelope) {
+            observation.usage = wire.into_usage_summary();
+        }
         observation.launch.model = envelope.model;
         observation.launch.effort = envelope.effort;
-        observation.usage.context_pct =
-            payload_context_pct(payload, envelope.context_pct.map(|pct| pct.min(100) as u8));
-        observation.usage.context_window = envelope.context_window;
-        observation.usage.total_tokens = payload_total_tokens(payload, envelope.total_tokens);
-        observation.usage.fresh_input_tokens = envelope.input_tokens;
-        observation.usage.output_tokens = envelope.output_tokens;
-        observation.usage.cache_read_input_tokens = envelope.cache_read_input_tokens;
-        observation.usage.cache_write_input_tokens = envelope.cache_write_input_tokens;
         observation.transcript_path = envelope.transcript_path;
         if observation.worktree_path.is_none() {
             observation.worktree_path = envelope.cwd;
@@ -769,13 +768,116 @@ fn coverage(wired: bool, via: &'static str, reason: &'static str) -> ConcernCove
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct PluginTokenWire {
+    context_window_size: Option<u64>,
+    used_percentage: Option<f64>,
+    current_context_tokens: Option<u64>,
+    current_usage: Option<AgentCurrentUsage>,
+    session_usage: Option<AgentSessionUsage>,
+}
+
+impl PluginTokenWire {
+    fn reading(&self, observed_at: Timestamp) -> Option<ContextReading> {
+        let percent = self.used_percentage.and_then(normalize_plugin_percent);
+        let call = self
+            .current_usage
+            .as_ref()
+            .and_then(CallSplit::from_current_usage);
+        let reading = match (
+            self.current_context_tokens,
+            call,
+            percent.and_then(Occupancy::percent),
+        ) {
+            (Some(tokens), Some(call), _) => Some(ContextReading::provider_and_call(
+                Occupancy::tokens(tokens),
+                call,
+                observed_at,
+            )),
+            (None, Some(call), _) => Some(ContextReading::from_call(call, observed_at)),
+            (Some(tokens), None, _) => Some(ContextReading::occupancy_only(
+                Occupancy::tokens(tokens),
+                OccupancyMeasure::CallInput,
+                observed_at,
+            )),
+            (None, None, Some(pct)) => Some(ContextReading::occupancy_only(
+                pct,
+                OccupancyMeasure::ProviderFigure,
+                observed_at,
+            )),
+            (None, None, None) => None,
+        };
+        let companion_percent = positive_window(self.context_window_size)
+            .is_none()
+            .then_some(percent)
+            .flatten();
+        reading.map(|reading| reading.with_optional_companion_percent(companion_percent))
+    }
+
+    fn into_token_usage(self, observed_at: Timestamp) -> Option<AgentTokenUsage> {
+        let base = match self.reading(observed_at) {
+            Some(reading) => AgentTokenUsage::from_reading(reading),
+            None if self.context_window_size.is_some() || self.session_usage.is_some() => {
+                AgentTokenUsage::default()
+            }
+            None => return None,
+        };
+        Some(
+            base.with_context_window(self.context_window_size)
+                .with_session_usage(self.session_usage),
+        )
+    }
+
+    fn into_usage_summary(self) -> AgentUsageSummary {
+        let base = match self.reading(Timestamp::UNIX_EPOCH) {
+            Some(reading) => AgentUsageSummary::from_reading(reading),
+            None => AgentUsageSummary::default(),
+        };
+        base.with_context_window(self.context_window_size)
+    }
+}
+
+fn normalize_plugin_percent(raw: f64) -> Option<f64> {
+    (raw.is_finite() && raw >= 0.0).then(|| raw.min(100.0))
+}
+
+fn envelope_token_wire(payload: &Value, envelope: &Envelope) -> Option<PluginTokenWire> {
+    let used_percentage =
+        payload_context_pct(payload, envelope.context_pct.map(|pct| pct.min(100) as u8))
+            .map(f64::from);
+    let current_context_tokens = payload_total_tokens(payload, envelope.total_tokens);
+    let current_usage = (envelope.input_tokens.is_some()
+        || envelope.output_tokens.is_some()
+        || envelope.cache_write_input_tokens.is_some()
+        || envelope.cache_read_input_tokens.is_some())
+    .then_some(AgentCurrentUsage {
+        input_tokens: envelope.input_tokens,
+        output_tokens: envelope.output_tokens,
+        cache_creation_input_tokens: envelope.cache_write_input_tokens,
+        cache_read_input_tokens: envelope.cache_read_input_tokens,
+    });
+    let carries_tokens = envelope.context_window.is_some()
+        || used_percentage.is_some()
+        || current_context_tokens.is_some()
+        || current_usage.is_some();
+    carries_tokens.then_some(PluginTokenWire {
+        context_window_size: envelope.context_window,
+        used_percentage,
+        current_context_tokens,
+        current_usage,
+        session_usage: None,
+    })
+}
+
 fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Option<AgentContext> {
+    let observed_at = Timestamp::now();
     let mut value = payload.clone();
     let object = value.as_object_mut()?;
     object.insert("source".into(), Value::String(source.to_owned()));
     object.insert(
         "observed_at".into(),
-        serde_json::to_value(Timestamp::now()).ok()?,
+        serde_json::to_value(observed_at).ok()?,
     );
     if !object.contains_key("model_id")
         && let Some(model) = object.get("model").cloned()
@@ -795,36 +897,14 @@ fn normalize_context(source: &str, payload: &Value, envelope: &Envelope) -> Opti
             serde_json::to_value(rate_limits).ok()?,
         );
     }
-    let carries_tokens = envelope.context_window.is_some()
-        || envelope.context_pct.is_some()
-        || envelope.total_tokens.is_some()
-        || envelope.input_tokens.is_some()
-        || envelope.output_tokens.is_some()
-        || envelope.cache_write_input_tokens.is_some()
-        || envelope.cache_read_input_tokens.is_some();
-    if !object.contains_key("tokens") && carries_tokens {
-        let used_percentage = envelope.context_pct.map(|pct| pct.min(100) as u8);
-        let carries_current_usage = envelope.input_tokens.is_some()
-            || envelope.output_tokens.is_some()
-            || envelope.cache_write_input_tokens.is_some()
-            || envelope.cache_read_input_tokens.is_some();
-        let current_usage = carries_current_usage.then(|| {
-            json!({
-                "input_tokens": envelope.input_tokens,
-                "output_tokens": envelope.output_tokens,
-                "cache_creation_input_tokens": envelope.cache_write_input_tokens,
-                "cache_read_input_tokens": envelope.cache_read_input_tokens,
-            })
-        });
-        let tokens = json!({
-            "context_window_size": envelope.context_window,
-            "used_percentage": used_percentage,
-            "current_context_tokens": envelope.total_tokens,
-            "current_usage": current_usage,
-        });
-        object.insert("tokens".into(), tokens);
-    }
+    let raw_tokens = object.remove("tokens");
+    let wire = match raw_tokens {
+        Some(Value::Null) => None,
+        Some(tokens) => Some(serde_json::from_value::<PluginTokenWire>(tokens).ok()?),
+        None => envelope_token_wire(payload, envelope),
+    };
     let mut context: AgentContext = serde_json::from_value(value).ok()?;
+    context.tokens = wire.and_then(|wire| wire.into_token_usage(observed_at));
     if let Some(rate_limits) = context.rate_limits.take() {
         context.rate_limits = Some(rate_limits.stamped_at(context.observed_at));
     }
