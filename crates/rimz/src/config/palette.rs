@@ -295,10 +295,10 @@ pub(super) fn decode_pin_value(raw: toml::Value) -> Result<CombinationKey, Strin
     }
     let profile = match table.remove("profile") {
         None => return Err("missing required `profile`".to_owned()),
-        Some(toml::Value::String(s)) => s,
+        Some(toml::Value::String(s)) => s.trim().to_owned(),
         Some(_) => return Err("`profile` must be a string".to_owned()),
     };
-    let model = take_optional_string(&mut table, "model")?;
+    let model = take_optional_string(&mut table, "model")?.map(|s| s.trim().to_owned());
     let tier = match take_optional_string(&mut table, "tier")? {
         None => None,
         Some(raw) => Some(raw.parse::<ModelTier>().map_err(|_| {
@@ -307,17 +307,20 @@ pub(super) fn decode_pin_value(raw: toml::Value) -> Result<CombinationKey, Strin
     };
     let harness = match take_optional_string(&mut table, "harness")? {
         None => None,
-        Some(raw) if raw.trim().is_empty() => {
-            return Err(CombinationKeyErr::EmptyField { field: "harness" }.to_string());
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(CombinationKeyErr::EmptyField { field: "harness" }.to_string());
+            }
+            Some(
+                crate::agents::resolve_harness(trimmed)
+                    .map_err(|_| format!("unknown harness `{trimmed}`"))?
+                    .name()
+                    .to_owned(),
+            )
         }
-        Some(raw) => Some(
-            crate::agents::resolve_harness(&raw)
-                .map_err(|_| format!("unknown harness `{}`", raw.trim()))?
-                .name()
-                .to_owned(),
-        ),
     };
-    let effort = take_optional_string(&mut table, "effort")?;
+    let effort = take_optional_string(&mut table, "effort")?.map(|s| s.trim().to_owned());
     let fast = match table.remove("fast") {
         None => None,
         Some(toml::Value::Boolean(b)) => Some(b),
