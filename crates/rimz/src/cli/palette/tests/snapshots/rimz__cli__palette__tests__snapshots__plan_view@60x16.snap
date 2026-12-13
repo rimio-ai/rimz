@@ -10,7 +10,7 @@ expression: buffer_text(&buffer)
    model     astra
    effort    high (profile brainstormer)
    mode      auto
-   fast      auto
+   fast      off (provider setting auto)
    overrides --model astra
  WARNINGS  1
  ⚠ `brainstormer`: codex does not support auto-approve (no

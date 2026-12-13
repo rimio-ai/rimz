@@ -13,8 +13,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::spinner::SPINNER_FRAMES;
 
-use super::launch::PendingLaunch;
-use super::launch::provider_brand_key;
+use super::launch::{PendingLaunch, provider_brand_key, provider_supports_fast};
 use super::model::command_line;
 use super::new_draft::{PREVIEW_FRESH_MAX_AGE, PreviewKey, PreviewRequest};
 use super::ui::{
@@ -595,6 +594,21 @@ fn fmt_bool_field(value: Option<bool>, source: Option<&str>) -> String {
     with_source(base, source)
 }
 
+fn fmt_fast_field(kind: &str, value: Option<bool>, source: Option<&str>) -> String {
+    if !provider_supports_fast(kind) {
+        return if !kind.is_empty() && kind != "command" {
+            format!("not on {kind}")
+        } else {
+            "not supported".to_owned()
+        };
+    }
+    match value {
+        Some(true) => with_source("on", source),
+        Some(false) => with_source("off", source),
+        None => "off (provider setting auto)".to_owned(),
+    }
+}
+
 fn profile_chain_text(profile: &ExplainProfile) -> String {
     let mut chain = profile.chain.clone();
     if let (Some(team), Some(role)) = (profile.team.as_deref(), profile.role.as_deref()) {
@@ -866,7 +880,7 @@ fn push_plan_body_lines(
         .as_deref()
         .unwrap_or("provider default")
         .to_owned();
-    let fast_val = fmt_bool_field(plan.fast, plan.fast_source.as_deref());
+    let fast_val = fmt_fast_field(&plan.kind, plan.fast, plan.fast_source.as_deref());
     let code_mode_val = fmt_bool_field(plan.code_mode, plan.code_mode_source.as_deref());
     let budget_val = plan.budget.as_deref().unwrap_or("no cap").to_owned();
     let auto_compact_val = plan

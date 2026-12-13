@@ -499,7 +499,7 @@ pub(super) fn switched_provider(profile: &Profile, model: &str) -> Option<&'stat
     ModelCatalog::switches_provider(runtime, model)
 }
 
-fn provider_supports_fast(provider: &str) -> bool {
+pub(super) fn provider_supports_fast(provider: &str) -> bool {
     find_definition(provider).is_some_and(|def| {
         matches!(
             def.spec().launch.presets.fast,
