@@ -270,5 +270,15 @@ mod tests {
         for (raw, matched, err) in &rejections {
             assert!(*matched, "{raw}: {err:?}");
         }
+
+        for (raw, expected) in [
+            ("0s", "must be greater than zero"),
+            ("10m", "must be at most 9m"),
+        ] {
+            let err =
+                toml::from_str::<MachineConfig>(&format!("[throttle]\nwait-timeout = \"{raw}\"\n"))
+                    .expect_err(raw);
+            assert_eq!(err.message(), expected, "{raw}: {err}");
+        }
     }
 }
