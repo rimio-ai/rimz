@@ -67,8 +67,8 @@ pub struct LaunchAgents {
     pub runtime_env: bool,
     pub allow_routine_rimz: bool,
     pub lsp_servers: BTreeMap<String, super::LspServerConfig>,
-    pub untrusted_lsp_servers: Vec<String>,
     pub held_lsp_servers: BTreeMap<String, HeldItemRefusal>,
+    pub(crate) held_lsp_root_markers: BTreeMap<String, Vec<String>>,
     pub lsp_config_unreadable: Option<String>,
     pub profiles: ProfilesConfig,
     pub subagent_profiles: ProfilesConfig,
@@ -91,6 +91,18 @@ pub struct LaunchAgents {
     set_failure: Option<String>,
     repo_sources: AgentSpecSources,
     repo_workflow_failures: BTreeMap<String, Vec<String>>,
+}
+
+fn safe_root_markers(row: &toml::Value) -> Option<Vec<String>> {
+    let array = row.get("root-markers")?.as_array()?;
+    let markers: Vec<String> = array
+        .iter()
+        .map(|value| {
+            let marker = value.as_str()?;
+            super::LspServerConfig::is_checkout_relative_marker(marker).then(|| marker.to_owned())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!markers.is_empty()).then_some(markers)
 }
 
 fn is_overridden_embedded_set(key: &str, overridden: &BTreeSet<String>) -> bool {
@@ -329,6 +341,7 @@ fn load_with_snapshot(
         failed_trees.retain(|key, _| !is_overridden_embedded_set(key, &claimed_repo_workflows));
     }
 
+    let mut held_lsp_root_markers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut old_toml_agents = BTreeSet::new();
     let mut old_toml_subagents = BTreeSet::new();
     let mut old_toml_teams = BTreeSet::new();
@@ -341,18 +354,32 @@ fn load_with_snapshot(
             for (name, row_value) in servers {
                 let id = ItemId::new(ItemKind::Lsp, name);
                 if matches!(snapshot.items.get(&id), Some(RepoItemStatus::Granted)) {
-                    let server: super::LspServerConfig =
-                        row_value
-                            .clone()
-                            .try_into()
-                            .map_err(|source: toml::de::Error| EffectiveConfigErr::Parse {
-                                path: config_path.clone(),
-                                diagnosis: Box::new(ConfigFileDiagnosis::spanless(
-                                    &config_path,
-                                    source.message(),
+                    match row_value.clone().try_into::<super::LspServerConfig>() {
+                        Ok(server) => {
+                            lsp_servers.insert(name.clone(), server);
+                        }
+                        Err(source) => {
+                            let refusal = HeldItemRefusal::direct(
+                                id.clone(),
+                                ItemState::Unreadable,
+                                Some(format!(
+                                    "invalid [lsp.servers.{name}] in {}: {}",
+                                    config_path.display(),
+                                    source.message()
                                 )),
-                            })?;
-                    lsp_servers.insert(name.clone(), server);
+                                Some(project_root.to_path_buf()),
+                            );
+                            held_items.insert(id, refusal.clone());
+                            held_lsp_servers.insert(name.clone(), refusal);
+                            if let Some(markers) = safe_root_markers(row_value) {
+                                held_lsp_root_markers.insert(name.clone(), markers);
+                            }
+                        }
+                    }
+                } else if held_lsp_servers.contains_key(name)
+                    && let Some(markers) = safe_root_markers(row_value)
+                {
+                    held_lsp_root_markers.insert(name.clone(), markers);
                 }
             }
         }
@@ -361,7 +388,6 @@ fn load_with_snapshot(
         old_toml_teams = team_names(repo_value);
     }
 
-    let untrusted_lsp_servers: Vec<String> = held_lsp_servers.keys().cloned().collect();
     let lsp_config_unreadable = snapshot.unreadable_scopes.get(&ItemKind::Lsp).cloned();
 
     let resolved = super::definitions::resolve_repo_definitions(
@@ -487,8 +513,8 @@ fn load_with_snapshot(
         runtime_env: machine.runtime_env,
         allow_routine_rimz: machine.allow_routine_rimz,
         lsp_servers,
-        untrusted_lsp_servers,
         held_lsp_servers,
+        held_lsp_root_markers,
         lsp_config_unreadable,
         profiles,
         subagent_profiles,
@@ -815,8 +841,8 @@ impl LaunchAgents {
             runtime_env: machine.agents.runtime_env,
             allow_routine_rimz: machine.agents.allow_routine_rimz,
             lsp_servers: machine.lsp.servers.clone(),
-            untrusted_lsp_servers: Vec::new(),
             held_lsp_servers: BTreeMap::new(),
+            held_lsp_root_markers: BTreeMap::new(),
             lsp_config_unreadable: None,
             profiles: machine.agents.profiles.clone(),
             subagent_profiles: machine.subagents.profiles.clone(),

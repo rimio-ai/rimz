@@ -958,7 +958,7 @@ fn checkout_entries(
                 .lsp_servers
                 .keys()
                 .map(String::as_str)
-                .chain(config.untrusted_lsp_servers.iter().map(String::as_str)),
+                .chain(config.held_lsp_servers.keys().map(String::as_str)),
             registered.iter(),
         )
         .map_err(usage_error)?;

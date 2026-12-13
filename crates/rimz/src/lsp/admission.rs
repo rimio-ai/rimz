@@ -38,7 +38,7 @@ pub struct AdmissionRequest<'a> {
     pub root: &'a Path,
     pub project: &'a Path,
     pub servers: &'a BTreeMap<String, crate::config::LspServerConfig>,
-    pub untrusted_servers: &'a [String],
+    pub held_servers: &'a BTreeMap<String, crate::trust::HeldItemRefusal>,
     pub policy: &'a crate::config::LspConfig,
     pub runtime: &'a crate::disk::paths::RuntimePaths,
 }
@@ -692,12 +692,16 @@ pub(super) fn select_server(
 pub fn admit_launch(request: &AdmissionRequest<'_>, queue: &mut WaitQueue) -> Result<Admitted> {
     let root = std::fs::canonicalize(request.root)?;
     let mut result = Admitted::default();
-    for server in request.untrusted_servers {
+    for (server, refusal) in request.held_servers {
         if queue.startup_refused.insert(format!("untrusted:{server}")) {
+            let detail = match refusal.reason() {
+                Some(reason) => format!("{}: {reason}", refusal.state()),
+                None => refusal.state().to_string(),
+            };
             let message = format!(
-                "project config declares language server {server}: project entry ignored until trusted; run rimz trust grant lsp:{server}"
+                "project config declares language server {server}: project entry ignored ({detail}); {}",
+                refusal.remedy()
             );
-            // The diagnostic record keeps the name raw; the line shown on a terminal escapes it.
             record_refusal(&root, server, &message);
             result
                 .ignored_untrusted

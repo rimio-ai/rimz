@@ -575,12 +575,13 @@ fn admit_launch_and_revive_refuse_foreign_pid_ns() {
     }))
     .unwrap();
     let servers = std::collections::BTreeMap::from([("rust".to_owned(), config)]);
+    let no_held = std::collections::BTreeMap::new();
     let policy = crate::config::LspConfig::default();
     let request = AdmissionRequest {
         root: &project,
         project: &project,
         servers: &servers,
-        untrusted_servers: &[],
+        held_servers: &no_held,
         policy: &policy,
         runtime: &runtime,
     };
@@ -595,5 +596,63 @@ fn admit_launch_and_revive_refuse_foreign_pid_ns() {
     assert!(
         !revive(&request).expect("revive in foreign ns is a no-op"),
         "foreign namespace must not revive a broker"
+    );
+}
+
+#[test]
+fn admit_launch_warns_with_state_reason_and_remedy_from_refusal() {
+    use crate::trust::{HeldItemRefusal, ItemId, ItemKind, ItemState};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let runtime = crate::disk::paths::RuntimePaths::for_project_root(&project).unwrap();
+    let servers = std::collections::BTreeMap::new();
+    let policy = crate::config::LspConfig::default();
+    let held_servers = std::collections::BTreeMap::from([
+        (
+            "alpha".to_owned(),
+            HeldItemRefusal::direct(
+                ItemId::new(ItemKind::Lsp, "alpha"),
+                ItemState::New,
+                None,
+                Some(project.clone()),
+            ),
+        ),
+        (
+            "beta".to_owned(),
+            HeldItemRefusal::direct(
+                ItemId::new(ItemKind::Lsp, "beta"),
+                ItemState::Changed,
+                None,
+                Some(project.clone()),
+            ),
+        ),
+        (
+            "broken".to_owned(),
+            HeldItemRefusal::direct(
+                ItemId::new(ItemKind::Lsp, "broken"),
+                ItemState::Unreadable,
+                Some("invalid [lsp.servers.broken]: expected a sequence".to_owned()),
+                Some(project.clone()),
+            ),
+        ),
+    ]);
+    let request = AdmissionRequest {
+        root: &project,
+        project: &project,
+        servers: &servers,
+        held_servers: &held_servers,
+        policy: &policy,
+        runtime: &runtime,
+    };
+    let result = admit_launch(&request, &mut WaitQueue::default()).unwrap();
+    assert_eq!(
+        result.ignored_untrusted,
+        vec![
+            "project config declares language server alpha: project entry ignored (new); run `rimz trust grant lsp:alpha`",
+            "project config declares language server beta: project entry ignored (changed); run `rimz trust grant lsp:beta`",
+            "project config declares language server broken: project entry ignored (unreadable: invalid [lsp.servers.broken]: expected a sequence); fix readability, then run `rimz trust grant lsp:broken`",
+        ]
     );
 }

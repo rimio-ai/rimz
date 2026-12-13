@@ -3031,7 +3031,7 @@ fn home_machine_lsp_servers_are_machine_entries_not_untrusted_declarations() {
         "[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\nextensions = [\"rs\"]\nroot-markers = [\"Cargo.toml\"]\n",
     );
     let loaded = load_with_roots(&machine, home.path(), &home.path().join(".rimz")).unwrap();
-    assert!(loaded.untrusted_lsp_servers.is_empty());
+    assert!(loaded.held_lsp_servers.is_empty());
     assert!(loaded.lsp_servers.contains_key("rust"));
 }
 
@@ -3051,7 +3051,10 @@ fn home_project_config_stays_a_project_layer_when_rimz_home_is_elsewhere() {
         "[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\nextensions = [\"rs\"]\nroot-markers = [\"Cargo.toml\"]\n",
     );
     let loaded = load(&AgentsConfig::default(), home.path(), config.path()).unwrap();
-    assert_eq!(loaded.untrusted_lsp_servers, vec!["rust".to_owned()]);
+    assert_eq!(
+        loaded.held_lsp_servers.keys().cloned().collect::<Vec<_>>(),
+        vec!["rust".to_owned()]
+    );
 }
 
 #[test]
@@ -10285,6 +10288,138 @@ fn unreadable_project_config_toml_keeps_home_and_repo_definitions_working() {
             )
             .is_ok(),
             "profile {spec} must launch despite unreadable .rimz/config.toml"
+        );
+    }
+}
+
+#[test]
+fn malformed_granted_lsp_server_holds_only_that_server_and_keeps_home_profile_working() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+
+    write_test_file(
+        home.path(),
+        "agents/home_worker.md",
+        "---\ndescription: Home\nharness: codex\n---\nHome.\n",
+    );
+    write_project_config(&project, "[lsp.servers.broken]\ncommand = 123\n");
+    let broken_id: crate::trust::ItemId = "lsp:broken".parse().unwrap();
+    crate::trust::grant_item_with_roots(project.path(), home.path(), &broken_id).unwrap();
+
+    let machine = MachineConfig::parse_text(
+        &home.path().join("config.toml"),
+        "[lsp.servers.good]\ncommand = [\"/bin/true\"]\nextensions = [\"rs\"]\nroot-markers = [\"Cargo.toml\"]\n",
+        home.path(),
+    )
+    .unwrap();
+    let launch = load_with_roots(&machine, project.path(), home.path())
+        .expect("bad granted LSP row must not fail effective load");
+
+    assert!(launch.lsp_servers.contains_key("good"));
+    assert!(!launch.lsp_servers.contains_key("broken"));
+    let refusal = launch
+        .held_lsp_servers
+        .get("broken")
+        .expect("malformed granted LSP row must be held");
+    assert_eq!(refusal.held(), &broken_id);
+    assert_eq!(refusal.state(), crate::trust::ItemState::Unreadable);
+    assert!(
+        refusal
+            .reason()
+            .is_some_and(|reason| reason.contains("lsp.servers.broken")),
+        "expected reason naming lsp.servers.broken, got {refusal:?}"
+    );
+    assert_eq!(launch.held_item(&broken_id), Some(refusal));
+
+    let selection = crate::config::Selection::new(&machine.tiers);
+    assert!(
+        crate::harness::plan::resolve_launch(
+            &launch,
+            ProfileScope::Agents,
+            &machine.agents.commands,
+            Some("home_worker"),
+            &selection,
+            crate::harness::plan::EmbeddedAdmission::None,
+        )
+        .is_ok(),
+        "home profile must still resolve beside malformed granted LSP row"
+    );
+}
+
+#[test]
+fn held_lsp_root_markers_rejects_any_non_checkout_relative_or_non_string_marker() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+
+    write_project_config(
+        &project,
+        concat!(
+            "[lsp.servers.valid]\n",
+            "command = ['rust-analyzer']\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['Cargo.toml', 'sub/marker']\n\n",
+            "[lsp.servers.mixed_parent]\n",
+            "command = ['rust-analyzer']\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['Cargo.toml', '../outside.marker']\n\n",
+            "[lsp.servers.abs_path]\n",
+            "command = ['rust-analyzer']\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['/tmp/outside.marker']\n\n",
+            "[lsp.servers.mixed_dot]\n",
+            "command = ['rust-analyzer']\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['Cargo.toml', '.']\n\n",
+            "[lsp.servers.mixed_empty]\n",
+            "command = ['rust-analyzer']\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['Cargo.toml', '']\n\n",
+            "[lsp.servers.mixed_non_string]\n",
+            "command = ['rust-analyzer']\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['Cargo.toml', 42]\n\n",
+            "[lsp.servers.malformed_mixed]\n",
+            "command = 123\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['Cargo.toml', '../outside.marker']\n\n",
+            "[lsp.servers.malformed_valid]\n",
+            "command = 123\n",
+            "extensions = ['rs']\n",
+            "root-markers = ['Cargo.toml']\n",
+        ),
+    );
+    for server in ["malformed_mixed", "malformed_valid"] {
+        crate::trust::grant_item_with_roots(
+            project.path(),
+            home.path(),
+            &ItemId::new(ItemKind::Lsp, server),
+        )
+        .unwrap();
+    }
+
+    let effective = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_eq!(
+        effective.held_lsp_root_markers.get("valid"),
+        Some(&vec!["Cargo.toml".to_owned(), "sub/marker".to_owned()])
+    );
+    assert_eq!(
+        effective.held_lsp_root_markers.get("malformed_valid"),
+        Some(&vec!["Cargo.toml".to_owned()])
+    );
+    for rejected in [
+        "mixed_parent",
+        "abs_path",
+        "mixed_dot",
+        "mixed_empty",
+        "mixed_non_string",
+        "malformed_mixed",
+    ] {
+        assert!(
+            !effective.held_lsp_root_markers.contains_key(rejected),
+            "held LSP row {rejected} with non-checkout-relative or non-string markers must not match: {:?}",
+            effective.held_lsp_root_markers
         );
     }
 }

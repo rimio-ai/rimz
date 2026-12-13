@@ -32,7 +32,6 @@ struct Checkout {
     project: PathBuf,
     entries: Vec<registry::Entry>,
     servers: BTreeMap<String, crate::config::LspServerConfig>,
-    untrusted_servers: Vec<String>,
     held_servers: BTreeMap<String, crate::trust::HeldItemRefusal>,
     machine: crate::config::MachineConfig,
     runtime: crate::RuntimePaths,
@@ -59,7 +58,6 @@ impl Checkout {
             project,
             entries,
             servers: config.lsp_servers,
-            untrusted_servers: config.untrusted_lsp_servers,
             held_servers: config.held_lsp_servers,
             machine,
             runtime,
@@ -77,14 +75,14 @@ impl Checkout {
                 project: &self.project,
             },
             &self.servers,
-            &self.untrusted_servers,
+            &self.held_servers,
             "before query",
         );
         let revived = super::admission::revive(&super::admission::AdmissionRequest {
             root: &self.root,
             project: &self.project,
             servers: &self.servers,
-            untrusted_servers: &self.untrusted_servers,
+            held_servers: &self.held_servers,
             policy: &self.machine.lsp,
             runtime: &self.runtime,
         })?;
@@ -95,7 +93,7 @@ impl Checkout {
             if entry.root != self.root {
                 return true;
             }
-            if super::reconcile::classify(entry, &self.servers, &self.untrusted_servers)
+            if super::reconcile::classify(entry, &self.servers, &self.held_servers)
                 == super::reconcile::Disposition::Untrusted
             {
                 return false;

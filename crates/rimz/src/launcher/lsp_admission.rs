@@ -3,6 +3,7 @@
 use crate::lsp::admission::{self, AdmissionRequest, WaitQueue};
 use crate::lsp::reconcile::{self, Scope};
 use anyhow::Result;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -32,12 +33,10 @@ pub fn admit(
             workspace.launch_repo_root(),
         )?)
     };
-    let (servers, untrusted_servers) = match &effective {
-        Some(effective) => (
-            &effective.lsp_servers,
-            effective.untrusted_lsp_servers.as_slice(),
-        ),
-        None => (&machine.lsp.servers, &[][..]),
+    let empty_held = BTreeMap::new();
+    let (servers, held_servers) = match &effective {
+        Some(effective) => (&effective.lsp_servers, &effective.held_lsp_servers),
+        None => (&machine.lsp.servers, &empty_held),
     };
     reconcile::run_logging(
         Scope::Checkout {
@@ -45,10 +44,10 @@ pub fn admit(
             project: workspace.launch_repo_root(),
         },
         servers,
-        untrusted_servers,
+        held_servers,
         "before launch admission",
     );
-    if servers.is_empty() && untrusted_servers.is_empty() {
+    if servers.is_empty() && held_servers.is_empty() {
         return Ok(());
     }
     let runtime = crate::RuntimePaths::for_project_root(&workspace.project_root)?;
@@ -56,7 +55,7 @@ pub fn admit(
         root: checkout,
         project: workspace.launch_repo_root(),
         servers,
-        untrusted_servers,
+        held_servers,
         policy: &machine.lsp,
         runtime: &runtime,
     };

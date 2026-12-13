@@ -4572,11 +4572,14 @@ fn lsp_project_servers_are_inert_until_trusted_and_overlay_whole_entries() {
     env.write_config(&env.project_root, "[lsp.servers.rust]\ncommand = ['project-ra']\nextensions = ['rs']\nroot-markers = ['Cargo.toml']");
     let machine: MachineConfig = toml::from_str("[lsp.servers.rust]\ncommand = ['machine-ra']\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\ninit-options = { checkOnSave = false }").unwrap();
     let config = effective::load_with_roots(&machine, &env.project_root, &env.rimz_home()).unwrap();
-    assert_eq!(config.untrusted_lsp_servers, ["rust"]);
+    assert_eq!(
+        config.held_lsp_servers.keys().cloned().collect::<Vec<_>>(),
+        ["rust"]
+    );
     assert_eq!(config.lsp_servers["rust"].command, ["machine-ra"]);
     env.rimz().args(["trust", "grant"]).assert().success();
     let config = effective::load_with_roots(&machine, &env.project_root, &env.rimz_home()).unwrap();
-    assert!(config.untrusted_lsp_servers.is_empty());
+    assert!(config.held_lsp_servers.is_empty());
     assert_eq!(config.lsp_servers["rust"].command, ["project-ra"]);
     assert!(config.lsp_servers["rust"].init_options.is_none());
 }
@@ -5545,11 +5548,20 @@ fn lsp_admission_warns_for_untrusted_and_optional_configuration_once() {
     std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
     let machine: MachineConfig = toml::from_str("[lsp.servers.rust]\ncommand = ['/no-such-language-server/rust-analyzer']\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\npolicy = 'optional'").unwrap();
     let runtime = env.runtime_paths();
+    let held_servers = std::collections::BTreeMap::from([(
+        "rust".to_owned(),
+        rimz::trust::HeldItemRefusal::direct(
+            rimz::trust::ItemId::new(rimz::trust::ItemKind::Lsp, "rust"),
+            rimz::trust::ItemState::New,
+            None,
+            Some(env.project_root.clone()),
+        ),
+    )]);
     let request = AdmissionRequest {
         root: &env.project_root,
         project: &env.project_root,
         servers: &machine.lsp.servers,
-        untrusted_servers: &["rust".to_owned()],
+        held_servers: &held_servers,
         policy: &machine.lsp,
         runtime: &runtime,
     };
@@ -5557,7 +5569,12 @@ fn lsp_admission_warns_for_untrusted_and_optional_configuration_once() {
     let result = admit_launch(&request, &mut queue).expect("optional configuration must warn");
     assert_eq!(result.ignored_untrusted.len(), 1);
     assert!(result.ignored_untrusted[0].contains("rust"));
-    assert!(result.ignored_untrusted[0].contains("ignored until trusted; run rimz trust"));
+    assert!(
+        result.ignored_untrusted[0]
+            .contains("project entry ignored (new); run `rimz trust grant lsp:rust`"),
+        "unexpected warning: {}",
+        result.ignored_untrusted[0]
+    );
     assert_eq!(result.startup_refused.len(), 1);
     assert!(result.startup_refused[0].contains("install it or remove [lsp.servers.rust]"));
     assert!(result.admitted.is_empty());
@@ -5612,31 +5629,40 @@ fn lsp_refusals_before_trust_escape_the_project_server_name() {
     );
     let machine = MachineConfig::default();
     let runtime = env.runtime_paths();
-    let ignored = |name: &str| {
-        format!(
-            "project config declares language server {name}: project entry ignored until trusted; run rimz trust grant lsp:{name}"
-        )
-    };
+    let refusal = rimz::trust::HeldItemRefusal::direct(
+        rimz::trust::ItemId::new(rimz::trust::ItemKind::Lsp, NAME),
+        rimz::trust::ItemState::New,
+        None,
+        Some(env.project_root.clone()),
+    );
+    let held_servers = std::collections::BTreeMap::from([(NAME.to_owned(), refusal.clone())]);
+    let ignored_shown = format!(
+        "project config declares language server {SHOWN}: project entry ignored (new); {}",
+        refusal.remedy()
+    );
+    let ignored_raw = format!(
+        "project config declares language server {NAME}: project entry ignored (new); {}",
+        refusal.remedy()
+    );
     let admitted = admit_launch(
         &AdmissionRequest {
             root: &env.project_root,
             project: &env.project_root,
             servers: &machine.lsp.servers,
-            untrusted_servers: &[NAME.to_owned()],
+            held_servers: &held_servers,
             policy: &machine.lsp,
             runtime: &runtime,
         },
         &mut WaitQueue::default(),
     )
     .unwrap();
-    assert_eq!(admitted.ignored_untrusted, [ignored(SHOWN)]);
-    // The diagnostic record keeps the name as the project wrote it.
+    assert_eq!(admitted.ignored_untrusted, [ignored_shown]);
     let root = env.project_root.canonicalize().unwrap();
     let records = rimz::diag::lsp::recent();
     assert!(
         records.iter().any(|record| record.root == root
             && record.server == NAME
-            && record.details["reason"] == ignored(NAME)),
+            && record.details["reason"] == ignored_raw),
         "{records:?}"
     );
 
@@ -5692,11 +5718,12 @@ fn lsp_admission_policy_errors_warn_unless_required_markers_match() {
         for matched in [false, true] {
             machine.lsp.servers.get_mut("rust").unwrap().root_markers =
                 vec![if matched { "Cargo.toml" } else { "absent" }.into()];
+            let no_held = std::collections::BTreeMap::new();
             let request = AdmissionRequest {
                 root: &env.project_root,
                 project: &env.project_root,
                 servers: &machine.lsp.servers,
-                untrusted_servers: &[],
+                held_servers: &no_held,
                 policy: &machine.lsp,
                 runtime: &runtime,
             };
@@ -5750,11 +5777,12 @@ fn assert_entry_errors_are_isolated(env: &Env, policy: &str) {
             .lsp
             .servers
             .insert("rust".into(), serde_json::from_value(config).unwrap());
+        let no_held = std::collections::BTreeMap::new();
         let request = AdmissionRequest {
             root: &env.project_root,
             project: &env.project_root,
             servers: &machine.lsp.servers,
-            untrusted_servers: &[],
+            held_servers: &no_held,
             policy: &machine.lsp,
             runtime: &runtime,
         };
@@ -5772,11 +5800,12 @@ fn assert_entry_errors_are_isolated(env: &Env, policy: &str) {
         "rust analyzer".into(),
         serde_json::from_value(base).unwrap(),
     );
+    let no_held = std::collections::BTreeMap::new();
     let request = AdmissionRequest {
         root: &env.project_root,
         project: &env.project_root,
         servers: &machine.lsp.servers,
-        untrusted_servers: &[],
+        held_servers: &no_held,
         policy: &machine.lsp,
         runtime: &runtime,
     };
@@ -5821,11 +5850,12 @@ fn lsp_admission_required_missing_program_refuses_before_spawn() {
     std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
     let machine: MachineConfig = toml::from_str("[lsp.servers.rust]\ncommand = ['/no-such-language-server/rust-analyzer']\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\npolicy = 'required'").unwrap();
     let runtime = env.runtime_paths();
+    let no_held = std::collections::BTreeMap::new();
     let request = AdmissionRequest {
         root: &env.project_root,
         project: &env.project_root,
         servers: &machine.lsp.servers,
-        untrusted_servers: &[],
+        held_servers: &no_held,
         policy: &machine.lsp,
         runtime: &runtime,
     };
@@ -7452,7 +7482,14 @@ fn lsp_per_server_trust_blames_requested_held_server_and_allows_granted_sibling(
     let effective =
         effective::load_with_roots(&machine, &env.project_root, &env.rimz_home()).unwrap();
     assert!(effective.lsp_servers.contains_key("alpha"));
-    assert_eq!(effective.untrusted_lsp_servers, ["beta"]);
+    assert_eq!(
+        effective
+            .held_lsp_servers
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["beta"]
+    );
 
     let query_beta = env
         .rimz()
@@ -7472,5 +7509,142 @@ fn lsp_per_server_trust_blames_requested_held_server_and_allows_granted_sibling(
     assert!(
         stderr_after.contains("rimz trust grant lsp:beta"),
         "{stderr_after}"
+    );
+}
+
+#[test]
+fn lsp_attach_surfaces_held_refusal_only_when_no_server_matches_and_held_matches_root() {
+    let env = Env::new();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[lsp.servers.rust]\ncommand = ['/bin/true']\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\n\
+         [lsp.servers.ts]\ncommand = ['/bin/true']\nextensions = ['ts']\nroot-markers = ['package.json']\n",
+    )
+    .unwrap();
+    env.write_config(
+        &env.project_root,
+        "[lsp.servers.pyright]\ncommand = ['/bin/true']\nextensions = ['py']\nroot-markers = ['pyproject.toml']\n",
+    );
+
+    let attach_without_server = || {
+        let mut child = env
+            .rimz()
+            .args(["lsp", "attach"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        rimz::lsp::protocol::write_frame(
+            child.stdin.as_mut().unwrap(),
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        )
+        .unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+    std::fs::write(env.project_root.join("package.json"), "{}").unwrap();
+    let ambiguous = attach_without_server();
+    let ambiguous_stderr = String::from_utf8_lossy(&ambiguous.stderr);
+    assert_eq!(ambiguous.status.code(), Some(1), "{ambiguous_stderr}");
+    assert!(
+        ambiguous_stderr.contains("--server") && !ambiguous_stderr.contains("lsp:pyright"),
+        "ambiguity between admitted servers must not be replaced by unrelated held server: {ambiguous_stderr}"
+    );
+
+    std::fs::remove_file(env.project_root.join("Cargo.toml")).unwrap();
+    std::fs::remove_file(env.project_root.join("package.json")).unwrap();
+    let no_match = attach_without_server();
+    let no_match_stderr = String::from_utf8_lossy(&no_match.stderr);
+    assert_eq!(no_match.status.code(), Some(1), "{no_match_stderr}");
+    assert!(
+        no_match_stderr.contains("--server") && !no_match_stderr.contains("lsp:pyright"),
+        "non-matching held server must not replace no-match selection error: {no_match_stderr}"
+    );
+
+    std::fs::write(env.project_root.join("pyproject.toml"), "").unwrap();
+    let held_match = attach_without_server();
+    let held_match_stderr = String::from_utf8_lossy(&held_match.stderr);
+    assert_eq!(held_match.status.code(), Some(1), "{held_match_stderr}");
+    assert!(
+        held_match_stderr.contains("repository item lsp:pyright is held (new)")
+            && held_match_stderr.contains("rimz trust grant lsp:pyright"),
+        "matching held server must refuse when no admitted server matches: {held_match_stderr}"
+    );
+}
+
+#[test]
+fn lsp_malformed_granted_row_warns_on_admission_and_refuses_when_named() {
+    use rimz::lsp::admission::{AdmissionRequest, WaitQueue, admit_launch};
+
+    let env = Env::new();
+    env.write_config(&env.project_root, "[lsp.servers.broken]\ncommand = 123\n");
+    env.rimz()
+        .args(["trust", "grant", "lsp:broken"])
+        .assert()
+        .success();
+
+    let machine = MachineConfig::default();
+    let effective =
+        effective::load_with_roots(&machine, &env.project_root, &env.rimz_home()).unwrap();
+    let runtime = env.runtime_paths();
+    let admitted = admit_launch(
+        &AdmissionRequest {
+            root: &env.project_root,
+            project: &env.project_root,
+            servers: &effective.lsp_servers,
+            held_servers: &effective.held_lsp_servers,
+            policy: &machine.lsp,
+            runtime: &runtime,
+        },
+        &mut WaitQueue::default(),
+    )
+    .unwrap();
+    assert_eq!(admitted.ignored_untrusted.len(), 1);
+    assert!(
+        admitted.ignored_untrusted[0].contains("lsp:broken")
+            && admitted.ignored_untrusted[0].contains("unreadable")
+            && admitted.ignored_untrusted[0].contains("lsp.servers.broken")
+            && admitted.ignored_untrusted[0]
+                .contains("fix readability, then run `rimz trust grant lsp:broken`"),
+        "unexpected warning: {}",
+        admitted.ignored_untrusted[0]
+    );
+
+    let query = env
+        .rimz()
+        .args(["lsp", "def", "--server", "broken", "work"])
+        .output()
+        .unwrap();
+    let query_stderr = String::from_utf8_lossy(&query.stderr);
+    assert_eq!(query.status.code(), Some(1), "{query_stderr}");
+    assert!(
+        query_stderr.contains("repository item lsp:broken is unreadable")
+            && query_stderr.contains("lsp.servers.broken")
+            && query_stderr.contains("fix readability, then run `rimz trust grant lsp:broken`"),
+        "named --server broken must refuse with unreadable reason: {query_stderr}"
+    );
+
+    let mut attach = env
+        .rimz()
+        .args(["lsp", "attach", "--server", "broken"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    rimz::lsp::protocol::write_frame(
+        attach.stdin.as_mut().unwrap(),
+        &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+    )
+    .unwrap();
+    let attach_out = attach.wait_with_output().unwrap();
+    let attach_stderr = String::from_utf8_lossy(&attach_out.stderr);
+    assert_eq!(attach_out.status.code(), Some(1), "{attach_stderr}");
+    assert!(
+        attach_stderr.contains("repository item lsp:broken is unreadable")
+            && attach_stderr.contains("lsp.servers.broken"),
+        "attach --server broken must refuse with unreadable reason: {attach_stderr}"
     );
 }
