@@ -2771,17 +2771,21 @@ fn harness_flip_compact_values_are_parsed_as_strings() {
 
 #[test]
 fn harness_flip_compact_validation_accepts_off_and_thresholds() {
-    let key = parse_key("harness.flip_compact").unwrap();
-    for raw in ["off", "180k", "70%", "120000"] {
-        validate_set_value(&key, &Value::from(raw)).expect("valid flip policy");
-    }
-    for value in [Value::from("soon"), Value::from("OFF"), Value::from(120000)] {
-        assert_eq!(
-            validate_set_value(&key, &value)
-                .expect_err("invalid flip policy")
-                .to_string(),
-            "harness.flip_compact must be off, a token count such as 180k, or a percentage such as 70%"
-        );
+    for key_name in ["harness.flip_compact", "harness.smart_compact"] {
+        let key = parse_key(key_name).unwrap();
+        for raw in ["off", " off ", "OFF", " OFF ", "180k", "70%", "120000"] {
+            validate_set_value(&key, &Value::from(raw)).expect("valid compact policy");
+        }
+        for value in [Value::from("soon"), Value::from(120000)] {
+            assert_eq!(
+                validate_set_value(&key, &value)
+                    .expect_err("invalid compact policy")
+                    .to_string(),
+                format!(
+                    "{key_name} must be off, a token count such as 180k, or a percentage such as 70%"
+                )
+            );
+        }
     }
 }
 

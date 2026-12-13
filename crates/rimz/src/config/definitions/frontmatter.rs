@@ -588,7 +588,7 @@ fn smart_compact<'de, D: Deserializer<'de>>(
     let Some(raw) = flip_compact(deserializer).map_err(|_| invalid())? else {
         return Ok(None);
     };
-    if raw.eq_ignore_ascii_case("off") {
+    if raw.trim().eq_ignore_ascii_case("off") {
         return Ok(Some(crate::config::FlipCompact::Off));
     }
     crate::store::message::AutoCompact::parse(&raw)
