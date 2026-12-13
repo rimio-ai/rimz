@@ -239,7 +239,7 @@ pub struct RefusedRow {
 impl<'de> Deserialize<'de> for TaskEntry {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = serde_json::Value::deserialize(deserializer)?;
-        let decoded = match removed_trigger(&raw) {
+        let decoded = match raw.get("every").and_then(|_| removed_task_key("every")) {
             Some(detail) => Err(detail.to_owned()),
             None => TaskEntry::deserialize(&raw).map_err(|error| error.to_string()),
         };
@@ -307,11 +307,6 @@ fn launch_args_carry_fresh(entry: &TaskEntry) -> bool {
 /// Why a row with `signal` or `match` outside a team binding's shape is refused.
 const SIGNAL_REMOVED: &str = "a task no longer fires on `signal`: fire on a state with `when`, or \
                               have a workflow `subscribe` to the signal";
-
-/// Why a stored row carrying a trigger RimZ no longer takes is refused, naming its replacement.
-fn removed_trigger(raw: &serde_json::Value) -> Option<&'static str> {
-    raw.get("every").and_then(|_| removed_task_key("every"))
-}
 
 /// Why a task key that named a removed trigger is refused, naming its replacement: `every`,
 /// `in`, and `signal` or `match`, which only a team binding's row still carries.

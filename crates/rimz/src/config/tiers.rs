@@ -52,7 +52,7 @@ pub(super) fn relative_effort(effort: &str) -> bool {
         .is_some_and(|steps| !steps.is_empty() && steps.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TierProvenance {
     pub tier: ModelTier,
     /// A higher tier supplied the model.

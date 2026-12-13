@@ -277,7 +277,8 @@ impl Default for PaletteConfig {
 }
 
 impl PaletteConfig {
-    pub fn pins(&self) -> &[CombinationKey] {
+    #[cfg(test)]
+    pub(crate) fn pins(&self) -> &[CombinationKey] {
         &self.pins.valid
     }
 

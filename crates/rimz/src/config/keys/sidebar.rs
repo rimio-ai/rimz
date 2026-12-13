@@ -330,11 +330,6 @@ impl SidebarAction {
             .expect("ACTIONS names every SidebarAction, pinned by tests")
     }
 
-    /// The `[keys.sidebar]` value naming this action.
-    pub fn name(self) -> &'static str {
-        self.entry().0
-    }
-
     /// The short label the pending-prefix hint and the help legend show.
     pub fn label(self) -> &'static str {
         self.entry().2

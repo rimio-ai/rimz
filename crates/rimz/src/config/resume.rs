@@ -9,7 +9,7 @@ const DEFAULT_AUTO_CONTINUE_TEXT: &str = "continue";
 /// nudges. The first retry lands 3 minutes after the marker, then the 5-minute
 /// gap repeats for every later retry. Override per machine; an empty ramp falls
 /// back to a 300s gap.
-const DEFAULT_AUTO_CONTINUE_BACKOFF_SECS: &[u64] = &[180, 300];
+const DEFAULT_AUTO_CONTINUE_BACKOFF_SECS: [u64; 2] = [180, 300];
 
 /// The default ceiling on backoff auto-continue attempts. At the [default
 /// ramp][`DEFAULT_AUTO_CONTINUE_BACKOFF_SECS`] this spans ~58min (180 + 300x11) before the producer
@@ -84,10 +84,7 @@ impl ResumeConfig {
     pub(crate) fn auto_continue_backoff(&self, retries: u32) -> Duration {
         let backoff_secs = &self.auto_continue_backoff_secs;
         let idx = (retries as usize).min(backoff_secs.len().saturating_sub(1));
-        let fallback = DEFAULT_AUTO_CONTINUE_BACKOFF_SECS
-            .last()
-            .copied()
-            .unwrap_or(180);
+        let [.., fallback] = DEFAULT_AUTO_CONTINUE_BACKOFF_SECS;
         Duration::from_secs(backoff_secs.get(idx).copied().unwrap_or(fallback))
     }
 }
