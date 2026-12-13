@@ -5496,6 +5496,49 @@ fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_er
         doorway_err.contains("rimz trust grant team:peer"),
         "{doorway_err}"
     );
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(untrusted_override.path()),
+            config.path(),
+            "peer",
+            [None, None],
+        )
+        .expect("live roleless machine cohort keeps its machine team beside a held repo namesake"),
+        Some(super::TeamLeaderSeat::Ordinal {
+            label: "claude".to_owned(),
+            index: 0,
+        })
+    );
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(untrusted_override.path()),
+            config.path(),
+            "peer",
+            [Some("claude_dev"), None],
+        )
+        .expect("live roleless machine cohort with home profile keeps its machine team"),
+        Some(super::TeamLeaderSeat::Ordinal {
+            label: "claude".to_owned(),
+            index: 0,
+        })
+    );
+    let effective_untrusted =
+        super::load_with_roots(&machine, untrusted_override.path(), config.path()).unwrap();
+    let mut roleless_member =
+        crate::testkit::agent_state("claude", "peer-0", jiff::Timestamp::UNIX_EPOCH);
+    roleless_member.team = Some("peer".to_owned());
+    let agent_teams = effective_untrusted.teams_for_agent(&roleless_member, [&roleless_member]);
+    assert!(std::ptr::eq(
+        agent_teams,
+        &effective_untrusted.machine_teams
+    ));
+    let mut repo_only_member =
+        crate::testkit::agent_state("claude", "other-0", jiff::Timestamp::UNIX_EPOCH);
+    repo_only_member.team = Some("other".to_owned());
+    let other_teams = effective_untrusted.teams_for_agent(&repo_only_member, [&repo_only_member]);
+    assert!(std::ptr::eq(other_teams, &effective_untrusted.teams));
 
     let untrusted_other = tempdir().unwrap();
     write_test_file(
