@@ -3216,11 +3216,23 @@ fn broken_effective_config_skips_launch_reminder() {
     std::fs::create_dir_all(&project_config).expect("create project config dir");
     std::fs::write(
         project_config.join("config.toml"),
-        "[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\nextensions = 123\n",
+        "[lsp.servers.rust]\ncommand = [\"rust-analyzer\"]\n",
     )
-    .expect("write broken project config");
-    crate::trust::grant_with_roots(project.path(), config.path()).expect("trust project");
+    .expect("write project config");
+    let report =
+        crate::trust::grant_with_roots(project.path(), config.path()).expect("trust project");
+    let record_path = std::fs::read_dir(&report.record_dir)
+        .expect("read trust record dir")
+        .map(|entry| entry.expect("trust record entry").path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .expect("granted LSP trust record");
+    std::fs::remove_file(&record_path).expect("remove trust record file");
+    std::fs::create_dir(&record_path).expect("replace trust record with directory");
     let machine_config = crate::config::MachineConfig::default();
+    assert!(
+        crate::config::effective::load_with_roots(&machine_config, project.path(), config.path())
+            .is_err()
+    );
     let request = request(
         "claude",
         ExecAction::Launch {

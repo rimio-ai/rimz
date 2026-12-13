@@ -23568,8 +23568,19 @@ fn enter_recheck_reloads_machine_and_effective_definitions_and_recovers_from_loa
 
     let project_cfg_dir = dir.path().join(".rimz");
     std::fs::create_dir_all(&project_cfg_dir).unwrap();
-    let project_cfg = project_cfg_dir.join("config.toml");
-    std::fs::write(&project_cfg, "not valid toml = [[[\n").unwrap();
+    std::fs::write(
+        project_cfg_dir.join("config.toml"),
+        "[lsp.servers.broken]\ncommand = [\"rust-analyzer\"]\n",
+    )
+    .unwrap();
+    let grant = rimz::trust::grant(dir.path()).unwrap();
+    let record_path = std::fs::read_dir(&grant.record_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .expect("granted LSP trust record");
+    std::fs::remove_file(&record_path).unwrap();
+    std::fs::create_dir(&record_path).unwrap();
 
     let mut recovery_worker = PreviewWorker::new();
     recovery_worker.set_env(Arc::clone(&preview_env));
@@ -23592,10 +23603,10 @@ fn enter_recheck_reloads_machine_and_effective_definitions_and_recovers_from_loa
                 .outcome,
             PreviewOutcome::Failed { .. }
         ),
-        "malformed project config must produce PreviewOutcome::Failed"
+        "unreadable trust store must produce PreviewOutcome::Failed"
     );
 
-    std::fs::remove_file(&project_cfg).unwrap();
+    std::fs::remove_dir(&record_path).unwrap();
     let retry_reqs = match recovery_state.request_launch(t0 + Duration::from_secs(31)) {
         super::model::RevalidationDecision::Check(reqs) => reqs,
         other => panic!("failed preview must trigger recheck, got {other:?}"),
@@ -23624,7 +23635,7 @@ fn enter_recheck_reloads_machine_and_effective_definitions_and_recovers_from_loa
                 .outcome,
             PreviewOutcome::Resolved(_)
         ),
-        "fixing malformed project config must recover instead of reusing cached effective::load error"
+        "fixing unreadable trust store must recover instead of reusing cached effective::load error"
     );
 }
 
@@ -29797,13 +29808,21 @@ fn launch_setup_surfaces_teams_error_notice_when_effective_load_failed() {
     fixtures::assert_isolated_test_home();
     let home = rimz::disk::paths::rimz_home();
     let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
-    rimz::trust::grant(project.path()).unwrap();
+    let project_cfg_dir = project.path().join(".rimz");
+    std::fs::create_dir_all(&project_cfg_dir).unwrap();
     std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "this is = [not valid toml\n",
+        project_cfg_dir.join("config.toml"),
+        "[lsp.servers.broken]\ncommand = [\"rust-analyzer\"]\n",
     )
     .unwrap();
+    let grant = rimz::trust::grant(project.path()).unwrap();
+    let record_path = std::fs::read_dir(&grant.record_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .expect("granted LSP trust record");
+    std::fs::remove_file(&record_path).unwrap();
+    std::fs::create_dir(&record_path).unwrap();
 
     let (machine, sources) = rimz::config::MachineConfig::load_with_agent_spec_sources().unwrap();
     let ws = rimz::ids::WorkspaceId::from_project_root(project.path());

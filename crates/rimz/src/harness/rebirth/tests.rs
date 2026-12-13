@@ -1199,10 +1199,7 @@ fn rebirth_reports_failed_team_definitions_even_with_config_fallback() {
                     cause: crate::config::definitions::DefinitionCause::Invalid,
                 });
         }
-        if config_fallback {
-            std::fs::create_dir_all(fixture.project.join(".rimz")).unwrap();
-            std::fs::write(fixture.project.join(".rimz/config.toml"), "[broken\n").unwrap();
-        }
+        let _broken_effective = config_fallback.then(|| break_effective_load(&fixture.project));
         let cause = machine.definition_failure_for("forge").unwrap();
         let plan = fixture.inspect_with(&machine, false);
         assert_eq!(plan.preview().pane_count(), 1);
@@ -1338,8 +1335,7 @@ fn invalid_effective_config_keeps_flat_recovery_without_fresh_team_seats() {
     let fixture = Fixture::new(&[("planner", &worktree, true)]);
     fixture.stamp_team("planner", &worktree, "forge", "planner", "claude-plan");
     fixture.conversation("planner");
-    std::fs::create_dir_all(fixture.project.join(".rimz")).unwrap();
-    std::fs::write(fixture.project.join(".rimz/config.toml"), "[broken\n").unwrap();
+    let _broken_effective = break_effective_load(&fixture.project);
     let machine = team_machine();
     let (tables, _, _) = effective_teams_and_profiles(&machine, &fixture.project);
     assert!(
@@ -1357,6 +1353,40 @@ fn invalid_effective_config_keeps_flat_recovery_without_fresh_team_seats() {
     assert_eq!(warnings.matches(&cause).count(), 1, "{warnings}");
     for expected in ["machine profiles", "no team definitions", "forge", "#forge"] {
         assert!(warnings.contains(expected), "{warnings}");
+    }
+}
+
+struct BrokenEffectiveLoadGuard {
+    trust_dir: PathBuf,
+}
+
+impl Drop for BrokenEffectiveLoadGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.trust_dir);
+    }
+}
+
+fn break_effective_load(project: &Path) -> BrokenEffectiveLoadGuard {
+    std::fs::create_dir_all(project.join(".rimz")).unwrap();
+    std::fs::write(
+        project.join(".rimz/config.toml"),
+        "[lsp.servers.broken]\ncommand = [\"rust-analyzer\"]\n",
+    )
+    .unwrap();
+    let report = crate::trust::grant(project).unwrap();
+    let record_path = std::fs::read_dir(&report.record_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .expect("granted LSP trust record");
+    std::fs::remove_file(&record_path).unwrap();
+    std::fs::create_dir(&record_path).unwrap();
+    BrokenEffectiveLoadGuard {
+        trust_dir: report
+            .record_dir
+            .parent()
+            .expect("workspace trust dir")
+            .to_path_buf(),
     }
 }
 
