@@ -1041,7 +1041,9 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
     reminders.notes_store = inputs.state.notes_store().canonicalize().ok();
     if inputs
         .effective
-        .is_none_or(|effective| effective.allow_routine_rimz)
+        .map_or(inputs.machine.agents.allow_routine_rimz, |effective| {
+            effective.allow_routine_rimz
+        })
     {
         reminders.routine_rimz = Some((inputs.runtime.prompt_dir(), [tmp.clone(), shared.clone()]));
     }
