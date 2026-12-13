@@ -857,7 +857,7 @@ mod refresh_tick {
     };
     use rimz::agents::{AgentAccount, AgentRateLimits, RateLimitWindow};
     use rimz::config::MachineConfig;
-    use rimz::harness::cache_keepalive::SeatPolicy;
+    use rimz::harness::cache_keepalive::{SeatPolicy, SeatPolicyMemo};
     use rimz::ids::{AgentKind, LoginKey, MuxName};
     use rimz::sidebar::enrich::{FoldOpts, WorkspaceSnapshot, enrich_workspace, project_local};
     use rimz::sidebar::produce::refresh_producer_caches;
@@ -1414,5 +1414,50 @@ mod refresh_tick {
             allocs.1
         )
         .expect("seat_policy_load figures");
+    }
+
+    #[divan::bench(
+        args = ["bench_default", "real_shaped_no_repo", "real_shaped_trusted_repo"],
+        sample_count = 10,
+        sample_size = 1,
+        skip_ext_time
+    )]
+    fn seat_policy_load_warm(bencher: Bencher, kind: &str) {
+        let mut allocs = (0usize, 0usize);
+        let mut shape = (0usize, 0usize, 0usize);
+        let mut seat_policy_loads = 0u64;
+        bencher
+            .with_inputs(|| {
+                let fixture = SeatPolicyFixture::new(kind);
+                let mut memo = SeatPolicyMemo::default();
+                in_offline_pinned_env(fixture.tempdir.path(), || {
+                    divan::black_box(memo.load(&fixture.config, fixture.project_root.as_deref()));
+                });
+                (fixture, memo)
+            })
+            .bench_local_refs(|(fixture, memo)| {
+                shape = (fixture.profiles, fixture.subagents, fixture.teams);
+                let counters = thread_counters();
+                let before_sp = counters.get(Counter::SeatPolicyLoad);
+                allocs = in_offline_pinned_env(fixture.tempdir.path(), || {
+                    counted(|| {
+                        divan::black_box(
+                            memo.load(&fixture.config, fixture.project_root.as_deref()),
+                        );
+                    })
+                });
+                seat_policy_loads = counters.get(Counter::SeatPolicyLoad) - before_sp;
+                assert_eq!(seat_policy_loads, 0, "warm seat policy load must hit memo");
+            });
+        writeln!(
+            std::io::stderr(),
+            "seat_policy_load_warm fixture={kind}: profiles={} subagents={} teams={} allocations={} bytes={} seat_policy_loads={seat_policy_loads}",
+            shape.0,
+            shape.1,
+            shape.2,
+            allocs.0,
+            allocs.1
+        )
+        .expect("seat_policy_load_warm figures");
     }
 }
