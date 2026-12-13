@@ -53,6 +53,47 @@ fn typing_resolves_before_keymap_and_command_table() {
     }
 }
 
+#[test]
+fn ctrl_uppercase_letter_matches_sidebar_chord() {
+    let keymap = default_keymap();
+    assert_eq!(
+        resolve_one(
+            &keymap,
+            InputMode::Normal,
+            KeyCode::Char('D'),
+            KeyModifiers::CONTROL
+        ),
+        KeyAction::HalfPageDown
+    );
+    assert_eq!(
+        resolve_one(
+            &keymap,
+            InputMode::Normal,
+            KeyCode::Char('L'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT
+        ),
+        KeyAction::Redraw
+    );
+    assert_eq!(
+        resolve_one(
+            &keymap,
+            InputMode::Typing,
+            KeyCode::Char('N'),
+            KeyModifiers::CONTROL
+        ),
+        KeyAction::Down
+    );
+    assert_eq!(
+        resolve_one(
+            &keymap,
+            InputMode::Typing,
+            KeyCode::Char('P'),
+            KeyModifiers::CONTROL
+        ),
+        KeyAction::Up
+    );
+}
+
 fn encode_default(code: KeyCode) -> Option<String> {
     encode_key(code, KeyModifiers::NONE)
 }
