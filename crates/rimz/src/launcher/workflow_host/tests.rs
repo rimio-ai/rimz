@@ -212,8 +212,75 @@ fn a_seats_headroom_reads_its_own_provider_and_every_window_of_its_clause() {
     );
 }
 
-/// A call's seats resolve as its launch does: an agent call's `harness` picks its provider, and
-/// each team seat carries its own profile's headroom.
+fn resolve_call_seats(
+    effective: &crate::config::effective::LaunchAgents,
+    machine: &crate::config::MachineConfig,
+    block: BlockName,
+    object: &Value,
+    owner: Option<&str>,
+) -> Result<Vec<Seat>> {
+    let tmp = tempfile::tempdir()?;
+    let launch = layout_launch(block, object, tmp.path(), owner).map_err(anyhow::Error::msg)?;
+    let crate::launcher::LayoutAsk::Fresh { seat, knobs } = &launch.ask else {
+        anyhow::bail!("workflow call must produce a fresh launch");
+    };
+    let embedded = owner.map_or(
+        crate::harness::plan::EmbeddedAdmission::None,
+        crate::harness::plan::EmbeddedAdmission::Workflow,
+    );
+    let pass_request = crate::launcher::seat_resolver::LayoutPassRequest {
+        seat,
+        knobs,
+        scope: launch.profile_scope(),
+        prompt: launch.prompt.as_deref(),
+        budget: launch.cohort.budget,
+        lane: None,
+        enforce_name_cardinality: launch.name.is_some(),
+        embedded,
+        teams_scene: launch.teams_scene,
+        one_seat: launch.one_seat,
+        call: launch.call.as_ref(),
+        leader_default_mode: (block == BlockName::Agent)
+            .then_some(crate::agents::PermissionMode::Auto),
+        disallow_team: block == BlockName::Agent,
+    };
+    let state = StatePaths::for_project_root_under(&tmp.path().join("project"), tmp.path())?;
+    let runtime = RuntimePaths::for_state(&state)?;
+    let facts = crate::launcher::seat_resolver::ResolveFacts::read(
+        &runtime,
+        &state,
+        tmp.path(),
+        machine,
+        Timestamp::now(),
+    );
+    let chain = crate::harness::middleware::Chain::empty();
+    let pass = match crate::launcher::seat_resolver::resolve_layout_pass_with_chain(
+        &pass_request,
+        None,
+        machine,
+        effective,
+        &facts,
+        &chain,
+        None,
+    )
+    .map_err(|err| err.source)?
+    {
+        crate::launcher::seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
+        crate::launcher::seat_resolver::LayoutPassOutcome::Hold { reason, .. } => {
+            anyhow::bail!("unexpected hold: {reason}")
+        }
+    };
+    Ok(pass
+        .seats
+        .into_iter()
+        .map(|seat| Seat {
+            kind: seat.cell.kind.clone(),
+            account: Some(seat.login.name().clone()),
+            headroom: seat_headroom(&seat.cell, effective, launch.profile_scope()),
+        })
+        .collect())
+}
+
 #[test]
 fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
     let dir = tempfile::tempdir().unwrap();
@@ -237,7 +304,7 @@ fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
     );
     let effective = crate::config::effective::load(&machine, dir.path()).unwrap();
     let read = |block, object: Value| {
-        let mut seats = seats(&effective, &machine, block, &object, None)
+        let mut seats = resolve_call_seats(&effective, &machine, block, &object, None)
             .unwrap()
             .into_iter()
             .map(|seat| {
@@ -250,7 +317,7 @@ fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
         seats.sort();
         seats
     };
-    let harness_alone = seats(
+    let harness_alone = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -503,7 +570,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     let (machine, effective) = load_embedded_workflow_fixture(dir.path());
 
     let triager = serde_json::json!({ "profile": "triager", "prompt": "p" });
-    let land_seats = seats(
+    let land_seats = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -518,7 +585,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         Some(("land~triager".to_owned(), "5h.left>=40".to_owned()))
     );
 
-    let child_seats = seats(
+    let child_seats = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -640,12 +707,13 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     ] {
         let call = serde_json::json!({ "profile": profile, "prompt": "p" });
         assert!(
-            seats(&effective, &machine, BlockName::Agent, &call, owner).is_err(),
+            resolve_call_seats(&effective, &machine, BlockName::Agent, &call, owner).is_err(),
             "owner {owner:?} must not resolve {profile}"
         );
     }
 
-    let unowned_seats = seats(&effective, &machine, BlockName::Agent, &triager, None).unwrap();
+    let unowned_seats =
+        resolve_call_seats(&effective, &machine, BlockName::Agent, &triager, None).unwrap();
     assert_eq!(unowned_seats.len(), 1);
     assert_eq!(unowned_seats[0].kind.as_str(), "claude");
     assert_eq!(unowned_seats[0].headroom, None);
@@ -655,7 +723,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
 
     let team_call = serde_json::json!({ "team": "forge", "prompt": "p", "worktree": "w" });
     for owner in ["land", "child"] {
-        let team_seats = seats(
+        let team_seats = resolve_call_seats(
             &effective,
             &machine,
             BlockName::Team,
@@ -672,7 +740,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     }
 
     let broken = serde_json::json!({ "profile": "broken", "prompt": "p" });
-    let err = seats(
+    let err = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -690,7 +758,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     // Inline roles keep their role suffix while qualifying the embedded cell word.
     for raw in ["triager:critic", "triager-fast:critic"] {
         let with_role = serde_json::json!({ "profile": raw, "prompt": "p" });
-        let role_seats = seats(
+        let role_seats = resolve_call_seats(
             &effective,
             &machine,
             BlockName::Agent,
@@ -727,7 +795,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     }
 
     let broken_role = serde_json::json!({ "profile": "broken:critic", "prompt": "p" });
-    let err = seats(
+    let err = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -2184,7 +2252,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
     let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
 
     // Without a pin, `reviewer` inherits `claude` base's headroom.
-    let unpinned = seats(
+    let unpinned = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -2200,7 +2268,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
     );
 
     // Pinning onto `codex` reads `codex` base's headroom instead of `claude`'s.
-    let pinned = seats(
+    let pinned = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -2221,7 +2289,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
     );
 
     // Bare harness seat reads that harness base's headroom.
-    let bare = seats(
+    let bare = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -2264,7 +2332,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
     let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
 
     // Model-only switch moves `reviewer` from Claude to Codex and checks Codex base headroom.
-    let by_model = seats(
+    let by_model = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -2278,8 +2346,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
         Some(("reviewer".to_owned(), "5h.left>=60".to_owned()))
     );
 
-    // Incompatible model + harness refuses at admission.
-    let incompatible = seats(
+    let incompatible = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
@@ -2437,7 +2504,8 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
         "prompt": "build it",
     });
 
-    let home_seats = seats(&effective, &machine, BlockName::Team, &call, Some("ship")).unwrap();
+    let home_seats =
+        resolve_call_seats(&effective, &machine, BlockName::Team, &call, Some("ship")).unwrap();
     assert!(
         home_seats.iter().all(|seat| seat.kind.as_str() == "claude"),
         "home workflow team() must resolve home forge (claude), got: {:?}",
@@ -2447,7 +2515,7 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
             .collect::<Vec<_>>()
     );
 
-    let repo_seats = seats(
+    let repo_seats = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Team,
@@ -2470,29 +2538,6 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
     let wf_record = Record::sample(wf_id.clone(), &project);
     std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();
     let room = WorkflowRoom::new(&state, &wf_id);
-
-    let home_demand = room.demand(BlockName::Team, &call, Some("ship")).unwrap();
-    assert!(
-        home_demand
-            .iter()
-            .all(|seat| seat.kind.as_str() == "claude"),
-        "home workflow demand() must resolve home forge (claude), got: {:?}",
-        home_demand
-            .iter()
-            .map(|seat| seat.kind.as_str())
-            .collect::<Vec<_>>()
-    );
-    let repo_demand = room
-        .demand(BlockName::Team, &call, Some("repo_ship"))
-        .unwrap();
-    assert!(
-        repo_demand.iter().all(|seat| seat.kind.as_str() == "codex"),
-        "repo workflow demand() must resolve repo forge (codex), got: {:?}",
-        repo_demand
-            .iter()
-            .map(|seat| seat.kind.as_str())
-            .collect::<Vec<_>>()
-    );
 
     let pin = Pin {
         run: wf_id,
@@ -2568,7 +2613,7 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
     crate::trust::grant_with_roots(&project, &home).unwrap();
     let broken_effective =
         crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
-    let home_seats_broken = seats(
+    let home_seats_broken = resolve_call_seats(
         &broken_effective,
         &machine,
         BlockName::Team,
@@ -2582,7 +2627,7 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
             .all(|seat| seat.kind.as_str() == "claude"),
         "home workflow team() must ignore broken repo forge"
     );
-    let repo_err = seats(
+    let repo_err = resolve_call_seats(
         &broken_effective,
         &machine,
         BlockName::Team,
@@ -2656,7 +2701,7 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
         "prompt": "build it",
     });
 
-    let repo_wf_seats = seats(
+    let repo_wf_seats = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Team,
@@ -2673,7 +2718,7 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
         "repo workflow team(forge) must resolve home team forge ahead of repo agent ~forge"
     );
 
-    let home_wf_seats = seats(
+    let home_wf_seats = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Team,
@@ -2690,7 +2735,7 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
         "home workflow team(forge) must resolve home team forge ahead of embedded agent ship~forge"
     );
 
-    let solo_err = seats(
+    let solo_err = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Team,
@@ -2702,7 +2747,7 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
     .to_string();
     assert!(solo_err.contains("unknown team `solo`"), "{solo_err}");
 
-    let kind_err = seats(
+    let kind_err = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Team,

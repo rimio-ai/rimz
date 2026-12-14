@@ -23,116 +23,67 @@ use crate::store::workflow_run::{
 };
 use crate::{ResolvedWorkspace, RuntimePaths, StatePaths, Store};
 
-/// A profile's `headroom` clause, by the profile's name.
 type Headroom = (String, String);
 
-/// One seat a call opens: its provider kind, its account (none for the room's), and its
-/// profile's `headroom` clause.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct HeadroomHold(pub(super) String);
+
 struct Seat {
     kind: crate::ids::AgentKind,
     account: Option<crate::ids::LoginName>,
     headroom: Option<Headroom>,
 }
 
-fn forecast_account(
-    kind: &crate::ids::AgentKind,
-    requested: &crate::store::writer::LaunchLogin,
-    room_logins: &crate::agents::RoomLoginSet,
-    accounts: &crate::config::AccountsConfig,
-) -> std::result::Result<Option<crate::ids::LoginName>, crate::agents::RoomLoginErr> {
-    match requested {
-        crate::store::writer::LaunchLogin::RoomDefault => Ok(room_logins
-            .default_login(kind.as_str())
-            .map(|login| login.name().clone())),
-        crate::store::writer::LaunchLogin::Pinned(name) => {
-            crate::agents::session_login(kind, Some(name), accounts)
-                .map(|login| Some(login.name().clone()))
-        }
-    }
+pub(super) fn seat_headroom(
+    cell: &crate::harness::spec::AgentCell,
+    effective: &crate::config::effective::LaunchAgents,
+    scope: crate::config::effective::ProfileScope,
+) -> Option<Headroom> {
+    crate::config::effective::resolve_seat_setting(
+        cell.launch.profile.as_deref(),
+        Some(cell.kind.as_str()),
+        scope,
+        &effective.profiles,
+        &effective.subagent_profiles,
+        |profile| profile.headroom.clone(),
+    )
+    .map(|clause| {
+        let label = cell
+            .launch
+            .profile
+            .as_deref()
+            .map(|profile| crate::config::public_profile_name(profile).to_owned())
+            .unwrap_or_else(|| cell.kind.to_string());
+        (label, clause)
+    })
 }
 
-/// The seats a call of `block` with `object` opens, resolved as `WorkflowRoom::open` resolves
-/// its launch (an agent call's `harness` and `model` included), each with the account its launch
-/// pins and its profile's `headroom` clause.
-fn seats(
+pub(super) fn check_accepted_headroom(
+    seats: &[super::seat_resolver::ResolvedSeat],
     effective: &crate::config::effective::LaunchAgents,
-    machine: &crate::config::MachineConfig,
-    block: BlockName,
-    object: &Value,
-    workflow: Option<&str>,
-) -> Result<Vec<Seat>> {
-    let key = if block == BlockName::Team {
-        "team"
-    } else {
-        "profile"
-    };
-    let raw_spec = object
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim();
-    let embedded = workflow.map_or(
-        crate::harness::plan::EmbeddedAdmission::None,
-        crate::harness::plan::EmbeddedAdmission::Workflow,
-    );
-    embedded.check_spec(raw_spec).map_err(anyhow::Error::msg)?;
-    let (harness, model) = match block {
-        BlockName::Agent => {
-            let agent: block::Agent =
-                block::parse(object.clone(), Caller::Script).map_err(anyhow::Error::msg)?;
-            let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())?;
-            let model = crate::harness::seat::normalized_preset_value(agent.model.as_deref());
-            (harness, model)
-        }
-        _ => (None, None),
-    };
-    let selection = crate::config::Selection::new(&machine.tiers)
-        .harness(harness)
-        .model(model.as_deref());
-    let resolved = if block == BlockName::Team {
-        crate::harness::plan::resolve_team_launch(
-            effective,
-            &machine.agents.commands,
-            Some(raw_spec),
-            &selection,
-            embedded,
-        )?
-    } else {
-        crate::harness::plan::resolve_launch(
-            effective,
-            crate::config::effective::ProfileScope::Agents,
-            &machine.agents.commands,
-            Some(raw_spec),
-            &selection,
-            embedded,
-        )?
-    };
-    let seats = resolved
-        .layout
-        .agent_cells()
-        .map(|cell| Seat {
-            kind: cell.kind.clone(),
-            account: cell.launch.login.clone(),
-            headroom: crate::config::effective::resolve_seat_setting(
-                cell.launch.profile.as_deref(),
-                Some(cell.kind.as_str()),
-                crate::config::effective::ProfileScope::Agents,
-                &effective.profiles,
-                &effective.subagent_profiles,
-                |profile| profile.headroom.clone(),
-            )
-            .map(|clause| {
-                let label = cell
-                    .launch
-                    .profile
-                    .as_deref()
-                    .map(|profile| crate::config::public_profile_name(profile).to_owned())
-                    .unwrap_or_else(|| cell.kind.to_string());
-                (label, clause)
-            }),
+    scope: crate::config::effective::ProfileScope,
+    checkout: &Path,
+    runtime: &RuntimePaths,
+    now: Timestamp,
+) -> Result<()> {
+    let headroom_seats: Vec<Seat> = seats
+        .iter()
+        .map(|seat| Seat {
+            kind: seat.cell.kind.clone(),
+            account: Some(seat.login.name().clone()),
+            headroom: seat_headroom(&seat.cell, effective, scope),
         })
         .collect();
-    Ok(seats)
+    if headroom_seats.iter().all(|seat| seat.headroom.is_none()) {
+        return Ok(());
+    }
+    let windows = crate::harness::when::WindowReadings::new(Some(runtime), now);
+    match short_headroom(&headroom_seats, checkout, &windows) {
+        Ok(Some(reason)) => Err(HeadroomHold(reason).into()),
+        Ok(None) => Ok(()),
+        Err(refusal) => Err(anyhow::Error::msg(refusal)),
+    }
 }
 
 /// The hold of the first seat whose profile's `headroom` clause a reading of the seat's own
@@ -380,6 +331,16 @@ impl WorkflowRoom {
                         key: Some(key.clone()),
                     });
                 }
+                if let Some(HeadroomHold(reason)) = error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<HeadroomHold>())
+                {
+                    return Ok(Launched::Held {
+                        reason: reason.clone(),
+                        kind: None,
+                        key: None,
+                    });
+                }
                 if super::is_launch_refusal_error(&error) {
                     return Ok(Launched::PolicyRefused(format!("{error:#}")));
                 }
@@ -434,32 +395,6 @@ impl WorkflowRoom {
         })
     }
 
-    /// The seats an agent or team call opens, each on the account it runs under.
-    fn demand(&self, block: BlockName, object: &Value, owner: Option<&str>) -> Result<Vec<Seat>> {
-        let machine = crate::config::MachineConfig::load_lenient();
-        machine.require_readable_core_for_launch()?;
-        let project_root = self.project_root()?;
-        let effective = crate::config::effective::load(&machine, &project_root)?;
-        let room_logins = crate::agents::RoomLoginSet::resolve(
-            &self.state.workspace_record,
-            Some(&project_root),
-            &machine,
-        );
-        seats(&effective, &machine, block, object, owner)?
-            .into_iter()
-            .map(|mut seat| {
-                let requested = seat.account.take().map_or(
-                    crate::store::writer::LaunchLogin::RoomDefault,
-                    crate::store::writer::LaunchLogin::Pinned,
-                );
-                seat.account =
-                    forecast_account(&seat.kind, &requested, &room_logins, &machine.accounts)?;
-                Ok(seat)
-            })
-            .collect()
-    }
-
-    /// The run's record, and the loop fire that started it when one did.
     fn task_fire(&self) -> Option<TaskFire> {
         let record = crate::store::workflow_run::load(&self.state.workflow_run(&self.run))
             .ok()
@@ -627,26 +562,18 @@ impl Room for WorkflowRoom {
 
     fn admit(
         &self,
-        block: BlockName,
-        object: &Value,
-        base: &Path,
-        skip: bool,
-        owner: Option<&str>,
+        _block: BlockName,
+        _object: &Value,
+        _base: &Path,
+        _skip: bool,
+        _owner: Option<&str>,
     ) -> Admit {
-        let seats = match self.demand(block, object, owner) {
-            Ok(seats) => seats,
-            Err(error) if super::is_launch_refusal_error(&error) => {
-                return Admit::PolicyRefused(format!("{error:#}"));
-            }
-            Err(error) => return Admit::Refuse(format!("{error:#}")),
-        };
-        let runtime = RuntimePaths::for_state(&self.state).ok();
-        let windows = crate::harness::when::WindowReadings::new(runtime.as_ref(), Timestamp::now());
-        match short_headroom(&seats, base, &windows) {
-            Ok(Some(hold)) if !skip => Admit::Hold(hold),
-            Err(refusal) if !skip => Admit::Refuse(refusal),
-            _ => Admit::Go,
+        if let Err(error) =
+            crate::config::MachineConfig::load_lenient().require_readable_core_for_launch()
+        {
+            return Admit::PolicyRefused(format!("{error:#}"));
         }
+        Admit::Go
     }
 
     fn launch(

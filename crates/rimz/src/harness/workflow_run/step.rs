@@ -1000,11 +1000,6 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     };
     match run.room.admit(block, &step.object, &base, skip, owner) {
         Admit::Go => {}
-        Admit::Hold(reason) => return room_hold(run, step, reason, None, None, give_up, now),
-        Admit::Refuse(reason) => {
-            let settled = failed(&failure(step, Cause::Invalid, reason));
-            return settle_unchanged(run, step, settled, now);
-        }
         Admit::PolicyRefused(reason) => {
             let settled = failed(&failure(step, Cause::Invalid, reason));
             return settle_unchanged_with(run, step, settled, now, true);

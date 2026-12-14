@@ -384,8 +384,11 @@ fn launches_past_the_parallel_cap_wait_their_turn_lowest_number_first() {
 #[test]
 fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it() {
     let h = Harness::new();
-    h.fake
-        .set_admit(Admit::Hold("5h headroom is 3%".to_owned()));
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "5h headroom is 3%".to_owned(),
+        kind: None,
+        key: None,
+    }));
     let mut input = h.input(script(&format!(
         "try {{ {AGENT} }} catch (e) {{ return [e.cause, e.reason] }}"
     )));
@@ -406,13 +409,16 @@ fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it()
     );
 
     let h = Harness::new();
-    h.fake
-        .set_admit(Admit::Hold("5h headroom is 3%".to_owned()));
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "5h headroom is 3%".to_owned(),
+        kind: None,
+        key: None,
+    }));
     h.start(script(
         "return await workflow({ script: \"export default async function () { return (await agent({ profile: 'opus', prompt: 'p' })).report }\", skip_capacity: true })",
     ));
     assert_eq!(
-        (h.fake.live().len(), h.fake.calls("admit")),
+        (h.fake.live().len(), h.fake.calls("launch")),
         (1, 1),
         "skip_capacity of the enclosing call passes the room's hold, and still takes its turn"
     );
@@ -607,12 +613,16 @@ fn a_held_launch_keeps_attempt_launches_and_journal_clean_honours_give_up_and_fo
 #[test]
 fn a_refusal_from_admit_fails_the_call_invalid() {
     let h = Harness::new();
-    h.fake
-        .set_admit(Admit::Refuse("profile opus is unknown".to_owned()));
+    h.fake.set_admit(Admit::PolicyRefused(
+        "cannot launch: config.toml unreadable".to_owned(),
+    ));
     h.start(script(&format!(
         "try {{ {AGENT} }} catch (e) {{ return [e.cause, e.reason] }}"
     )));
-    assert_eq!(h.done(), json!(["invalid", "profile opus is unknown"]));
+    assert_eq!(
+        h.done(),
+        json!(["invalid", "cannot launch: config.toml unreadable"])
+    );
     assert_eq!(h.record().launches, 0);
 }
 
@@ -748,8 +758,14 @@ fn a_done_teams_seats_are_stopped_before_the_next_launch() {
 #[test]
 fn the_room_admits_each_launch_by_its_call() {
     let h = Harness::new();
-    h.fake
-        .set_admit_for("a", Admit::Hold("profile a has no headroom".to_owned()));
+    h.fake.set_launch_hold_for(
+        "a",
+        Launched::Held {
+            reason: "profile a has no headroom".to_owned(),
+            kind: None,
+            key: None,
+        },
+    );
     h.start(script(
         "const a = agent({ profile: 'a', prompt: 'p' })\n\
          const b = agent({ profile: 'b', prompt: 'p' })\n\
@@ -1006,7 +1022,11 @@ fn step_under_old_shape_open_workflow_call_fails_invalid_without_launching_or_bo
         "await agent({ profile: 'child-agent', prompt: 'p' })\nreturn 'done'",
     );
     h.fake.install("child", &child);
-    h.fake.set_admit(Admit::Hold("busy".to_owned()));
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "busy".to_owned(),
+        kind: None,
+        key: None,
+    }));
     h.start(script("return await workflow({ name: 'child' })"));
     let admits_before = h.fake.admit_owners().len();
     assert!(admits_before >= 1);
@@ -1015,7 +1035,7 @@ fn step_under_old_shape_open_workflow_call_fails_invalid_without_launching_or_bo
     h.edit_record(|record| {
         record.open.get_mut(&1).unwrap().object = json!({ "source": "name", "value": "child" });
     });
-    h.fake.set_admit(Admit::Go);
+    h.fake.set_launch_hold(None);
     h.advance();
 
     assert_eq!(

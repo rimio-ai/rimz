@@ -5114,16 +5114,22 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
         "profile": "nonexistent-caller-profile",
         "prompt": "ship it"
     });
-    let unchanged = wf_room.admit(
+    let unchanged_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 7,
+        attempt: 1,
+    };
+    let unchanged = wf_room.launch(
         crate::harness::block::BlockName::Agent,
         &unknown_obj,
         &room.repo,
+        &unchanged_pin,
         false,
         None,
     );
     assert!(
-        matches!(unchanged, Admit::Refuse(_)),
-        "unchanged caller refusal must remain Admit::Refuse, got {unchanged:?}"
+        matches!(unchanged, Launched::Refused(_)),
+        "unchanged caller refusal must remain Launched::Refused, got {unchanged:?}"
     );
 
     std::fs::write(
@@ -5281,4 +5287,519 @@ fn workflow_step_held_by_middleware_persists_key_and_launches_once_chain_passes(
         "expected step 1 to launch once middleware passed, got {:?}",
         third.open[&1].work
     );
+}
+
+fn publish_five_hour_left(runtime: &crate::RuntimePaths, entries: &[(&str, &str, u8)]) {
+    let now = jiff::Timestamp::now();
+    let map = entries
+        .iter()
+        .map(|(kind, account, left)| {
+            let key = crate::ids::LoginKey::new(
+                AgentKind::new_unchecked(*kind),
+                account.parse::<LoginName>().unwrap(),
+            );
+            let window = crate::agents::RateLimitWindow {
+                used_percentage: Some(100 - *left),
+                resets_at: Some(now + jiff::SignedDuration::from_hours(1)),
+                duration_mins: Some(crate::agents::WindowSpan::FiveHour.minutes()),
+                ..crate::agents::RateLimitWindow::default()
+            };
+            (
+                key.into(),
+                crate::agents::RateLimitCacheEntry {
+                    limits: crate::agents::AgentRateLimits {
+                        windows: vec![window],
+                    },
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &crate::agents::account::RateLimitsCache::shared_path(runtime),
+        &crate::agents::RateLimitsCache {
+            entries: map,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
+    use std::rc::Rc;
+
+    let name = concat!(
+        module_path!(),
+        "::workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_WF_HEADROOM_AGENT", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    let spare_home = room._dir.path().join("claude-spare");
+    let tight_home = room._dir.path().join("claude-tight");
+    std::fs::create_dir_all(&spare_home).unwrap();
+    std::fs::create_dir_all(&tight_home).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/gated.md"),
+        "---\ndescription: Gated\nmodel: sonnet\nheadroom: \"5h.left>=50\"\n---\nGated.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/loose.md"),
+        "---\ndescription: Loose\nmodel: sonnet\n---\nLoose.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/bad_headroom.md"),
+        "---\ndescription: Bad\nmodel: sonnet\nheadroom: \"5h.left>=\"\n---\nBad.\n",
+    )
+    .unwrap();
+
+    let accounts_toml = format!(
+        "[accounts.claude.spare]\nhome = {:?}\n\n[accounts.claude.tight]\nhome = {:?}\n",
+        spare_home.display().to_string(),
+        tight_home.display().to_string(),
+    );
+    let write_mw_config = |mw: &str| {
+        let machine = room.write_config(&format!(
+            "[middleware]\nlaunch = [\"{mw}\"]\n\n{accounts_toml}"
+        ));
+        crate::config::forget_loop_memos();
+        machine
+    };
+
+    room.write_middleware(
+        "to-spare",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, account: "spare" });
+        }
+        "#,
+    );
+    let machine = write_mw_config("to-spare");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("claude", "spare", &machine);
+    room.setup_provider("claude", "tight", &machine);
+
+    publish_five_hour_left(
+        room.store.runtime_paths(),
+        &[
+            ("claude", "default", 10),
+            ("claude", "spare", 80),
+            ("claude", "tight", 10),
+        ],
+    );
+
+    let wf_run = WorkflowRunId::new();
+    let wf_paths = room.store.paths().workflow_run(&wf_run);
+    std::fs::create_dir_all(&wf_paths.home).unwrap();
+    let wf_record = crate::store::workflow_run::Record::sample(wf_run.clone(), &room.repo);
+    std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();
+    let wf_room = WorkflowRoom::new(room.store.paths(), &wf_run);
+    let gated_obj = serde_json::json!({
+        "profile": "gated",
+        "prompt": "ship it"
+    });
+    assert_eq!(
+        wf_room.admit(
+            crate::harness::block::BlockName::Agent,
+            &gated_obj,
+            &room.repo,
+            false,
+            None,
+        ),
+        Admit::Go,
+        "admit must not hold on pre-middleware headroom"
+    );
+    let spare_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 1,
+        attempt: 1,
+    };
+    let spare_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Agent,
+        &gated_obj,
+        &room.repo,
+        &spare_pin,
+        false,
+        None,
+    );
+    assert!(
+        matches!(spare_outcome, Launched::Started { .. }),
+        "expected launch once middleware moved seat to spare account, got {spare_outcome:?}"
+    );
+    for ticket in queue_tickets() {
+        std::fs::remove_file(ticket).unwrap();
+    }
+
+    let hold_run = WorkflowRunId::new();
+    let hold_room: Rc<dyn Room> = Rc::new(WorkflowRoom::new(room.store.paths(), &hold_run));
+    publish_five_hour_left(
+        room.store.runtime_paths(),
+        &[
+            ("claude", "default", 80),
+            ("claude", "spare", 80),
+            ("claude", "tight", 10),
+        ],
+    );
+    room.write_middleware(
+        "to-tight",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, account: "tight" });
+        }
+        "#,
+    );
+    let _machine = write_mw_config("to-tight");
+    let rows_before_hold = room.store.snapshot_cached().unwrap().agents.len();
+    let hold_start = crate::harness::workflow_run::Start {
+        id: hold_run.clone(),
+        origin: crate::store::workflow_run::Origin::Script(
+            "export const meta = { name: 'mw-headroom-hold', description: 'test' }\n\
+             export default async function () { return await agent({ profile: 'gated', worktree: 'wt-headroom-hold', prompt: 'p' }); }"
+                .to_owned(),
+        ),
+        args: None,
+        checkout: room.repo.clone(),
+        max_launches: None,
+        timeout: None,
+        give_up: Some("1h".to_owned()),
+        skip_capacity: false,
+        starter: crate::store::workflow_run::Starter::Hand,
+        parent_run: None,
+        depth: 0,
+        check_loads: true,
+    };
+    crate::harness::workflow_run::create(room.store.paths(), &hold_room, hold_start).unwrap();
+    let status =
+        crate::harness::workflow_run::advance(room.store.paths(), &hold_room, &hold_run).unwrap();
+    assert!(status.ended.is_none());
+    let hold_record = crate::store::workflow_run::load(&room.store.paths().workflow_run(&hold_run))
+        .unwrap()
+        .unwrap();
+    assert_eq!(hold_record.launches, 0);
+    assert_eq!(hold_record.open[&1].attempt, 0);
+    match &hold_record.open[&1].work {
+        crate::store::workflow_run::Work::Held {
+            hold:
+                crate::store::workflow_run::Hold::Room {
+                    reason,
+                    kind: None,
+                    key: None,
+                },
+            ..
+        } => {
+            assert!(
+                reason.contains("gated") && reason.contains("waits for headroom"),
+                "unexpected headroom hold reason: {reason}"
+            );
+        }
+        other => panic!("expected headroom hold after rewrite to tight account, got {other:?}"),
+    }
+    assert!(
+        queue_tickets().is_empty(),
+        "headroom hold must not write a start-throttle ticket"
+    );
+    let wt_path =
+        crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, "wt-headroom-hold")
+            .unwrap();
+    assert!(!wt_path.exists());
+    assert_eq!(
+        room.store.snapshot_cached().unwrap().agents.len(),
+        rows_before_hold
+    );
+
+    publish_five_hour_left(
+        room.store.runtime_paths(),
+        &[
+            ("claude", "default", 10),
+            ("claude", "spare", 80),
+            ("claude", "tight", 10),
+        ],
+    );
+    room.write_middleware(
+        "to-loose",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, profile: "loose" });
+        }
+        "#,
+    );
+    let _machine = write_mw_config("to-loose");
+    let loose_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 2,
+        attempt: 1,
+    };
+    let loose_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Agent,
+        &gated_obj,
+        &room.repo,
+        &loose_pin,
+        false,
+        None,
+    );
+    assert!(
+        matches!(loose_outcome, Launched::Started { .. }),
+        "expected launch when middleware rewrote gated profile to loose, got {loose_outcome:?}"
+    );
+    for ticket in queue_tickets() {
+        std::fs::remove_file(ticket).unwrap();
+    }
+
+    room.write_middleware(
+        "to-gated",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, profile: "gated" });
+        }
+        "#,
+    );
+    let _machine = write_mw_config("to-gated");
+    let loose_obj = serde_json::json!({
+        "profile": "loose",
+        "prompt": "ship it"
+    });
+    let gated_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 3,
+        attempt: 1,
+    };
+    let gated_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Agent,
+        &loose_obj,
+        &room.repo,
+        &gated_pin,
+        false,
+        None,
+    );
+    assert!(
+        matches!(
+            gated_outcome,
+            Launched::Held {
+                ref reason,
+                kind: None,
+                key: None,
+            } if reason.contains("gated") && reason.contains("waits for headroom")
+        ),
+        "expected headroom hold when middleware rewrote loose to gated, got {gated_outcome:?}"
+    );
+
+    let skip_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 4,
+        attempt: 1,
+    };
+    let skip_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Agent,
+        &loose_obj,
+        &room.repo,
+        &skip_pin,
+        true,
+        None,
+    );
+    assert!(
+        matches!(skip_outcome, Launched::Started { .. }),
+        "skip_capacity=true must bypass headroom hold, got {skip_outcome:?}"
+    );
+    for ticket in queue_tickets() {
+        std::fs::remove_file(ticket).unwrap();
+    }
+
+    room.write_middleware(
+        "to-bad-headroom",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, profile: "bad_headroom" });
+        }
+        "#,
+    );
+    let _machine = write_mw_config("to-bad-headroom");
+    let bad_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 5,
+        attempt: 1,
+    };
+    let bad_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Agent,
+        &loose_obj,
+        &room.repo,
+        &bad_pin,
+        false,
+        None,
+    );
+    assert!(
+        matches!(bad_outcome, Launched::Refused(ref reason) if reason.contains("headroom")),
+        "malformed headroom on accepted profile must return Launched::Refused, got {bad_outcome:?}"
+    );
+}
+
+#[test]
+fn workflow_team_headroom_runs_on_middleware_accepted_seats() {
+    let name = concat!(
+        module_path!(),
+        "::workflow_team_headroom_runs_on_middleware_accepted_seats"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_WF_HEADROOM_TEAM", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    let spare_home = room._dir.path().join("claude-spare");
+    let tight_home = room._dir.path().join("claude-tight");
+    std::fs::create_dir_all(&spare_home).unwrap();
+    std::fs::create_dir_all(&tight_home).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("teams")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/lead_gated.md"),
+        "---\ndescription: Lead\nmodel: sonnet\nheadroom: \"5h.left>=50\"\n---\nLead.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/worker_gated.md"),
+        "---\ndescription: Worker\nmodel: sonnet\nheadroom: \"5h.left>=25\"\n---\nWorker.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/duo_gated.md"),
+        "---\ndescription: Gated team\nstages: [Build]\nroles:\n  - role: lead\n    profile: lead_gated\n    owns: [Build]\n  - role: worker\n    profile: worker_gated\nleader: lead\nlayout: lead,worker\n---\nDuo.\n",
+    )
+    .unwrap();
+
+    let accounts_toml = format!(
+        "[accounts.claude.spare]\nhome = {:?}\n\n[accounts.claude.tight]\nhome = {:?}\n",
+        spare_home.display().to_string(),
+        tight_home.display().to_string(),
+    );
+    let write_mw_config = |mw: &str| {
+        let machine = room.write_config(&format!(
+            "[middleware]\nlaunch = [\"{mw}\"]\n\n{accounts_toml}"
+        ));
+        crate::config::forget_loop_memos();
+        machine
+    };
+
+    room.write_middleware(
+        "lead-spare",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.seat && ctx.seat.role === "lead") {
+                return next({ ...req, account: "spare" });
+            }
+            return next(req);
+        }
+        "#,
+    );
+    let machine = write_mw_config("lead-spare");
+    room.setup_provider("claude", "default", &machine);
+    room.setup_provider("claude", "spare", &machine);
+    room.setup_provider("claude", "tight", &machine);
+
+    publish_five_hour_left(
+        room.store.runtime_paths(),
+        &[
+            ("claude", "default", 30),
+            ("claude", "spare", 80),
+            ("claude", "tight", 10),
+        ],
+    );
+
+    let wf_run = WorkflowRunId::new();
+    let wf_paths = room.store.paths().workflow_run(&wf_run);
+    std::fs::create_dir_all(&wf_paths.home).unwrap();
+    let wf_record = crate::store::workflow_run::Record::sample(wf_run.clone(), &room.repo);
+    std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();
+    let wf_room = WorkflowRoom::new(room.store.paths(), &wf_run);
+    let team_obj = serde_json::json!({
+        "team": "duo_gated",
+        "worktree": "wt-duo-headroom",
+        "prompt": "ship it"
+    });
+    assert_eq!(
+        wf_room.admit(
+            crate::harness::block::BlockName::Team,
+            &team_obj,
+            &room.repo,
+            false,
+            None,
+        ),
+        Admit::Go,
+        "team admit must not hold on pre-middleware headroom"
+    );
+
+    let pass_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 1,
+        attempt: 1,
+    };
+    let req = wf_room
+        .build_open_request_for_test(
+            crate::harness::block::BlockName::Team,
+            &team_obj,
+            &room.repo,
+            &pass_pin,
+            false,
+            None,
+        )
+        .unwrap();
+    let prepared = prepare_layout(req, &mut RecordingInteraction::default())
+        .expect("moving lead seat to spare must satisfy team headroom");
+    assert!(matches!(prepared, Preparation::Prepared(_)));
+    drop(prepared);
+
+    room.write_middleware(
+        "worker-tight",
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.seat && ctx.seat.role === "lead") {
+                return next({ ...req, account: "spare" });
+            }
+            if (ctx.seat && ctx.seat.role === "worker") {
+                return next({ ...req, account: "tight" });
+            }
+            return next(req);
+        }
+        "#,
+    );
+    let _machine = write_mw_config("worker-tight");
+    let hold_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 2,
+        attempt: 1,
+    };
+    let hold_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Team,
+        &team_obj,
+        &room.repo,
+        &hold_pin,
+        false,
+        None,
+    );
+    assert!(
+        matches!(
+            hold_outcome,
+            Launched::Held {
+                ref reason,
+                kind: None,
+                key: None,
+            } if reason.contains("duo_gated.worker") && reason.contains("waits for headroom")
+        ),
+        "expected team headroom hold on worker seat rewritten to tight, got {hold_outcome:?}"
+    );
+    assert!(
+        queue_tickets().is_empty(),
+        "team headroom hold must not leave a start-throttle ticket"
+    );
+    let wt_path =
+        crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, "wt-duo-headroom")
+            .unwrap();
+    assert!(!wt_path.exists());
+    assert!(room.store.snapshot_cached().unwrap().agents.is_empty());
 }

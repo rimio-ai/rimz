@@ -17,8 +17,6 @@ use crate::store::workflow_run::{Process, Record, StepAgent, StepSeat, TimeoutSn
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Admit {
     Go,
-    Hold(String),
-    Refuse(String),
     PolicyRefused(String),
 }
 
