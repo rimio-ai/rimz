@@ -3545,3 +3545,124 @@ fn trust_revoke_json_includes_project_and_lsp_reconcile_warnings() {
         "revoke human stderr must keep LSP reconcile warning:\n{human_stderr}"
     );
 }
+
+#[test]
+fn trust_grant_prints_receipt_and_warns_when_clearing_folder_trust_dismissal_fails() {
+    let env = Env::new();
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'alpha']\n\n",
+            "[tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'beta']\n",
+        ),
+    );
+    let dismissal = env
+        .rimz_home()
+        .join("trust")
+        .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str())
+        .join("folder-trust-prompt.toml");
+    std::fs::create_dir_all(&dismissal).unwrap();
+    let dismissal_display = dismissal.display().to_string();
+
+    let sel_text = env
+        .rimz()
+        .args(["--color", "never", "trust", "grant", "task:alpha"])
+        .output()
+        .unwrap();
+    let sel_text_stdout = String::from_utf8_lossy(&sel_text.stdout);
+    let sel_text_stderr = String::from_utf8_lossy(&sel_text.stderr);
+    assert!(
+        sel_text.status.success(),
+        "selector text grant must exit 0 when dismissal clear fails:\nstdout:\n{sel_text_stdout}\nstderr:\n{sel_text_stderr}"
+    );
+    assert!(
+        sel_text_stdout.contains("granted:\n    task:alpha  new")
+            && sel_text_stdout.contains("command: echo alpha"),
+        "selector text grant must print receipt:\n{sel_text_stdout}"
+    );
+    assert!(
+        sel_text_stderr.contains("warning:") && sel_text_stderr.contains(&dismissal_display),
+        "selector text grant must warn on stderr naming dismissal path:\n{sel_text_stderr}"
+    );
+    assert!(dismissal.is_dir());
+
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'alpha-v2']\n\n",
+            "[tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'beta']\n",
+        ),
+    );
+    let sel_json_out = env
+        .rimz()
+        .args(["trust", "grant", "task:alpha", "--json"])
+        .output()
+        .unwrap();
+    let sel_json_stdout = String::from_utf8_lossy(&sel_json_out.stdout);
+    let sel_json_stderr = String::from_utf8_lossy(&sel_json_out.stderr);
+    assert!(
+        sel_json_out.status.success(),
+        "selector JSON grant must exit 0 when dismissal clear fails:\nstdout:\n{sel_json_stdout}\nstderr:\n{sel_json_stderr}"
+    );
+    let sel_json: serde_json::Value = serde_json::from_slice(&sel_json_out.stdout).unwrap();
+    let sel_granted = sel_json["granted_items"].as_array().unwrap();
+    assert_eq!(sel_granted.len(), 1, "{sel_json}");
+    assert_eq!(sel_granted[0]["id"], "task:alpha", "{sel_json}");
+    assert_eq!(sel_granted[0]["state"], "changed", "{sel_json}");
+    assert_eq!(sel_granted[0]["diff"]["kind"], "config", "{sel_json}");
+    assert_eq!(sel_granted[0]["privilege"]["kind"], "task", "{sel_json}");
+    assert!(
+        sel_json_stderr.contains("warning:") && sel_json_stderr.contains(&dismissal_display),
+        "selector JSON grant must warn on stderr naming dismissal path:\n{sel_json_stderr}"
+    );
+
+    let all_text = env
+        .rimz()
+        .args(["--color", "never", "trust", "grant"])
+        .output()
+        .unwrap();
+    let all_text_stdout = String::from_utf8_lossy(&all_text.stdout);
+    let all_text_stderr = String::from_utf8_lossy(&all_text.stderr);
+    assert!(
+        all_text.status.success(),
+        "grant-all text must exit 0 when dismissal clear fails:\nstdout:\n{all_text_stdout}\nstderr:\n{all_text_stderr}"
+    );
+    assert!(
+        all_text_stdout.contains("granted:\n    task:beta  new")
+            && all_text_stdout.contains("command: echo beta"),
+        "grant-all text must print receipt:\n{all_text_stdout}"
+    );
+    assert!(
+        all_text_stderr.contains("warning:") && all_text_stderr.contains(&dismissal_display),
+        "grant-all text must warn on stderr naming dismissal path:\n{all_text_stderr}"
+    );
+
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'alpha-v2']\n\n",
+            "[tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'beta-v2']\n",
+        ),
+    );
+    let all_json_out = env
+        .rimz()
+        .args(["trust", "grant", "--json"])
+        .output()
+        .unwrap();
+    let all_json_stdout = String::from_utf8_lossy(&all_json_out.stdout);
+    let all_json_stderr = String::from_utf8_lossy(&all_json_out.stderr);
+    assert!(
+        all_json_out.status.success(),
+        "grant-all JSON must exit 0 when dismissal clear fails:\nstdout:\n{all_json_stdout}\nstderr:\n{all_json_stderr}"
+    );
+    let all_json: serde_json::Value = serde_json::from_slice(&all_json_out.stdout).unwrap();
+    let all_granted = all_json["granted_items"].as_array().unwrap();
+    assert_eq!(all_granted.len(), 1, "{all_json}");
+    assert_eq!(all_granted[0]["id"], "task:beta", "{all_json}");
+    assert_eq!(all_granted[0]["state"], "changed", "{all_json}");
+    assert_eq!(all_granted[0]["diff"]["kind"], "config", "{all_json}");
+    assert!(
+        all_json_stderr.contains("warning:") && all_json_stderr.contains(&dismissal_display),
+        "grant-all JSON must warn on stderr naming dismissal path:\n{all_json_stderr}"
+    );
+}
