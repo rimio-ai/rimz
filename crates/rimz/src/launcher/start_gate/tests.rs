@@ -2946,6 +2946,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
             if now.as_millisecond() < 1_700_000_001_000 {
                 Ok(AttemptStep::Hold {
                     reason: "policy.js: maintenance window".to_owned(),
+                    key: "maint".to_owned(),
                 })
             } else {
                 Ok(AttemptStep::Ready {
@@ -2982,6 +2983,7 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
         |_now, _| {
             Ok::<AttemptStep<()>, anyhow::Error>(AttemptStep::Hold {
                 reason: "policy.js: still closed".to_owned(),
+                key: "maint".to_owned(),
             })
         },
     )
@@ -2991,6 +2993,16 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
         err.to_string(),
         "start held for 2s: policy.js: still closed"
     );
+    assert!(matches!(
+        err.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::HoldTimeout {
+            waited,
+            hold,
+            key,
+        }) if *waited == Duration::from_secs(2)
+            && hold == "policy.js: still closed"
+            && key == "maint"
+    ));
 
     let clock_wf = FakeGateClock::now();
     let mut interaction_wf = RecordingInteraction::default();
@@ -3003,17 +3015,23 @@ fn attempt_loop_handles_non_machine_holds_by_start_class() {
         |_now, _| {
             Ok::<AttemptStep<()>, anyhow::Error>(AttemptStep::Hold {
                 reason: "policy.js: hold step".to_owned(),
+                key: "wf-maint".to_owned(),
             })
         },
     )
-    .expect_err("workflow step must fail immediately on non-machine hold");
+    .expect_err("workflow step must surface typed middleware hold immediately");
     assert_eq!(clock_wf.elapsed_ms(), 0);
     assert!(
         err_wf
             .downcast_ref::<crate::harness::throttle::ThrottleError>()
             .is_none(),
-        "workflow non-machine hold must fail the step, not map to ThrottleError::Held"
+        "workflow middleware hold must map to MiddlewareError::Hold, not ThrottleError::Held"
     );
+    assert!(matches!(
+        err_wf.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::Hold { reason, key })
+            if reason == "policy.js: hold step" && key == "wf-maint"
+    ));
     assert_eq!(err_wf.to_string(), "policy.js: hold step");
 }
 
@@ -3108,6 +3126,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
             if typed_attempts == 1 {
                 Ok(AttemptStep::Hold {
                     reason: "policy.js: maintenance".to_owned(),
+                    key: "maint".to_owned(),
                 })
             } else {
                 clock_typed.advance_ms(2_000);
@@ -3127,12 +3146,12 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
         "start held for 2s: policy.js: maintenance"
     );
     assert!(matches!(
-        err_typed.downcast_ref::<crate::harness::throttle::ThrottleError>(),
-        Some(crate::harness::throttle::ThrottleError::TimedOut {
-            kind: None,
+        err_typed.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::HoldTimeout {
             hold,
+            key,
             ..
-        }) if hold == "policy.js: maintenance"
+        }) if hold == "policy.js: maintenance" && key == "maint"
     ));
 
     let clock_auto = FakeGateClock::now();
@@ -3156,6 +3175,7 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
             if auto_attempts == 1 {
                 Ok(AttemptStep::Hold {
                     reason: "policy.js: maintenance".to_owned(),
+                    key: "maint".to_owned(),
                 })
             } else {
                 clock_auto.advance_ms(2_000);
@@ -3179,12 +3199,12 @@ fn attempt_loop_re_evaluated_ready_past_deadline_times_out_naming_last_hold() {
         "start held for 2s: policy.js: maintenance"
     );
     assert!(matches!(
-        err_auto.downcast_ref::<crate::harness::throttle::ThrottleError>(),
-        Some(crate::harness::throttle::ThrottleError::TimedOut {
-            kind: None,
+        err_auto.downcast_ref::<super::super::MiddlewareError>(),
+        Some(super::super::MiddlewareError::HoldTimeout {
             hold,
+            key,
             ..
-        }) if hold == "policy.js: maintenance"
+        }) if hold == "policy.js: maintenance" && key == "maint"
     ));
 }
 
@@ -3661,19 +3681,21 @@ fn typed_launch_held_by_middleware_waits_and_times_out_with_no_machine_turn_or_s
     .expect("typed launch held by middleware must time out");
 
     assert_eq!(clock.elapsed_ms(), 2_000);
-    let throttle_err = err
-        .downcast_ref::<crate::harness::throttle::ThrottleError>()
-        .expect("timed-out middleware hold must return ThrottleError::TimedOut");
+    let mw_err = err
+        .downcast_ref::<super::super::MiddlewareError>()
+        .expect("timed-out middleware hold must return MiddlewareError::HoldTimeout");
     assert!(
         matches!(
-            throttle_err,
-            crate::harness::throttle::ThrottleError::TimedOut {
-                kind: None,
+            mw_err,
+            super::super::MiddlewareError::HoldTimeout {
                 hold,
+                key,
                 ..
-            } if hold.contains("maintenance window") && hold.contains(&mw_path.display().to_string())
+            } if hold.contains("maintenance window")
+                && hold.contains(&mw_path.display().to_string())
+                && key == "maint"
         ),
-        "unexpected timeout error: {throttle_err:?}"
+        "unexpected timeout error: {mw_err:?}"
     );
     assert!(
         interaction.notices.iter().any(|line| {

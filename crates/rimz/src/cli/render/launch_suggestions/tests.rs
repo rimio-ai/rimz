@@ -187,7 +187,7 @@ fn middleware_refusal_of_unknown_spec_keeps_middleware_attribution() {
                 LayoutErr::UnknownSpec(Box::new(catalog("per"))),
             )),
         ] {
-            let error = anyhow::Error::new(rimz::launcher::MiddlewareRefusal::new(
+            let error = anyhow::Error::new(rimz::launcher::MiddlewareError::refusal(
                 source,
                 vec![rimz::harness::middleware::MiddlewareChange {
                     stem: "route".to_owned(),
@@ -201,9 +201,11 @@ fn middleware_refusal_of_unknown_spec_keeps_middleware_attribution() {
                 "bare={bare}: {rendered:#}"
             );
             assert!(
-                rendered
-                    .chain()
-                    .any(|cause| cause.is::<rimz::launcher::MiddlewareRefusal>()),
+                rendered.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<rimz::launcher::MiddlewareError>()
+                        .is_some_and(rimz::launcher::MiddlewareError::is_refusal)
+                }),
                 "bare={bare}: {rendered:#}"
             );
             let line = crate::cli::render::error_line(&rendered);

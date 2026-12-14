@@ -442,6 +442,8 @@ pub enum ConfigErr {
 }
 
 impl ConfigErr {
+    pub(crate) const LAUNCH_ACTION: &str = "launch";
+
     pub fn path(&self) -> &Path {
         match self {
             Self::Definition(error) => &error.path,
@@ -746,7 +748,7 @@ impl MachineConfig {
     }
 
     pub fn require_readable_core_for_launch(&self) -> Result<()> {
-        self.require_readable_core("launch")
+        self.require_readable_core(ConfigErr::LAUNCH_ACTION)
     }
 
     pub fn template_loop() -> &'static str {

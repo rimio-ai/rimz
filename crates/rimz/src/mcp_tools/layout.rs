@@ -390,10 +390,11 @@ fn unknown_agent_failure(error: &anyhow::Error, include_roles: bool) -> Option<F
 }
 
 fn unknown_spec(error: &anyhow::Error) -> Option<&UnknownSpec> {
-    if error
-        .chain()
-        .any(|cause| cause.is::<crate::launcher::MiddlewareRefusal>())
-    {
+    if error.chain().any(|cause| {
+        cause
+            .downcast_ref::<crate::launcher::MiddlewareError>()
+            .is_some_and(crate::launcher::MiddlewareError::is_refusal)
+    }) {
         return None;
     }
     error.chain().find_map(|cause| {
@@ -824,7 +825,7 @@ mod tests {
                 anyhow::Error::from(LayoutErr::UnknownSpec(u())),
                 anyhow::Error::from(ResolveLaunchError::Layout(LayoutErr::UnknownSpec(u()))),
             ] {
-                let mw = crate::launcher::MiddlewareRefusal::new(source, vec![change.clone()]);
+                let mw = crate::launcher::MiddlewareError::refusal(source, vec![change.clone()]);
                 let err = anyhow::Error::new(mw);
                 assert!(unknown_agent_failure(&err, include_roles).is_none());
                 let msg = with_worktree_entry_hint(err, TaskKind::Agent).error;

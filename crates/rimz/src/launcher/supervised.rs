@@ -496,8 +496,8 @@ pub(super) fn prepare(
                 .map_err(|err| emit_resolve_error(err, interaction))?
                 {
                     seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
-                    seat_resolver::LayoutPassOutcome::Hold { reason } => {
-                        return Ok(start_gate::AttemptStep::Hold { reason });
+                    seat_resolver::LayoutPassOutcome::Hold { reason, key } => {
+                        return Ok(start_gate::AttemptStep::Hold { reason, key });
                     }
                 };
                 let leader_index = crate::harness::spec::prompt_leader(&pass.layout)?;
@@ -748,8 +748,8 @@ pub(super) fn prepare(
                     )
                     .map_err(|err| emit_resolve_error(err, interaction))?;
                 let ((resolved, deadline_ladder), accepted_seat, change_notice) = match outcome {
-                    middleware::SeatEvalOutcome::Hold { reason } => {
-                        return Ok(start_gate::AttemptStep::Hold { reason });
+                    middleware::SeatEvalOutcome::Hold { reason, key } => {
+                        return Ok(start_gate::AttemptStep::Hold { reason, key });
                     }
                     middleware::SeatEvalOutcome::Accepted {
                         handle,
