@@ -253,6 +253,7 @@ Each kind of test has its own rules.
 - Counters live at the funnel they measure: fsyncs in `disk::atomic::testkit`, event-log bytes in `store::event_log::testkit`, and hot-path subprocess attempts in `proc::testkit`.
 - Reset a work counter (`crates/rimz/src/testkit/host_pass.rs::Counters::reset`) only while the measured work is quiescent; read deltas from a thread that is still running.
 - The crate-level `testkit` feature exposes test seams to tests and benches: synthetic fleet builders, counter readers, and rendezvous points for subprocess tests. Shipped artifacts do not enable it.
+- Unit tests under the binary (`crates/rimz/src/cli/`) build against the library without `cfg(test)`: they reach only `pub` items, so a fixture they share with library tests is a `pub` function in `rimz::testkit`, never a `#[cfg(test)]` helper.
 - Nothing has to pass `--features testkit` by hand. `crates/rimz/Cargo.toml` carries a self dev-dependency (`rimz = { path = ".", features = ["testkit"] }`), so any build that pulls dev-dependencies resolves the feature on: `cargo check --tests`, `cargo nextest`, `cargo bench`, and the crate graph rust-analyzer builds from `cargo metadata`. `cargo build`, the shipped binary, and the install-host lint passes never see it.
 
 ### Performance benches
