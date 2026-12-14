@@ -367,9 +367,6 @@ fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsa
     let Some(existing) = tokens.reading() else {
         return;
     };
-    if existing.call().is_some() {
-        return;
-    }
     let Some(call) = CallSplit::new(
         usage.fresh_input_tokens,
         usage.cache_write_input_tokens,
@@ -378,13 +375,10 @@ fn fall_back_to_the_tail(context: &mut AgentContext, usage: super::TranscriptUsa
     ) else {
         return;
     };
-    if existing.occupancy_tokens() != Some(call.input_tokens()) {
+    let Some(joined) = existing.join_matching_call(call) else {
         return;
-    }
-    tokens.write_reading(
-        ContextReading::provider_and_call(existing.occupancy(), call, existing.observed_at())
-            .with_optional_companion_percent(existing.companion_percent()),
-    );
+    };
+    tokens.write_reading(joined);
 }
 
 fn observe_agent(entry: &Value, observed_at: Timestamp) -> Option<SubagentObservation> {
