@@ -1075,17 +1075,30 @@ fn strip_hidden_expected_fields(mut error: &mut serde_saphyr::Error) {
     }
 }
 
+#[derive(Deserialize)]
+struct FrontmatterName {
+    name: Option<String>,
+}
+
+fn probe_name_in_text(text: &str) -> Option<String> {
+    let (yaml, _) = split(Path::new(""), text).ok()?;
+    from_yaml::<FrontmatterName>(yaml).ok()?.name
+}
+
 pub(crate) fn probe_name_in_bytes(bytes: &[u8]) -> Option<String> {
-    #[derive(Deserialize)]
-    struct FrontmatterName {
-        name: Option<String>,
+    match std::str::from_utf8(bytes) {
+        Ok(text) => probe_name_in_text(text),
+        Err(err) => {
+            if let Ok(valid_prefix) = std::str::from_utf8(&bytes[..err.valid_up_to()])
+                && let Some(end) = valid_prefix.rfind('\n')
+                && let Ok((yaml, _)) = split(Path::new(""), &valid_prefix[..=end])
+            {
+                return from_yaml::<FrontmatterName>(yaml).ok()?.name;
+            }
+            let lossy = String::from_utf8_lossy(bytes);
+            probe_name_in_text(&lossy).filter(|name| !name.contains(char::REPLACEMENT_CHARACTER))
+        }
     }
-    let text = String::from_utf8_lossy(bytes);
-    let (yaml, _) = split(Path::new(""), &text).ok()?;
-    from_yaml::<FrontmatterName>(yaml)
-        .ok()?
-        .name
-        .filter(|name| !name.contains(char::REPLACEMENT_CHARACTER))
 }
 
 pub(super) fn probe_name(
@@ -1095,7 +1108,7 @@ pub(super) fn probe_name(
 ) -> String {
     read_text(path)
         .ok()
-        .and_then(|text| probe_name_in_bytes(text.as_bytes()))
+        .and_then(|text| probe_name_in_text(&text))
         .unwrap_or(stem)
 }
 
