@@ -253,7 +253,6 @@ const ADMITTED: &[AdmittedEntry] = &[
     admitted(&["message", "list"], RunKind::Output, &[], false),
     admitted(&["message", "requeue"], RunKind::Act, &[], false),
     admitted(&["message", "show"], RunKind::Output, &[], false),
-    admitted(&["message", "steer"], RunKind::Act, &[], false),
     admitted(&["notes", "add"], TERM_RETURN, OVERRIDE_NOTES_ADD, false),
     admitted(&["notes", "list"], RunKind::Output, &[], false),
     admitted(
@@ -475,6 +474,10 @@ const EXCLUDED: &[ExcludedCommand] = &[
     ExcludedCommand {
         path: &["pane", "send"],
         reason: "sends text into an agent; answer in the agent's own pane",
+    },
+    ExcludedCommand {
+        path: &["message", "steer"],
+        reason: "--force can paste a queued message into an agent prompt waiting for input, which is typing into an agent",
     },
 ];
 
