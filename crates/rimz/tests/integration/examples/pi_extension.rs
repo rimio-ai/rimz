@@ -1320,3 +1320,80 @@ assert.equal(turns.some((ev) => ev.input_tokens === 25), true);
 "#,
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn pi_session_tree_rehydrates_usage_from_new_branch_stopping_at_compaction() {
+    run_lineage_harness(
+        None,
+        r#"const handlers = makeInstance();
+let branch = [
+  {
+    type: "message",
+    message: {
+      role: "assistant",
+      usage: { input: 900, output: 20, cacheRead: 1000, cacheWrite: 50, cost: { total: 0.4 } },
+    },
+  },
+];
+const ctx = {
+  sessionManager: {
+    getSessionId: () => "sess-tree-rewind",
+    getCwd: () => "/work/tree",
+    getBranch: () => branch,
+  },
+  model: { id: "claude-haiku-4-5", provider: "anthropic" },
+};
+handlers.get("session_start")({ reason: "startup" }, ctx);
+handlers.get("turn_end")({
+  message: {
+    role: "assistant",
+    usage: { input: 900, output: 20, cacheRead: 1000, cacheWrite: 50, cost: { total: 0.4 } },
+  },
+}, ctx);
+
+branch = [
+  {
+    type: "message",
+    message: {
+      role: "assistant",
+      usage: { input: 500, output: 10, cacheRead: 400, cacheWrite: 0 },
+    },
+  },
+  { type: "compaction" },
+];
+handlers.get("session_tree")({}, ctx);
+handlers.get("model_select")({ model: { id: "claude-haiku-4-5", provider: "anthropic" } }, ctx);
+
+branch = [
+  {
+    type: "message",
+    message: {
+      role: "assistant",
+      usage: { input: 500, output: 10, cacheRead: 400, cacheWrite: 0 },
+    },
+  },
+  { type: "compaction" },
+  {
+    type: "message",
+    message: {
+      role: "assistant",
+      usage: { input: 120, output: 5, cacheRead: 80, cacheWrite: 10 },
+    },
+  },
+];
+handlers.get("session_tree")({}, ctx);
+handlers.get("thinking_level_select")({ level: "medium" }, ctx);
+
+const payloads = await waitForPayloads(process.env.RIMZ_CAPTURE, 4);
+const afterCompactedTree = payloads.find((ev) => ev.hook_event_name === "model_select");
+assert.equal(afterCompactedTree.input_tokens, undefined, "session_tree to compacted branch must drop abandoned branch call");
+assert.equal(afterCompactedTree.cache_read_input_tokens, undefined);
+
+const afterPostCompactionTree = payloads.find((ev) => ev.hook_event_name === "thinking_level_select");
+assert.equal(afterPostCompactionTree.input_tokens, 120, "session_tree must rehydrate latest post-compaction assistant usage on new branch");
+assert.equal(afterPostCompactionTree.cache_read_input_tokens, 80);
+assert.equal(afterPostCompactionTree.cache_write_input_tokens, 10);
+"#,
+    );
+}

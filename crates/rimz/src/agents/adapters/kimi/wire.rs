@@ -48,6 +48,7 @@ pub(super) enum WireEvent {
     AppendMessage(AppendedMessage),
     AppendLoopEvent(LoopEvent),
     ContextClear,
+    ContextUndo,
     ApplyCompaction {
         tokens_after: Option<u64>,
     },
@@ -92,6 +93,9 @@ pub(super) enum WireContextState {
         observed_at: Option<Timestamp>,
     },
     Cleared {
+        observed_at: Option<Timestamp>,
+    },
+    Undone {
         observed_at: Option<Timestamp>,
     },
     Compacted {
@@ -640,6 +644,7 @@ fn decode_event(kind: &str, mut fields: serde_json::Map<String, Value>) -> WireE
             .map(WireEvent::AppendLoopEvent)
             .unwrap_or(WireEvent::Unknown),
         "context.clear" => WireEvent::ContextClear,
+        "context.undo" => WireEvent::ContextUndo,
         "context.apply_compaction" => WireEvent::ApplyCompaction {
             tokens_after: fields
                 .remove("tokensAfter")
@@ -793,6 +798,9 @@ pub(super) fn latest_context_state(records: &[WireRecord]) -> WireContextState {
                     }
                 }
                 WireEvent::ContextClear => WireContextState::Cleared {
+                    observed_at: record.timestamp(),
+                },
+                WireEvent::ContextUndo => WireContextState::Undone {
                     observed_at: record.timestamp(),
                 },
                 WireEvent::ApplyCompaction { tokens_after } => WireContextState::Compacted {

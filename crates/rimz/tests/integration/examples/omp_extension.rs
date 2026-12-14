@@ -383,3 +383,169 @@ assert.equal(agentEnd.input_tokens, undefined);
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn extension_sends_fractional_context_pct() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        crate::common::skip("node not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let extension = dir.path().join("rimz.mjs");
+    std::fs::write(
+        &extension,
+        include_str!("../../../src/agents/adapters/omp/extension.ts"),
+    )
+    .unwrap();
+    let harness = dir.path().join("harness.mjs");
+    std::fs::write(
+        &harness,
+        r#"
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import {EventEmitter} from "node:events";
+import {syncBuiltinESMExports} from "node:module";
+import {pathToFileURL} from "node:url";
+
+const delivered = [];
+process.env.RIMZ_BIN = "capture";
+childProcess.spawn = () => {
+  const child = new EventEmitter();
+  child.stdout = {resume() {}};
+  child.stderr = {resume() {}};
+  child.unref = () => {};
+  child.stdin = new EventEmitter();
+  child.stdin.end = body => {
+    delivered.push(JSON.parse(body));
+    setImmediate(() => child.emit("close", 0));
+  };
+  return child;
+};
+syncBuiltinESMExports();
+const {default: rimz} = await import(pathToFileURL(process.argv[2]));
+const handlers = new Map();
+rimz({on: (name, handler) => handlers.set(name, handler), getThinkingLevel: () => "high"});
+const ctx = {
+  agent: {kind: "main"},
+  hasUI: true,
+  model: {id: "probe", contextWindow: 32768},
+  sessionManager: {getSessionId: () => "main-1", getCwd: () => "/work", getBranch: () => []},
+  getContextUsage: () => ({percent: 12.5, tokens: 4096, contextWindow: 32768}),
+};
+handlers.get("session_start")({}, ctx);
+await handlers.get("session_shutdown")({}, ctx);
+const start = delivered.find(ev => ev.hook_event_name === "session_start");
+assert.equal(start.context_pct, 12.5, "usage.percent must be sent unrounded");
+"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&harness)
+        .arg(&extension)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn extension_clears_on_reset_boundary_and_rehydrates_on_session_tree() {
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        crate::common::skip("node not on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let extension = dir.path().join("rimz.mjs");
+    std::fs::write(
+        &extension,
+        include_str!("../../../src/agents/adapters/omp/extension.ts"),
+    )
+    .unwrap();
+    let harness = dir.path().join("harness.mjs");
+    std::fs::write(&harness, r#"
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import {EventEmitter} from "node:events";
+import {syncBuiltinESMExports} from "node:module";
+import {pathToFileURL} from "node:url";
+
+const delivered = [];
+process.env.RIMZ_BIN = "capture";
+childProcess.spawn = () => {
+  const child = new EventEmitter();
+  child.stdout = {resume() {}};
+  child.stderr = {resume() {}};
+  child.unref = () => {};
+  child.stdin = new EventEmitter();
+  child.stdin.end = body => {
+    delivered.push(JSON.parse(body));
+    setImmediate(() => child.emit("close", 0));
+  };
+  return child;
+};
+syncBuiltinESMExports();
+const {default: rimz} = await import(pathToFileURL(process.argv[2]));
+const handlers = new Map();
+rimz({on: (name, handler) => handlers.set(name, handler), getThinkingLevel: () => "high"});
+let branch = [
+  {type: "message", message: {role: "assistant", usage: {input: 5000, cacheRead: 2500, cacheWrite: 500, output: 40}}},
+  {type: "reset_boundary"},
+];
+let usage = {percent: 0, tokens: 0, contextWindow: 32768};
+const ctx = {
+  agent: {kind: "main"},
+  hasUI: true,
+  model: {id: "probe", contextWindow: 32768},
+  sessionManager: {getSessionId: () => "main-1", getCwd: () => "/work", getBranch: () => branch},
+  getContextUsage: () => usage,
+};
+const fire = (name, event = {}) => {
+  const handler = handlers.get(name);
+  assert.equal(typeof handler, "function", `missing handler for ${name}`);
+  return handler(event, ctx);
+};
+
+fire("session_start");
+
+branch = [
+  {type: "message", message: {role: "assistant", usage: {input: 700, cacheRead: 300, cacheWrite: 0, output: 15}}},
+];
+usage = {percent: 3, tokens: 1000, contextWindow: 32768};
+fire("session_tree");
+fire("before_agent_start", {prompt: "on older branch", systemPrompt: []});
+await fire("session_shutdown");
+
+const start = delivered.find(ev => ev.hook_event_name === "session_start");
+assert.equal(start.input_tokens, undefined, "reset_boundary must clear pre-clear lastUsage on hydrate");
+assert.equal(start.context_is_estimate, undefined, "reset_boundary must not mark cleared context as compaction estimate");
+
+const prompt = delivered.find(ev => ev.hook_event_name === "before_agent_start");
+assert.equal(prompt.input_tokens, 700, "session_tree must rehydrate usage from the target branch");
+assert.equal(prompt.cache_read_input_tokens, 300);
+"#).unwrap();
+    let output = std::process::Command::new("node")
+        .arg(&harness)
+        .arg(&extension)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

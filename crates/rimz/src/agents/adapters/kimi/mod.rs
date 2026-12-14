@@ -802,7 +802,8 @@ fn refresh_wire_path(
         wire::WireContextState::Compacted {
             tokens_after: None,
             observed_at,
-        } => {
+        }
+        | wire::WireContextState::Undone { observed_at } => {
             let observed_at = observed_at.unwrap_or_else(Timestamp::now);
             Some(AgentTokenUsage::cleared(observed_at).with_context_window(context_window_size))
         }

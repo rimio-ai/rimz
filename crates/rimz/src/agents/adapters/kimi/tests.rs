@@ -1442,3 +1442,93 @@ fn configured_identity_and_decode_hook_read_passed_login_env() {
         (vec![AgentSessionId::from("s1:named-child")], Vec::new())
     );
 }
+
+#[test]
+fn wire_context_undo_clears_sidecar_reading_until_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let pricing = dir.path().join("pricing.json");
+    let wire_path = dir.path().join("wire.jsonl");
+    let step_one = "{\"type\":\"context.append_loop_event\",\"time\":1770000001000,\"event\":{\"type\":\"step.end\",\"uuid\":\"s1\",\"usage\":{\"input_other\":40000,\"input_cache_read\":10000,\"input_cache_creation\":30,\"output\":5000}}}\n";
+    let undo = "{\"type\":\"context.undo\",\"time\":1770000002000}\n";
+    let step_two = "{\"type\":\"context.append_loop_event\",\"time\":1770000003000,\"event\":{\"type\":\"step.end\",\"uuid\":\"s2\",\"usage\":{\"input_other\":12000,\"input_cache_read\":3000,\"input_cache_creation\":0,\"output\":400}}}\n";
+    let ctx = LocalContextRefreshCtx {
+        open_permission_since: None,
+        prior_permission_settle: None,
+        login_env: &BTreeMap::new(),
+        agent_id: "s1",
+        model_hint: None,
+        prior_session_name: None,
+        prior_model_display_name: None,
+        current_transcript_path: None,
+        prior_transcript_path: None,
+        prior_transcript_stat: None,
+        prior_spend_fold: None,
+        prior_model_context_limits_key: None,
+        shared_pricing_cache_path: &pricing,
+    };
+
+    std::fs::write(&wire_path, step_one).unwrap();
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "kimi",
+        "s1",
+        crate::agents::context::AgentContext::new(
+            "kimi",
+            Timestamp::from_millisecond(1_770_000_001_000).unwrap(),
+        ),
+    );
+    let r1 = refresh_wire_path(
+        &wire_path,
+        "s1",
+        TranscriptStat::from_path(&wire_path).unwrap(),
+        &ctx,
+    )
+    .unwrap();
+    record.apply_local_refresh(
+        &KIMI_DESCRIPTOR,
+        r1,
+        Timestamp::from_millisecond(1_770_000_001_000).unwrap(),
+    );
+    assert_eq!(
+        record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|t| t.reading())
+            .and_then(ContextReading::occupancy_tokens),
+        Some(50_030)
+    );
+
+    std::fs::write(&wire_path, format!("{step_one}{undo}")).unwrap();
+    let r2 = refresh_wire_path(
+        &wire_path,
+        "s1",
+        TranscriptStat::from_path(&wire_path).unwrap(),
+        &ctx,
+    )
+    .unwrap();
+    let t_undo = Timestamp::from_millisecond(1_770_000_002_000).unwrap();
+    record.apply_local_refresh(&KIMI_DESCRIPTOR, r2, t_undo);
+    let after_undo = record.context.tokens.as_ref().expect("cleared tokens");
+    assert_eq!(after_undo.reading(), None);
+    assert_eq!(after_undo.explicit_clear_at(), Some(t_undo));
+
+    std::fs::write(&wire_path, format!("{step_one}{undo}{step_two}")).unwrap();
+    let r3 = refresh_wire_path(
+        &wire_path,
+        "s1",
+        TranscriptStat::from_path(&wire_path).unwrap(),
+        &ctx,
+    )
+    .unwrap();
+    let t_next = Timestamp::from_millisecond(1_770_000_003_000).unwrap();
+    record.apply_local_refresh(&KIMI_DESCRIPTOR, r3, t_next);
+    assert_eq!(
+        record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|t| t.reading())
+            .and_then(ContextReading::occupancy_tokens),
+        Some(15_000)
+    );
+}

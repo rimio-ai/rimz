@@ -634,8 +634,17 @@ export default function rimz(pi) {
     try {
       const branch = ctx?.sessionManager?.getBranch?.();
       if (!Array.isArray(branch)) return;
+      let lastUsage;
       for (const entry of branch) {
-        if (entry?.message?.role === "assistant") recordCacheWrite(id, entry.message.usage);
+        if (entry?.type === "compaction") lastUsage = undefined;
+        if (entry?.message?.role === "assistant") {
+          lastUsage = entry.message.usage ?? lastUsage;
+          recordCacheWrite(id, entry.message.usage);
+        }
+      }
+      if (id) {
+        usageBySession.delete(id);
+        if (lastUsage) recordUsage(id, lastUsage);
       }
     } catch {
       // Older pi releases may not expose getBranch; keep the last observation.
