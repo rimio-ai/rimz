@@ -11,7 +11,10 @@ pub(crate) enum Heading {
 }
 
 impl Heading {
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     pub(crate) const ALL: [Self; 4] = [
         Self::OpenAndConnect,
         Self::WorkWithAgents,
