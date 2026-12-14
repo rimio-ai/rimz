@@ -357,16 +357,26 @@ fn cancel_escalates_to_sigterm_when_sigint_is_ignored() {
 }
 
 #[test]
-fn cancel_ladder_reaches_killed_on_default_timings_after_int_and_term() {
+fn cancel_ladder_reaches_killed_after_int_and_term() {
+    assert_eq!(DEFAULT_TERM_DELAY, Duration::from_secs(2));
+    assert_eq!(DEFAULT_KILL_DELAY, Duration::from_secs(5));
+    assert_eq!(StreamConfig::DEFAULT.term_delay, DEFAULT_TERM_DELAY);
+    assert_eq!(StreamConfig::DEFAULT.kill_delay, DEFAULT_KILL_DELAY);
+
+    let config = StreamConfig {
+        term_delay: Duration::from_millis(200),
+        kill_delay: Duration::from_millis(450),
+        ..StreamConfig::DEFAULT
+    };
     let script = "\
 trap 'echo got-int' INT
 trap 'echo got-term' TERM
 echo ready
 while :; do
-    sleep 0.1
+    sleep 0.05
 done
 ";
-    let child = StreamChild::spawn(sh(script)).expect("spawn");
+    let child = StreamChild::spawn_with(sh(script), config).expect("spawn");
     assert!(wait_until(Duration::from_secs(2), || {
         !child.output().is_empty()
     }));
@@ -376,25 +386,14 @@ done
         let out = child.output();
         out.is_canceling() && collect_lines(&out).iter().any(|line| line == "got-int")
     }));
-    thread::sleep(Duration::from_millis(400));
-    {
-        let out = child.output();
-        assert!(out.is_running());
-        assert!(out.is_canceling());
-        assert!(
-            !collect_lines(&out).iter().any(|line| line == "got-term"),
-            "SIGTERM fired before 2s delay: {:?}",
-            collect_lines(&out)
-        );
-    }
-    assert!(wait_until(Duration::from_secs(3), || {
+    assert!(wait_until(Duration::from_secs(2), || {
         collect_lines(&child.output())
             .iter()
             .any(|line| line == "got-term")
     }));
     let term_at = cancel_started.elapsed();
     assert!(
-        term_at >= Duration::from_millis(1800),
+        term_at >= Duration::from_millis(170),
         "SIGTERM arrived too early: {term_at:?}"
     );
     assert!(child.output().is_running());
@@ -402,8 +401,8 @@ done
     let kill_at = cancel_started.elapsed();
     assert_eq!(end.kind, EndKind::Killed);
     assert!(
-        kill_at >= Duration::from_millis(4800) && kill_at < Duration::from_secs(7),
-        "SIGKILL arrived outside expected 5s window: {kill_at:?}"
+        kill_at >= Duration::from_millis(400) && kill_at < Duration::from_secs(2),
+        "SIGKILL arrived outside expected window: {kill_at:?}"
     );
     let output = child.output();
     assert!(!output.is_running());
@@ -555,4 +554,173 @@ fn empty_output_nonzero_exit_null_stdin_early_close_and_drop_cleanup() {
         crate::proc::ProcessLiveness::Dead,
         "dropping running StreamChild must kill and reap pid {pid}"
     );
+}
+
+fn read_pid_file(path: &std::path::Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn kill_pid_if_alive(pid: u32) {
+    if let Ok(raw) = i32::try_from(pid)
+        && raw > 0
+    {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(raw),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+    }
+}
+
+#[test]
+fn cancel_ladder_escalates_to_sigterm_for_int_ignoring_group_member_after_leader_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_path = dir.path().join("bg-int.pid");
+    let leader_pid_path = dir.path().join("leader-int.pid");
+    let config = StreamConfig {
+        term_delay: Duration::from_millis(80),
+        kill_delay: Duration::from_secs(2),
+        ..StreamConfig::DEFAULT
+    };
+    let mut command = Command::new("sh");
+    command.args([
+        "-c",
+        "sh -c 'trap \"\" INT; echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; echo bg-ready; exec sleep 30' _ \"$1\" & echo $$ > \"$2.tmp\" && mv \"$2.tmp\" \"$2\"; echo ready; exec sleep 30",
+        "_",
+        pid_path.to_str().unwrap(),
+        leader_pid_path.to_str().unwrap(),
+    ]);
+    let child = StreamChild::spawn_with(command, config).expect("spawn");
+    assert!(wait_until(Duration::from_secs(2), || {
+        let lines = collect_lines(&child.output());
+        lines.iter().any(|l| l == "ready")
+            && lines.iter().any(|l| l == "bg-ready")
+            && read_pid_file(&pid_path).is_some()
+            && read_pid_file(&leader_pid_path).is_some()
+    }));
+    let bg_pid = read_pid_file(&pid_path).expect("background pid");
+    let leader_pid = read_pid_file(&leader_pid_path).expect("leader pid");
+    assert_ne!(
+        bg_pid, leader_pid,
+        "background member must have its own pid"
+    );
+
+    let started = Instant::now();
+    child.cancel();
+    let end = child.wait();
+    let elapsed = started.elapsed();
+    let liveness = crate::proc::process_liveness(bg_pid, None);
+    if liveness != crate::proc::ProcessLiveness::Dead {
+        kill_pid_if_alive(bg_pid);
+    }
+
+    assert_eq!(end.kind, EndKind::Canceled);
+    assert!(
+        elapsed >= Duration::from_millis(70) && elapsed < Duration::from_secs(1),
+        "expected SIGTERM escalation for in-group member around 80ms, took {elapsed:?}"
+    );
+    assert_eq!(
+        liveness,
+        crate::proc::ProcessLiveness::Dead,
+        "in-group descendant {bg_pid} must be terminated before cancel completes"
+    );
+}
+
+#[test]
+fn cancel_ladder_escalates_to_sigkill_for_int_and_term_ignoring_group_member_after_leader_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_path = dir.path().join("bg-term.pid");
+    let leader_pid_path = dir.path().join("leader-term.pid");
+    let config = StreamConfig {
+        term_delay: Duration::from_millis(50),
+        kill_delay: Duration::from_millis(160),
+        ..StreamConfig::DEFAULT
+    };
+    let mut command = Command::new("sh");
+    command.args([
+        "-c",
+        "sh -c 'trap \"\" INT; trap \"\" TERM; echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; echo bg-ready; exec sleep 30' _ \"$1\" & echo $$ > \"$2.tmp\" && mv \"$2.tmp\" \"$2\"; echo ready; exec sleep 30",
+        "_",
+        pid_path.to_str().unwrap(),
+        leader_pid_path.to_str().unwrap(),
+    ]);
+    let child = StreamChild::spawn_with(command, config).expect("spawn");
+    assert!(wait_until(Duration::from_secs(2), || {
+        let lines = collect_lines(&child.output());
+        lines.iter().any(|l| l == "ready")
+            && lines.iter().any(|l| l == "bg-ready")
+            && read_pid_file(&pid_path).is_some()
+            && read_pid_file(&leader_pid_path).is_some()
+    }));
+    let bg_pid = read_pid_file(&pid_path).expect("background pid");
+    let leader_pid = read_pid_file(&leader_pid_path).expect("leader pid");
+    assert_ne!(
+        bg_pid, leader_pid,
+        "background member must have its own pid"
+    );
+
+    let started = Instant::now();
+    child.cancel();
+    let end = child.wait();
+    let elapsed = started.elapsed();
+    let liveness = crate::proc::process_liveness(bg_pid, None);
+    if liveness != crate::proc::ProcessLiveness::Dead {
+        kill_pid_if_alive(bg_pid);
+    }
+
+    assert_eq!(end.kind, EndKind::Killed);
+    assert!(
+        elapsed >= Duration::from_millis(140) && elapsed < Duration::from_secs(2),
+        "expected SIGKILL escalation for in-group member around 160ms, took {elapsed:?}"
+    );
+    assert_eq!(
+        liveness,
+        crate::proc::ProcessLiveness::Dead,
+        "in-group descendant {bg_pid} must be killed before wait returns"
+    );
+}
+
+#[test]
+fn wait_does_not_deadlock_while_same_thread_holds_stream_output() {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let handle = thread::spawn(move || {
+        let child = StreamChild::spawn(sh("echo first; sleep 0.08; echo second")).expect("spawn");
+        assert!(wait_until(Duration::from_secs(2), || {
+            !child.output().is_empty()
+        }));
+        let held = child.output();
+        assert!(held.is_running());
+        let end = child.wait();
+        assert!(matches!(end.kind, EndKind::Exited(status) if status.success()));
+        assert_eq!(held.outcome(), Some(end));
+        drop(held);
+        assert_eq!(collect_lines(&child.output()), vec!["first", "second"]);
+
+        let capped_config = StreamConfig {
+            max_lines: 4,
+            ..StreamConfig::DEFAULT
+        };
+        let capped = StreamChild::spawn_with(
+            sh("echo line-0; sleep 0.08; for i in 1 2 3 4 5 6 7 8; do echo line-$i; done"),
+            capped_config,
+        )
+        .expect("spawn capped");
+        assert!(wait_until(Duration::from_secs(2), || {
+            !capped.output().is_empty()
+        }));
+        let held_capped = capped.output();
+        let capped_end = capped.wait();
+        assert!(matches!(capped_end.kind, EndKind::Exited(status) if status.success()));
+        drop(held_capped);
+        let final_out = capped.output();
+        assert_eq!(
+            collect_lines(&final_out),
+            vec!["line-5", "line-6", "line-7", "line-8"]
+        );
+        assert_eq!(final_out.dropped_lines(), 5);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("StreamChild::wait deadlocked while holding StreamOutput");
+    handle.join().expect("worker thread panicked");
 }
