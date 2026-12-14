@@ -901,6 +901,230 @@ fn closed_room_forge_notice_renders_per_task_without_changing_json_or_heading() 
     assert!(!open_rendered.contains(hint), "{open_rendered}");
 }
 
+#[test]
+fn closed_room_forge_notice_renders_for_wake_ups_under_all_only() {
+    let now = Timestamp::from_second(1_000).unwrap();
+    let zoned = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let state = StatePaths::for_project_root_under(&repo, &dir.path().join("home")).unwrap();
+    let target = || rimz::config::TaskTarget {
+        kind: rimz::ids::AgentKind::new_unchecked("claude"),
+        session: "sess-1".into(),
+        handle: "@coder".into(),
+    };
+    let wait_meta = || serde_json::from_value(serde_json::json!({ "armed_at": now })).unwrap();
+    let seeded = rimz::config::Tasks(BTreeMap::from([
+        (
+            "ci-wait".into(),
+            TaskEntry {
+                root: repo.clone(),
+                when: Some(vec!["ci=passed".into()]),
+                wait: Some(target()),
+                wait_meta: Some(wait_meta()),
+                ..TaskEntry::default()
+            },
+        ),
+        (
+            "stage-wait".into(),
+            TaskEntry {
+                root: repo.clone(),
+                when: Some(vec!["team.stage=Done".into()]),
+                wait: Some(target()),
+                wait_meta: Some(wait_meta()),
+                ..TaskEntry::default()
+            },
+        ),
+        (
+            "pr-sub".into(),
+            TaskEntry {
+                root: repo.clone(),
+                team: Some("recon#lane".parse().unwrap()),
+                when: Some(vec!["pr=open".into()]),
+                wait: Some(target()),
+                ..TaskEntry::default()
+            },
+        ),
+        (
+            "sig-sub".into(),
+            TaskEntry {
+                root: repo.clone(),
+                team: Some("other#lane".parse().unwrap()),
+                signal: Some("ci.failed".into()),
+                wait: Some(target()),
+                ..TaskEntry::default()
+            },
+        ),
+    ]));
+    let instances_path = state.root.join("records/loop-instances.json");
+    std::fs::create_dir_all(instances_path.parent().unwrap()).unwrap();
+    std::fs::write(&instances_path, serde_json::to_vec(&seeded).unwrap()).unwrap();
+    let catalog = TaskCatalog::load_room_lenient(&repo, &state);
+    let make_wake = |name: &str, head: &str| {
+        let task = catalog.visible().get(name).expect("seeded wake").clone();
+        let mut row = TaskRow::rowless(name.into(), InProgress::Locked(None), None);
+        row.kind = TaskKind::WakeUp;
+        row.section = Section::WakeUps;
+        row.state = TaskState::Live;
+        row.in_progress = None;
+        row.head = head.into();
+        row.trigger = head.into();
+        row.timing = Some(schedule::TaskTiming::evaluate(
+            task.trigger(),
+            task.source(),
+            task.held(),
+            None,
+            None,
+            &zoned,
+        ));
+        row.task = Some(task);
+        row
+    };
+
+    let mut model = ListModel {
+        rooms: vec![Room {
+            root: repo.clone(),
+            open: false,
+            here: true,
+            spend_today_usd: 0.0,
+            tasks: vec![
+                make_wake("ci-wait", "when ci=passed"),
+                make_wake("stage-wait", "when team.stage=Done"),
+                make_wake("pr-sub", "when pr=open"),
+                make_wake("sig-sub", "ci.failed"),
+            ],
+            retired: Vec::new(),
+        }],
+        caller_root: Some(repo.clone()),
+        now,
+        warnings: Vec::new(),
+        timer_active: false,
+    };
+
+    let hint =
+        "ci and pr readings come from the room's sidebar; the loop timer alone never sees them";
+
+    let mut folded = Vec::new();
+    text::write(
+        &mut folded,
+        &model,
+        &[&model.rooms[0]],
+        false,
+        None,
+        Some(&repo),
+        None,
+    )
+    .unwrap();
+    let folded = anstream::adapter::strip_str(std::str::from_utf8(&folded).unwrap()).to_string();
+    assert!(
+        folded.contains("WAKE-UPS  2 waits · 2 subscriptions · all healthy · rimz loop list --all"),
+        "{folded}"
+    );
+    assert!(!folded.contains(hint), "{folded}");
+
+    let mut expanded = Vec::new();
+    text::write(
+        &mut expanded,
+        &model,
+        &[&model.rooms[0]],
+        true,
+        None,
+        Some(&repo),
+        None,
+    )
+    .unwrap();
+    let expanded =
+        anstream::adapter::strip_str(std::str::from_utf8(&expanded).unwrap()).to_string();
+    assert_eq!(
+        expanded.matches(hint).count(),
+        2,
+        "expected one hint under forge self-wait and one under forge subscription:\n{expanded}"
+    );
+    let lines = expanded.lines().collect::<Vec<_>>();
+    let ci_index = lines
+        .iter()
+        .position(|line| line.contains("ci-wait"))
+        .expect("ci-wait row");
+    assert_eq!(
+        lines.get(ci_index + 1).map(|line| line.trim()),
+        Some(hint),
+        "hint must sit directly below ci-wait:\n{expanded}"
+    );
+    let stage_index = lines
+        .iter()
+        .position(|line| line.contains("stage-wait"))
+        .expect("stage-wait row");
+    assert_ne!(
+        lines.get(stage_index + 1).map(|line| line.trim()),
+        Some(hint),
+        "non-forge wait must not get hint:\n{expanded}"
+    );
+    let pr_sub_index = lines
+        .iter()
+        .position(|line| line.contains("team recon#lane"))
+        .expect("pr-sub line");
+    assert_eq!(
+        lines.get(pr_sub_index + 1).map(|line| line.trim()),
+        Some(hint),
+        "hint must sit directly below forge subscription:\n{expanded}"
+    );
+    let sig_sub_index = lines
+        .iter()
+        .position(|line| line.contains("team other#lane"))
+        .expect("sig-sub line");
+    assert_ne!(
+        lines.get(sig_sub_index + 1).map(|line| line.trim()),
+        Some(hint),
+        "signal subscription must not get hint:\n{expanded}"
+    );
+
+    let json = serde_json::to_value(&model.rooms[0]).unwrap();
+    assert!(!json.to_string().contains("room's sidebar"), "{json}");
+
+    let no_room = crate::cli::wake_view::RoomSource {
+        runtime: None,
+        room_open: false,
+        source: None,
+    };
+    let wakes = model.rooms[0]
+        .tasks
+        .iter()
+        .map(|row| {
+            crate::cli::wake_view::WakeRow::new(
+                &row.name,
+                row.task.as_ref().unwrap().entry(),
+                ArmState::Live,
+                None,
+                None,
+                &[],
+                &no_room,
+                now,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut direct = Vec::new();
+    crate::cli::wake_view::write_room(&mut direct, &wakes, None, None, &repo, now, |_| None)
+        .unwrap();
+    let direct = anstream::adapter::strip_str(std::str::from_utf8(&direct).unwrap()).to_string();
+    assert!(!direct.contains(hint), "{direct}");
+
+    model.rooms[0].open = true;
+    let mut open_out = Vec::new();
+    text::write(
+        &mut open_out,
+        &model,
+        &[&model.rooms[0]],
+        true,
+        None,
+        Some(&repo),
+        None,
+    )
+    .unwrap();
+    let open_rendered =
+        anstream::adapter::strip_str(std::str::from_utf8(&open_out).unwrap()).to_string();
+    assert!(!open_rendered.contains(hint), "{open_rendered}");
+}
+
 #[cfg(unix)]
 #[test]
 fn needs_you_and_held_view_for_unreadable_item_direct_to_fix_readability() {

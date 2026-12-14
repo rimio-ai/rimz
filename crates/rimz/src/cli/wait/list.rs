@@ -57,5 +57,6 @@ pub(super) fn write_rows(
         None,
         &ctx.workspace.worktree_root,
         now,
+        |_| None,
     )
 }
