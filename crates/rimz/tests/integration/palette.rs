@@ -755,6 +755,8 @@ fn palette_unmanaged_worktree_ask_declines_on_no_and_enters_on_yes() {
             && screen.contains("not managed")
     });
 
+    let outside_paste_burst = Duration::from_millis(20);
+    std::thread::sleep(outside_paste_burst);
     writer.write_all(b"\r").unwrap();
     writer.flush().unwrap();
     wait_screen(&mut child, "first unmanaged ask", &|screen| {
@@ -782,6 +784,7 @@ fn palette_unmanaged_worktree_ask_declines_on_no_and_enters_on_yes() {
         "unfinished work\n"
     );
 
+    std::thread::sleep(outside_paste_burst);
     writer.write_all(b"\r").unwrap();
     writer.flush().unwrap();
     wait_screen(&mut child, "second unmanaged ask", &|screen| {
