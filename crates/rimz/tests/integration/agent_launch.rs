@@ -19191,3 +19191,354 @@ fn teams_launch_records_shell_and_palette_history_and_skips_agent_and_live_conti
         "single team role must not record in combinations.json"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn typed_agents_launch_runs_middleware() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Test worker\nharness: claude\ncapabilities: [read]",
+        "Work the task.",
+    );
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    let deny_path = mw_dir.join("deny.js");
+    std::fs::write(
+        &deny_path,
+        "export default function (req, ctx) {\n\
+         if (ctx.origin !== 'typed' || ctx.caller !== null) {\n\
+           return reject('unexpected origin ' + ctx.origin);\n\
+         }\n\
+         return reject('blocked typed ' + req.profile, ['fix typed']);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+    )
+    .unwrap();
+    let shim = write_env_dump_shim(&env, "claude");
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let session_name = workspace.session_name;
+    let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &session_name,
+        serde_json::from_str(panes).unwrap(),
+    );
+    let trace = env.home_root.join("typed-mw-mux.log");
+    let events_before = env.store().read_events().unwrap().len();
+
+    for (label, args) in [
+        ("layout", &["--mux", "zellij", "agents", "worker"][..]),
+        (
+            "print",
+            &["--mux", "zellij", "agents", "worker", "-p", "hi"][..],
+        ),
+    ] {
+        let out = env
+            .rimz()
+            .args(args)
+            .env("SHELL", &shell)
+            .env("ZELLIJ_PANE_ID", "2")
+            .env("ZELLIJ_SESSION_NAME", &session_name)
+            .env("PATH", path_with_front(&shim))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{session_name} [Created 1s ago]\n"),
+            )
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+            "{label}: {stderr}"
+        );
+        assert!(
+            stderr.contains(&deny_path.display().to_string())
+                && stderr.contains("blocked typed worker")
+                && stderr.contains("fix typed"),
+            "{label}: {stderr}"
+        );
+        let events_after = env.store().read_events().unwrap();
+        assert_eq!(
+            events_after.len(),
+            events_before,
+            "{label}: refused launch must not write store events: {events_after:?}"
+        );
+        assert!(
+            !trace.exists(),
+            "{label}: refused launch must not reach the mux"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn message_create_runs_middleware() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Test worker\nharness: claude\ncapabilities: [read]",
+        "Work the task.",
+    );
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    let deny_path = mw_dir.join("deny.js");
+    std::fs::write(
+        &deny_path,
+        "export default function (req, ctx) {\n\
+         if (ctx.origin !== 'typed' || ctx.seat.prompt !== 'first task') {\n\
+           return reject('unexpected ctx ' + JSON.stringify({ origin: ctx.origin, prompt: ctx.seat.prompt }));\n\
+         }\n\
+         return reject('blocked message create ' + req.profile, ['fix message create']);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+    )
+    .unwrap();
+    let shim = write_env_dump_shim(&env, "claude");
+    let workspace = env.resolve_workspace(&env.project_root);
+    let session_name = workspace.session_name;
+    let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &session_name,
+        serde_json::from_str(panes).unwrap(),
+    );
+    let trace = env.home_root.join("msg-create-mw.log");
+    let events_before = env.store().read_events().unwrap().len();
+
+    let out = env
+        .rimz()
+        .args([
+            "--mux",
+            "zellij",
+            "message",
+            "--create",
+            "@worker",
+            "first task",
+        ])
+        .env("ZELLIJ_PANE_ID", "2")
+        .env("ZELLIJ_SESSION_NAME", &session_name)
+        .env("PATH", path_with_front(&shim))
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+        .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{session_name} [Created 1s ago]\n"),
+        )
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&deny_path.display().to_string())
+            && stderr.contains("blocked message create worker")
+            && stderr.contains("fix message create"),
+        "{stderr}"
+    );
+    let events_after = env.store().read_events().unwrap();
+    assert_eq!(
+        events_after.len(),
+        events_before,
+        "refused message --create must not write store events: {events_after:?}"
+    );
+    let runs = rimz::harness::run::list(env.store().paths()).unwrap();
+    assert!(runs.is_empty(), "{runs:?}");
+    let trace_text = std::fs::read_to_string(&trace).unwrap_or_default();
+    assert!(
+        !trace_text.contains("new-tab")
+            && !trace_text.contains("new-pane")
+            && !trace_text.contains("layout-json"),
+        "refused message --create must not open a pane or tab:\n{trace_text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_relaunch_does_not_run_middleware() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let launch_log = env.home_root.join("launches.log");
+    let shim_dir = write_counting_dead_agent(&env, &launch_log);
+    let idle_shell_marker = env.home_root.join("idle-shell.marker");
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        mw_dir.join("deny.js"),
+        "export default function () { return reject('must not run on startup relaunch'); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nstartup-relaunch-wait = \"0s\"\n[middleware]\nlaunch = [\"deny\"]\n",
+    )
+    .unwrap();
+    let request = startup_death_request(&env, "launch_startup_mw");
+    let output = env
+        .rimz()
+        .args(exec_args(&env, &request))
+        .env("SHELL", &shell)
+        .env("PATH", path_with_front(&shim_dir))
+        .env("RIMZ_TEST_IDLE_SHELL_MARKER", &idle_shell_marker)
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(launch_count(&launch_log), 4, "{stderr}");
+    assert_eq!(launch_retries(&env).len(), 3, "{stderr}");
+    assert!(
+        !stderr.contains("must not run on startup relaunch") && !stderr.contains("deny.js"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unload_wake_does_not_run_middleware() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        mw_dir.join("deny.js"),
+        "export default function () { return reject('must not run on unload wake'); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+    )
+    .unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    let store = env.store();
+    let runtime = env.runtime_paths();
+    let kind = AgentKind::new_unchecked("claude");
+    let session_id = AgentSessionId::from("sess-unload-wake-mw");
+    let launch_id = AgentSessionId::from("launch_unload_wake_mw");
+    let transcript = env.home_root.join("unload-wake.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &kind,
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: launch_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                agent_name: "sleepy".to_owned(),
+                agent_name_explicit: true,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: Some(rimz::ids::PaneId::from_parts(
+                    rimz::ids::MuxName::Tmux,
+                    "%9",
+                )),
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+    let mut observation = rimz::agents::AgentLifecycleObservation::new(
+        Some(session_id.clone()),
+        rimz::agents::LifecycleSignal::Registered,
+    );
+    observation.agent_name = Some("sleepy".to_owned());
+    observation.launch_id = Some(launch_id.clone());
+    observation.pane_id = Some(rimz::ids::PaneId::from_parts(
+        rimz::ids::MuxName::Tmux,
+        "%9",
+    ));
+    observation.worktree_path = Some(env.project_root.display().to_string());
+    observation.transcript_path = Some(transcript.display().to_string());
+    store
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionStart",
+            &observation,
+        ))
+        .unwrap();
+    let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+        workspace_id: workspace.workspace_id.clone(),
+        session_name: workspace.session_name.clone(),
+        project_root: env.project_root.clone(),
+        kind,
+        agent_id: session_id.clone(),
+        launch_id: Some(launch_id),
+        name: Some("sleepy".to_owned()),
+        handle: Some("sleepy".to_owned()),
+        epoch: None,
+        cwd: Some(env.project_root.clone()),
+        entered_worktree: None,
+        close_pane_on_exit: false,
+        attach_on_start: false,
+        wake_error: None,
+        frozen_at: None,
+        unloaded_at: None,
+        reclaimed_bytes: 0,
+    };
+    let hold_argv =
+        rimz::harness::launch::hold_unloaded_argv(&env.rimz_bin(), &runtime, &hold_request)
+            .unwrap();
+    let shim_dir = write_env_dump_shim(&env, "claude");
+    let dump = env.home_root.join("unload-wake-env.dump");
+    let output = env
+        .rimz()
+        .args(&hold_argv[1..])
+        .arg("--root")
+        .arg(&env.project_root)
+        .env("SHELL", "/definitely/not/a/shell")
+        .env("PATH", path_with_front(&shim_dir))
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump)
+        .env("TMUX_PANE", "%9")
+        .stdin(std::process::Stdio::null())
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        !stderr.contains("must not run on unload wake") && !stderr.contains("deny.js"),
+        "{stderr}"
+    );
+    let dumped = std::fs::read_to_string(&dump).unwrap();
+    assert!(
+        dumped.contains("--resume") && dumped.contains(session_id.as_str()),
+        "{dumped}"
+    );
+}

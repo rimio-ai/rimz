@@ -4881,6 +4881,75 @@ fn failed_supervised_run_retries_with_failure_context() {
 
 #[cfg(unix)]
 #[test]
+fn supervised_retry_does_not_rerun_middleware() {
+    let env = Env::new();
+    if !init_git_repo(&env.project_root) {
+        crate::common::skip("git unavailable");
+        return;
+    }
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    let gate_path = mw_dir.join("gate.js");
+    std::fs::write(
+        &gate_path,
+        "export default function (req, ctx, next) {\n\
+         if (ctx.origin !== 'typed') return reject('unexpected origin ' + ctx.origin);\n\
+         return next({ ...req, isolation: 'host' });\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['gate']\n",
+    )
+    .unwrap();
+    let store = env.store();
+    let mut child = spawn_retrying_print(&env, "retry-mw", true, "fix it", &[]);
+
+    let mut failed = wait_for_run_count(&store, &mut child, 1)
+        .pop()
+        .expect("first run");
+    std::fs::write(
+        &gate_path,
+        "export default function () { return reject('must not run on supervised retry'); }\n",
+    )
+    .unwrap();
+    failed.status = RunStatus::Failed;
+    failed.failure_tail = Some("attempt one failed".to_owned());
+    finish_run(&store, &mut failed);
+
+    let records = wait_for_run_count(&store, &mut child, 2);
+    let retry = records
+        .iter()
+        .find(|record| record.retry_of.as_ref() == Some(&failed.run_id))
+        .expect("retry run");
+    let mut completed = retry.clone();
+    completed.status = RunStatus::Completed;
+    completed.last_message = Some("fixed".to_owned());
+    end_retry_agents(&env, &store);
+    finish_run(&store, &mut completed);
+
+    let out = child.wait_with_output().expect("wait retrying print");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "supervised retry must skip middleware\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(stdout, "fixed\n");
+    assert!(
+        stderr.contains("rimz: middleware changed codex: isolation unset -> host")
+            && stderr.contains("rimz: retrying (attempt 2 of 2)"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("must not run on supervised retry"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn oversized_retry_prompt_refuses_before_creating_another_run() {
     let env = Env::new();
     let store = env.store();

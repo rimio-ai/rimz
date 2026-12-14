@@ -10339,3 +10339,101 @@ fn unparseable_project_config_keeps_previously_granted_task_shadowing_machine_an
         "machine namesake must stay shadowed while repo config is unreadable"
     );
 }
+
+#[test]
+fn loop_deliver_fire_does_not_run_middleware() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        mw_dir.join("deny.js"),
+        "export default function () { return reject('must not run on loop deliver'); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+    )
+    .unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store()
+        .append_event(&rimz::store::event::EventEnvelope::agent_launched(
+            workspace.workspace_id,
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            rimz::store::event::AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from("sess-deliver-mw"),
+                launch_id: None,
+                agent_name: "claude".to_owned(),
+                agent_name_explicit: true,
+                launch: rimz::agents::LaunchParams::default(),
+                state: rimz::store::event::AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: Some("feature-deliver-mw".to_owned()),
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+    for signal in [
+        rimz::agents::LifecycleSignal::Registered,
+        rimz::agents::LifecycleSignal::TurnStarted { turn_id: None },
+    ] {
+        let mut observation = rimz::agents::AgentLifecycleObservation::new(
+            Some(AgentSessionId::from("sess-deliver-mw")),
+            signal,
+        );
+        observation.agent_name = Some("claude".to_owned());
+        env.store()
+            .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+                session_name: &workspace.session_name,
+                agent_kind: AgentKind::new_unchecked("claude"),
+                event_name: "test",
+                observation: &observation,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+    seed_wait(
+        &env,
+        "deliver-mw-wait",
+        "sess-deliver-mw",
+        "@claude",
+        TaskEntry {
+            signal: Some("deploy.finished".to_owned()),
+            team: Some(rimz::ids::TeamInstanceId::new("binding", None).unwrap()),
+            matches: matching("outcome", "failure"),
+            prompt: Some("Inspect deployment".to_owned()),
+            repeat: true,
+            ..TaskEntry::default()
+        },
+    );
+
+    loop_ok(
+        &env,
+        &[
+            "events",
+            "emit",
+            "deploy.finished",
+            "--json",
+            r#"{"outcome":"failure"}"#,
+        ],
+    );
+    wait_for_loop_run_records(&env, "deliver-mw-wait", |rows| !rows.is_empty());
+    let records = read_loop_run_records(&env);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(
+        records[0].result,
+        LoopRunResult::Delivered,
+        "loop deliver must skip middleware: {records:?}"
+    );
+    let pending = env.store().list_pending_messages().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].agent_id.as_str(), "sess-deliver-mw");
+}

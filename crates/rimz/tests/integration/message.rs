@@ -10063,9 +10063,16 @@ fn assert_parent_message_resumes_child(empty_grant: Option<bool>, foreign_repo: 
     assert_parent_follow_up_case(empty_grant, foreign_repo, ResumeFollowUpCase::Ordinary);
 }
 
+#[cfg(unix)]
+#[test]
+fn parent_message_child_follow_up_does_not_run_middleware() {
+    assert_parent_follow_up_case(None, None, ResumeFollowUpCase::RejectingMiddleware);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResumeFollowUpCase {
     Ordinary,
+    RejectingMiddleware,
     Fallback,
     TeamRole,
     Late,
@@ -10192,6 +10199,20 @@ fn assert_parent_follow_up_case(
     }
     env.record(&env.project_root);
     env.install_agent_hooks("claude");
+    if case == ResumeFollowUpCase::RejectingMiddleware {
+        let mw_dir = env.rimz_home().join("middleware");
+        std::fs::create_dir_all(&mw_dir).unwrap();
+        std::fs::write(
+            mw_dir.join("deny.js"),
+            "export default function () { return reject('must not run on child follow-up'); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+        )
+        .unwrap();
+    }
     if case == ResumeFollowUpCase::TeamRole {
         crate::common::write_definition(
             &env,
