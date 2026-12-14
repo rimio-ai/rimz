@@ -779,14 +779,16 @@ mod agent_ref {
                                 ))
                             }),
                             channel: None,
-                            mode: Some(PermissionMode::Auto),
-                            isolation: Some(rimz::config::Isolation::Host),
-                            record: Some(rimz::agents::LaunchRecord::replay_or_new(
-                                None,
-                                (kind != "codex").then_some("sonnet"),
-                                None,
-                                None,
-                            )),
+                            mode: launch.mode.or(Some(PermissionMode::Auto)),
+                            isolation: launch.isolation.or(Some(rimz::config::Isolation::Host)),
+                            record: launch.record.or_else(|| {
+                                Some(rimz::agents::LaunchRecord::replay_or_new(
+                                    None,
+                                    (kind != "codex").then_some("sonnet"),
+                                    None,
+                                    None,
+                                ))
+                            }),
                             parent_agent_id: parent.map(Into::into),
                             ..launch
                         },
@@ -5425,6 +5427,1302 @@ mod agent_ref {
         let _ = coder_proc.wait();
         let _ = solo_strag_proc.kill();
         let _ = solo_strag_proc.wait();
+    }
+
+    fn install_named_claude_accounts(fixture: &Fixture, names: &[&str]) -> String {
+        let mut accounts = String::new();
+        for name in names {
+            let home = fixture.env.home_root.join(format!("claude-{name}"));
+            std::fs::create_dir_all(&home).unwrap();
+            let env = std::collections::BTreeMap::from([
+                (
+                    "HOME".to_owned(),
+                    fixture.env.home_root.display().to_string(),
+                ),
+                ("CLAUDE_CONFIG_DIR".to_owned(), home.display().to_string()),
+            ]);
+            rimz::agents::find_definition("claude")
+                .unwrap()
+                .managed_integration()
+                .unwrap()
+                .install(&env, Default::default())
+                .unwrap();
+            accounts.push_str(&format!(
+                "[accounts.claude.{name}]\nhome = '{}'\n",
+                home.display()
+            ));
+        }
+        accounts
+    }
+
+    fn write_launch_middleware(env: &Env, stem: &str, body: &str) -> PathBuf {
+        let dir = env.rimz_home().join("middleware");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{stem}.js"));
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn continue_refill_runs_middleware_for_fresh_seats_and_skips_pure_recorded_continue() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let accounts = install_named_claude_accounts(&fixture, &["work"]);
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Pair.",
+        );
+        let config = fixture.env.rimz_home().join("config.toml");
+        let deny_path = write_launch_middleware(
+            &fixture.env,
+            "deny",
+            "export default function () { return reject('blocked continue refill', ['fix continue']); }\n",
+        );
+        std::fs::write(
+            &config,
+            format!("[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n{accounts}"),
+        )
+        .unwrap();
+
+        let events_before = fixture.env.store().read_events().unwrap().len();
+        let rejected = fixture
+            .command_args(&["pair", "--continue"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(
+            rejected.status.code(),
+            Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&deny_path.display().to_string())
+                && stderr.contains("blocked continue refill")
+                && stderr.contains("fix continue"),
+            "{stderr}"
+        );
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before
+        );
+        fixture.assert_no_placement();
+
+        write_launch_middleware(
+            &fixture.env,
+            "rewrite",
+            "export default function (req, ctx, next) {\n\
+             if (ctx.origin !== 'typed' || ctx.launch.team !== 'pair' || ctx.seat.role !== 'coder' || ctx.seat.source !== null) {\n\
+               return reject('unexpected ctx ' + JSON.stringify({ origin: ctx.origin, team: ctx.launch.team, seat: ctx.seat }));\n\
+             }\n\
+             return next({ ...req, account: 'work', model: 'opus' });\n\
+             }\n",
+        );
+        std::fs::write(
+            &config,
+            format!("[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['rewrite']\n{accounts}"),
+        )
+        .unwrap();
+        let rewritten = fixture
+            .command_args(&["pair", "--continue"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&rewritten.stderr);
+        assert!(rewritten.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("rimz: middleware changed pair.coder:")
+                && stderr.contains("account unset -> work")
+                && stderr.contains("model unset -> opus"),
+            "{stderr}"
+        );
+        let requests = all_exec_requests(&fixture.trace());
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        let planner = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("planner"))
+            .expect("planner seat");
+        let coder = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+            .expect("coder seat");
+        assert_eq!(planner.identity.params.login, None);
+        assert_eq!(
+            coder.identity.params.login.as_ref().map(|l| l.as_str()),
+            Some("work")
+        );
+        assert_eq!(coder.identity.params.model.as_deref(), Some("opus"));
+
+        let pure_fixture = Fixture::new(LaunchParams::default(), false, None);
+        write_launch_middleware(
+            &pure_fixture.env,
+            "deny",
+            "export default function () { return reject('must not run on recorded continue'); }\n",
+        );
+        std::fs::write(
+            pure_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+        )
+        .unwrap();
+        let pure = pure_fixture
+            .command_args(&["worker", "--continue"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            pure.status.success(),
+            "pure recorded continue must skip middleware:\n{}",
+            String::from_utf8_lossy(&pure.stderr)
+        );
+    }
+
+    #[test]
+    fn lane_resume_fresh_runs_middleware_and_preserves_fresh_login_order() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let accounts = install_named_claude_accounts(&fixture, &["work", "personal"]);
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Pair.",
+        );
+        let config = fixture.env.rimz_home().join("config.toml");
+        let deny_path = write_launch_middleware(
+            &fixture.env,
+            "deny",
+            "export default function () { return reject('blocked lane fresh'); }\n",
+        );
+        std::fs::write(
+            &config,
+            format!("[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n{accounts}"),
+        )
+        .unwrap();
+        let events_before = fixture.env.store().read_events().unwrap().len();
+        let rejected = fixture
+            .command_args(&["resume", "saved", "--fresh"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(
+            rejected.status.code(),
+            Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&deny_path.display().to_string())
+                && stderr.contains("blocked lane fresh"),
+            "{stderr}"
+        );
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before
+        );
+        fixture.assert_no_placement();
+
+        write_launch_middleware(
+            &fixture.env,
+            "split-accounts",
+            "export default function (req, ctx, next) {\n\
+             if (ctx.origin !== 'typed' || ctx.seat.source !== null) {\n\
+               return reject('bad ctx ' + JSON.stringify(ctx));\n\
+             }\n\
+             if (ctx.seat.role === 'planner') {\n\
+               return next({ ...req, account: 'work' });\n\
+             }\n\
+             if (ctx.seat.role === 'coder') {\n\
+               return next({ ...req, account: 'personal', model: 'opus' });\n\
+             }\n\
+             return reject('unexpected role ' + ctx.seat.role);\n\
+             }\n",
+        );
+        std::fs::write(
+            &config,
+            format!(
+                "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['split-accounts']\n{accounts}"
+            ),
+        )
+        .unwrap();
+        let output = fixture
+            .command_args(&["resume", "saved", "--fresh"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains("rimz: middleware changed seat 0 (pair.planner):")
+                && stderr.contains("rimz: middleware changed seat 1 (pair.coder):"),
+            "{stderr}"
+        );
+        let requests = all_exec_requests(&fixture.trace());
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_eq!(requests[0].identity.params.role.as_deref(), Some("planner"));
+        assert_eq!(
+            requests[0]
+                .identity
+                .params
+                .login
+                .as_ref()
+                .map(|l| l.as_str()),
+            Some("work")
+        );
+        assert_eq!(requests[1].identity.params.role.as_deref(), Some("coder"));
+        assert_eq!(
+            requests[1]
+                .identity
+                .params
+                .login
+                .as_ref()
+                .map(|l| l.as_str()),
+            Some("personal")
+        );
+        assert_eq!(requests[1].identity.params.model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn ordinary_lane_resume_refill_runs_middleware_only_for_fresh_seats() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        let accounts = install_named_claude_accounts(&fixture, &["work"]);
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Pair.",
+        );
+        let config = fixture.env.rimz_home().join("config.toml");
+        let deny_path = write_launch_middleware(
+            &fixture.env,
+            "deny",
+            "export default function () { return reject('blocked lane refill'); }\n",
+        );
+        std::fs::write(
+            &config,
+            format!("[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n{accounts}"),
+        )
+        .unwrap();
+        let events_before = fixture.env.store().read_events().unwrap().len();
+        let rejected = fixture
+            .command_args(&["resume", "saved"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(
+            rejected.status.code(),
+            Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&deny_path.display().to_string())
+                && stderr.contains("blocked lane refill"),
+            "{stderr}"
+        );
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before
+        );
+        fixture.assert_no_placement();
+
+        write_launch_middleware(
+            &fixture.env,
+            "refill-only",
+            "export default function (req, ctx, next) {\n\
+             if (ctx.seat.role !== 'coder') {\n\
+               return reject('resumed seat must not run middleware: ' + ctx.seat.role);\n\
+             }\n\
+             return next({ ...req, account: 'work', model: 'opus' });\n\
+             }\n",
+        );
+        std::fs::write(
+            &config,
+            format!(
+                "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['refill-only']\n{accounts}"
+            ),
+        )
+        .unwrap();
+        let output = fixture
+            .command_args(&["resume", "saved"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let requests = all_exec_requests(&fixture.trace());
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        let planner = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("planner"))
+            .expect("planner seat");
+        let coder = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+            .expect("coder seat");
+        assert!(matches!(planner.action, ExecAction::Resume { .. }));
+        assert_eq!(planner.identity.params.login, None);
+        assert!(matches!(coder.action, ExecAction::Launch { .. }));
+        assert_eq!(
+            coder.identity.params.login.as_ref().map(|l| l.as_str()),
+            Some("work")
+        );
+        assert_eq!(coder.identity.params.model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn molt_with_overrides_runs_middleware_with_source_context_while_plain_molt_skips_it() {
+        let fixture = Fixture::new(LaunchParams::default(), true, None);
+        let accounts = install_named_claude_accounts(&fixture, &["work"]);
+        let config = fixture.env.rimz_home().join("config.toml");
+        let deny_path = write_launch_middleware(
+            &fixture.env,
+            "deny",
+            "export default function () { return reject('blocked override molt', ['drop overrides']); }\n",
+        );
+        std::fs::write(
+            &config,
+            format!("[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n{accounts}"),
+        )
+        .unwrap();
+        let events_before = fixture.env.store().read_events().unwrap().len();
+        let refused = fixture
+            .command_args(&["molt", "--model", "claude-sonnet-4-6", "continue the work"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+        assert_eq!(
+            refused.status.code(),
+            Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+            "{refused_stderr}"
+        );
+        assert!(
+            refused_stderr.contains(&deny_path.display().to_string())
+                && refused_stderr.contains("blocked override molt")
+                && refused_stderr.contains("drop overrides"),
+            "{refused_stderr}"
+        );
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before
+        );
+
+        write_launch_middleware(
+            &fixture.env,
+            "molt-rewrite",
+            "export default function (req, ctx, next) {\n\
+             const src = ctx.seat.source;\n\
+             if (ctx.origin !== 'agent' || !ctx.caller || !src || src.address !== '@bright-otter#saved' || src.kind !== 'claude' || src.account !== 'default' || src.profile !== 'worker' || ctx.seat.prompt !== 'continue the work') {\n\
+               return reject('unexpected molt ctx ' + JSON.stringify({ origin: ctx.origin, caller: ctx.caller, seat: ctx.seat }));\n\
+             }\n\
+             return next({ ...req, account: 'work', model: 'claude-opus-4-6' });\n\
+             }\n",
+        );
+        std::fs::write(
+            &config,
+            format!(
+                "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['molt-rewrite']\n{accounts}"
+            ),
+        )
+        .unwrap();
+        let rewritten = fixture
+            .command_args(&["molt", "--model", "claude-sonnet-4-6", "continue the work"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        let rewritten_stderr = String::from_utf8_lossy(&rewritten.stderr);
+        assert!(rewritten.status.success(), "{rewritten_stderr}");
+        assert!(
+            rewritten_stderr.contains("rimz: middleware changed worker:")
+                && rewritten_stderr.contains("account unset -> work")
+                && rewritten_stderr.contains("model claude-sonnet-4-6 -> claude-opus-4-6"),
+            "{rewritten_stderr}"
+        );
+        let rows = fixture.env.store().audit_rows().unwrap();
+        let replacement = rows
+            .iter()
+            .find(|row| row.launch_id.as_deref() == Some("saved-launch") && row.epoch == 1)
+            .expect("molt replacement row");
+        assert_eq!(replacement.login.as_ref().map(|l| l.as_str()), Some("work"));
+        assert_eq!(replacement.model.as_deref(), Some("claude-opus-4-6"));
+
+        let plain_fixture = Fixture::new(LaunchParams::default(), true, None);
+        write_launch_middleware(
+            &plain_fixture.env,
+            "deny",
+            "export default function () { return reject('must not run on plain molt'); }\n",
+        );
+        std::fs::write(
+            plain_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+        )
+        .unwrap();
+        let plain = plain_fixture
+            .command_args(&["molt", "continue the work"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        assert!(
+            plain.status.success(),
+            "plain molt must skip middleware:\n{}",
+            String::from_utf8_lossy(&plain.stderr)
+        );
+    }
+
+    #[test]
+    fn fork_runs_middleware_with_source_context_and_refuses_fixed_provider_or_account_rewrites() {
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        let accounts = install_named_claude_accounts(&fixture, &["work"]);
+        write_definition(
+            &fixture.env,
+            "agents",
+            "codex_worker",
+            "description: Codex worker\nharness: codex\nmode: ask\ntools: []",
+            "Work.",
+        );
+        let config = fixture.env.rimz_home().join("config.toml");
+
+        let deny_path = write_launch_middleware(
+            &fixture.env,
+            "deny",
+            "export default function () { return reject('blocked fork', ['use resume']); }\n",
+        );
+        std::fs::write(
+            &config,
+            format!("[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n{accounts}"),
+        )
+        .unwrap();
+        let events_before = fixture.env.store().read_events().unwrap().len();
+        let rejected = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(
+            rejected.status.code(),
+            Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains(&deny_path.display().to_string())
+                && stderr.contains("blocked fork")
+                && stderr.contains("use resume"),
+            "{stderr}"
+        );
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before
+        );
+        fixture.assert_no_placement();
+
+        for (stem, script, expected_field, expected_reason) in [
+            (
+                "bad-account",
+                "export default function (req, ctx, next) { return next({ ...req, account: 'work' }); }\n",
+                "account",
+                "`account` is fixed on a fork",
+            ),
+            (
+                "clear-account",
+                "export default function (req, ctx, next) { const nextReq = { ...req }; delete nextReq.account; return next(nextReq); }\n",
+                "account",
+                "`account` is fixed on a fork",
+            ),
+            (
+                "bad-harness",
+                "export default function (req, ctx, next) { return next({ ...req, harness: 'codex' }); }\n",
+                "harness",
+                "`provider` is fixed on a fork",
+            ),
+            (
+                "bad-model",
+                "export default function (req, ctx, next) { return next({ ...req, model: 'gpt-5.4' }); }\n",
+                "model",
+                "`provider` is fixed on a fork",
+            ),
+            (
+                "bad-profile",
+                "export default function (req, ctx, next) { return next({ ...req, profile: 'codex_worker' }); }\n",
+                "profile",
+                "`provider` is fixed on a fork",
+            ),
+        ] {
+            let path = write_launch_middleware(&fixture.env, stem, script);
+            std::fs::write(
+                &config,
+                format!(
+                    "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['{stem}']\n{accounts}"
+                ),
+            )
+            .unwrap();
+            let output = fixture
+                .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+                .bounded_output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+                "{stem}: {stderr}"
+            );
+            assert!(
+                stderr.contains("after middleware")
+                    && stderr.contains(&path.display().to_string())
+                    && stderr.contains(expected_field)
+                    && stderr.contains(expected_reason),
+                "{stem}: {stderr}"
+            );
+            assert_eq!(
+                fixture.env.store().read_events().unwrap().len(),
+                events_before,
+                "{stem}"
+            );
+            fixture.assert_no_placement();
+        }
+
+        write_launch_middleware(
+            &fixture.env,
+            "hold-timeout",
+            "export default function () { return hold('waiting on fork', { key: 'fork-hold' }); }\n",
+        );
+        std::fs::write(
+            &config,
+            format!(
+                "[agents]\nisolation = 'host'\n[throttle]\nwait-timeout = '1s'\n[middleware]\nlaunch = ['hold-timeout']\n{accounts}"
+            ),
+        )
+        .unwrap();
+        let held = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        let held_stderr = String::from_utf8_lossy(&held.stderr);
+        assert_eq!(
+            held.status.code(),
+            Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+            "{held_stderr}"
+        );
+        assert!(
+            held_stderr.contains("rimz: waiting to start:")
+                && held_stderr.contains("waiting on fork")
+                && held_stderr.contains("start held for"),
+            "{held_stderr}"
+        );
+        assert_eq!(
+            fixture.env.store().read_events().unwrap().len(),
+            events_before
+        );
+
+        write_launch_middleware(
+            &fixture.env,
+            "fork-ok",
+            "export default function (req, ctx, next) {\n\
+             const src = ctx.seat.source;\n\
+             if (req.harness !== 'claude' || req.account !== 'default' || req.model !== 'sonnet' || req.mode !== 'auto' || ctx.origin !== 'typed' || !src || src.address !== '@bright-otter#saved' || src.kind !== 'claude' || src.account !== 'default' || src.profile !== 'worker') {\n\
+               return reject('unexpected fork inputs ' + JSON.stringify({ req, ctx }));\n\
+             }\n\
+             const plan = next({ ...req, mode: 'ask' });\n\
+             if (plan.kind !== 'claude' || plan.account !== 'default' || plan.mode !== 'ask') {\n\
+               return reject('unexpected fork plan ' + JSON.stringify(plan));\n\
+             }\n\
+             return note(plan, 'fork policy ok');\n\
+             }\n",
+        );
+        std::fs::write(
+            &config,
+            format!("[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['fork-ok']\n{accounts}"),
+        )
+        .unwrap();
+        let ok = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        let ok_stderr = String::from_utf8_lossy(&ok.stderr);
+        assert!(ok.status.success(), "{ok_stderr}");
+        assert!(
+            ok_stderr.contains("rimz: middleware changed worker: mode auto -> ask"),
+            "{ok_stderr}"
+        );
+        let request = fixture.request();
+        assert!(matches!(request.action, ExecAction::Fork { .. }));
+        assert_eq!(request.identity.params.mode, Some(PermissionMode::Ask));
+    }
+
+    #[test]
+    fn single_session_resume_does_not_run_middleware() {
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        write_launch_middleware(
+            &fixture.env,
+            "deny",
+            "export default function () { return reject('must not run on single-session resume'); }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+        )
+        .unwrap();
+        let output = fixture.output("@bright-otter");
+        assert!(
+            output.status.success(),
+            "single-session resume must skip middleware:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(fixture.trace().contains("action\tnew-tab"));
+    }
+
+    #[test]
+    fn fork_effort_edit_preserves_recorded_model_and_mode() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                mode: Some(PermissionMode::Auto),
+                record: Some(rimz::agents::LaunchRecord::replay_or_new(
+                    None,
+                    Some("opus"),
+                    None,
+                    None,
+                )),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_launch_middleware(
+            &fixture.env,
+            "set-effort",
+            "export default function (req, _ctx, next) {\n\
+             if (req.model !== 'opus' || req.mode !== 'auto') {\n\
+               return reject('missing recorded posture ' + JSON.stringify(req));\n\
+             }\n\
+             return next({ ...req, effort: 'low' });\n\
+             }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['set-effort']\n",
+        )
+        .unwrap();
+        let output = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let request = fixture.request();
+        assert_eq!(request.identity.params.model.as_deref(), Some("opus"));
+        assert_eq!(request.identity.params.mode, Some(PermissionMode::Auto));
+        assert_eq!(request.identity.params.effort.as_deref(), Some("low"));
+        let record = request.identity.params.record.as_deref().unwrap();
+        assert_eq!(record.model.as_deref(), Some("opus"));
+        assert_eq!(record.effort.as_deref(), Some("low"));
+
+        write_launch_middleware(
+            &fixture.env,
+            "set-max-turns",
+            "export default function (req, _ctx, next) { return next({ ...req, maxTurns: 3 }); }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['set-max-turns']\n",
+        )
+        .unwrap();
+        let turns_out = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin-turns"])
+            .bounded_output()
+            .unwrap();
+        let turns_stderr = String::from_utf8_lossy(&turns_out.stderr);
+        assert!(turns_out.status.success(), "{turns_stderr}");
+        let turns_req = fixture.request();
+        assert_eq!(turns_req.identity.params.model.as_deref(), Some("opus"));
+        assert_eq!(turns_req.identity.params.mode, Some(PermissionMode::Auto));
+        let ExecAction::Fork { extra_args, .. } = &turns_req.action else {
+            panic!("expected fork action: {:?}", turns_req.action);
+        };
+        assert!(
+            extra_args
+                .windows(2)
+                .any(|window| window == ["--max-turns", "3"]),
+            "{extra_args:?}"
+        );
+    }
+
+    #[test]
+    fn fork_pi_source_preserves_harness_on_effort_edit_and_overrides_model_on_model_rewrite() {
+        let env = Env::new();
+        let cwd = env.project_root.join("checkout");
+        let fixture = Fixture::at_cwd(
+            env,
+            cwd,
+            LaunchParams {
+                mode: Some(PermissionMode::Yolo),
+                record: Some(Box::new(rimz::agents::LaunchRecord {
+                    model: Some("anthropic/claude-sonnet-4-6".into()),
+                    harness: Some("pi".into()),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            false,
+            None,
+            "pi",
+        );
+        write_definition(
+            &fixture.env,
+            "agents",
+            "worker",
+            "description: Worker\nharness: claude\nmodel: sonnet\nmode: ask\ntools: []",
+            "Work.",
+        );
+        let config = fixture.env.rimz_home().join("config.toml");
+
+        write_launch_middleware(
+            &fixture.env,
+            "pi-effort",
+            "export default function (req, _ctx, next) {\n\
+             if (req.harness !== 'pi' || req.model !== 'anthropic/claude-sonnet-4-6') {\n\
+               return reject('bad pi base ' + JSON.stringify(req));\n\
+             }\n\
+             return next({ ...req, effort: 'low' });\n\
+             }\n",
+        );
+        std::fs::write(
+            &config,
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['pi-effort']\n",
+        )
+        .unwrap();
+        let effort_out = fixture
+            .command_args(&[
+                "fork",
+                "@bright-otter",
+                "--new-tab",
+                "--name",
+                "twin-effort",
+            ])
+            .bounded_output()
+            .unwrap();
+        let effort_stderr = String::from_utf8_lossy(&effort_out.stderr);
+        assert!(effort_out.status.success(), "{effort_stderr}");
+        let effort_req = fixture.request();
+        assert_eq!(
+            effort_req.identity.params.model.as_deref(),
+            Some("anthropic/claude-sonnet-4-6")
+        );
+        assert_eq!(effort_req.identity.params.effort.as_deref(), Some("low"));
+        assert!(!effort_req.identity.resume_model_override);
+
+        write_launch_middleware(
+            &fixture.env,
+            "pi-model",
+            "export default function (req, _ctx, next) {\n\
+             return next({ ...req, model: 'anthropic/claude-opus-4-6' });\n\
+             }\n",
+        );
+        std::fs::write(
+            &config,
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['pi-model']\n",
+        )
+        .unwrap();
+        let model_out = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin-model"])
+            .bounded_output()
+            .unwrap();
+        let model_stderr = String::from_utf8_lossy(&model_out.stderr);
+        assert!(model_out.status.success(), "{model_stderr}");
+        let model_req = fixture.request();
+        assert_eq!(
+            model_req.identity.params.model.as_deref(),
+            Some("anthropic/claude-opus-4-6")
+        );
+        assert!(model_req.identity.resume_model_override);
+    }
+
+    #[test]
+    fn fork_tier_fallback_records_assist_only_after_placement() {
+        for failed_tab in [false, true] {
+            let fixture = Fixture::new(LaunchParams::default(), false, None);
+            write_definition(
+                &fixture.env,
+                "agents",
+                "worker",
+                "description: Worker\nharness: claude\nmode: ask\ntools: []",
+                "Work.",
+            );
+            write_launch_middleware(
+                &fixture.env,
+                "to-senior",
+                "export default function (req, _ctx, next) {\n\
+                 return next({ ...req, model: 'senior' });\n\
+                 }\n",
+            );
+            std::fs::write(
+                fixture.env.rimz_home().join("config.toml"),
+                "[agents]\nisolation = 'host'\n[tiers]\njunior = ['sol']\nsenior = ['opus', 'sonnet']\n[middleware]\nlaunch = ['to-senior']\n",
+            )
+            .unwrap();
+            fixture
+                .env
+                .publish_rate_limits(&rimz::agents::RateLimitsCache {
+                    entries: [(
+                        rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude")).into(),
+                        rimz::agents::RateLimitCacheEntry {
+                            limits: rimz::agents::AgentRateLimits {
+                                windows: vec![rimz::agents::RateLimitWindow {
+                                    scope: Some(rimz::agents::RateLimitWindowScope {
+                                        id: "model:opus".into(),
+                                        label: "opus".into(),
+                                    }),
+                                    used_percentage: Some(100),
+                                    resets_at: Some(
+                                        jiff::Timestamp::now()
+                                            + jiff::SignedDuration::from_secs(3600),
+                                    ),
+                                    duration_mins: Some(10080),
+                                    ..Default::default()
+                                }],
+                            },
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                });
+            let mut command =
+                fixture.command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"]);
+            command.env(
+                "RIMZ_TEST_ZELLIJ_ASSIST_LOG",
+                fixture.env.rimz_home().join("logs/assists.log.jsonl"),
+            );
+            if failed_tab {
+                command.env("RIMZ_TEST_ZELLIJ_FAIL_NEW_TAB", "1");
+            }
+            let output = command.bounded_output().unwrap();
+            assert_eq!(
+                output.status.success(),
+                !failed_tab,
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let request = fixture.request();
+            let tier = request.identity.params.tier.as_ref().unwrap();
+            assert_eq!(tier.model, "sonnet");
+            assert_eq!(tier.skipped[0].model, "opus");
+            let assists =
+                rimz::harness::assist_log::recent(&fixture.env.rimz_home().join("logs"), None);
+            assert_eq!(assists.len(), usize::from(!failed_tab));
+            assert!(fixture.trace().contains("assists-before-new-tab\t0"));
+        }
+    }
+
+    #[test]
+    fn lane_resume_non_fresh_ignores_unresolved_caller_env() {
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        for args in [&["resume"][..], &["resume", "saved"][..]] {
+            let output = fixture
+                .command_args(args)
+                .env("RIMZ_AGENT_KIND", "claude")
+                .env("RIMZ_AGENT_ID", "foreign-room-agent")
+                .bounded_output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?} failed with foreign caller env:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn continue_refill_preserves_harness_variant_when_middleware_edits_seat() {
+        let env = Env::new();
+        let cwd = env.project_root.join("checkout");
+        let fixture = Fixture::at_cwd(
+            env,
+            cwd,
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                record: Some(Box::default()),
+                ..Default::default()
+            },
+            false,
+            None,
+            "opencode",
+        );
+        write_definition(
+            &fixture.env,
+            "agents",
+            "worker",
+            "description: Worker\nharness: opencode\nmode: ask",
+            "Work.",
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Pair.",
+        );
+        write_launch_middleware(
+            &fixture.env,
+            "set-yolo",
+            "export default function (req, _ctx, next) {\n\
+             return next({ ...req, mode: 'yolo' });\n\
+             }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['set-yolo']\n",
+        )
+        .unwrap();
+        let output = fixture
+            .command_args(&["pair", "--continue", "--harness", "opencode-mini"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let requests = all_exec_requests(&fixture.trace());
+        let coder = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+            .expect("coder seat");
+        let ExecAction::Launch { extra_args, .. } = &coder.action else {
+            panic!("expected fresh launch for coder, got {:?}", coder.action);
+        };
+        assert_eq!(
+            extra_args.first().map(String::as_str),
+            Some("mini"),
+            "variant arg dropped: {extra_args:?}"
+        );
+        assert_eq!(
+            coder
+                .identity
+                .params
+                .record
+                .as_deref()
+                .and_then(|record| record.harness.as_deref()),
+            Some("opencode-mini")
+        );
+    }
+
+    #[test]
+    fn fork_and_override_molt_expose_public_repo_profile_name_and_resolve_repo_rewrites() {
+        let write_repo_profiles = |env: &Env| {
+            let agents_dir = env.project_root.join(".rimz/agents");
+            std::fs::create_dir_all(&agents_dir).unwrap();
+            std::fs::write(
+                agents_dir.join("reviewer.md"),
+                "---\ndescription: Reviewer\nharness: claude\nmodel: sonnet\nmode: ask\ntools: []\n---\nReview.\n",
+            )
+            .unwrap();
+            std::fs::write(
+                agents_dir.join("auditor.md"),
+                "---\ndescription: Auditor\nharness: claude\nmodel: opus\nmode: ask\ntools: []\n---\nAudit.\n",
+            )
+            .unwrap();
+            rimz::trust::grant_with_roots(&env.project_root, &env.rimz_home()).unwrap();
+        };
+
+        let fork_fixture = Fixture::new(
+            LaunchParams {
+                profile: Some("~reviewer".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_repo_profiles(&fork_fixture.env);
+        write_launch_middleware(
+            &fork_fixture.env,
+            "to-auditor",
+            "export default function (req, ctx, next) {\n\
+             if (req.profile !== 'reviewer' || ctx.seat.source?.profile !== 'reviewer') {\n\
+               return reject('expected public repo name ' + JSON.stringify({ req: req.profile, src: ctx.seat.source?.profile }));\n\
+             }\n\
+             return next({ ...req, profile: 'auditor' });\n\
+             }\n",
+        );
+        std::fs::write(
+            fork_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['to-auditor']\n",
+        )
+        .unwrap();
+        let fork_out = fork_fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        let fork_stderr = String::from_utf8_lossy(&fork_out.stderr);
+        assert!(fork_out.status.success(), "{fork_stderr}");
+        let fork_req = fork_fixture.request();
+        assert_eq!(
+            fork_req.identity.params.profile.as_deref(),
+            Some("~auditor")
+        );
+        assert_eq!(fork_req.identity.params.model.as_deref(), Some("opus"));
+        assert!(fork_req.identity.resume_model_override);
+
+        let molt_fixture = Fixture::new(
+            LaunchParams {
+                profile: Some("~reviewer".into()),
+                ..Default::default()
+            },
+            true,
+            None,
+        );
+        write_repo_profiles(&molt_fixture.env);
+        write_launch_middleware(
+            &molt_fixture.env,
+            "to-auditor",
+            "export default function (req, ctx, next) {\n\
+             if (req.profile !== 'reviewer' || ctx.seat.source?.profile !== 'reviewer') {\n\
+               return reject('expected public repo name ' + JSON.stringify({ req: req.profile, src: ctx.seat.source?.profile }));\n\
+             }\n\
+             return next({ ...req, profile: 'auditor' });\n\
+             }\n",
+        );
+        std::fs::write(
+            molt_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['to-auditor']\n",
+        )
+        .unwrap();
+        let molt_out = molt_fixture
+            .command_args(&["molt", "--effort", "high", "continue the work"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        let molt_stderr = String::from_utf8_lossy(&molt_out.stderr);
+        assert!(molt_out.status.success(), "{molt_stderr}");
+        let rows = molt_fixture.env.store().audit_rows().unwrap();
+        let replacement = rows
+            .iter()
+            .find(|row| row.launch_id.as_deref() == Some("saved-launch") && row.epoch == 1)
+            .expect("molt replacement row");
+        assert_eq!(replacement.profile.as_deref(), Some("~auditor"));
+        assert_eq!(replacement.model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn lane_resume_rechecks_live_members_after_middleware_hold_wait() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Pair.",
+        );
+        let mw_path = write_launch_middleware(
+            &fixture.env,
+            "gate",
+            "export default function () { return hold('waiting on concurrent restore', { key: 'a5-lane' }); }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[throttle]\nwait-timeout = '15s'\n[middleware]\nlaunch = ['gate']\n",
+        )
+        .unwrap();
+
+        let mut child = fixture
+            .command_args(&["resume", "saved"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut lines = String::new();
+            let mut signaled = false;
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if !signaled && line.contains("rimz: waiting to start:") {
+                    signaled = true;
+                    let _ = tx.send(());
+                }
+                lines.push_str(&line);
+                lines.push('\n');
+            }
+            lines
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("lane resume did not enter hold wait");
+
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let store = fixture.env.store();
+        let owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            SESSION,
+        );
+        let mut live_obs =
+            AgentLifecycleObservation::new(Some(SESSION.into()), LifecycleSignal::Registered);
+        live_obs.runtime_owner = Some(owner);
+        live_obs.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_2"));
+        live_obs.transcript_path = Some(fixture.transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "claude",
+                "SessionStart",
+                &live_obs,
+            ))
+            .unwrap();
+        std::fs::write(
+            &mw_path,
+            "export default function (req, _ctx, next) { return next(req); }\n",
+        )
+        .unwrap();
+
+        let status = child.wait().unwrap();
+        let stderr_text = reader_thread.join().unwrap();
+        assert!(status.success(), "{stderr_text}");
+        assert!(
+            !fixture.trace().contains("action\tnew-tab"),
+            "live team after hold wait must not open duplicate tab:\n{}",
+            fixture.trace()
+        );
+    }
+
+    #[test]
+    fn continue_refill_repicks_tier_after_middleware_hold_wait() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &fixture.env,
+            "agents",
+            "tiered_coder",
+            "description: Tiered coder\ntier: senior\nmode: ask\ntools: []",
+            "Code.",
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: tiered_coder, owns: [Build]}",
+            "Pair.",
+        );
+        let mw_path = write_launch_middleware(
+            &fixture.env,
+            "gate",
+            "export default function () { return hold('waiting on tier shift', { key: 'a5-tier' }); }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[tiers]\njunior = ['sol']\nsenior = ['opus', 'sonnet']\n[throttle]\nwait-timeout = '15s'\n[middleware]\nlaunch = ['gate']\n",
+        )
+        .unwrap();
+
+        let mut child = fixture
+            .command_args(&["pair", "--continue"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut lines = String::new();
+            let mut signaled = false;
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if !signaled && line.contains("rimz: waiting to start:") {
+                    signaled = true;
+                    let _ = tx.send(());
+                }
+                lines.push_str(&line);
+                lines.push('\n');
+            }
+            lines
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("continue refill did not enter hold wait");
+
+        fixture
+            .env
+            .publish_rate_limits(&rimz::agents::RateLimitsCache {
+                entries: [(
+                    rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude")).into(),
+                    rimz::agents::RateLimitCacheEntry {
+                        limits: rimz::agents::AgentRateLimits {
+                            windows: vec![rimz::agents::RateLimitWindow {
+                                scope: Some(rimz::agents::RateLimitWindowScope {
+                                    id: "model:opus".into(),
+                                    label: "opus".into(),
+                                }),
+                                used_percentage: Some(100),
+                                resets_at: Some(
+                                    jiff::Timestamp::now() + jiff::SignedDuration::from_secs(3600),
+                                ),
+                                duration_mins: Some(10080),
+                                ..Default::default()
+                            }],
+                        },
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            });
+        std::fs::write(
+            &mw_path,
+            "export default function (req, _ctx, next) { return next(req); }\n",
+        )
+        .unwrap();
+
+        let status = child.wait().unwrap();
+        let stderr_text = reader_thread.join().unwrap();
+        assert!(status.success(), "{stderr_text}");
+        let requests = all_exec_requests(&fixture.trace());
+        let coder = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+            .expect("coder seat");
+        let tier = coder.identity.params.tier.as_ref().expect("tier stamp");
+        assert_eq!(tier.model, "sonnet");
+        assert_eq!(tier.skipped[0].model, "opus");
     }
 }
 

@@ -4458,3 +4458,96 @@ fn auto_resume_assist_and_preview_dedupe_repeated_tab_labels() {
         vec![(2, vec!["claude".to_owned()])]
     );
 }
+
+#[test]
+fn rebirth_with_fresh_team_seat_does_not_run_middleware() {
+    let root = tempfile::tempdir().unwrap();
+    let wt = root.path().join("team-wt");
+    let fixture = Fixture::new(&[("planner-sess", &wt, true), ("reviewer-sess", &wt, true)]);
+    fixture.conversation("planner-sess");
+    fixture.stamp_team("planner-sess", &wt, "duo", "planner", "claude-plan");
+    fixture.stamp_team("reviewer-sess", &wt, "duo", "reviewer", "claude-review");
+    let store = Store::open(fixture.paths.clone(), fixture.runtime.clone()).unwrap();
+    let mut missing =
+        AgentLifecycleObservation::new(Some("reviewer-sess".into()), LifecycleSignal::Registered);
+    missing.transcript_path = Some(fixture.project.join("missing.jsonl").display().to_string());
+    store
+        .append_event(&crate::EventEnvelope::agent_lifecycle(
+            fixture.paths.workspace_id.clone(),
+            "rimz-test",
+            "claude",
+            "SessionStart",
+            &missing,
+        ))
+        .unwrap();
+
+    let mut machine = team_machine();
+    let base_profile = machine.agents.profiles.0["claude-plan"].clone();
+    machine
+        .agents
+        .profiles
+        .0
+        .insert("claude-review".to_owned(), base_profile);
+    machine.agents.teams.0.insert(
+        "duo".to_owned(),
+        Team {
+            keep_warm: None,
+            roles: vec![
+                RoleBinding {
+                    role: "planner".to_owned(),
+                    profile: "claude-plan".to_owned(),
+                    ..machine.agents.teams.0["forge"].roles[0].clone()
+                },
+                RoleBinding {
+                    role: "reviewer".to_owned(),
+                    profile: "claude-review".to_owned(),
+                    ..machine.agents.teams.0["forge"].roles[0].clone()
+                },
+            ],
+            leader: Some("planner".to_owned()),
+            layout: Some("planner,reviewer".to_owned()),
+            ..machine.agents.teams.0["forge"].clone()
+        },
+    );
+    machine.middleware.launch = vec!["nonexistent-rejecting-mw".to_owned()];
+
+    let plan = fixture.inspect_with(&machine, false);
+    assert_eq!(plan.preview().pane_count(), 2);
+    let resumed = materialize(plan, RebirthDisposition::RecoverKeep, "rimz-test");
+    assert_eq!(resumed.tabs.len(), 1);
+    assert_eq!(resumed.tabs[0].pane_count(), 2);
+    assert_eq!(resumed.team_launches.len(), 1);
+    let panes: Vec<_> = resumed.tabs[0]
+        .layout
+        .columns
+        .iter()
+        .flat_map(|col| &col.panes)
+        .collect();
+    let decode = |argv: &[String]| {
+        let payload = argv
+            .windows(2)
+            .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+            .unwrap();
+        crate::harness::launch::decode_exec_request(
+            &argv[3],
+            None,
+            &std::fs::read_to_string(payload).unwrap(),
+        )
+        .unwrap()
+    };
+    let resumed_req = decode(&panes[0].argv);
+    let fresh_req = decode(&panes[1].argv);
+    assert!(
+        matches!(&resumed_req.action, crate::harness::launch::ExecAction::Resume { session_id, .. } if session_id == "planner-sess"),
+        "{:?}",
+        resumed_req.action
+    );
+    assert!(
+        matches!(
+            &fresh_req.action,
+            crate::harness::launch::ExecAction::Launch { .. }
+        ),
+        "{:?}",
+        fresh_req.action
+    );
+}
