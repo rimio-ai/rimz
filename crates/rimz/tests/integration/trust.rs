@@ -1,5 +1,5 @@
-//! Integration coverage for `rimz trust {status,grant,revoke}` and the
-//! auto-stale path.
+//! Integration coverage for `rimz trust {status,grant,revoke}` and per-item
+//! change detection.
 
 use assert_cmd::assert::OutputAssertExt;
 use predicates::str::contains;
@@ -1052,7 +1052,7 @@ fn folder_trust_without_record_uses_the_trusted_project_account() {
 }
 
 #[test]
-fn trust_status_shows_stale_field_diff() {
+fn trust_status_shows_changed_field_diff() {
     let env = Env::new();
     env.write_config(&env.project_root, CLAUDE_ENV_CONFIG);
     env.rimz().args(["trust", "grant"]).assert().success();
@@ -1265,7 +1265,7 @@ fn untrusted_agent_env_refuses_an_agents_launch_before_side_effects() {
 }
 
 #[test]
-fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusion() {
+fn workflow_only_project_trust_cli_text_json_changed_diff_and_agents_home_exclusion() {
     let env = Env::new();
     let wf_dir = env.project_root.join(".rimz/workflows/ship");
     std::fs::create_dir_all(&wf_dir).expect("mkdir workflow");
@@ -1306,18 +1306,21 @@ fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusio
     assert!(grant_stdout.contains("workflow:ship"), "{grant_stdout}");
 
     std::fs::write(&script, "export default () => 2;\n").expect("edit workflow");
-    let stale = env.rimz().args(["trust", "status"]).output().unwrap();
-    let stale_stdout = String::from_utf8_lossy(&stale.stdout);
-    assert!(stale.status.success(), "{stale_stdout}");
-    assert!(stale_stdout.contains("trust: 1 changed"), "{stale_stdout}");
+    let changed = env.rimz().args(["trust", "status"]).output().unwrap();
+    let changed_stdout = String::from_utf8_lossy(&changed.stdout);
+    assert!(changed.status.success(), "{changed_stdout}");
     assert!(
-        stale_stdout.contains("workflow:ship") && stale_stdout.contains("workflow.js"),
-        "{stale_stdout}"
+        changed_stdout.contains("trust: 1 changed"),
+        "{changed_stdout}"
     );
     assert!(
-        stale_stdout.contains("- export default () => 1;")
-            && stale_stdout.contains("+ export default () => 2;"),
-        "{stale_stdout}"
+        changed_stdout.contains("workflow:ship") && changed_stdout.contains("workflow.js"),
+        "{changed_stdout}"
+    );
+    assert!(
+        changed_stdout.contains("- export default () => 1;")
+            && changed_stdout.contains("+ export default () => 2;"),
+        "{changed_stdout}"
     );
 
     let revoke = env.rimz().args(["trust", "revoke"]).output().unwrap();
@@ -1797,7 +1800,7 @@ fn trust_revoke_json_omits_stale_machine_broker_from_stopped_lsp_servers() {
 }
 
 #[test]
-fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusion() {
+fn definitions_only_project_trust_cli_text_json_changed_diff_and_agents_home_exclusion() {
     let env = Env::new();
     let def_file = env.project_root.join(".rimz/agents/coder.md");
     std::fs::create_dir_all(def_file.parent().unwrap()).expect("mkdir agents");
@@ -1846,15 +1849,18 @@ fn definitions_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclu
         "---\ndescription: Edited\nharness: claude\n---\n",
     )
     .expect("edit coder");
-    let stale = env.rimz().args(["trust", "status"]).output().unwrap();
-    let stale_stdout = String::from_utf8_lossy(&stale.stdout);
-    assert!(stale.status.success(), "{stale_stdout}");
-    assert!(stale_stdout.contains("trust: 1 changed"), "{stale_stdout}");
+    let changed = env.rimz().args(["trust", "status"]).output().unwrap();
+    let changed_stdout = String::from_utf8_lossy(&changed.stdout);
+    assert!(changed.status.success(), "{changed_stdout}");
     assert!(
-        stale_stdout.contains("agent:coder")
-            && stale_stdout.contains("- description: Coder")
-            && stale_stdout.contains("+ description: Edited"),
-        "{stale_stdout}"
+        changed_stdout.contains("trust: 1 changed"),
+        "{changed_stdout}"
+    );
+    assert!(
+        changed_stdout.contains("agent:coder")
+            && changed_stdout.contains("- description: Coder")
+            && changed_stdout.contains("+ description: Edited"),
+        "{changed_stdout}"
     );
 
     let revoke = env.rimz().args(["trust", "revoke"]).output().unwrap();

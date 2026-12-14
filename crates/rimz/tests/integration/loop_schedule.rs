@@ -4846,7 +4846,7 @@ fn project_task_edit_does_not_grant_foreign_change() {
 }
 
 #[test]
-fn rename_held_project_task_onto_matching_stale_grant_reports_granted() {
+fn rename_held_project_task_onto_matching_removed_grant_reports_granted() {
     let env = Env::new();
     let deploy_id = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "deploy");
     let other_id = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "other");
@@ -4869,7 +4869,7 @@ fn rename_held_project_task_onto_matching_stale_grant_reports_granted() {
     assert!(!matched.contains("enabled and ready to fire"), "{matched}");
     assert!(
         rimz::trust::is_item_granted_with_roots(&env.project_root, &env.rimz_home(), &deploy_id)
-            .expect("deploy granted by matching stale record")
+            .expect("deploy granted by matching retained grant record")
     );
     let list = loop_ok(&env, &["loop", "list"]);
     assert!(list.contains("deploy"), "{list}");
@@ -4882,7 +4882,7 @@ fn rename_held_project_task_onto_matching_stale_grant_reports_granted() {
     );
     assert!(
         !rimz::trust::is_item_granted_with_roots(&env.project_root, &env.rimz_home(), &other_id)
-            .expect("other stays held when body differs from stale record")
+            .expect("other stays held when body differs from retained grant record")
     );
 }
 
@@ -9394,7 +9394,7 @@ fn project_condition_add_round_trips_and_closed_room_notices_cover_enable_and_li
 }
 
 #[test]
-fn repo_condition_task_keeps_enablement_across_edit_stale_and_regrant() {
+fn repo_condition_task_keeps_enablement_across_edit_change_and_regrant() {
     if which::which("tmux").is_err() && which::which("zellij").is_err() {
         crate::common::skip("neither tmux nor zellij on PATH");
         return;
@@ -9423,8 +9423,6 @@ fn repo_condition_task_keeps_enablement_across_edit_stale_and_regrant() {
     loop_ok(&env, &["loop", "tick"]);
     assert!(!marker.exists(), "unmet condition must not fire");
 
-    // Edit `when` in `.rimz/config.toml` so it now matches the blackboard; grant goes stale and
-    // holds the task from firing.
     env.write_config(&env.project_root, &config_for("team.stage=Review"));
     let watch_stage = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "watch-stage");
     let status = rimz::trust::status_with_roots(&env.project_root, &env.rimz_home()).unwrap();
@@ -9438,16 +9436,17 @@ fn repo_condition_task_keeps_enablement_across_edit_stale_and_regrant() {
     );
     loop_ok(&env, &["loop", "tick"]);
     loop_ok(&env, &["loop", "tick"]);
-    assert!(!marker.exists(), "stale repo condition task must stay held");
+    assert!(
+        !marker.exists(),
+        "changed repo condition task must stay held"
+    );
     assert!(read_loop_run_records(&env).is_empty());
 
-    // Re-grant alone (no second `rimz loop enable`): enablement survives and the task fires.
     loop_ok(&env, &["trust", "grant"]);
     assert!(
         read_loop_arming(&env)[&key].enabled,
         "enablement must survive re-grant"
     );
-    // Tick 1 re-arms after the stale tick cleared the runtime stamp; tick 2 evaluates and fires.
     loop_ok(&env, &["loop", "tick"]);
     loop_ok(&env, &["loop", "tick"]);
     wait_for_path(&marker);
@@ -10253,7 +10252,7 @@ fn t8_closed_room_with_only_held_project_tasks_is_not_discovered_as_active() {
     );
     assert!(
         !removed_runtime.root.exists(),
-        "tick must not prepare runtime dirs for a closed room with only stale grant + ungranted task: {}",
+        "tick must not prepare runtime dirs for a closed room with only removed grant + ungranted task: {}",
         removed_runtime.root.display()
     );
 

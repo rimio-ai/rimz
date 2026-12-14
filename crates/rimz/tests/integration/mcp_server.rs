@@ -4385,7 +4385,7 @@ fn ask_refuses_a_launched_subagent() {
 /// `rimz-ask` is served with `stop` (and neither `tasks` nor `join` nor the started sentence);
 /// `stop` withdraws the caller's own armed or open ask, answers `ended` when answered, replaced,
 /// or absent (including from a launched subagent), refuses another agent's ask or a malformed id,
-/// fails when persistence/audit fails, `join` refuses any ask id, and `tasks` lists none.
+/// `join` refuses any ask id, and `tasks` lists none.
 #[test]
 fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
     use rimz::store::raised;
@@ -8904,7 +8904,7 @@ fn the_workflow_tool_refuses_what_the_command_refuses() {
 }
 
 #[test]
-fn mcp_workflow_tool_runs_trusted_repo_workflow_warns_on_held_fallback_and_refuses_held_only() {
+fn mcp_workflow_tool_runs_trusted_repo_workflow_and_refuses_held_items() {
     let env = Env::new();
     env.record(&env.project_root);
     crate::common::wait::register_calling_agent(&env);

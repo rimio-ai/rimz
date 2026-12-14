@@ -799,7 +799,7 @@ fn canonical_json_preserves_plain_digests_and_diffs_pre_upgrade_typed_records() 
 }
 
 #[test]
-fn condition_and_fanout_task_fields_stale_granted_task_item() {
+fn condition_and_fanout_task_fields_change_granted_task_item() {
     let base = "[tasks.nightly]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 * * * *\"\n";
     let task_id = ItemId::new(ItemKind::Task, "nightly");
     for (field, added, changed) in [
@@ -816,9 +816,9 @@ fn condition_and_fanout_task_fields_stale_granted_task_item() {
         grant_with_roots(project.path(), home.path()).expect("grant");
 
         std::fs::write(project.path().join(CONFIG_REL), format!("{base}{added}\n")).expect("add");
-        let stale_added = status_with_roots(project.path(), home.path()).expect("stale added");
+        let changed_added = status_with_roots(project.path(), home.path()).expect("changed added");
         assert_eq!(
-            find_item(&stale_added, &task_id).state,
+            find_item(&changed_added, &task_id).state,
             ItemState::Changed,
             "{field}: adding must change item"
         );
@@ -829,9 +829,10 @@ fn condition_and_fanout_task_fields_stale_granted_task_item() {
             format!("{base}{changed}\n"),
         )
         .expect("edit");
-        let stale_changed = status_with_roots(project.path(), home.path()).expect("stale changed");
+        let changed_edited =
+            status_with_roots(project.path(), home.path()).expect("changed edited");
         assert_eq!(
-            find_item(&stale_changed, &task_id).state,
+            find_item(&changed_edited, &task_id).state,
             ItemState::Changed,
             "{field}: editing must change item"
         );

@@ -2160,7 +2160,7 @@ fn install_workflow_pack(env: &Env, packs: &[(&str, &[(&str, &str)])]) {
 }
 
 #[test]
-fn repo_workflows_precedence_trust_hold_fallback_and_worktree_root() {
+fn repo_workflows_precedence_trust_hold_refusal_and_worktree_root() {
     let env = room();
     install_workflow_pack(
         &env,
@@ -2539,12 +2539,9 @@ fn repo_workflows_precedence_trust_hold_fallback_and_worktree_root() {
 }
 
 #[test]
-fn repo_workflow_resume_after_stale_falls_back_to_home_or_refuses_when_held_alone() {
+fn repo_workflow_resume_after_change_refuses_even_with_home_copy() {
     let env = room();
-    // Home copy succeeds immediately.
     install(&env, "resumable", "return 'from-home'");
-    // Repo copy fails on initial run; after editing it (turning project stale), resume falls back
-    // to the home copy.
     install_repo_workflow(
         &env.project_root,
         "resumable",
@@ -2555,8 +2552,6 @@ fn repo_workflow_resume_after_stale_falls_back_to_home_or_refuses_when_held_alon
             "throw new Error('fail once')",
         ),
     );
-    // Repo-only copy with no home/pack fallback: fails on initial run, then after project turns
-    // stale, resume refuses with the held refusal.
     install_repo_workflow(
         &env.project_root,
         "repo-only-resume",
@@ -2571,10 +2566,10 @@ fn repo_workflow_resume_after_stale_falls_back_to_home_or_refuses_when_held_alon
     let grant = command(&env, &["trust", "grant"]);
     assert!(grant.status.success(), "{}", text(&grant));
 
-    let id_with_fallback = start(&env, "resumable");
-    let (code, waited) = wait(&env, &id_with_fallback, "60s");
+    let id_with_home_copy = start(&env, "resumable");
+    let (code, waited) = wait(&env, &id_with_home_copy, "60s");
     assert_eq!(code, Some(1), "{waited}");
-    assert_eq!(show(&env, &id_with_fallback)["run"]["state"], "failed");
+    assert_eq!(show(&env, &id_with_home_copy)["run"]["state"], "failed");
 
     let id_alone = start(&env, "repo-only-resume");
     let (code, waited) = wait(&env, &id_alone, "60s");
@@ -2592,7 +2587,7 @@ fn repo_workflow_resume_after_stale_falls_back_to_home_or_refuses_when_held_alon
         ),
     );
 
-    let refused_resumable = command(&env, &["workflow", "resume", &id_with_fallback]);
+    let refused_resumable = command(&env, &["workflow", "resume", &id_with_home_copy]);
     assert_eq!(
         refused_resumable.status.code(),
         Some(1),
@@ -3175,7 +3170,6 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_refuses_leaving_or_ab
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
 
-    // Mutate every child file and add a new child folder while `ship` waits, making trust `stale`.
     fs::write(repo_ship.join("land/note.txt"), "note-v2").unwrap();
     fs::write(
         repo_ship.join("land/workflow.js"),
@@ -3209,8 +3203,6 @@ fn repo_workflow_relative_child_call_reads_sealed_copy_and_refuses_leaving_or_ab
         &workflow_script("other", "Edited other", None, "return 'other-v2'"),
     );
 
-    // Unblock the shell step so the next pass meets the relative child calls while project is
-    // stale.
     fs::write(&sentinel, "go").unwrap();
     let (code, waited) = wait(&env, &id, "60s");
     assert_eq!(code, Some(0), "{waited}");
