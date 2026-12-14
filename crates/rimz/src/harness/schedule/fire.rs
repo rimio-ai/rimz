@@ -66,6 +66,7 @@ pub(super) const RESIDENT_RETRY_SECS: i64 = 5 * 60;
 /// may hold no lock and record nothing before the pass dispatches the row again.
 const FIRE_AT_RETRY_SECS: i64 = 5 * 60;
 const WORKFLOW_TICK_SECS: i64 = 60;
+const WORKFLOW_TICK_BACKSTOP_SECS: i64 = 5 * 60;
 const BACKLOG_TICK_SECS: i64 = 60;
 const SHELL_SAMPLE_SECS: i64 = 60;
 
@@ -626,39 +627,328 @@ fn spawn_settle_with(
     spawn();
 }
 
-fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, host: LoopRunHost) {
-    let records = match StatePaths::for_project_root(project_root)
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum WorkflowTickEntry {
+    Full {
+        at: Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observed: Option<WorkflowObserved>,
+    },
+    Legacy(Timestamp),
+}
+
+impl WorkflowTickEntry {
+    fn at(&self) -> Timestamp {
+        match self {
+            Self::Full { at, .. } | Self::Legacy(at) => *at,
+        }
+    }
+
+    fn observed(&self) -> Option<&WorkflowObserved> {
+        match self {
+            Self::Full { observed, .. } => observed.as_ref(),
+            Self::Legacy(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct WorkflowObserved {
+    record: crate::disk::parse_cache::FileStamp,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    launches: Vec<ObservedLaunch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    boards: Vec<ObservedBoard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    processes: Vec<ObservedProcess>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ObservedLaunch {
+    step: u64,
+    attempt: u32,
+    run_id: crate::ids::RunId,
+    alive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ObservedBoard {
+    step: u64,
+    attempt: u32,
+    stage: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ObservedProcess {
+    step: u64,
+    attempt: u32,
+    alive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child_alive: Option<bool>,
+}
+
+type PinnedStepRuns = BTreeMap<(u64, u32), Vec<usize>>;
+
+struct PinnedRuns {
+    listing: crate::store::run::RunListing,
+    by_pin: BTreeMap<crate::ids::WorkflowRunId, PinnedStepRuns>,
+}
+
+impl PinnedRuns {
+    fn load(runs_dir: &Path) -> Option<Self> {
+        let listing = match crate::store::run::listing(runs_dir) {
+            Ok(runs) => runs,
+            Err(error) => {
+                tracing::warn!(%error, "workflow tick could not read supervised runs");
+                return None;
+            }
+        };
+        let mut by_pin: BTreeMap<crate::ids::WorkflowRunId, PinnedStepRuns> = BTreeMap::new();
+        for (idx, run) in listing.iter().enumerate() {
+            if let Some(pin) = run.workflow_step.as_ref() {
+                by_pin
+                    .entry(pin.run.clone())
+                    .or_default()
+                    .entry((pin.step, pin.attempt))
+                    .or_default()
+                    .push(idx);
+            }
+        }
+        Some(Self { listing, by_pin })
+    }
+
+    fn for_step(
+        &self,
+        run: &crate::ids::WorkflowRunId,
+        step: &crate::store::workflow_run::OpenStep,
+    ) -> impl Iterator<Item = &crate::store::run::RunRecord> {
+        self.by_pin
+            .get(run)
+            .and_then(|steps| steps.get(&(step.number, step.attempt)))
+            .into_iter()
+            .flat_map(|indices| indices.iter().map(|&idx| &self.listing[idx]))
+    }
+}
+
+fn team_covered_by_timer(
+    record: &crate::store::workflow_run::Record,
+    step: &crate::store::workflow_run::OpenStep,
+) -> bool {
+    if step.expires.is_some()
+        || step.paused.is_some()
+        || record.bounds.expires.is_some()
+        || record.bounds.paused.is_some()
+    {
+        return true;
+    }
+    let mut parent = step.parent;
+    let mut depth = 0;
+    while let Some(number) = parent {
+        if depth >= record.open.len() {
+            break;
+        }
+        let Some(enclosing) = record.open.get(&number) else {
+            break;
+        };
+        if enclosing.block == crate::harness::block::BlockName::Workflow.as_str()
+            && (enclosing.expires.is_some() || enclosing.paused.is_some())
+        {
+            return true;
+        }
+        parent = enclosing.parent;
+        depth += 1;
+    }
+    false
+}
+
+fn needs_minute_tick(record: &crate::store::workflow_run::Record) -> bool {
+    record.ended.is_some()
+        || !record.owed.is_empty()
+        || record.open.is_empty()
+        || record
+            .covered
+            .is_some_and(|covered| covered != record.log.lines)
+        || record.open.values().any(|step| match step.work {
+            crate::store::workflow_run::Work::Due
+            | crate::store::workflow_run::Work::Held { .. }
+            | crate::store::workflow_run::Work::Watch => true,
+            crate::store::workflow_run::Work::Launch { .. }
+                if step.block == crate::harness::block::BlockName::Team.as_str() =>
+            {
+                team_covered_by_timer(record, step)
+            }
+            _ => false,
+        })
+}
+
+fn process_alive(process: &crate::store::workflow_run::Process) -> bool {
+    crate::proc::process_liveness(process.pid, process.start.as_deref())
+        != crate::proc::ProcessLiveness::Dead
+}
+
+fn observe_workflow_run(
+    record: &crate::store::workflow_run::Record,
+    record_stamp: crate::disk::parse_cache::FileStamp,
+    state: &StatePaths,
+    pinned_cache: &mut Option<Option<PinnedRuns>>,
+) -> Option<WorkflowObserved> {
+    let mut launches = Vec::new();
+    let mut boards = Vec::new();
+    let mut processes = Vec::new();
+    let has_launch = record.ended.is_none()
+        && record.open.values().any(|step| {
+            matches!(
+                step.work,
+                crate::store::workflow_run::Work::Launch { .. }
+                    | crate::store::workflow_run::Work::Starting { .. }
+            )
+        });
+    if has_launch {
+        let pinned = pinned_cache
+            .get_or_insert_with(|| PinnedRuns::load(&state.runs_dir))
+            .as_ref()?;
+        for step in record.open.values() {
+            if !matches!(
+                step.work,
+                crate::store::workflow_run::Work::Launch { .. }
+                    | crate::store::workflow_run::Work::Starting { .. }
+            ) {
+                continue;
+            }
+            let mut leader_worktree = None;
+            for run in pinned.for_step(&record.id, step) {
+                if leader_worktree.is_none() {
+                    leader_worktree = Some(run.worktree_path.as_path());
+                }
+                launches.push(ObservedLaunch {
+                    step: step.number,
+                    attempt: step.attempt,
+                    run_id: run.run_id.clone(),
+                    alive: !run.status.is_terminal(),
+                });
+            }
+            if step.block == crate::harness::block::BlockName::Team.as_str()
+                && matches!(step.work, crate::store::workflow_run::Work::Launch { .. })
+                && let Some(worktree) = leader_worktree
+            {
+                let stage = crate::harness::scratch::board_stage(worktree).map(|stage| stage.name);
+                boards.push(ObservedBoard {
+                    step: step.number,
+                    attempt: step.attempt,
+                    stage,
+                });
+            }
+        }
+        launches.sort_by(|a, b| {
+            (a.step, a.attempt, a.run_id.as_str(), a.alive).cmp(&(
+                b.step,
+                b.attempt,
+                b.run_id.as_str(),
+                b.alive,
+            ))
+        });
+    }
+    if record.ended.is_none() {
+        for step in record.open.values() {
+            match &step.work {
+                crate::store::workflow_run::Work::Command { host, child, .. } => {
+                    processes.push(ObservedProcess {
+                        step: step.number,
+                        attempt: step.attempt,
+                        alive: process_alive(host),
+                        child_alive: child.as_ref().map(process_alive),
+                    });
+                }
+                crate::store::workflow_run::Work::Starting { starter } => {
+                    processes.push(ObservedProcess {
+                        step: step.number,
+                        attempt: step.attempt,
+                        alive: process_alive(starter),
+                        child_alive: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(WorkflowObserved {
+        record: record_stamp,
+        launches,
+        boards,
+        processes,
+    })
+}
+
+fn collect_due_workflows(
+    runtime: &RuntimePaths,
+    project_root: &Path,
+    now: Timestamp,
+) -> Vec<crate::ids::WorkflowRunId> {
+    let (state, records, record_stamps) = match StatePaths::for_project_root(project_root)
         .map_err(|error| error.to_string())
         .and_then(|state| {
-            crate::store::workflow_run::listing(&state).map_err(|error| error.to_string())
+            let (records, record_stamps) = crate::store::workflow_run::listing_stamped(&state)
+                .map_err(|error| error.to_string())?;
+            Ok((state, records, record_stamps))
         }) {
-        Ok(records) => records,
+        Ok(loaded) => loaded,
         Err(error) => {
             tracing::warn!(%error, "workflow tick could not read runs");
-            return;
+            return Vec::new();
         }
     };
     let path = runtime.lane_path("workflow-tick.json");
-    let previous: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
+    let previous: BTreeMap<crate::ids::WorkflowRunId, WorkflowTickEntry> =
         crate::disk::atomic::read_json_cache(&path);
+    let mut pinned_cache: Option<Option<PinnedRuns>> = None;
     let mut stamps = BTreeMap::new();
     let mut due = Vec::new();
-    for record in records.iter() {
-        let last = previous.get(&record.id).copied();
-        if script_run_due(record, last, now) {
-            stamps.insert(record.id.clone(), now);
+    for (record, &record_stamp) in records.iter().zip(record_stamps.iter()) {
+        if !record.needs_tick() {
+            continue;
+        }
+        let prior = previous.get(&record.id);
+        let last = prior.map(WorkflowTickEntry::at);
+        let minute_tick = needs_minute_tick(record);
+        let paced =
+            last.is_none_or(|last| now.duration_since(last).as_secs() >= WORKFLOW_TICK_SECS);
+        let mut observed = None;
+        let observed_changed = if paced && last.is_some() && !minute_tick {
+            observed = observe_workflow_run(record, record_stamp, &state, &mut pinned_cache);
+            observed.is_none() || prior.and_then(WorkflowTickEntry::observed) != observed.as_ref()
+        } else {
+            false
+        };
+        if script_run_due(record, last, minute_tick, observed_changed, now) {
+            let observed = if minute_tick {
+                None
+            } else {
+                observed.or_else(|| {
+                    observe_workflow_run(record, record_stamp, &state, &mut pinned_cache)
+                })
+            };
+            stamps.insert(
+                record.id.clone(),
+                WorkflowTickEntry::Full { at: now, observed },
+            );
             due.push(record.id.clone());
-        } else if let Some(last) = last.filter(|_| record.needs_tick()) {
-            stamps.insert(record.id.clone(), last);
+        } else if let Some(prior) = prior {
+            stamps.insert(record.id.clone(), prior.clone());
         }
     }
     if stamps == previous {
-        return;
+        return Vec::new();
     }
     if let Err(error) = write_temp_then_rename_cache(&path, &stamps) {
         tracing::warn!(%error, "workflow tick could not publish pace cache");
-        return;
+        return Vec::new();
     }
+    due
+}
+
+fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, host: LoopRunHost) {
+    let due = collect_due_workflows(runtime, project_root, now);
     for id in due {
         if cfg!(test) {
             continue;
@@ -667,17 +957,20 @@ fn tick_workflows(runtime: &RuntimePaths, project_root: &Path, now: Timestamp, h
     }
 }
 
-/// Whether the tick advances a script run whose last tick advance was `last`: when an unpaused
-/// step expiry, a sleep wake time, an unpaused run timeout, or a give-up passed since then, and
-/// once a tick while it needs one.
 fn script_run_due(
     record: &crate::store::workflow_run::Record,
     last: Option<Timestamp>,
+    minute_tick: bool,
+    observed_changed: bool,
     now: Timestamp,
 ) -> bool {
-    let paced = last.is_none_or(|last| now.duration_since(last).as_secs() >= WORKFLOW_TICK_SECS);
-    if paced && record.needs_tick() {
-        return true;
+    let elapsed = last.map(|last| now.duration_since(last).as_secs());
+    let paced = elapsed.is_none_or(|secs| secs >= WORKFLOW_TICK_SECS);
+    if paced {
+        let backstop = elapsed.is_none_or(|secs| secs >= WORKFLOW_TICK_BACKSTOP_SECS);
+        if minute_tick || backstop || observed_changed {
+            return true;
+        }
     }
     if record.ended.is_some() {
         return false;

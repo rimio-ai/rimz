@@ -65,7 +65,7 @@ What it does on your machine, in order:
 3. Writes the run's record beside it and runs the script until it waits: on an agent, a command, a watch, or a sleep.
 4. Prints the run id and `→ rimz workflow show <run>`, and exits.
 
-The run goes on without the command. An agent's turn end, a command's exit, a signal, and the room's minute tick each wake it, and it runs the script again, as far as it goes.
+The run goes on without the command. An agent's turn end, a command's exit, a signal, and the room's tick each wake it (every minute for watches, capacity holds, pending starts or stops, owed reports, and teams covered by a timeout; otherwise when a sleep or timeout passes, an observed input moves, or the 5-minute backstop elapses), and it runs the script again, as far as it goes.
 
 Three bounds keep a run from running away. `--timeout` fails the run after that much active time: the run's timeout, a `workflow` call's `timeout`, and an `agent` or `team` call's `timeout` all pause while a covered `agent` or `team` step (including any follower seat of a team) waits on the user, and move forward by the wait once the user answers. `shell`, `watch`, `sleep`, `cases`, and `poll` timers never pause for a user wait. Because a waiting question holds the clock, a timeout does not guarantee an end: a run with an unanswered question lives until it is answered or canceled. `--max-launches` caps the agent and team launches it makes (50 by default), so a loop in the script cannot launch agents forever. At most eight of its agents hold a launch at once. A launch also waits for the machine's [agent start limits](./configuration.md#agent-start-limits) and for each profile's `headroom` on its usage window; `--skip-capacity` launches past them, and `--give-up` fails a launch that waited past a time you give.
 
@@ -131,4 +131,4 @@ Embedded definitions follow the workflow that owns each step:
 
 - [Workflow CLI reference](../reference/cli/workflow.md): every flag, printed line, file of a run home, type-string schema grammar, and exit code.
 - [Workflow engine](../internals/harness/workflow.md): how a run replays, what wakes it, and what the room decides.
-- [Loops](./loops.md): triggers, signals, and the timer that keeps a run's minute tick going with no room open.
+- [Loops](./loops.md): triggers, signals, and the timer that keeps a run's tick going with no room open.
