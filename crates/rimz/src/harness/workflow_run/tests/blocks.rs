@@ -964,7 +964,6 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
         .iter()
         .map(|(k, owner)| (format!("{k}-sched"), owner.map(str::to_owned)))
         .collect();
-    assert_eq!(h.fake.admit_owners(), agents);
     assert_eq!(h.fake.launch_owners(), agents);
     assert_eq!(h.fake.booking_owners(), scheds);
 
@@ -989,13 +988,6 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
         h2.advance();
     }
     assert_eq!(h2.done(), json!("from-path"));
-    assert_eq!(
-        h2.fake.admit_owners(),
-        [
-            ("path-root-agent".to_owned(), None),
-            ("callee-agent".to_owned(), Some("callee".to_owned())),
-        ]
-    );
     assert_eq!(
         h2.fake.launch_owners(),
         [
@@ -1028,7 +1020,7 @@ fn step_under_old_shape_open_workflow_call_fails_invalid_without_launching_or_bo
         key: None,
     }));
     h.start(script("return await workflow({ name: 'child' })"));
-    let admits_before = h.fake.admit_owners().len();
+    let admits_before = h.fake.calls("admit");
     assert!(admits_before >= 1);
     assert!(h.fake.launch_owners().is_empty());
 
@@ -1039,7 +1031,7 @@ fn step_under_old_shape_open_workflow_call_fails_invalid_without_launching_or_bo
     h.advance();
 
     assert_eq!(
-        h.fake.admit_owners().len(),
+        h.fake.calls("admit"),
         admits_before,
         "admit must not run for a step under an old-shape workflow call"
     );
@@ -1456,15 +1448,6 @@ fn workflow_cwd_sets_the_base_for_admit_launch_watch_and_book_across_nested_call
     h.advance();
 
     assert_eq!(h.done(), json!("done"));
-    assert_eq!(
-        h.fake.admit_dirs(),
-        [
-            ("root-agent".to_owned(), h.checkout.clone()),
-            ("ab-agent".to_owned(), ab.clone()),
-            ("ab-team".to_owned(), ab.clone()),
-            ("leaf-agent".to_owned(), outside_leaf.clone()),
-        ]
-    );
     assert_eq!(
         h.fake.launch_dirs(),
         [

@@ -62,8 +62,6 @@ struct Inner {
     seats: BTreeMap<(u64, u32), Vec<StepSeat>>,
     timeout_snapshots: BTreeMap<(u64, u32), TimeoutSnapshot>,
     admit: Admit,
-    admit_owners: Vec<(String, Option<String>)>,
-    admit_dirs: Vec<(String, PathBuf)>,
     launch_answer: Option<Launched>,
     launch_hold: Option<Launched>,
     launch_holds: BTreeMap<String, Launched>,
@@ -106,8 +104,6 @@ impl Fake {
                 seats: BTreeMap::new(),
                 timeout_snapshots: BTreeMap::new(),
                 admit: Admit::Go,
-                admit_owners: Vec::new(),
-                admit_dirs: Vec::new(),
                 launch_answer: None,
                 launch_hold: None,
                 launch_holds: BTreeMap::new(),
@@ -402,14 +398,6 @@ impl Fake {
         self.inner.borrow().bookings.clone()
     }
 
-    pub fn admit_owners(&self) -> Vec<(String, Option<String>)> {
-        self.inner.borrow().admit_owners.clone()
-    }
-
-    pub fn admit_dirs(&self) -> Vec<(String, PathBuf)> {
-        self.inner.borrow().admit_dirs.clone()
-    }
-
     pub fn launch_owners(&self) -> Vec<(String, Option<String>)> {
         self.inner
             .borrow()
@@ -533,28 +521,8 @@ impl Room for Fake {
         !self.inner.borrow().dead.contains(&process.pid)
     }
 
-    fn admit(
-        &self,
-        _block: BlockName,
-        object: &Value,
-        checkout: &Path,
-        _skip: bool,
-        owner: Option<&str>,
-    ) -> Admit {
+    fn admit(&self) -> Admit {
         self.at("admit", false);
-        let profile = object
-            .get("profile")
-            .or_else(|| object.get("team"))
-            .and_then(Value::as_str);
-        {
-            let mut inner = self.inner.borrow_mut();
-            inner
-                .admit_owners
-                .push((profile.unwrap_or("").to_owned(), owner.map(str::to_owned)));
-            inner
-                .admit_dirs
-                .push((profile.unwrap_or("").to_owned(), checkout.to_path_buf()));
-        }
         self.inner.borrow().admit.clone()
     }
 

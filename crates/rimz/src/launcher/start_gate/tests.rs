@@ -921,16 +921,7 @@ fn multi_provider_account_refuses_before_gate_and_workflow_team_step_gates_once(
         "worktree": "duo-wt",
         "prompt": "ship it"
     });
-    assert_eq!(
-        wf_room.admit(
-            crate::harness::block::BlockName::Team,
-            &team_obj,
-            &room.repo,
-            false,
-            None,
-        ),
-        Admit::Go
-    );
+    assert_eq!(wf_room.admit(), Admit::Go);
     assert_eq!(
         queue_tickets(),
         vec![blocker.clone()],
@@ -2298,10 +2289,7 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             "{}: target worktree must not exist before gating",
             block.as_str()
         );
-        assert_eq!(
-            wf_room.admit(block, obj, &step_base, false, None),
-            Admit::Go
-        );
+        assert_eq!(wf_room.admit(), Admit::Go);
         assert!(
             queue_tickets().is_empty(),
             "{}: admit must take no throttle ticket",
@@ -5138,13 +5126,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
     )
     .unwrap();
     crate::config::forget_loop_memos();
-    let unreadable = wf_room.admit(
-        crate::harness::block::BlockName::Agent,
-        &agent_obj,
-        &room.repo,
-        false,
-        None,
-    );
+    let unreadable = wf_room.admit();
     assert!(
         matches!(
             unreadable,
@@ -5406,13 +5388,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         "prompt": "ship it"
     });
     assert_eq!(
-        wf_room.admit(
-            crate::harness::block::BlockName::Agent,
-            &gated_obj,
-            &room.repo,
-            false,
-            None,
-        ),
+        wf_room.admit(),
         Admit::Go,
         "admit must not hold on pre-middleware headroom"
     );
@@ -5723,13 +5699,7 @@ fn workflow_team_headroom_runs_on_middleware_accepted_seats() {
         "prompt": "ship it"
     });
     assert_eq!(
-        wf_room.admit(
-            crate::harness::block::BlockName::Team,
-            &team_obj,
-            &room.repo,
-            false,
-            None,
-        ),
+        wf_room.admit(),
         Admit::Go,
         "team admit must not hold on pre-middleware headroom"
     );
