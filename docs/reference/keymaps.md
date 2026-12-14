@@ -38,7 +38,7 @@ A key is one ASCII graphic character or one of `Left`, `Right`, `Up`, `Down`, op
 
 `mode.scrollback` enters the multiplexer's copy or scroll mode, labelled `SCROLL`. A mode action always switches to its mode. The motions are `pane.focus.*`, `pane.focus.next`, `pane.swap.*`, `pane.resize.*`, `tab.next`, `tab.prev`, `card.next`, `card.prev`, `worktree.next` and `worktree.prev`. An unbound key in prefix mode leaves the table on tmux and is swallowed; on Zellij it does nothing and the mode stays until `Esc`.
 
-Every resolved normal-mode chord (the prefix chord included) is global across every mode RimZ manages. In `prefix`, `pane`, `tab`, `resize`, and `move`, a key the mode binds itself wins and global chords fill the rest (on Zellij, a global chord that does not switch modes returns to `locked` first, then acts). In tmux copy mode (`copy-mode`, `copy-mode-vi`, and view mode) and in Zellij `scroll`, `entersearch`, and `search`, global chords win over the mode's own bindings: on tmux, copy mode stays on the old pane; on Zellij, a global chord runs `ScrollToBottom`, returns to `locked` unless the action switches modes, and then acts. On tmux, the palette and keys-help popups stay modal. Under native room style (`[room] style = "native"`), only the sidebar focus and zoom chords are bound and copy or scroll modes are left alone.
+Every resolved normal-mode chord (the prefix chord included) is global across every mode RimZ manages. In `prefix`, `pane`, `tab`, `resize`, and `move`, a key the mode binds itself wins and global chords fill the rest (on Zellij, a global chord that does not switch modes returns to `locked` first, then acts). In tmux copy mode (`copy-mode`, `copy-mode-vi`, and view mode) and in Zellij `scroll`, `entersearch`, and `search`, global chords win over the mode's own bindings: on tmux, copy mode stays on the old pane; on Zellij, a global chord runs `ScrollToBottom`, returns to `locked` unless the action switches modes, and then acts. On tmux, the palette popup stays modal. Under native room style (`[room] style = "native"`), only the sidebar focus and zoom chords are bound and copy or scroll modes are left alone.
 
 ### Scrollback
 
@@ -69,7 +69,7 @@ A binding value is an action name, `"none"` (removes the bundled key), or `{ run
 | `mode.scrollback` | `copy-mode` | scroll mode |
 | `mode.exit` | back to the root table | back to locked |
 | `session.detach` | `detach-client` | `Detach` |
-| `keys.help` | `rimz keys --wait` in a popup | `rimz keys --wait` in a floating pane |
+| `keys.help` | the [palette](./cli/palette.md#keys-tab) in `keys` mode | the palette in `keys` mode |
 | `palette.cards` / `commands` / `new_agent` | the [palette](./cli/palette.md) in that mode | the palette in that mode |
 | `card.next` / `card.prev` | `rimz sidebar walk next` / `prev` | same |
 | `worktree.next` / `worktree.prev` | `rimz sidebar walk next` / `prev --worktree` | same |
