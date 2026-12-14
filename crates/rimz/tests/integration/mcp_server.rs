@@ -1007,13 +1007,17 @@ impl LayoutRoom {
     }
 
     fn serve(&self, launch: &str) -> McpServer {
+        self.serve_capabilities(launch, "rimz-agents,rimz-teams")
+    }
+
+    fn serve_capabilities(&self, launch: &str, capabilities: &str) -> McpServer {
         use crate::common::room::MATERIALIZED_ROOM_PANES;
 
         let mut command = self.env.rimz();
         command
             .current_dir(self.outside.path())
             .args(["mcp", "serve", "--launch-env"])
-            .env("RIMZ_MCP_SERVE", "rimz-agents,rimz-teams")
+            .env("RIMZ_MCP_SERVE", capabilities)
             .env("RIMZ_MCP_CWD", &self.env.project_root)
             .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
             .env(rimz::harness::launch::ENV_AGENT_ID, launch)
@@ -2311,6 +2315,100 @@ fn mcp_team_call_refuses_under_unreadable_core_config() {
             .join("project-worktrees/cmd-lane")
             .exists(),
         "refused MCP team launch must not create a worktree"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_launch_tools_run_middleware_in_run_one_child() {
+    let room = LayoutRoom::new();
+    crate::common::write_definition(
+        &room.env,
+        "subagents",
+        "helper",
+        "description: Helper\nharness: claude\ntools: []",
+        "",
+    );
+    let mw_dir = room.env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    let deny_path = mw_dir.join("deny.js");
+    std::fs::write(
+        &deny_path,
+        "export default function (req, ctx) {\n\
+         if (ctx.origin !== 'agent' || !ctx.caller) {\n\
+           return reject('unexpected origin ' + ctx.origin);\n\
+         }\n\
+         return reject('blocked mcp ' + req.profile, ['fix mcp']);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+    )
+    .unwrap();
+    let events_before = room.env.store().read_events().unwrap().len();
+    let mut server =
+        room.serve_capabilities("parent-launch", "rimz-agents,rimz-teams,rimz-subagents");
+
+    for (id, label, tool, args, expected_profile) in [
+        (
+            1,
+            "agent stay",
+            "agent",
+            json!({"profile": "worker", "prompt": "p", "stay": true}),
+            "worker",
+        ),
+        (
+            2,
+            "agent stay:false",
+            "agent",
+            json!({"profile": "worker", "prompt": "p", "stay": false}),
+            "worker",
+        ),
+        (
+            3,
+            "team",
+            "team",
+            json!({"team": "solo", "prompt": "p", "worktree": "mw-team"}),
+            "solo.lead",
+        ),
+        (
+            4,
+            "subagent",
+            "subagent",
+            json!({"profile": "helper", "prompt": "p"}),
+            "helper",
+        ),
+    ] {
+        let (answer, is_error) = server.answer(id, tool, args);
+        assert!(is_error, "{label}: expected error, got {answer}");
+        let err = answer["error"].as_str().unwrap_or("");
+        assert!(
+            err.contains(&deny_path.display().to_string())
+                && err.contains(&format!("blocked mcp {expected_profile}"))
+                && err.contains("fix mcp"),
+            "{label}: unexpected error payload:\n{answer}"
+        );
+    }
+
+    let events_after = room.env.store().read_events().unwrap();
+    assert_eq!(
+        events_after.len(),
+        events_before,
+        "refused MCP launches must not append store events: {events_after:?}"
+    );
+    assert!(
+        !room
+            .env
+            .home_root
+            .join("project-worktrees/mw-team")
+            .exists(),
+        "refused MCP team launch must not create a worktree"
+    );
+    assert!(
+        !room.trace.exists(),
+        "refused MCP launches must not reach the mux"
     );
 }
 
