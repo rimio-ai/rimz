@@ -15,8 +15,11 @@ use rimz::{RuntimePaths, StatePaths, Store};
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[allow(dead_code)]
 pub(crate) enum CompleterId {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     Handles,
     MessageTargets,
     QueuedMessageIds,
@@ -39,8 +42,8 @@ pub(crate) enum CompleterId {
     Marks,
 }
 
-#[allow(dead_code)]
 impl CompleterId {
+    #[expect(dead_code, reason = "palette-commands consumes this")]
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Handles | Self::MessageTargets | Self::AgentRefs => "agents",
@@ -65,7 +68,6 @@ impl CompleterId {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) struct Candidate {
     pub(crate) value: String,
     pub(crate) help: Option<String>,
@@ -103,7 +105,6 @@ impl Candidate {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[allow(dead_code)]
 pub(crate) enum CompletionErr {
     #[error("no active room context")]
     NoRoom,
@@ -118,7 +119,6 @@ pub(crate) struct RoomContext {
 }
 
 #[derive(Default)]
-#[allow(dead_code)]
 pub(crate) struct CompletionCtx {
     pub(crate) room: Option<RoomContext>,
     pub(crate) project_root: Option<PathBuf>,
@@ -126,8 +126,11 @@ pub(crate) struct CompletionCtx {
     pub(crate) current: String,
 }
 
-#[allow(dead_code)]
 impl CompletionCtx {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     pub(crate) fn for_room(
         workspace: ResolvedWorkspace,
         paths: StatePaths,
@@ -143,16 +146,25 @@ impl CompletionCtx {
         })
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     pub(crate) fn with_machine(mut self, machine: Arc<MachineConfig>) -> Self {
         self.machine = Some(machine);
         self
     }
 
+    #[expect(dead_code, reason = "palette-commands consumes this")]
     pub(crate) fn with_project_root(mut self, project_root: PathBuf) -> Self {
         self.project_root = Some(project_root);
         self
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     pub(crate) fn with_current(mut self, current: impl Into<String>) -> Self {
         self.current = current.into();
         self
@@ -293,7 +305,10 @@ const ARG_COMPLETERS: &[(&[&str], &str, CompleterId)] = &[
     (&["config", "unset"], "key", CompleterId::ConfigKeys),
 ];
 
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "palette-commands consumes this")
+)]
 pub(crate) fn completer_for_arg(command_path: &[&str], arg_id: &str) -> Option<CompleterId> {
     ARG_COMPLETERS
         .iter()
@@ -301,7 +316,10 @@ pub(crate) fn completer_for_arg(command_path: &[&str], arg_id: &str) -> Option<C
         .map(|&(_, _, completer)| completer)
 }
 
-#[allow(dead_code)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "palette-commands consumes this")
+)]
 pub(crate) fn candidates(
     id: CompleterId,
     ctx: &CompletionCtx,

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 pub(crate) mod classify;
 #[cfg(test)]
 mod tests;
@@ -17,7 +15,7 @@ use crate::cli::Cli;
 use crate::cli::complete::{self, CompleterId};
 use crate::cli::help::{self, Heading};
 
-#[allow(unused_imports)]
+#[expect(unused_imports, reason = "palette-commands consumes this")]
 pub(crate) use classify::{ExcludedCommand, FlagOverride, LeafClass, RunKind, TerminalAfter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -81,6 +79,10 @@ pub(crate) struct CatalogEntry {
 }
 
 impl CatalogEntry {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     pub(crate) fn effective_run(&self, set_arg_ids: &[&str]) -> RunKind {
         self.flag_overrides
             .iter()
@@ -96,14 +98,26 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     pub(crate) fn entries(&self) -> &[CatalogEntry] {
         &self.entries
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     pub(crate) fn excluded(&self) -> &'static [ExcludedCommand] {
         classify::excluded()
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "palette-commands consumes this")
+    )]
     pub(crate) fn lookup<S: AsRef<str>>(&self, path: &[S]) -> Option<&CatalogEntry> {
         let key: Vec<String> = path.iter().map(|part| part.as_ref().to_owned()).collect();
         self.by_path.get(&key).map(|&index| &self.entries[index])
@@ -119,6 +133,10 @@ pub(crate) fn raw_cli_command() -> &'static Command {
     })
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "palette-commands consumes this")
+)]
 pub(crate) fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| build_catalog(raw_cli_command()))
