@@ -593,3 +593,24 @@ fn output_only_entry_does_not_produce_zero_input_last_call() {
     assert_eq!(cursor.last_call, None);
     assert_eq!(cursor.display_cost(), Some(100.0));
 }
+
+#[test]
+fn compact_boundary_drops_child_last_call_while_keeping_cost() {
+    let (_dir, parent, child) = session();
+    write_lines(
+        &child,
+        &[
+            line(
+                "msg-1",
+                "req-1",
+                "model-a",
+                json!({"input_tokens": 10, "output_tokens": 5}),
+            ),
+            r#"{"type":"system","subtype":"compact_boundary","agentId":"child-1","compactMetadata":{"postTokens":1000}}"#
+                .to_owned(),
+        ],
+    );
+    let cursor = advance(&parent, None);
+    assert_eq!(cursor.last_call, None);
+    assert_eq!(cursor.display_cost(), Some(20.0));
+}
