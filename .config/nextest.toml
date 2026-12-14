@@ -102,6 +102,12 @@ retries = { backoff = "exponential", count = 4, delay = "3s", max-delay = "30s",
 filter = 'package(rimz) & test(=agents::support_report::trim_tests::checked_in_samples_are_minimal)'
 slow-timeout = { period = "600s", terminate-after = 6 }
 
+# `cargo xtask capture` finalizes and trims a whole adapter's staged scenarios
+# in one test (a 48-scenario run can exceed the 6m default).
+[[profile.default.overrides]]
+filter = 'package(rimz) & test(=agents::support_report::capture_finalize::run_capture_finalize_from_env)'
+slow-timeout = { period = "600s", terminate-after = 6 }
+
 # CI tiers suppress passing-test noise, repeat failure output in the final
 # summary, and stop after three terminal failures.
 # `gate` is the fast pre-PR subset: everything except the live-backend and
