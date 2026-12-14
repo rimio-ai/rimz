@@ -679,6 +679,14 @@ fn mistyped_and_varied_task_rows_hash_raw_canonical_values() {
             "args = ['true']\nextra = { '$rimz_toml' = 'table', value = { '$rimz_toml' = 'float', value = 'inf' } }",
             "args = ['true']\nextra = { '$rimz_toml' = 'float', value = 'inf' }",
         ),
+        (
+            "args = ['true']\nextra = { '$rimz_toml' = 'null', type = 'float', value = 'inf' }",
+            "args = ['true']\nextra = inf",
+        ),
+        (
+            "args = ['true']\nextra = { '$rimz_toml' = 'null', type = 'datetime', value = '2026-01-01T00:00:00Z' }",
+            "args = ['true']\nextra = 2026-01-01T00:00:00Z",
+        ),
     ] {
         let text = |row: &str| format!("{valid}[tasks.bad]\n{row}\ncron = '0 * * * *'\n");
         let project = project_with(&text(bad));
@@ -796,6 +804,68 @@ fn canonical_json_preserves_plain_digests_and_diffs_pre_upgrade_typed_records() 
         !new_entries.is_empty(),
         "edited typed record must produce diff entries"
     );
+}
+
+#[test]
+fn base_era_mimic_table_keeps_plain_digest_and_reholds_on_typed_value() {
+    for (label, mimic_toml, mimic_json, typed_toml) in [
+        (
+            "float",
+            "[tasks.mimic]\nargs = ['true']\nextra = { '$rimz_toml' = 'float', value = 'inf' }\n",
+            r#"{"args":["true"],"extra":{"$rimz_toml":"float","value":"inf"}}"#,
+            "[tasks.mimic]\nargs = ['true']\nextra = inf\n",
+        ),
+        (
+            "datetime",
+            "[tasks.mimic]\nargs = ['true']\nextra = { '$rimz_toml' = 'datetime', value = '2026-01-01T00:00:00Z' }\n",
+            r#"{"args":["true"],"extra":{"$rimz_toml":"datetime","value":"2026-01-01T00:00:00Z"}}"#,
+            "[tasks.mimic]\nargs = ['true']\nextra = 2026-01-01T00:00:00Z\n",
+        ),
+    ] {
+        let project = project_with(mimic_toml);
+        let home = tempdir().expect("home");
+        let task_id = ItemId::new(ItemKind::Task, "mimic");
+        let ws = WorkspaceId::from_project_root(project.path());
+        let base_digest = super::item::sha256_prefixed(mimic_json.as_bytes());
+        let base_record = ItemGrantRecord {
+            project_root: project.path().to_path_buf(),
+            item: task_id.clone(),
+            digest: base_digest.clone(),
+            granted_at: Timestamp::now(),
+            content: GrantedContent::Config {
+                json: mimic_json.to_owned(),
+            },
+        };
+        super::store::write_item_record(home.path(), &ws, &base_record)
+            .expect("write base-era mimic record");
+
+        let unedited = status_with_roots(project.path(), home.path()).expect("unedited status");
+        let unedited_item = find_item(&unedited, &task_id);
+        assert_eq!(
+            unedited_item.state,
+            ItemState::Granted,
+            "{label}: table holding $rimz_toml key must keep its base digest without re-holding"
+        );
+        assert_eq!(
+            unedited_item.current_digest.as_deref(),
+            Some(base_digest.as_str()),
+            "{label}: table holding $rimz_toml key must hash identically to base plain JSON"
+        );
+
+        std::fs::write(project.path().join(CONFIG_REL), typed_toml).expect("rewrite typed");
+        let retyped = status_with_roots(project.path(), home.path()).expect("retyped status");
+        let retyped_item = find_item(&retyped, &task_id);
+        assert_eq!(
+            retyped_item.state,
+            ItemState::Changed,
+            "{label}: replacing base-era mimic table with typed TOML value must re-hold"
+        );
+        assert_ne!(
+            retyped_item.current_digest.as_deref(),
+            Some(base_digest.as_str()),
+            "{label}: typed TOML value digest must not collide with base-era mimic table"
+        );
+    }
 }
 
 #[test]
