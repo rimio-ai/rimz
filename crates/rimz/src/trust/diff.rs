@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::item::HASH_PREFIX;
+use super::item::{HASH_PREFIX, tagged_toml_leaf};
 use super::store::{GrantedContent, WorkflowFileSnapshot};
 
 pub const BINARY_OR_LARGE_CHANGED: &str = "binary or large file changed";
@@ -260,6 +260,37 @@ pub(super) fn config_value_diff(granted: &Value, current: &Value) -> Vec<Surface
     entries
 }
 
+fn render_tagged_toml(kind: &str, raw: &str) -> String {
+    if kind == "float" && raw == "NaN" {
+        "nan".to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn render_diff_value(value: &Value) -> Value {
+    if let Some((kind, raw)) = tagged_toml_leaf(value) {
+        return Value::String(render_tagged_toml(kind, raw));
+    }
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(render_diff_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, child)| (key.clone(), render_diff_value(child)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn render_diff_side(value: &Value, other_is_tagged: bool) -> Value {
+    if other_is_tagged && let Value::String(text) = value {
+        // Any Rust &str serializes to a quoted JSON string.
+        return Value::String(serde_json::to_string(text).expect("diff string serializes"));
+    }
+    render_diff_value(value)
+}
+
 fn diff_value(
     path: &mut Vec<String>,
     granted: Option<&Value>,
@@ -267,11 +298,13 @@ fn diff_value(
     entries: &mut Vec<SurfaceDiffEntry>,
 ) {
     match (granted, current) {
-        (Some(Value::Object(left)), Some(Value::Object(right))) => {
-            let keys: BTreeSet<_> = left.keys().chain(right.keys()).collect();
+        (Some(left @ Value::Object(left_map)), Some(right @ Value::Object(right_map)))
+            if tagged_toml_leaf(left).is_none() && tagged_toml_leaf(right).is_none() =>
+        {
+            let keys: BTreeSet<_> = left_map.keys().chain(right_map.keys()).collect();
             for key in keys {
                 path.push(key.to_owned());
-                diff_value(path, left.get(key), right.get(key), entries);
+                diff_value(path, left_map.get(key), right_map.get(key), entries);
                 path.pop();
             }
         }
@@ -283,12 +316,16 @@ fn diff_value(
             }
         }
         (Some(left), Some(right)) if left == right => {}
-        (Some(left), Some(right)) => entries.push(SurfaceDiffEntry {
-            kind: SurfaceDiffKind::Changed,
-            path: path.clone(),
-            granted: Some(left.clone()),
-            current: Some(right.clone()),
-        }),
+        (Some(left), Some(right)) => {
+            let left_tagged = tagged_toml_leaf(left).is_some();
+            let right_tagged = tagged_toml_leaf(right).is_some();
+            entries.push(SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Changed,
+                path: path.clone(),
+                granted: Some(render_diff_side(left, right_tagged)),
+                current: Some(render_diff_side(right, left_tagged)),
+            });
+        }
         (None, Some(right)) => push_missing(path, right, SurfaceDiffKind::Added, entries),
         (Some(left), None) => push_missing(path, left, SurfaceDiffKind::Removed, entries),
         (None, None) => {}
@@ -302,7 +339,7 @@ fn push_missing(
     entries: &mut Vec<SurfaceDiffEntry>,
 ) {
     match value {
-        Value::Object(map) if !map.is_empty() => {
+        Value::Object(map) if !map.is_empty() && tagged_toml_leaf(value).is_none() => {
             for (key, child) in map {
                 path.push(key.clone());
                 push_missing(path, child, kind, entries);
@@ -316,11 +353,19 @@ fn push_missing(
                 path.pop();
             }
         }
-        _ => entries.push(SurfaceDiffEntry {
-            kind,
-            path: path.clone(),
-            granted: (kind != SurfaceDiffKind::Added).then(|| value.clone()),
-            current: (kind == SurfaceDiffKind::Added).then(|| value.clone()),
-        }),
+        _ => {
+            let rendered = render_diff_value(value);
+            let (granted, current) = if kind == SurfaceDiffKind::Added {
+                (None, Some(rendered))
+            } else {
+                (Some(rendered), None)
+            };
+            entries.push(SurfaceDiffEntry {
+                kind,
+                path: path.clone(),
+                granted,
+                current,
+            });
+        }
     }
 }

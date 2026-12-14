@@ -412,6 +412,16 @@ fn tagged_toml_value(kind: &str, value: String) -> Value {
     Value::Object(map)
 }
 
+pub(super) fn tagged_toml_leaf(value: &Value) -> Option<(&str, &str)> {
+    let map = value.as_object()?;
+    if map.len() != 3 || !matches!(map.get(TOML_TAG_KEY), Some(Value::Null)) {
+        return None;
+    }
+    let kind = map.get(TOML_TAG_TYPE_KEY)?.as_str()?;
+    let raw = map.get(TOML_TAG_VALUE_KEY)?.as_str()?;
+    matches!(kind, "float" | "datetime").then_some((kind, raw))
+}
+
 fn toml_value_to_json(value: &toml::Value) -> Value {
     match value {
         toml::Value::String(text) => Value::String(text.clone()),
