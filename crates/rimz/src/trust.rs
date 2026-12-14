@@ -386,6 +386,7 @@ fn grant_offer_with_roots(config_root: &Path, offer: &TrustOffer) -> Result<Offe
         workspace_id,
         scanned,
         &records,
+        None,
     )?;
     Ok(OfferGrant {
         report,
@@ -504,7 +505,14 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let scanned = scan::scan_project(project_root, config_root);
     let records = store::read_all_item_record_headers(config_root, &workspace_id)?;
-    assemble_report(project_root, config_root, workspace_id, scanned, &records)
+    assemble_report(
+        project_root,
+        config_root,
+        workspace_id,
+        scanned,
+        &records,
+        None,
+    )
 }
 
 pub fn grant_with_roots(project_root: &Path, config_root: &Path) -> Result<TrustReport> {
@@ -518,6 +526,7 @@ fn capture_pre_grant_items(
     scanned: &scan::ScannedProject,
     records: &store::LoadedRecordHeaders,
     materialized: &BTreeMap<ItemId, (String, store::GrantedContent)>,
+    review_overrides: &crate::config::trust_review::MaterializedReview,
     include: impl Fn(&ItemReport) -> bool,
 ) -> Result<Vec<ItemReport>> {
     let mut ignored_corrupt = Vec::new();
@@ -537,6 +546,7 @@ fn capture_pre_grant_items(
         config_root,
         scanned.config_doc.as_ref(),
         &scanned.workflow_folders,
+        Some(review_overrides),
         &mut items,
     );
     Ok(items.into_iter().filter(include).collect())
@@ -556,7 +566,16 @@ fn update_scanned_digest(scanned: &mut scan::ScannedProject, id: &ItemId, fresh_
 fn grant_scanned_with_roots(
     project_root: &Path,
     config_root: &Path,
+    scanned: scan::ScannedProject,
+) -> Result<TrustReport> {
+    grant_scanned_with_hook(project_root, config_root, scanned, || {})
+}
+
+fn grant_scanned_with_hook(
+    project_root: &Path,
+    config_root: &Path,
     mut scanned: scan::ScannedProject,
+    after_materialize: impl FnOnce(),
 ) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
@@ -580,6 +599,7 @@ fn grant_scanned_with_roots(
         .collect();
 
     let mut materialized = BTreeMap::new();
+    let mut review_overrides = crate::config::trust_review::MaterializedReview::default();
     for (id, digest, source_path, content) in ready_items {
         let unchanged = records
             .valid
@@ -588,14 +608,20 @@ fn grant_scanned_with_roots(
         if unchanged {
             continue;
         }
-        let (fresh_digest, granted_content) =
-            match scan::materialize_item_content(&scanned, &id, &digest, &content) {
-                Ok(materialized_item) => materialized_item,
-                Err(reason) => {
-                    record_materialize_failure(&mut scanned, &id, source_path, reason);
-                    continue;
-                }
-            };
+        let (fresh_digest, granted_content) = match scan::materialize_item_content_for_grant(
+            &scanned,
+            &id,
+            &digest,
+            &content,
+            source_path.as_deref(),
+            &mut review_overrides,
+        ) {
+            Ok(materialized_item) => materialized_item,
+            Err(reason) => {
+                record_materialize_failure(&mut scanned, &id, source_path, reason);
+                continue;
+            }
+        };
         update_scanned_digest(&mut scanned, &id, &fresh_digest);
         if records
             .valid
@@ -607,12 +633,15 @@ fn grant_scanned_with_roots(
         materialized.insert(id, (fresh_digest, granted_content));
     }
 
+    after_materialize();
+
     let pre_items = capture_pre_grant_items(
         project_root,
         config_root,
         &scanned,
         &records,
         &materialized,
+        &review_overrides,
         |item| {
             matches!(
                 item.state,
@@ -658,7 +687,14 @@ fn grant_scanned_with_roots(
 
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
 
-    let mut report = assemble_report(project_root, config_root, workspace_id, scanned, &records)?;
+    let mut report = assemble_report(
+        project_root,
+        config_root,
+        workspace_id,
+        scanned,
+        &records,
+        Some(&review_overrides),
+    )?;
     report.granted_items = pre_items
         .into_iter()
         .filter(|item| match item.state {
@@ -690,8 +726,18 @@ fn grant_items_with_roots(
 fn grant_items_scanned_with_roots(
     project_root: &Path,
     config_root: &Path,
+    scanned: scan::ScannedProject,
+    ids: &[ItemId],
+) -> Result<TrustReport> {
+    grant_items_scanned_with_hook(project_root, config_root, scanned, ids, || {})
+}
+
+fn grant_items_scanned_with_hook(
+    project_root: &Path,
+    config_root: &Path,
     mut scanned: scan::ScannedProject,
     ids: &[ItemId],
+    after_materialize: impl FnOnce(),
 ) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
@@ -700,9 +746,11 @@ fn grant_items_scanned_with_roots(
     for id in ids {
         match scanned.items.get(id).cloned() {
             Some(scan::ScannedItem::Ready {
-                digest, content, ..
+                digest,
+                source_path,
+                content,
             }) => {
-                ready_targets.push((id.clone(), digest, content));
+                ready_targets.push((id.clone(), digest, source_path, content));
             }
             Some(scan::ScannedItem::Unreadable { reason, .. }) => {
                 return Err(TrustErr::UnreadableItem {
@@ -726,20 +774,28 @@ fn grant_items_scanned_with_roots(
     }
 
     let mut materialized = BTreeMap::new();
-    for (id, digest, content) in ready_targets {
+    let mut review_overrides = crate::config::trust_review::MaterializedReview::default();
+    for (id, digest, source_path, content) in ready_targets {
         if materialized.contains_key(&id) {
             continue;
         }
-        let (fresh_digest, granted_content) =
-            scan::materialize_item_content(&scanned, &id, &digest, &content).map_err(|reason| {
-                TrustErr::UnreadableItem {
-                    item: id.clone(),
-                    reason,
-                }
-            })?;
+        let (fresh_digest, granted_content) = scan::materialize_item_content_for_grant(
+            &scanned,
+            &id,
+            &digest,
+            &content,
+            source_path.as_deref(),
+            &mut review_overrides,
+        )
+        .map_err(|reason| TrustErr::UnreadableItem {
+            item: id.clone(),
+            reason,
+        })?;
         update_scanned_digest(&mut scanned, &id, &fresh_digest);
         materialized.insert(id, (fresh_digest, granted_content));
     }
+
+    after_materialize();
 
     let pre_items = capture_pre_grant_items(
         project_root,
@@ -747,6 +803,7 @@ fn grant_items_scanned_with_roots(
         &scanned,
         &records,
         &materialized,
+        &review_overrides,
         |item| ids.contains(&item.id) && matches!(item.state, ItemState::New | ItemState::Changed),
     )?;
     let now = Timestamp::now();
@@ -766,7 +823,14 @@ fn grant_items_scanned_with_roots(
     }
 
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
-    let mut report = assemble_report(project_root, config_root, workspace_id, scanned, &records)?;
+    let mut report = assemble_report(
+        project_root,
+        config_root,
+        workspace_id,
+        scanned,
+        &records,
+        Some(&review_overrides),
+    )?;
     report.granted_items = pre_items
         .into_iter()
         .filter(|item| written_ids.contains(&item.id))
@@ -853,7 +917,14 @@ fn revoke_item_with_roots(
             .retain(|corrupt| corrupt.path != target_path);
     }
     let _ = store::remove_legacy_trust_file(config_root, &workspace_id)?;
-    assemble_report(project_root, config_root, workspace_id, scanned, &records)
+    assemble_report(
+        project_root,
+        config_root,
+        workspace_id,
+        scanned,
+        &records,
+        None,
+    )
 }
 
 pub fn is_item_granted_with_roots(
@@ -884,6 +955,7 @@ fn assemble_report(
     workspace_id: WorkspaceId,
     scanned: scan::ScannedProject,
     records: &store::LoadedRecordHeaders,
+    materialized: Option<&crate::config::trust_review::MaterializedReview>,
 ) -> Result<TrustReport> {
     let mut extra_corrupt = Vec::new();
     let mut items = scan::build_item_reports(&scanned, &records.valid, &mut extra_corrupt)?;
@@ -894,6 +966,7 @@ fn assemble_report(
         config_root,
         scanned.config_doc.as_ref(),
         &scanned.workflow_folders,
+        materialized,
         &mut items,
     );
     let granted_at = items.iter().filter_map(|item| item.granted_at).max();
