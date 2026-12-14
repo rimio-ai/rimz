@@ -11,9 +11,12 @@ Paths are under `crates/rimz/src/`.
 | `config/middleware.rs` | Machine-only `[middleware] launch` parsing and strict stem validation. |
 | `harness/seat.rs` | `SeatRequest`, `SeatChoices`, `LaunchKnobs`, and wire serde for requests exchanged with middleware. |
 | `harness/middleware/` | QuickJS ES-module loader (`loader.rs`), sandbox prelude (`prelude.js`), and per-seat evaluation engine (`engine.rs`, `mod.rs`), isolated from `launcher`, `store`, `mux`, and `sidebar`. |
-| `launcher/middleware.rs` | Chain loading (`load_launch_chain`), `LaunchOrigin`, `SeatCtxBuilder`, `build_plan_fields`, `evaluate_seat`, change notices, `MiddlewareError`, and `is_launch_refusal_error`. |
-| `launcher/seat_resolver.rs` | `ResolveFacts`, per-seat layout and supervised resolution, `routing_fields_equal`, and `route_layout_seat_alone`. |
+| `launcher/middleware.rs` | Chain loading (`load_launch_chain`), `LaunchOrigin`, `SeatCtxBuilder`, `seat_source_context`, `build_plan_fields`, `evaluate_seat`, change notices, `MiddlewareError`, and `is_launch_refusal_error`. |
+| `launcher/seat_resolver.rs` | `ResolveFacts`, per-seat layout, refill, supervised, and single-cell (`resolve_single_cell`) resolution, fixed-field checks (`check_fixed_fields`), `routing_fields_equal`, and `route_layout_seat_alone`. |
+| `launcher/refill.rs` | Shared off-kernel chain entry (`run_off_kernel_chain`) and per-seat middleware evaluation for `--continue` refills (`resolve_refill_layout`), lane resume fresh seats (`resolve_lane_fresh_seats`), and conversation forks (`evaluate_fork_seat`). |
+| `launcher/molt.rs` | Override-molt middleware evaluation (`evaluate_override_molt`) before `swap::reserve_swap`, carrying the replaced agent in `ctx.seat.source`, while plain molt bypasses middleware. |
 | `launcher/start_gate.rs` | Unified pre-launch attempt loop (`run_attempts`) across typed, automated, and workflow-step launches. |
+| `cli/agents_cmd/resume.rs`, `cli/agents_cmd/fork.rs` | Lane resume fresh-seat evaluation via `launcher::resolve_lane_fresh_seats` and fork seat request/evaluation via `launcher::evaluate_fork_seat`. |
 | `config/tiers.rs` | `TierConfig::walk`, keeping durable `TierStamp` history separate from the non-durable `TierWalkPass` trace. |
 | `cli/doctor.rs`, `cli/doctor/render.rs` | Per-file middleware load checks via `harness::middleware::check_chain`. |
 | `cli/render/harness_refusal.rs`, `cli/render/launch_suggestions.rs`, `mcp_tools/layout.rs` | Preserving request-field wording and `MiddlewareError::Refusal` attribution when a `HarnessRefusal` or `LayoutErr::UnknownSpec` sits beneath `MiddlewareError::Refusal`. |
@@ -46,6 +49,14 @@ Ownership rules follow what belongs to one seat versus the whole launch:
 - `account` resolves per seat against that seat's provider kind (under the invariant in [DESIGN.md](../../../DESIGN.md#invariants) that per-seat account selection sits in machine launch middleware), while a typed `--account` on a mixed-provider layout continues to refuse before evaluation.
 
 Resolver warnings, subagent isolation clamps, and permission clamps live on `crates/rimz/src/launcher/seat_resolver.rs::ResolvedSeat` and emit only for the accepted plan of the winning attempt, so exploratory `attempt(() => next(...))` branches leave no stray warnings or notices. Launch history (`crates/rimz/src/launcher/history.rs::compute_candidate`) records the user's typed ask rather than middleware edits, resolving the typed request against its own no-flags baseline for effort and fast canonicalization, unsupported-flag stripping, moved-tier checks, and team eligibility.
+
+## Refill, override molt, and fork paths
+
+Off-kernel paths that choose a seat afresh pass the middleware chain at their caller boundary instead of threading middleware into shared replay planners:
+
+- **`--continue` refills and lane resume fresh seats**: `crates/rimz/src/launcher/mod.rs::launch_resume_layout` calls `crates/rimz/src/launcher/refill.rs::resolve_refill_layout` only when `plan.seeds` carries a `CohortSeed::Fresh` seat, and `crates/rimz/src/cli/agents_cmd/resume.rs::resume_lane` calls `crates/rimz/src/launcher/refill.rs::resolve_lane_fresh_seats` only when `LaneRestorePlan::has_fresh_seats` is true (reading fresh team tabs via `crates/rimz/src/harness/resume.rs::LaneRestorePlan::fresh_team_tabs` and writing back accepted cells and positional `PlannedTeamTab::fresh_logins` via `crates/rimz/src/harness/resume.rs::LaneRestorePlan::apply_fresh_team_seats`). Shared replay planners (`crates/rimz/src/harness/resume.rs::restore_routed_cells`, `crates/rimz/src/harness/resume.rs::plan_team_restore_tabs`, and `crates/rimz/src/harness/rebirth.rs::plan_recovery`) carry no middleware flag or dependency, so room rebirth never evaluates middleware even on fresh team refill seats.
+- **Override molt**: `crates/rimz/src/launcher/molt.rs::launch_replacement` routes the `!overrides.is_empty()` arm through `crates/rimz/src/launcher/molt.rs::evaluate_override_molt` before `crates/rimz/src/launcher/swap.rs::reserve_swap`, populating `ctx.seat.source` via `crates/rimz/src/launcher/middleware.rs::seat_source_context` and passing the handoff note as `ctx.seat.prompt`. Plain molt (no `--harness`, `--model`, or `--effort` override) skips middleware.
+- **Fork**: `crates/rimz/src/cli/agents_cmd/fork.rs::run_fork` builds `SeatRequest` with the forked session's `harness` and `account` and evaluates it through `crates/rimz/src/launcher/refill.rs::evaluate_fork_seat` with the forked agent in `ctx.seat.source`. Inside `crates/rimz/src/launcher/refill.rs::resolve_fork_seat`, any direct or indirect rewrite (`account`, `harness`, `model`, or `profile`) that alters the fork's provider or account refuses as `MiddlewareError::Refusal` naming the field and the middleware.
 
 ## One attempt loop
 
