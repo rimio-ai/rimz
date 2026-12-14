@@ -1036,41 +1036,67 @@ fn fork_preserves_stamped_auto_approve_mode() {
 #[test]
 fn fork_seat_request_carries_profile_account_and_isolation_override() {
     use rimz::config::Isolation;
+    use rimz::harness::plan::ResumeLaunchPosture;
     use rimz::harness::seat::SeatRequest;
 
     let mut agent = source("session-iso");
     agent.name = Some("x".to_owned());
-    agent.profile = Some("coder".to_owned());
+    agent.profile = Some("~coder".to_owned());
     agent.login = Some("work".parse().unwrap());
     agent.isolation = Some(Isolation::Scoped);
 
     let fork_seed =
         validate_fork_source(&agent, None, &codex_accounts("shared"), |_| true, |_| true)
             .expect("fork seed");
+    let posture = ResumePosture {
+        launch: ResumeLaunchPosture {
+            model: Some("gpt-5.4".to_owned()),
+            effort: Some("high".to_owned()),
+            mode: Some(PermissionMode::Auto),
+            fast: Some(true),
+            ..Default::default()
+        },
+        degraded: None,
+    };
     assert_eq!(
-        fork_seat_request(&fork_seed, None),
+        fork_seat_request(&fork_seed, &posture, None),
         SeatRequest {
             profile: Some("coder".to_owned()),
+            harness: rimz::agents::find_runtime("codex"),
+            model: Some("gpt-5.4".to_owned()),
+            effort: Some("high".to_owned()),
             account: Some("work".parse().unwrap()),
+            mode: Some(PermissionMode::Auto),
             isolation: Some(Isolation::Scoped),
+            fast: Some(true),
             ..Default::default()
         }
     );
     assert_eq!(
-        fork_seat_request(&fork_seed, Some(Isolation::Sandbox)),
+        fork_seat_request(&fork_seed, &posture, Some(Isolation::Sandbox)),
         SeatRequest {
             profile: Some("coder".to_owned()),
+            harness: rimz::agents::find_runtime("codex"),
+            model: Some("gpt-5.4".to_owned()),
+            effort: Some("high".to_owned()),
             account: Some("work".parse().unwrap()),
+            mode: Some(PermissionMode::Auto),
             isolation: Some(Isolation::Sandbox),
+            fast: Some(true),
             ..Default::default()
         }
     );
 
     let bare_seed = seed("codex", None, None);
+    let empty_posture = ResumePosture {
+        launch: ResumeLaunchPosture::default(),
+        degraded: None,
+    };
     assert_eq!(
-        fork_seat_request(&bare_seed, Some(Isolation::Host)),
+        fork_seat_request(&bare_seed, &empty_posture, Some(Isolation::Host)),
         SeatRequest {
             profile: Some("codex".to_owned()),
+            harness: rimz::agents::find_runtime("codex"),
             account: Some(rimz::ids::LoginName::default()),
             isolation: Some(Isolation::Host),
             ..Default::default()

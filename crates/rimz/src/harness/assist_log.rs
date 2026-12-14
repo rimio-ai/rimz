@@ -473,8 +473,7 @@ pub fn record_tier_fallback(
             kind: kind.clone(),
             agent_id: agent_id.clone(),
             label: label.map(str::to_owned),
-            // Tier stamps originate only in named, materialized profile cells.
-            profile: launch.profile.clone().expect("routed launch profile"),
+            profile: launch.profile.clone().unwrap_or_else(|| kind.to_string()),
             tier: stamp.tier,
             model: stamp.model.clone(),
             skipped: stamp.skipped.clone(),

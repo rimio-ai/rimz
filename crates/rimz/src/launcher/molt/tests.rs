@@ -2,6 +2,47 @@ use super::*;
 use crate::agents::PermissionMode;
 use crate::store::writer::AgentLaunchName;
 
+fn resolve_molt_test_posture(
+    agent: &AgentState,
+    peers: &[AgentState],
+    machine: &crate::config::MachineConfig,
+    effective: &crate::config::effective::LaunchAgents,
+    overrides: &MoltOverrides,
+    room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
+    report: &mut impl FnMut(String) -> std::io::Result<()>,
+) -> Result<(AgentKind, ResumePosture)> {
+    let spec = replacement_spec(agent, peers, machine, effective)?;
+    let seat = replacement_seat_request(spec.spec.clone(), agent, overrides)?;
+    let availability = room.map(|(runtime, state)| {
+        std::sync::Arc::new(crate::harness::plan::LaunchAvailability::read(
+            runtime,
+            state,
+            machine,
+            jiff::Timestamp::now(),
+        ))
+    });
+    let finalized = resolve_molt_seat_cell(
+        &seat,
+        &seat,
+        agent,
+        &spec,
+        machine,
+        effective,
+        availability.as_ref(),
+    )
+    .map_err(|err| MoltErr::other(err.source))?;
+    for warning in &finalized.warnings {
+        report(warning.to_string())?;
+    }
+    Ok((
+        finalized.cell.kind.clone(),
+        ResumePosture {
+            launch: crate::harness::plan::ResumeLaunchPosture::from(&finalized.cell),
+            degraded: None,
+        },
+    ))
+}
+
 fn loaded_molt_fixture(
     defs: &[(&str, &str)],
     repo_defs: &[(&str, &str)],
@@ -71,7 +112,7 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
 
     // Harness alone refuses with the subagent profile's facts; pairing `--harness codex` with
     // Claude's `opus` refuses as an incompatible model.
-    let alone_err = replacement_posture(
+    let alone_err = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -90,7 +131,7 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
             && alone_err.contains("`harness` alone does not change the model"),
         "{alone_err}"
     );
-    let incompat_err = replacement_posture(
+    let incompat_err = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -112,7 +153,7 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
     );
 
     // Passing a codex `--model` alongside `--harness codex` succeeds.
-    let actual = replacement_posture(
+    let actual = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -130,7 +171,7 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
     assert_eq!(actual, Ok(("codex".into(), Some("gpt-6.1-sol".into()))));
 
     // `--model` alone and `--effort` alone each change the replacement's model or effort.
-    let (kind, model_only) = replacement_posture(
+    let (kind, model_only) = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -147,7 +188,7 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
     assert_eq!(model_only.launch.model.as_deref(), Some("sonnet"));
     assert_eq!(model_only.launch.effort.as_deref(), Some("high"));
 
-    let (kind, effort_only) = replacement_posture(
+    let (kind, effort_only) = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -185,7 +226,7 @@ fn replacement_on_model_inherit_child_uses_replacement_kind_base_without_parent(
     agent.profile_scope = Some(ProfileScope::Subagents);
     // Molt with harness alone on a `model: inherit` child refuses; passing a model succeeds
     // without leaking `inherit` into launch args.
-    let err = replacement_posture(
+    let err = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -203,7 +244,7 @@ fn replacement_on_model_inherit_child_uses_replacement_kind_base_without_parent(
         err.contains("Subagent profile `general` inherits your model"),
         "{err}"
     );
-    let (kind, posture) = replacement_posture(
+    let (kind, posture) = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -237,7 +278,7 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
     );
     let mut agent = crate::testkit::agent_state("opencode", "mini", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
-    let harness_alone = replacement_posture(
+    let harness_alone = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -256,7 +297,7 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
         "{harness_alone}"
     );
     let actual = ["opencode-mini", "opencode"].map(|harness| {
-        replacement_posture(
+        resolve_molt_test_posture(
             &agent,
             &[],
             &machine,
@@ -330,7 +371,7 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
     let mut record = serde_json::to_value(&agent.record).unwrap();
     record["loop_section"] = "The original loop fire".into();
     agent.record = serde_json::from_value(record).unwrap();
-    let (kind, posture) = replacement_posture(
+    let (kind, posture) = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -418,7 +459,7 @@ fn molt_under_already_recorded_harness_does_not_duplicate_crafts() {
         model: Some("astra".into()),
         ..Default::default()
     };
-    let (kind, first) = replacement_posture(
+    let (kind, first) = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -428,7 +469,7 @@ fn molt_under_already_recorded_harness_does_not_duplicate_crafts() {
         &mut |_| Ok(()),
     )
     .unwrap();
-    let (_, second) = replacement_posture(
+    let (_, second) = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -714,7 +755,6 @@ fn molt_keeps_source_account_on_same_kind_and_takes_room_account_on_other_kind()
         molt_login(&source, &source.kind, broken_room, &accounts).expect("plain same-kind molt");
     assert_eq!(login.name().as_str(), "personal");
 
-    // Same-kind replacement resolved through replacement_posture keeps source's stamp.
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("agents")).unwrap();
     let mut machine = crate::config::MachineConfig {
@@ -733,7 +773,7 @@ fn molt_keeps_source_account_on_same_kind_and_takes_room_account_on_other_kind()
     machine.agents.profiles = loaded.agent_profiles;
     let effective =
         crate::config::effective::load_with_roots(&machine, dir.path(), dir.path()).unwrap();
-    let (alias_kind, _) = replacement_posture(
+    let (alias_kind, _) = resolve_molt_test_posture(
         &source,
         &[],
         &machine,
@@ -807,7 +847,7 @@ fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
         Some("deepseek-v4-pro".to_owned()),
         Some("opus".to_owned()),
     ] {
-        let err = replacement_posture(
+        let err = resolve_molt_test_posture(
             &crate::testkit::agent_state("claude", "src", jiff::Timestamp::UNIX_EPOCH),
             &[],
             &machine,
@@ -829,8 +869,6 @@ fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
         );
     }
 
-    // A reachable non-empty fresh override (`--effort`) on a deepseek source agent goes through
-    // `replacement_posture`, replays its permission mode, and emits the auto-to-ask remap warning.
     let overrides = MoltOverrides {
         effort: Some("high".into()),
         ..Default::default()
@@ -844,7 +882,7 @@ fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
         let mut agent = crate::testkit::agent_state("deepseek", "src", jiff::Timestamp::UNIX_EPOCH);
         agent.mode = source_mode;
         let mut warnings = Vec::new();
-        let (kind, posture) = replacement_posture(
+        let (kind, posture) = resolve_molt_test_posture(
             &agent,
             &[],
             &machine,
@@ -934,7 +972,7 @@ fn molt_preserves_auto_approve_on_claude_and_warns_into_codex() {
 
     // Claude -> Claude preserves AutoApprove with no remap warning.
     let mut warnings = Vec::new();
-    let (kind, posture) = replacement_posture(
+    let (kind, posture) = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -953,7 +991,7 @@ fn molt_preserves_auto_approve_on_claude_and_warns_into_codex() {
 
     // Claude -> Codex remaps AutoApprove to Auto and warns that Codex stays manual.
     let mut warnings = Vec::new();
-    let (kind, posture) = replacement_posture(
+    let (kind, posture) = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -1012,7 +1050,7 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
     yolo_agent.profile = Some("~worker".into());
     yolo_agent.mode = Some(Yolo);
     let mut yolo_warnings = Vec::new();
-    let (kind, posture) = replacement_posture(
+    let (kind, posture) = resolve_molt_test_posture(
         &yolo_agent,
         &[],
         &machine,
@@ -1047,7 +1085,7 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
     role_agent.role = Some("coder".into());
     role_agent.mode = Some(Auto);
     let mut role_warnings = Vec::new();
-    let (kind, posture) = replacement_posture(
+    let (kind, posture) = resolve_molt_test_posture(
         &role_agent,
         &[],
         &machine,
@@ -1246,7 +1284,7 @@ fn molt_repo_cohort_member_refuses_home_fallback_when_repo_team_is_held_or_remov
     };
 
     let held = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
-    let held_err = replacement_posture(
+    let held_err = resolve_molt_test_posture(
         &role_agent,
         &[],
         &machine,
@@ -1264,7 +1302,7 @@ fn molt_repo_cohort_member_refuses_home_fallback_when_repo_team_is_held_or_remov
 
     std::fs::remove_file(project.join(".rimz/teams/forge.md")).unwrap();
     let gone = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
-    let gone_err = replacement_posture(
+    let gone_err = resolve_molt_test_posture(
         &role_agent,
         &[],
         &machine,
@@ -1321,7 +1359,7 @@ fn override_molt_builds_seat_request_and_preserves_harness_refusal() {
         }
     );
 
-    let tier_err = replacement_posture(
+    let tier_err = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
@@ -1337,7 +1375,7 @@ fn override_molt_builds_seat_request_and_preserves_harness_refusal() {
     .to_string();
     assert!(tier_err.contains("use `--tier senior`"), "{tier_err}");
 
-    let droid_err = replacement_posture(
+    let droid_err = resolve_molt_test_posture(
         &agent,
         &[],
         &machine,
