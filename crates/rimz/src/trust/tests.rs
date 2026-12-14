@@ -1337,14 +1337,151 @@ fn definitions_only_project_lifecycle_and_text_diff() {
     assert_eq!(find_item(&changed, &trait_id).state, ItemState::Granted);
     let coder_report = find_item(&changed, &coder_id);
     assert_eq!(coder_report.state, ItemState::Changed);
-    let Some(ItemDiff::Text { granted, current }) = &coder_report.diff else {
+    let Some(ItemDiff::Text {
+        granted,
+        current,
+        note,
+    }) = &coder_report.diff
+    else {
         panic!("expected text diff, got {:?}", coder_report.diff);
     };
     assert!(granted.contains("Line one.") && current.contains("Line two."));
+    assert_eq!(note, &None);
+    let plain_json = serde_json::to_value(&coder_report.diff).expect("plain text diff json");
+    assert!(
+        plain_json.get("note").is_none(),
+        "plain text edit must omit note field: {plain_json}"
+    );
 
     let home_status =
         status_with_roots(project.path(), &project.path().join(".rimz")).expect("home status");
     assert!(home_status.items.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn definition_diff_reports_simultaneous_text_mode_and_symlink_changes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    let coder = write_definition_file(
+        project.path(),
+        "agents/coder.md",
+        "---\ndescription: Coder\nharness: claude\n---\nLine one.\n",
+    );
+    let alt_exec = write_definition_file(
+        project.path(),
+        "traits/alt_exec.md",
+        "---\ndescription: Coder\nharness: claude\n---\nLine symlink.\n",
+    );
+    std::fs::set_permissions(&alt_exec, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod alt_exec");
+    write_definition_file(
+        project.path(),
+        "traits/alt_plain.md",
+        "---\ndescription: Coder\nharness: claude\n---\nLine symlink.\n",
+    );
+    let large_path = write_definition_file(
+        project.path(),
+        "agents/large.md",
+        &format!(
+            "---\ndescription: Large\nharness: claude\n---\n{}\n",
+            "a".repeat(MAX_STORED_TEXT_BYTES + 256)
+        ),
+    );
+
+    let coder_id = ItemId::new(ItemKind::Agent, "coder");
+    let large_id = ItemId::new(ItemKind::Agent, "large");
+    grant_with_roots(project.path(), home.path()).expect("initial grant");
+
+    let mut failures = Vec::new();
+
+    std::fs::write(
+        &coder,
+        "---\ndescription: Coder\nharness: claude\n---\nLine two.\n",
+    )
+    .expect("edit text");
+    std::fs::set_permissions(&coder, std::fs::Permissions::from_mode(0o755)).expect("chmod +x");
+    let text_and_mode = status_with_roots(project.path(), home.path()).expect("text+mode");
+    let text_and_mode_json =
+        serde_json::to_value(find_item(&text_and_mode, &coder_id).diff.as_ref()).expect("json");
+    if text_and_mode_json["kind"] != "text"
+        || !text_and_mode_json["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("file mode changed: file -> file+x"))
+    {
+        failures.push(format!("text+mode: {text_and_mode_json}"));
+    }
+
+    std::fs::set_permissions(&coder, std::fs::Permissions::from_mode(0o644)).expect("chmod -x");
+    grant_with_roots(project.path(), home.path()).expect("regrant plain");
+
+    std::fs::remove_file(&coder).expect("unlink coder");
+    symlink("../traits/alt_exec.md", &coder).expect("symlink to exec target");
+    let text_link_mode = status_with_roots(project.path(), home.path()).expect("text+link+mode");
+    let text_link_mode_json =
+        serde_json::to_value(find_item(&text_link_mode, &coder_id).diff.as_ref()).expect("json");
+    let tlm_note = text_link_mode_json["note"].as_str().unwrap_or("");
+    if text_link_mode_json["kind"] != "text"
+        || !tlm_note.contains("symlink target changed: (regular file) -> ../traits/alt_exec.md")
+        || !tlm_note.contains("file mode changed: file -> symlink-file+x")
+    {
+        failures.push(format!("text+link+mode: {text_link_mode_json}"));
+    }
+
+    grant_with_roots(project.path(), home.path()).expect("regrant symlink+x");
+
+    std::fs::remove_file(&coder).expect("unlink symlink");
+    symlink("../traits/alt_plain.md", &coder).expect("repoint symlink to non-exec same text");
+    let link_and_mode = status_with_roots(project.path(), home.path()).expect("link+mode");
+    let link_and_mode_json =
+        serde_json::to_value(find_item(&link_and_mode, &coder_id).diff.as_ref()).expect("json");
+    let lm_detail = link_and_mode_json["detail"].as_str().unwrap_or("");
+    if link_and_mode_json["kind"] != "message"
+        || !lm_detail
+            .contains("symlink target changed: ../traits/alt_exec.md -> ../traits/alt_plain.md")
+        || !lm_detail.contains("file mode changed: symlink-file+x -> symlink-file")
+    {
+        failures.push(format!("link+mode: {link_and_mode_json}"));
+    }
+
+    std::fs::set_permissions(&large_path, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod large +x");
+    let large_mode_only = status_with_roots(project.path(), home.path()).expect("large mode only");
+    let large_mode_json =
+        serde_json::to_value(find_item(&large_mode_only, &large_id).diff.as_ref()).expect("json");
+    if large_mode_json["kind"] != "message"
+        || large_mode_json["detail"].as_str() != Some("file mode changed: file -> file+x")
+    {
+        failures.push(format!("large mode only: {large_mode_json}"));
+    }
+
+    grant_with_roots(project.path(), home.path()).expect("regrant large +x");
+    std::fs::write(
+        &large_path,
+        format!(
+            "---\ndescription: Large\nharness: claude\n---\n{}\n",
+            "b".repeat(MAX_STORED_TEXT_BYTES + 256)
+        ),
+    )
+    .expect("edit large bytes");
+    std::fs::set_permissions(&large_path, std::fs::Permissions::from_mode(0o644))
+        .expect("chmod large -x");
+    let large_bytes_and_mode =
+        status_with_roots(project.path(), home.path()).expect("large bytes+mode");
+    let large_bm_json =
+        serde_json::to_value(find_item(&large_bytes_and_mode, &large_id).diff.as_ref())
+            .expect("json");
+    let lbm_detail = large_bm_json["detail"].as_str().unwrap_or("");
+    if large_bm_json["kind"] != "message"
+        || !lbm_detail.contains(BINARY_OR_LARGE_CHANGED)
+        || !lbm_detail.contains("file mode changed: file+x -> file")
+    {
+        failures.push(format!("large bytes+mode: {large_bm_json}"));
+    }
+
+    assert_eq!(failures, Vec::<String>::new());
 }
 
 #[cfg(unix)]
@@ -1771,6 +1908,8 @@ fn surface_snapshot_handles_task_values_nested_past_json_parse_depth() {
         &GrantedContent::Config {
             json: deep_json.clone(),
         },
+        None,
+        None,
     ) else {
         panic!("expected ItemDiff::Message on trailing data");
     };

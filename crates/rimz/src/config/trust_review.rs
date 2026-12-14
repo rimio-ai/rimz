@@ -230,7 +230,7 @@ fn build_review_context(
         .unwrap_or_default();
     let old_toml_teams = config_doc.map(old_toml_team_names).unwrap_or_default();
 
-    let empty_unreadable_texts = BTreeMap::new();
+    let empty_unreadable_names = BTreeMap::new();
     let resolved = super::definitions::resolve_repo_definitions(
         super::definitions::RepoDefinitionsInput {
             project_root,
@@ -243,7 +243,7 @@ fn build_review_context(
             old_toml_subagents: &old_toml_subagents,
             old_toml_teams: &old_toml_teams,
             repo_items: &provisional_items,
-            unreadable_granted_texts: &empty_unreadable_texts,
+            unreadable_granted_names: &empty_unreadable_names,
         },
         |name| failed_definitions.get(name).cloned(),
     );

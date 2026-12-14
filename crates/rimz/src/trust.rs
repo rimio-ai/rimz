@@ -892,7 +892,7 @@ pub(crate) enum RepoItemStatus {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RepoTrustSnapshot {
     pub items: BTreeMap<ItemId, RepoItemStatus>,
-    pub unreadable_granted_texts: BTreeMap<ItemId, String>,
+    pub unreadable_granted_names: BTreeMap<ItemId, String>,
     pub config_doc: Option<toml::Value>,
     pub workflow_folders: BTreeMap<String, PathBuf>,
     pub refused_workflows: BTreeMap<String, String>,
@@ -1000,7 +1000,7 @@ pub(crate) fn project_snapshot_with_roots(
             items.entry(id).or_insert(RepoItemStatus::Held(refusal));
         }
     }
-    let mut unreadable_granted_texts = BTreeMap::new();
+    let mut unreadable_granted_names = BTreeMap::new();
     for (id, status) in &items {
         if matches!(
             id.kind,
@@ -1010,16 +1010,25 @@ pub(crate) fn project_snapshot_with_roots(
             let record_path = store::item_record_path(config_root, &workspace_id, id);
             if let Ok(store::RecordRead::Valid(record)) = store::read_item_record(&record_path)
                 && let store::GrantedContent::File {
-                    text: Some(text), ..
+                    declared_name,
+                    text,
+                    ..
                 } = record.content
+                && let Some(name) = declared_name.or_else(|| {
+                    text.as_deref().and_then(|text| {
+                        crate::config::definitions::frontmatter::probe_name_in_bytes(
+                            text.as_bytes(),
+                        )
+                    })
+                })
             {
-                unreadable_granted_texts.insert(id.clone(), text);
+                unreadable_granted_names.insert(id.clone(), name);
             }
         }
     }
     Ok(RepoTrustSnapshot {
         items,
-        unreadable_granted_texts,
+        unreadable_granted_names,
         config_doc: scanned.config_doc,
         workflow_folders: scanned.workflow_folders,
         refused_workflows: scanned.refused_workflows,
