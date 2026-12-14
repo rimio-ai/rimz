@@ -421,18 +421,33 @@ pub(super) fn scope_key(name: &str, checkout: &Path) -> String {
 /// joined with the firing checkout of an `each_worktree` fire.
 pub(super) fn stamp_key(
     records: &TaskRecords,
-    task: &LoadedTask,
+    key: &str,
     name: &str,
     checkout: Option<&Path>,
 ) -> String {
     let base = records
-        .live(&task.key(name))
+        .live(key)
         .map_or_else(|| name.to_owned(), |(id, _)| id.to_string());
     checkout.map_or_else(|| base.clone(), |checkout| scope_key(&base, checkout))
 }
 
 /// A task's stamp under its [`stamp_key`], else under its name: what an older RimZ, or this one
 /// before the task was bound, wrote.
+pub(super) fn stamped_by_key<'a, T>(
+    stamps: &'a BTreeMap<String, T>,
+    records: &TaskRecords,
+    key: &str,
+    name: &str,
+    checkout: Option<&Path>,
+) -> Option<&'a T> {
+    stamps
+        .get(&stamp_key(records, key, name, checkout))
+        .or_else(|| match checkout {
+            Some(checkout) => stamps.get(&scope_key(name, checkout)),
+            None => stamps.get(name),
+        })
+}
+
 pub(super) fn stamped<'a, T>(
     stamps: &'a BTreeMap<String, T>,
     records: &TaskRecords,
@@ -440,12 +455,7 @@ pub(super) fn stamped<'a, T>(
     name: &str,
     checkout: Option<&Path>,
 ) -> Option<&'a T> {
-    stamps
-        .get(&stamp_key(records, task, name, checkout))
-        .or_else(|| match checkout {
-            Some(checkout) => stamps.get(&scope_key(name, checkout)),
-            None => stamps.get(name),
-        })
+    stamped_by_key(stamps, records, &task.key(name), name, checkout)
 }
 
 struct ScopedTasks {
@@ -483,7 +493,7 @@ fn scoped_tasks(
         };
         for checkout in checkouts {
             let launched_in = checkout.clone().unwrap_or_else(|| entry.run_dir());
-            let scope_key = stamp_key(records, task, name, checkout.as_deref());
+            let scope_key = stamp_key(records, &key, name, checkout.as_deref());
             let scope = ScopedTask {
                 name: name.clone(),
                 checkout,
@@ -1758,6 +1768,18 @@ fn once_condition_retry_due(task: &LoadedTask, last_fire: Timestamp, now: Timest
 
 /// Whether a condition row's latch is fired for its current condition, in either the runtime
 /// cache or the durable task record.
+pub(super) fn condition_latched(
+    expr: &when::WhenExpr,
+    hold: Option<std::time::Duration>,
+    run_dir: &Path,
+    state: Option<&WhenState>,
+    durable: Option<&ConditionLatch>,
+) -> bool {
+    let cache_fired =
+        state.is_some_and(|state| state.fired && state.matches_condition(expr, hold, run_dir));
+    cache_fired || durable == Some(&ConditionLatch::of(expr, hold, run_dir))
+}
+
 fn latched(task: &LoadedTask, state: Option<&WhenState>, durable: Option<&ConditionLatch>) -> bool {
     let Ok(parsed) = task.trigger() else {
         return false;
@@ -1765,10 +1787,7 @@ fn latched(task: &LoadedTask, state: Option<&WhenState>, durable: Option<&Condit
     let Trigger::Condition { expr, hold } = &parsed.trigger else {
         return false;
     };
-    let run_dir = task.entry().run_dir();
-    let cache_fired =
-        state.is_some_and(|state| state.fired && state.matches_condition(expr, *hold, &run_dir));
-    cache_fired || durable == Some(&ConditionLatch::of(expr, *hold, &run_dir))
+    condition_latched(expr, *hold, &task.entry().run_dir(), state, durable)
 }
 
 /// Whether the runner dispatched at `stamp` is gone without a record: nothing

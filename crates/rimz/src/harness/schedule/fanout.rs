@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use jiff::Timestamp;
 
-use super::task_record::TaskRecords;
+use super::task_record::{self, TaskRecords};
 use super::{ParsedTrigger, Trigger, catalog::LoadedTask, fire};
 use crate::RuntimePaths;
 use crate::harness::when::{self, CiSource, Verdict, WindowReadings};
@@ -35,6 +35,10 @@ pub enum CheckoutState {
     },
     Ready {
         since: Timestamp,
+        verdict: Verdict,
+    },
+    Fired {
+        since: Option<Timestamp>,
         verdict: Verdict,
     },
     Waiting {
@@ -93,13 +97,25 @@ pub fn inspect(
                     Some(now),
                     true,
                 );
-                let clock = fire::stamped(&clocks, records, task, name, Some(&checkout))
+                let raw_clock = fire::stamped(&clocks, records, task, name, Some(&checkout));
+                let clock = raw_clock
                     .filter(|clock| clock.matches_condition(expr, *hold, &entry.run_dir()));
+                let durable = records.live(&task.key(name)).and_then(|(_, record)| {
+                    record
+                        .condition_latches
+                        .get(&task_record::checkout_key(Some(&checkout)))
+                });
                 let since = clock.map_or(now, |clock| clock.since);
                 if verdict.truth == Some(false) {
                     CheckoutState::Waiting { verdict }
                 } else if verdict.truth.is_none() {
                     CheckoutState::Unknown { verdict }
+                } else if fire::condition_latched(expr, *hold, &entry.run_dir(), raw_clock, durable)
+                {
+                    CheckoutState::Fired {
+                        since: clock.map(|clock| clock.since),
+                        verdict,
+                    }
                 } else if let Some(hold) = hold
                     && u128::try_from(now.duration_since(since).as_millis()).unwrap_or(0)
                         < hold.as_millis()

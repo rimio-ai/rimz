@@ -1093,6 +1093,404 @@ fn room_reader_shows_durably_latched_true_condition_as_fired_with_empty_cache() 
     );
 }
 
+#[test]
+fn room_reader_reads_fanout_fired_when_every_owned_checkout_is_latched() {
+    let git = |dir: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join(".rimz/team")).unwrap();
+    std::fs::write(root.join(".rimz/team/blackboard.md"), "Stage: Done\n").unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["commit", "--allow-empty", "-qm", "initial"]);
+    let add_worktree = |name: &str| {
+        let checkout = dir.path().join(name);
+        git(
+            &root,
+            &["worktree", "add", "-qb", name, checkout.to_str().unwrap()],
+        );
+        let checkout = checkout.canonicalize().unwrap();
+        let marker = crate::worktree::WorktreeMarker {
+            loop_fire: None,
+            external: None,
+            version: 4,
+            name: name.into(),
+            branch: name.into(),
+            base_branch: Some("main".into()),
+            from_pr: None,
+            base_ref: "main".into(),
+            repo_root: root.clone(),
+            worktree_path: checkout.clone(),
+            created_at: Timestamp::now(),
+            pr_head: None,
+        };
+        let git_dir = PathBuf::from(git(&checkout, &["rev-parse", "--absolute-git-dir"]));
+        std::fs::write(
+            git_dir.join("rimz-worktree.json"),
+            serde_json::to_vec(&marker).unwrap(),
+        )
+        .unwrap();
+        checkout
+    };
+    let alpha = add_worktree("alpha");
+    let beta = add_worktree("beta");
+    let home = dir.path().join("home");
+    let state = StatePaths::for_project_root_under(&root, &home).unwrap();
+    let runtime = RuntimePaths::for_state_under(&state, &dir.path().join("run"));
+    runtime.ensure_dirs().unwrap();
+    let now = Timestamp::from_second(1_700_000_000)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let prior = Timestamp::from_second(1_699_999_940).unwrap();
+
+    let fanout = |name: &str, when: &str, hold: Option<&str>| {
+        LoadedTask::new(
+            name,
+            TaskEntry {
+                root: root.clone(),
+                args: vec!["true".to_owned()],
+                timeout: Some("1m".to_owned()),
+                when: Some(vec![when.to_owned()]),
+                hold: hold.map(str::to_owned),
+                repeat: true,
+                each_worktree: true,
+                ..TaskEntry::default()
+            },
+            super::super::catalog::TaskSource::Config,
+        )
+    };
+    let all_durable = fanout("fanout-all-durable", "team.stage=Done", None);
+    let all_hold = fanout("fanout-all-hold", "team.stage=Done", Some("5m"));
+    let all_forge = fanout("fanout-all-forge", "pr=merged", None);
+    let partial = fanout("fanout-partial", "team.stage=Done", None);
+    let mismatched = fanout("fanout-mismatched", "team.stage=Done", None);
+    let paused = fanout("fanout-paused", "team.stage=Done", None);
+    let cached_only = fanout("fanout-cached-only", "team.stage=Done", None);
+
+    let latch_for = |task: &LoadedTask| {
+        let Trigger::Condition { expr, hold } = &task.trigger().as_ref().unwrap().trigger else {
+            panic!("expected condition trigger");
+        };
+        task_record::ConditionLatch::of(expr, *hold, &task.entry().run_dir())
+    };
+    let mut records = TaskRecords::default();
+    let mut stamps = BTreeMap::new();
+    for (name, task, latches, arming) in [
+        (
+            "fanout-all-durable",
+            &all_durable,
+            vec![
+                (
+                    task_record::checkout_key(Some(&alpha)),
+                    latch_for(&all_durable),
+                ),
+                (
+                    task_record::checkout_key(Some(&beta)),
+                    latch_for(&all_durable),
+                ),
+            ],
+            None,
+        ),
+        (
+            "fanout-all-hold",
+            &all_hold,
+            vec![
+                (
+                    task_record::checkout_key(Some(&alpha)),
+                    latch_for(&all_hold),
+                ),
+                (task_record::checkout_key(Some(&beta)), latch_for(&all_hold)),
+            ],
+            None,
+        ),
+        (
+            "fanout-all-forge",
+            &all_forge,
+            vec![
+                (
+                    task_record::checkout_key(Some(&alpha)),
+                    latch_for(&all_forge),
+                ),
+                (
+                    task_record::checkout_key(Some(&beta)),
+                    latch_for(&all_forge),
+                ),
+            ],
+            None,
+        ),
+        (
+            "fanout-partial",
+            &partial,
+            vec![(task_record::checkout_key(Some(&alpha)), latch_for(&partial))],
+            None,
+        ),
+        (
+            "fanout-mismatched",
+            &mismatched,
+            vec![
+                (
+                    task_record::checkout_key(Some(&alpha)),
+                    latch_for(&mismatched),
+                ),
+                (
+                    task_record::checkout_key(Some(&beta)),
+                    task_record::ConditionLatch {
+                        when: "team.stage=Review".to_owned(),
+                        hold: None,
+                        run_dir: mismatched.entry().run_dir(),
+                    },
+                ),
+            ],
+            None,
+        ),
+        (
+            "fanout-paused",
+            &paused,
+            vec![
+                (task_record::checkout_key(Some(&alpha)), latch_for(&paused)),
+                (task_record::checkout_key(Some(&beta)), latch_for(&paused)),
+            ],
+            Some(super::super::arming::Arming {
+                enabled: true,
+                at: None,
+                pause_until: Some(now.timestamp() + jiff::SignedDuration::from_mins(10)),
+                strikes: None,
+            }),
+        ),
+        (
+            "fanout-cached-only",
+            &cached_only,
+            vec![(
+                task_record::checkout_key(Some(&alpha)),
+                latch_for(&cached_only),
+            )],
+            None,
+        ),
+    ] {
+        let id = id_of(name);
+        let mut record = task_record::TaskRecord::new(task.binding(name));
+        record.arming = arming;
+        for (ck, latch) in latches {
+            record.condition_latches.insert(ck, latch);
+        }
+        records.tasks.insert(id.clone(), record);
+        stamps.insert(id.to_string(), prior);
+    }
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("loop-fire.json"),
+        &stamps,
+    )
+    .unwrap();
+    let Trigger::Condition { expr, hold } = &cached_only.trigger().as_ref().unwrap().trigger else {
+        panic!("expected condition trigger");
+    };
+    let cached_id = id_of("fanout-cached-only");
+    let cached_clock = when::WhenState {
+        fingerprint: Some((expr.to_string(), *hold, cached_only.entry().run_dir())),
+        since: prior,
+        fired: true,
+    };
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.lane_path("loop-when.json"),
+        &BTreeMap::from([(fire::scope_key(cached_id.as_str(), &beta), cached_clock)]),
+    )
+    .unwrap();
+
+    let before = tree(dir.path());
+    let reader = RoomReader::new(&root, Some(&state), Some(&runtime), &records, false, &now);
+    let eval = |name, task| {
+        reader
+            .evaluate::<()>(
+                name,
+                task,
+                TaskInput {
+                    stats: None,
+                    lock: None,
+                },
+            )
+            .timing
+            .state()
+    };
+    assert_eq!(
+        eval("fanout-all-durable", &all_durable),
+        TaskTimingState::Fired
+    );
+    assert_eq!(eval("fanout-all-hold", &all_hold), TaskTimingState::Fired);
+    assert_eq!(eval("fanout-all-forge", &all_forge), TaskTimingState::Fired);
+    assert_eq!(
+        eval("fanout-cached-only", &cached_only),
+        TaskTimingState::Fired
+    );
+    assert!(
+        matches!(eval("fanout-partial", &partial), TaskTimingState::Due(_)),
+        "partial latch must keep today's reading: {:?}",
+        eval("fanout-partial", &partial)
+    );
+    assert!(
+        matches!(
+            eval("fanout-mismatched", &mismatched),
+            TaskTimingState::Due(_)
+        ),
+        "mismatched latch must keep today's reading: {:?}",
+        eval("fanout-mismatched", &mismatched)
+    );
+    assert!(
+        matches!(eval("fanout-paused", &paused), TaskTimingState::Paused(_)),
+        "paused fan-out task must stay Paused: {:?}",
+        eval("fanout-paused", &paused)
+    );
+    assert_eq!(tree(dir.path()), before, "reader must write nothing");
+
+    let empty_runtime = RuntimePaths::for_state_under(&state, &dir.path().join("run-rebooted"));
+    empty_runtime.ensure_dirs().unwrap();
+    let rebooted = RoomReader::new(
+        &root,
+        Some(&state),
+        Some(&empty_runtime),
+        &records,
+        false,
+        &now,
+    );
+    assert_eq!(
+        rebooted
+            .evaluate::<()>(
+                "fanout-all-durable",
+                &all_durable,
+                TaskInput {
+                    stats: None,
+                    lock: None,
+                },
+            )
+            .timing
+            .state(),
+        TaskTimingState::Fired,
+        "rebooted room with empty runtime lanes must still read Fired when all owned checkouts hold durable latches"
+    );
+
+    let no_wt_dir = tempfile::tempdir().unwrap();
+    let no_wt_root = no_wt_dir.path().join("repo");
+    std::fs::create_dir_all(no_wt_root.join(".rimz/team")).unwrap();
+    std::fs::write(no_wt_root.join(".rimz/team/blackboard.md"), "Stage: Done\n").unwrap();
+    git(&no_wt_root, &["init", "-q", "-b", "main"]);
+    git(&no_wt_root, &["commit", "--allow-empty", "-qm", "initial"]);
+    let no_wt_state =
+        StatePaths::for_project_root_under(&no_wt_root, &no_wt_dir.path().join("home")).unwrap();
+    let no_wt_runtime = RuntimePaths::for_state_under(&no_wt_state, &no_wt_dir.path().join("run"));
+    no_wt_runtime.ensure_dirs().unwrap();
+    let no_wt_task = LoadedTask::new(
+        "fanout-no-worktrees",
+        TaskEntry {
+            root: no_wt_root.clone(),
+            args: vec!["true".to_owned()],
+            timeout: Some("1m".to_owned()),
+            when: Some(vec!["team.stage=Done".to_owned()]),
+            repeat: true,
+            each_worktree: true,
+            ..TaskEntry::default()
+        },
+        super::super::catalog::TaskSource::Config,
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &no_wt_runtime.lane_path("loop-fire.json"),
+        &BTreeMap::from([("fanout-no-worktrees".to_owned(), prior)]),
+    )
+    .unwrap();
+    let no_wt_records = TaskRecords::default();
+    let no_wt_reader = RoomReader::new(
+        &no_wt_root,
+        Some(&no_wt_state),
+        Some(&no_wt_runtime),
+        &no_wt_records,
+        false,
+        &now,
+    );
+    assert!(
+        matches!(
+            no_wt_reader
+                .evaluate::<()>(
+                    "fanout-no-worktrees",
+                    &no_wt_task,
+                    TaskInput {
+                        stats: None,
+                        lock: None,
+                    },
+                )
+                .timing
+                .state(),
+            TaskTimingState::Due(_)
+        ),
+        "empty owned worktree set must keep today's reading"
+    );
+
+    let non_git_dir = tempfile::tempdir().unwrap();
+    let non_git_root = non_git_dir.path().join("plain");
+    std::fs::create_dir_all(non_git_root.join(".rimz/team")).unwrap();
+    std::fs::write(
+        non_git_root.join(".rimz/team/blackboard.md"),
+        "Stage: Done\n",
+    )
+    .unwrap();
+    let non_git_state =
+        StatePaths::for_project_root_under(&non_git_root, &non_git_dir.path().join("home"))
+            .unwrap();
+    let non_git_runtime =
+        RuntimePaths::for_state_under(&non_git_state, &non_git_dir.path().join("run"));
+    non_git_runtime.ensure_dirs().unwrap();
+    let non_git_task = LoadedTask::new(
+        "fanout-non-git",
+        TaskEntry {
+            root: non_git_root.clone(),
+            args: vec!["true".to_owned()],
+            timeout: Some("1m".to_owned()),
+            when: Some(vec!["team.stage=Done".to_owned()]),
+            repeat: true,
+            each_worktree: true,
+            ..TaskEntry::default()
+        },
+        super::super::catalog::TaskSource::Config,
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &non_git_runtime.lane_path("loop-fire.json"),
+        &BTreeMap::from([("fanout-non-git".to_owned(), prior)]),
+    )
+    .unwrap();
+    let non_git_records = TaskRecords::default();
+    let non_git_reader = RoomReader::new(
+        &non_git_root,
+        Some(&non_git_state),
+        Some(&non_git_runtime),
+        &non_git_records,
+        false,
+        &now,
+    );
+    assert!(
+        matches!(
+            non_git_reader
+                .evaluate::<()>(
+                    "fanout-non-git",
+                    &non_git_task,
+                    TaskInput {
+                        stats: None,
+                        lock: None,
+                    },
+                )
+                .timing
+                .state(),
+            TaskTimingState::Due(_)
+        ),
+        "unreadable owned set must keep today's reading"
+    );
+}
+
 #[track_caller]
 fn seed_trailing_checkpoint_room(
     dir: &Path,

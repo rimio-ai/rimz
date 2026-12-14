@@ -4966,3 +4966,84 @@ fn logs_give_quiet_fires_one_block_in_time_order() {
         "{text}"
     );
 }
+
+#[test]
+fn worktrees_render_and_json_show_fired_state_after_waiting_and_never_as_ready() {
+    use schedule::fanout::{CheckoutCondition, CheckoutState};
+    let mut view = worktree_view();
+    let verdict = Verdict {
+        truth: Some(true),
+        readings: BTreeMap::from([
+            ("pr".into(), Some("open".into())),
+            ("ci".into(), Some("passed".into())),
+        ]),
+        unread: Default::default(),
+    };
+    let fired_at = Timestamp::from_second(3500).unwrap();
+    view.worktrees.push(CheckoutCondition {
+        checkout: "/repo/wt-durable-latch".into(),
+        name: "wt-durable-latch".into(),
+        state: CheckoutState::Fired {
+            since: None,
+            verdict: verdict.clone(),
+        },
+    });
+    view.worktrees.push(CheckoutCondition {
+        checkout: "/repo/wt-cached-latch".into(),
+        name: "wt-cached-latch".into(),
+        state: CheckoutState::Fired {
+            since: Some(fired_at),
+            verdict,
+        },
+    });
+    let mut out = Vec::new();
+    render_show(&mut out, &view, 10).unwrap();
+    let text = anstream::adapter::strip_str(std::str::from_utf8(&out).unwrap()).to_string();
+    assert!(
+        text.contains("2 fired"),
+        "WORKTREES heading must count fired checkouts:\n{text}"
+    );
+    let waiting_pos = text.find("waiting-one").expect(&text);
+    let fired_pos = text.find("wt-durable-latch").expect(&text);
+    assert!(
+        waiting_pos < fired_pos,
+        "fired rows should sort after waiting rows:\n{text}"
+    );
+    for row_name in ["wt-durable-latch", "wt-cached-latch"] {
+        let line = text
+            .lines()
+            .find(|line| line.contains(row_name))
+            .expect(&text);
+        let cells = line.split_whitespace().take(2).collect::<Vec<_>>();
+        assert_eq!(
+            cells,
+            [row_name, "fired"],
+            "fired row must render `fired` in STATE cell:\n{line}"
+        );
+        assert!(
+            !line.contains("ready") && line.contains("open") && line.contains("passed"),
+            "fired row should show readings without ready:\n{line}"
+        );
+    }
+
+    let json = serde_json::to_value(worktrees_json(&view)).unwrap();
+    let rows = json.as_array().unwrap();
+    let durable = rows
+        .iter()
+        .find(|row| row["name"] == "wt-durable-latch")
+        .unwrap();
+    assert_eq!(durable["state"], "fired", "{durable}");
+    assert!(durable.get("since").is_none(), "{durable}");
+    assert_eq!(durable["short"], serde_json::json!([]), "{durable}");
+    assert_eq!(durable["readings"]["pr"], "open", "{durable}");
+    let cached = rows
+        .iter()
+        .find(|row| row["name"] == "wt-cached-latch")
+        .unwrap();
+    assert_eq!(cached["state"], "fired", "{cached}");
+    assert_eq!(
+        cached["since"],
+        serde_json::to_value(fired_at).unwrap(),
+        "{cached}"
+    );
+}

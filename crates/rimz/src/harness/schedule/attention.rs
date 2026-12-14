@@ -440,6 +440,20 @@ impl<'a> ConditionReadings<'a> {
                 resets: BTreeMap::new(),
             };
         };
+        if entry.each_worktree
+            && matches!(
+                timing.state(),
+                TaskTimingState::NoOccurrence | TaskTimingState::Unarmed
+            )
+            && self.all_owned_checkouts_latched((key, name), entry, expr, *hold, records)
+        {
+            return ConditionObservation {
+                timing: timing.mark_fired(),
+                blocking: None,
+                unmet: Vec::new(),
+                resets: BTreeMap::new(),
+            };
+        }
         let armed = matches!(timing.state(), TaskTimingState::NoOccurrence);
         let verdict = self.verdict((key, name), entry, scope, expr, (stamps, records), now);
         let blocking = (verdict.truth != Some(true))
@@ -470,16 +484,13 @@ impl<'a> ConditionReadings<'a> {
             BTreeMap::new()
         };
         let cached = stamp(&self.states, records, key, name);
-        let durable_latched = records
-            .live(key)
-            .and_then(|(_, record)| {
-                record
-                    .condition_latches
-                    .get(&task_record::checkout_key(None))
-            })
-            .is_some_and(|latch| {
-                *latch == task_record::ConditionLatch::of(expr, *hold, &entry.run_dir())
-            });
+        let durable = records.live(key).and_then(|(_, record)| {
+            record
+                .condition_latches
+                .get(&task_record::checkout_key(None))
+        });
+        let durable_latched =
+            fire::condition_latched(expr, *hold, &entry.run_dir(), cached, durable);
         let latched_state = durable_latched.then(|| when::WhenState {
             fingerprint: None,
             since: cached.map_or(now, |state| state.since),
@@ -494,6 +505,44 @@ impl<'a> ConditionReadings<'a> {
             unmet,
             resets,
         }
+    }
+
+    fn all_owned_checkouts_latched(
+        &self,
+        (key, name): (&str, &str),
+        entry: &TaskEntry,
+        expr: &WhenExpr,
+        hold: Option<std::time::Duration>,
+        records: &TaskRecords,
+    ) -> bool {
+        let record = records.live(key).map(|(_, record)| record);
+        let fanned_latch = record.is_some_and(|record| {
+            record
+                .condition_latches
+                .keys()
+                .any(|checkout| !checkout.is_empty())
+        });
+        if !fanned_latch {
+            return false;
+        }
+        let Ok(worktrees) = crate::worktree::discover_owned_cached(&entry.resolved_root()) else {
+            return false;
+        };
+        if worktrees.is_empty() {
+            return false;
+        }
+        let run_dir = entry.run_dir();
+        worktrees.iter().all(|worktree| {
+            let checkout =
+                crate::utils::path::normalize_path_lexical(&worktree.marker.worktree_path);
+            let state = fire::stamped_by_key(&self.states, records, key, name, Some(&checkout));
+            let durable = record.and_then(|record| {
+                record
+                    .condition_latches
+                    .get(&task_record::checkout_key(Some(&checkout)))
+            });
+            fire::condition_latched(expr, hold, &run_dir, state, durable)
+        })
     }
 
     /// The first unread key, in the condition's order, whose probe says its checkout has no
