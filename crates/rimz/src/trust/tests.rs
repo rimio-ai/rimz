@@ -609,6 +609,7 @@ fn editing_command_field_produces_config_item_diff_and_reholds_item() {
 fn mistyped_and_varied_task_rows_hash_raw_canonical_values() {
     let valid = "[tasks.good]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n";
     let bad_id = ItemId::new(ItemKind::Task, "bad");
+    let mut collisions = Vec::new();
     for (bad, changed) in [
         ("command = 'cargo test'", "command = 'cargo check'"),
         ("command = 42", "command = 43"),
@@ -630,17 +631,171 @@ fn mistyped_and_varied_task_rows_hash_raw_canonical_values() {
             "args = ['true']\neach-worktree = 'yes'",
             "args = ['true']\neach-worktree = 'no'",
         ),
+        (
+            "args = ['true']\nextra = 'inf'",
+            "args = ['true']\nextra = inf",
+        ),
+        (
+            "args = ['true']\nextra = '-inf'",
+            "args = ['true']\nextra = -inf",
+        ),
+        (
+            "args = ['true']\nextra = 'nan'",
+            "args = ['true']\nextra = nan",
+        ),
+        (
+            "args = ['true']\nextra = 'NaN'",
+            "args = ['true']\nextra = nan",
+        ),
+        (
+            "args = ['true']\nextra = '2026-01-01T00:00:00Z'",
+            "args = ['true']\nextra = 2026-01-01T00:00:00Z",
+        ),
+        (
+            "args = ['true']\nextra = '2026-01-01T00:00:00'",
+            "args = ['true']\nextra = 2026-01-01T00:00:00",
+        ),
+        (
+            "args = ['true']\nextra = '2026-01-01'",
+            "args = ['true']\nextra = 2026-01-01",
+        ),
+        (
+            "args = ['true']\nextra = '07:32:00'",
+            "args = ['true']\nextra = 07:32:00",
+        ),
+        (
+            "args = ['true']\nextra = { '$rimz_toml' = 'float', value = 'inf' }",
+            "args = ['true']\nextra = inf",
+        ),
+        (
+            "args = ['true']\nextra = { '$rimz_toml' = 'float', value = 'NaN' }",
+            "args = ['true']\nextra = nan",
+        ),
+        (
+            "args = ['true']\nextra = { '$rimz_toml' = 'datetime', value = '2026-01-01T00:00:00Z' }",
+            "args = ['true']\nextra = 2026-01-01T00:00:00Z",
+        ),
+        (
+            "args = ['true']\nextra = { '$rimz_toml' = 'table', value = { '$rimz_toml' = 'float', value = 'inf' } }",
+            "args = ['true']\nextra = { '$rimz_toml' = 'float', value = 'inf' }",
+        ),
     ] {
         let text = |row: &str| format!("{valid}[tasks.bad]\n{row}\ncron = '0 * * * *'\n");
         let project = project_with(&text(bad));
         let home = tempdir().expect("home");
+        grant_with_roots(project.path(), home.path()).expect("grant before");
         let before = status_with_roots(project.path(), home.path()).expect("before");
         let before_digest = find_item(&before, &bad_id).current_digest.clone();
         std::fs::write(project.path().join(CONFIG_REL), text(changed)).expect("rewrite");
         let after = status_with_roots(project.path(), home.path()).expect("after");
-        let after_digest = find_item(&after, &bad_id).current_digest.clone();
-        assert_ne!(before_digest, after_digest, "{bad} -> {changed}");
+        let after_item = find_item(&after, &bad_id);
+        let after_digest = after_item.current_digest.clone();
+        if before_digest == after_digest || after_item.state != ItemState::Changed {
+            collisions.push(format!(
+                "{bad} -> {changed} (state={}, digest={before_digest:?} vs {after_digest:?})",
+                after_item.state
+            ));
+        }
     }
+    assert_eq!(collisions, Vec::<String>::new());
+}
+
+#[test]
+fn canonical_json_preserves_plain_digests_and_diffs_pre_upgrade_typed_records() {
+    let config = concat!(
+        "[tasks.check]\n",
+        "args = [\"cargo\", \"test\"]\n",
+        "cron = \"0 * * * *\"\n",
+        "timeout = \"5m\"\n",
+        "\n",
+        "[lsp.servers.rust]\n",
+        "command = [\"rust-analyzer\"]\n",
+        "extensions = [\"rs\"]\n",
+        "\n",
+        "[accounts]\n",
+        "claude = \"work\"\n",
+    );
+    let project = project_with(config);
+    let home = tempdir().expect("home");
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+
+    assert_eq!(
+        find_item(&report, &ItemId::new(ItemKind::Task, "check"))
+            .current_digest
+            .as_deref(),
+        Some("sha256:fc01db29e16f7b56bf1573e85a1a088e31ab0b64c1bcb49c2ced2c23c5260e28")
+    );
+    assert_eq!(
+        find_item(&report, &ItemId::new(ItemKind::Lsp, "rust"))
+            .current_digest
+            .as_deref(),
+        Some("sha256:c7b5c9fa9e3ece0760a4320c77a65f55b1066540a8e1730525bde8d1ff769b09")
+    );
+    assert_eq!(
+        find_item(&report, &ItemId::new(ItemKind::Account, "claude"))
+            .current_digest
+            .as_deref(),
+        Some("sha256:dd3e8955d3a5ffeb7a7d3db22f06e294f71f57f1b717e9ae0ac76566e1a317da")
+    );
+
+    let typed_config = "[tasks.typed]\nargs = ['true']\nlimit = inf\nwhen = 2026-01-01T00:00:00Z\n";
+    let typed_project = project_with(typed_config);
+    let typed_home = tempdir().expect("typed home");
+    let typed_id = ItemId::new(ItemKind::Task, "typed");
+    let ws = WorkspaceId::from_project_root(typed_project.path());
+    let old_json = r#"{"args":["true"],"limit":"inf","when":"2026-01-01T00:00:00Z"}"#.to_owned();
+    let old_digest = super::item::sha256_prefixed(old_json.as_bytes());
+    let old_record = ItemGrantRecord {
+        project_root: typed_project.path().to_path_buf(),
+        item: typed_id.clone(),
+        digest: old_digest,
+        granted_at: Timestamp::now(),
+        content: GrantedContent::Config { json: old_json },
+    };
+    super::store::write_item_record(typed_home.path(), &ws, &old_record)
+        .expect("write pre-upgrade record");
+
+    let upgraded = status_with_roots(typed_project.path(), typed_home.path()).expect("upgraded");
+    let upgraded_item = find_item(&upgraded, &typed_id);
+    assert_eq!(
+        upgraded_item.state,
+        ItemState::Changed,
+        "pre-upgrade record holding non-finite float/datetime must re-hold once"
+    );
+    let Some(ItemDiff::Config { entries }) = &upgraded_item.diff else {
+        panic!(
+            "expected config diff on pre-upgrade record, got {:?}",
+            upgraded_item.diff
+        );
+    };
+    assert!(
+        entries.iter().any(|entry| entry.path == vec!["limit"])
+            && entries.iter().any(|entry| entry.path == vec!["when"]),
+        "pre-upgrade diff must list both re-typed fields: {entries:?}"
+    );
+
+    grant_with_roots(typed_project.path(), typed_home.path()).expect("re-grant typed");
+    std::fs::write(
+        typed_project.path().join(CONFIG_REL),
+        "[tasks.typed]\nargs = ['true']\nlimit = -inf\nwhen = 2026-01-02T00:00:00Z\n",
+    )
+    .expect("edit typed");
+    let edited = status_with_roots(typed_project.path(), typed_home.path()).expect("edited");
+    let edited_item = find_item(&edited, &typed_id);
+    assert_eq!(edited_item.state, ItemState::Changed);
+    let Some(ItemDiff::Config {
+        entries: new_entries,
+    }) = &edited_item.diff
+    else {
+        panic!(
+            "expected config diff on new typed record, got {:?}",
+            edited_item.diff
+        );
+    };
+    assert!(
+        !new_entries.is_empty(),
+        "edited typed record must produce diff entries"
+    );
 }
 
 #[test]
