@@ -400,15 +400,25 @@ pub(super) fn toml_to_canonical_json(value: &toml::Value) -> (String, Value) {
     (json, json_value)
 }
 
+const TOML_TAG_KEY: &str = "$rimz_toml";
+const TOML_TAG_VALUE_KEY: &str = "value";
+
+fn tagged_toml_value(kind: &str, value: Value) -> Value {
+    let mut map = Map::with_capacity(2);
+    map.insert(TOML_TAG_KEY.to_owned(), Value::String(kind.to_owned()));
+    map.insert(TOML_TAG_VALUE_KEY.to_owned(), value);
+    Value::Object(map)
+}
+
 fn toml_value_to_json(value: &toml::Value) -> Value {
     match value {
         toml::Value::String(text) => Value::String(text.clone()),
         toml::Value::Integer(num) => Value::Number((*num).into()),
         toml::Value::Float(num) => Number::from_f64(*num)
             .map(Value::Number)
-            .unwrap_or_else(|| Value::String(num.to_string())),
+            .unwrap_or_else(|| tagged_toml_value("float", Value::String(num.to_string()))),
         toml::Value::Boolean(flag) => Value::Bool(*flag),
-        toml::Value::Datetime(dt) => Value::String(dt.to_string()),
+        toml::Value::Datetime(dt) => tagged_toml_value("datetime", Value::String(dt.to_string())),
         toml::Value::Array(items) => Value::Array(items.iter().map(toml_value_to_json).collect()),
         toml::Value::Table(table) => {
             let sorted: BTreeMap<&String, &toml::Value> = table.iter().collect();
@@ -416,7 +426,12 @@ fn toml_value_to_json(value: &toml::Value) -> Value {
             for (key, child) in sorted {
                 map.insert(key.clone(), toml_value_to_json(child));
             }
-            Value::Object(map)
+            let object = Value::Object(map);
+            if table.contains_key(TOML_TAG_KEY) {
+                tagged_toml_value("table", object)
+            } else {
+                object
+            }
         }
     }
 }
