@@ -70,6 +70,7 @@ fn blank_answer(
         at_timeout: None,
         last_look: None,
         dropped: Vec::new(),
+        launch_refused: false,
         settled,
     }
 }
@@ -542,6 +543,7 @@ fn run_view_grid_holds_at_100_72_and_48_columns_with_color_off() {
                 hold: Hold::Room {
                     reason: hold_reason.into(),
                     kind: None,
+                    key: None,
                 },
             },
             last_look: None,
@@ -2972,6 +2974,7 @@ fn render_new_facts_fixture_screens() -> RenderedFixtureScreens {
                 hold: Hold::Room {
                     reason: "claude 5h window has 18% left, the profile needs 25%".into(),
                     kind: None,
+                    key: None,
                 },
             },
             last_look: None,
@@ -3554,6 +3557,7 @@ fn step_view_resolves_ended_open_launch_cap_and_dropped_child_commands() {
                 "step": 2,
                 "reason": "call 2 would launch past the run's launch cap of 1",
             })),
+            launch_refused: false,
         },
         at: ts("2026-11-30T04:00:00Z"),
         open: vec![2, 5],
@@ -3668,6 +3672,7 @@ fn parallel_cap_hold_omits_gives_up_while_room_hold_keeps_it() {
                 hold: Hold::Room {
                     reason: "claude 5h window short".into(),
                     kind: None,
+                    key: None,
                 },
             },
             last_look: None,

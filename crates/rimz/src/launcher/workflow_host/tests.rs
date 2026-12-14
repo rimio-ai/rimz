@@ -1803,6 +1803,7 @@ fn workflow_start_can_resume_reflects_live_work() {
             reason: "boom".to_owned(),
             step: Some(1),
             failure: None,
+            launch_refused: false,
         },
         at: Timestamp::now(),
         open: Vec::new(),

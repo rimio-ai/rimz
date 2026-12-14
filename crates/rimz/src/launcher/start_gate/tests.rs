@@ -244,6 +244,7 @@ impl TestRoom {
     fn install_tmux_shim(&self) {
         let bin_tmux = PathBuf::from(std::env::var_os("HOME").unwrap()).join("bin/tmux");
         let session = &self.workspace.session_name;
+        let repo = self.repo.display();
         let script = format!(
             "#!/bin/sh\n\
              while [ $# -gt 0 ]; do\n\
@@ -262,6 +263,7 @@ impl TestRoom {
                list-panes) printf '%%24\\n' ;;\n\
                display-message)\n\
                  case \"$*\" in\n\
+                   *'#{{pane_current_path}}'*) printf '{repo}\\n' ;;\n\
                    *'#{{window_width}}'*) printf '120\\n' ;;\n\
                    *'#{{pane_width}}'*|*'#{{pane_height}}'*) printf '80\\n' ;;\n\
                    *'#{{version}}'*) printf '3.4\\n' ;;\n\
@@ -4918,4 +4920,365 @@ fn middleware_fresh_run_layout_settles_leader_auto_mode_holds_and_skips_resumed_
     else {
         panic!("expected prepared resumed-leader run-layout");
     };
+}
+
+#[test]
+fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_steps() {
+    let name = concat!(
+        module_path!(),
+        "::workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_steps"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_WF_ROOM", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::create_dir_all(room.rimz_home.join("teams")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/lead.md"),
+        "---\ndescription: Lead\nmodel: sonnet\n---\nLead.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/builder.md"),
+        "---\ndescription: Builder\nmodel: sonnet\n---\nBuild.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        room.rimz_home.join("teams/duo.md"),
+        "---\ndescription: Duo\nstages: [Build]\nroles:\n  - profile: lead\n    role: lead\n    owns: [Build]\n  - profile: builder\n    role: builder\nleader: lead\nlayout: lead,builder\n---\nDuo.\n",
+    )
+    .unwrap();
+    let wf_run = WorkflowRunId::new();
+    let wf_paths = room.store.paths().workflow_run(&wf_run);
+    std::fs::create_dir_all(&wf_paths.home).unwrap();
+    let record = crate::store::workflow_run::Record::sample(wf_run.clone(), &room.repo);
+    std::fs::write(&wf_paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
+    let wf_room = WorkflowRoom::new(room.store.paths(), &wf_run);
+
+    let agent_obj = serde_json::json!({
+        "profile": "lead",
+        "worktree": "wt-mw-agent",
+        "prompt": "ship it"
+    });
+    let team_obj = serde_json::json!({
+        "team": "duo",
+        "worktree": "wt-mw-team",
+        "prompt": "ship duo"
+    });
+
+    room.write_middleware(
+        "hold-step",
+        r#"
+        export default function (req, ctx) {
+            return hold("maintenance window for " + ctx.origin, { key: "maint" });
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"hold-step\"]\n");
+    crate::config::forget_loop_memos();
+    room.setup_provider("claude", "default", &machine);
+    for (step, block, obj, wt) in [
+        (
+            1,
+            crate::harness::block::BlockName::Agent,
+            &agent_obj,
+            "wt-mw-agent",
+        ),
+        (
+            2,
+            crate::harness::block::BlockName::Team,
+            &team_obj,
+            "wt-mw-team",
+        ),
+    ] {
+        let pin = crate::harness::workflow_run::Pin {
+            run: wf_run.clone(),
+            step,
+            attempt: 1,
+        };
+        let outcome = wf_room.launch(block, obj, &room.repo, &pin, true, None);
+        assert!(
+            matches!(
+                outcome,
+                Launched::Held {
+                    ref reason,
+                    kind: None,
+                    key: Some(ref key),
+                } if reason.contains("maintenance window for workflow") && key == "maint"
+            ),
+            "{}: expected middleware Held with key, got {outcome:?}",
+            block.as_str()
+        );
+        let wt_path =
+            crate::worktree::worktree_path(&room.repo, &machine.agents.worktree, wt).unwrap();
+        assert!(!wt_path.exists());
+        assert!(room.store.snapshot_cached().unwrap().agents.is_empty());
+    }
+
+    room.write_middleware(
+        "reject-step",
+        r#"
+        export default function () {
+            return reject("policy denied", ["try later"]);
+        }
+        "#,
+    );
+    room.write_config("[middleware]\nlaunch = [\"reject-step\"]\n");
+    crate::config::forget_loop_memos();
+    for (step, block, obj) in [
+        (3, crate::harness::block::BlockName::Agent, &agent_obj),
+        (4, crate::harness::block::BlockName::Team, &team_obj),
+    ] {
+        let pin = crate::harness::workflow_run::Pin {
+            run: wf_run.clone(),
+            step,
+            attempt: 1,
+        };
+        let outcome = wf_room.launch(block, obj, &room.repo, &pin, false, None);
+        assert!(
+            matches!(
+                outcome,
+                Launched::PolicyRefused(ref reason)
+                    if reason.contains("policy denied") && reason.contains("try later")
+            ),
+            "{}: expected PolicyRefused on reject, got {outcome:?}",
+            block.as_str()
+        );
+    }
+
+    room.write_middleware(
+        "fault-step",
+        r#"
+        export default function () {
+            throw new Error("broken chain");
+        }
+        "#,
+    );
+    room.write_config("[middleware]\nlaunch = [\"fault-step\"]\n");
+    crate::config::forget_loop_memos();
+    let fault_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 5,
+        attempt: 1,
+    };
+    let fault_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Agent,
+        &agent_obj,
+        &room.repo,
+        &fault_pin,
+        false,
+        None,
+    );
+    assert!(
+        matches!(
+            fault_outcome,
+            Launched::PolicyRefused(ref reason) if reason.contains("broken chain")
+        ),
+        "expected PolicyRefused on chain fault, got {fault_outcome:?}"
+    );
+
+    room.write_middleware(
+        "bad-rewrite",
+        r#"
+        export default function (req, _ctx, next) {
+            return next({ ...req, profile: "nonexistent-rewritten" });
+        }
+        "#,
+    );
+    room.write_config("[middleware]\nlaunch = [\"bad-rewrite\"]\n");
+    crate::config::forget_loop_memos();
+    let rewrite_pin = crate::harness::workflow_run::Pin {
+        run: wf_run.clone(),
+        step: 6,
+        attempt: 1,
+    };
+    let rewrite_outcome = wf_room.launch(
+        crate::harness::block::BlockName::Agent,
+        &agent_obj,
+        &room.repo,
+        &rewrite_pin,
+        false,
+        None,
+    );
+    assert!(
+        matches!(
+            rewrite_outcome,
+            Launched::PolicyRefused(ref reason) if reason.contains("after middleware")
+        ),
+        "expected PolicyRefused on changed-field refusal, got {rewrite_outcome:?}"
+    );
+
+    let unknown_obj = serde_json::json!({
+        "profile": "nonexistent-caller-profile",
+        "prompt": "ship it"
+    });
+    let unchanged = wf_room.admit(
+        crate::harness::block::BlockName::Agent,
+        &unknown_obj,
+        &room.repo,
+        false,
+        None,
+    );
+    assert!(
+        matches!(unchanged, Admit::Refuse(_)),
+        "unchanged caller refusal must remain Admit::Refuse, got {unchanged:?}"
+    );
+
+    std::fs::write(
+        room.rimz_home.join("config.toml"),
+        "[middleware]\nlaunch = [\"bad/name\"]\n",
+    )
+    .unwrap();
+    crate::config::forget_loop_memos();
+    let unreadable = wf_room.admit(
+        crate::harness::block::BlockName::Agent,
+        &agent_obj,
+        &room.repo,
+        false,
+        None,
+    );
+    assert!(
+        matches!(
+            unreadable,
+            Admit::PolicyRefused(ref reason) if reason.contains("cannot launch:")
+        ),
+        "unreadable core must return Admit::PolicyRefused, got {unreadable:?}"
+    );
+}
+
+#[test]
+fn workflow_step_held_by_middleware_persists_key_and_launches_once_chain_passes() {
+    use std::rc::Rc;
+
+    let name = concat!(
+        module_path!(),
+        "::workflow_step_held_by_middleware_persists_key_and_launches_once_chain_passes"
+    );
+    if !run_isolated(name, "RIMZ_TEST_MW_WF_ADVANCE", &[]) {
+        return;
+    }
+
+    let room = TestRoom::new();
+    room.install_tmux_shim();
+    std::fs::create_dir_all(room.rimz_home.join("agents")).unwrap();
+    std::fs::write(
+        room.rimz_home.join("agents/lead.md"),
+        "---\ndescription: Lead\nmodel: sonnet\n---\nLead.\n",
+    )
+    .unwrap();
+    room.write_middleware(
+        "gate",
+        r#"
+        export default function () {
+            return hold("window closed", { key: "maint" });
+        }
+        "#,
+    );
+    let machine = room.write_config("[middleware]\nlaunch = [\"gate\"]\n");
+    crate::config::forget_loop_memos();
+    room.setup_provider("claude", "default", &machine);
+
+    let wf_run = WorkflowRunId::new();
+    let wf_room: Rc<dyn Room> = Rc::new(WorkflowRoom::new(room.store.paths(), &wf_run));
+    let start = crate::harness::workflow_run::Start {
+        id: wf_run.clone(),
+        origin: crate::store::workflow_run::Origin::Script(
+            "export const meta = { name: 'mw-hold', description: 'test' }\n\
+             export default async function () { return await agent({ profile: 'lead', prompt: 'p' }); }"
+                .to_owned(),
+        ),
+        args: None,
+        checkout: room.repo.clone(),
+        max_launches: None,
+        timeout: None,
+        give_up: Some("1h".to_owned()),
+        skip_capacity: false,
+        starter: crate::store::workflow_run::Starter::Hand,
+        parent_run: None,
+        depth: 0,
+        check_loads: true,
+    };
+    crate::harness::workflow_run::create(room.store.paths(), &wf_room, start).unwrap();
+    let status =
+        crate::harness::workflow_run::advance(room.store.paths(), &wf_room, &wf_run).unwrap();
+    assert!(status.ended.is_none());
+    let paths = room.store.paths().workflow_run(&wf_run);
+    let first = crate::store::workflow_run::load(&paths).unwrap().unwrap();
+    assert_eq!(first.launches, 0);
+    assert_eq!(first.open[&1].attempt, 0);
+    let first_since = match &first.open[&1].work {
+        crate::store::workflow_run::Work::Held {
+            since,
+            hold:
+                crate::store::workflow_run::Hold::Room {
+                    reason,
+                    kind: None,
+                    key: Some(key),
+                },
+        } => {
+            assert!(reason.contains("window closed"), "{reason}");
+            assert_eq!(key, "maint");
+            *since
+        }
+        other => panic!("expected middleware hold on step 1, got {other:?}"),
+    };
+
+    room.write_middleware(
+        "gate",
+        r#"
+        export default function () {
+            return hold("window reopening soon", { key: "maint" });
+        }
+        "#,
+    );
+    let status =
+        crate::harness::workflow_run::advance(room.store.paths(), &wf_room, &wf_run).unwrap();
+    assert!(status.ended.is_none());
+    let second = crate::store::workflow_run::load(&paths).unwrap().unwrap();
+    assert_eq!(second.launches, 0);
+    assert_eq!(second.open[&1].attempt, 0);
+    match &second.open[&1].work {
+        crate::store::workflow_run::Work::Held {
+            since,
+            hold:
+                crate::store::workflow_run::Hold::Room {
+                    reason,
+                    kind: None,
+                    key: Some(key),
+                },
+        } => {
+            assert_eq!(*since, first_since);
+            assert!(reason.contains("window reopening soon"), "{reason}");
+            assert_eq!(key, "maint");
+        }
+        other => panic!("expected updated middleware hold on step 1, got {other:?}"),
+    }
+
+    room.write_middleware(
+        "gate",
+        r#"
+        export default function (req, _ctx, next) {
+            return next(req);
+        }
+        "#,
+    );
+    let status =
+        crate::harness::workflow_run::advance(room.store.paths(), &wf_room, &wf_run).unwrap();
+    let third = crate::store::workflow_run::load(&paths).unwrap().unwrap();
+    assert!(
+        status.ended.is_none(),
+        "status={status:?}\nrecord={third:#?}"
+    );
+    assert_eq!(third.launches, 1);
+    assert_eq!(third.open[&1].attempt, 1);
+    assert!(
+        matches!(
+            third.open[&1].work,
+            crate::store::workflow_run::Work::Launch { ref launches, .. } if launches.len() == 1
+        ),
+        "expected step 1 to launch once middleware passed, got {:?}",
+        third.open[&1].work
+    );
 }

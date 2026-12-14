@@ -284,11 +284,13 @@ mod tests {
             reason: "the call ran past its timeout of 3h".into(),
             step: Some(3),
             failure: None,
+            launch_refused: false,
         });
         let failed_no_step = make(Ending::Failed {
             reason: "the script threw".into(),
             step: None,
             failure: None,
+            launch_refused: false,
         });
         let done = make(Ending::Done {
             result: serde_json::Value::Null,

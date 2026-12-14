@@ -2136,6 +2136,7 @@ fn seed_room_run_at(
             reason: "the agent step failed".to_owned(),
             step: None,
             failure: None,
+            launch_refused: false,
         };
         // Its report is still owed: the run's collection has not read it yet.
         let ended = rimz::store::workflow_run::Record {

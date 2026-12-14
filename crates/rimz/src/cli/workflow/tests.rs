@@ -74,11 +74,13 @@ fn wait_line_names_the_failed_step_when_the_ending_carries_one() {
                 reason: "the call ran past its timeout of 3h".into(),
                 step: Some(3),
                 failure: None,
+                launch_refused: false,
             }),
             ended(Ending::Failed {
                 reason: "the run ran past its timeout".into(),
                 step: None,
                 failure: None,
+                launch_refused: false,
             }),
         ],
         [

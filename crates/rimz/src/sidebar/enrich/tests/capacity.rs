@@ -15,6 +15,7 @@ fn workflow_wait(
         hold: Hold::Room {
             reason: "free disk low".to_owned(),
             kind,
+            key: None,
         },
     };
     let record = Record {

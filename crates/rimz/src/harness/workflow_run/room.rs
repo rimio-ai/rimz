@@ -19,6 +19,7 @@ pub(crate) enum Admit {
     Go,
     Hold(String),
     Refuse(String),
+    PolicyRefused(String),
 }
 
 /// What a launch did.
@@ -32,9 +33,11 @@ pub(crate) enum Launched {
     Held {
         reason: String,
         kind: Option<crate::ids::HoldKind>,
+        key: Option<String>,
     },
     /// Nothing was launched, for this reason.
     Refused(String),
+    PolicyRefused(String),
     /// Whether anything was launched is not known.
     Unknown(String),
 }

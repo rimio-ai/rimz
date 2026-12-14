@@ -367,7 +367,21 @@ impl WorkflowRoom {
                     return Ok(Launched::Held {
                         reason: hold.clone(),
                         kind: *kind,
+                        key: None,
                     });
+                }
+                if let Some(super::MiddlewareError::Hold { reason, key }) = error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<super::MiddlewareError>())
+                {
+                    return Ok(Launched::Held {
+                        reason: reason.clone(),
+                        kind: None,
+                        key: Some(key.clone()),
+                    });
+                }
+                if super::is_launch_refusal_error(&error) {
+                    return Ok(Launched::PolicyRefused(format!("{error:#}")));
                 }
                 return Err(
                     match error
@@ -621,6 +635,9 @@ impl Room for WorkflowRoom {
     ) -> Admit {
         let seats = match self.demand(block, object, owner) {
             Ok(seats) => seats,
+            Err(error) if super::is_launch_refusal_error(&error) => {
+                return Admit::PolicyRefused(format!("{error:#}"));
+            }
             Err(error) => return Admit::Refuse(format!("{error:#}")),
         };
         let runtime = RuntimePaths::for_state(&self.state).ok();

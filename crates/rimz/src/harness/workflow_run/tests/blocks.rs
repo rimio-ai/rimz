@@ -427,6 +427,7 @@ fn a_held_launch_keeps_attempt_launches_and_journal_clean_honours_give_up_and_fo
     h.fake.set_launch_hold(Some(Launched::Held {
         reason: "capacity check failing: claude exit 1".to_owned(),
         kind: Some(HoldKind::CheckFailed),
+        key: None,
     }));
     h.start(script(AGENT));
     assert_eq!(
@@ -436,6 +437,7 @@ fn a_held_launch_keeps_attempt_launches_and_journal_clean_honours_give_up_and_fo
             hold: Hold::Room {
                 reason: "capacity check failing: claude exit 1".to_owned(),
                 kind: Some(HoldKind::CheckFailed),
+                key: None,
             },
         },
         "first held launch must park step with hold kind and timestamp"
@@ -460,6 +462,7 @@ fn a_held_launch_keeps_attempt_launches_and_journal_clean_honours_give_up_and_fo
             hold: Hold::Room {
                 reason: "capacity check failing: claude exit 1".to_owned(),
                 kind: Some(HoldKind::CheckFailed),
+                key: None,
             },
         },
         "repeated identical hold must preserve since, attempt, and launches"
@@ -515,6 +518,7 @@ fn a_held_launch_keeps_attempt_launches_and_journal_clean_honours_give_up_and_fo
     h.fake.set_launch_hold(Some(Launched::Held {
         reason: "2 of 2 agents open".to_owned(),
         kind: Some(HoldKind::MachineCap),
+        key: None,
     }));
     let mut input = h.input(script(&format!(
         "try {{ {AGENT} }} catch (e) {{ return [e.cause, e.reason] }}"
@@ -555,6 +559,7 @@ fn a_held_launch_keeps_attempt_launches_and_journal_clean_honours_give_up_and_fo
     h.fake.set_launch_hold(Some(Launched::Held {
         reason: "2 of 2 agents open".to_owned(),
         kind: Some(HoldKind::MachineCap),
+        key: None,
     }));
     h.start(script(
         "return await workflow({ script: \"export default async function () { return (await agent({ profile: 'opus', prompt: 'p' })).report }\", skip_capacity: true })",
@@ -2367,4 +2372,255 @@ fn replay_reader_refuses_escaping_workflow_js_symlink_for_name_target() {
         .expect("contained workflow.js symlink must load in replay");
         assert_eq!(ok.text, "export default () => 'ok';\n");
     }
+}
+
+#[test]
+fn a_middleware_hold_tracks_key_identity_reason_updates_give_up_and_later_launch() {
+    let h = Harness::new();
+    let t0 = h.fake.now();
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "middleware gate.js held opus: window closed (10m left)".to_owned(),
+        kind: None,
+        key: Some("maint".to_owned()),
+    }));
+    h.start(script(AGENT));
+    assert_eq!(
+        h.work(1),
+        Work::Held {
+            since: t0,
+            hold: Hold::Room {
+                reason: "middleware gate.js held opus: window closed (10m left)".to_owned(),
+                kind: None,
+                key: Some("maint".to_owned()),
+            },
+        }
+    );
+    assert_eq!(h.record().open[&1].attempt, 0);
+    assert_eq!(h.record().launches, 0);
+    assert!(
+        h.journal()
+            .into_iter()
+            .all(|event| !matches!(event, Event::Start { .. }))
+    );
+
+    let launches_before = h.fake.calls("launch");
+    h.fake.later(jiff::SignedDuration::from_mins(2));
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "middleware gate.js held opus: window closed (8m left)".to_owned(),
+        kind: None,
+        key: Some("maint".to_owned()),
+    }));
+    h.advance();
+    assert_eq!(
+        h.work(1),
+        Work::Held {
+            since: t0,
+            hold: Hold::Room {
+                reason: "middleware gate.js held opus: window closed (8m left)".to_owned(),
+                kind: None,
+                key: Some("maint".to_owned()),
+            },
+        },
+        "same hold key with new reason must update reason without resetting since"
+    );
+    assert_eq!(
+        h.fake.calls("launch") - launches_before,
+        1,
+        "same-key reason update must not be treated as progress that spins another round"
+    );
+    assert_eq!(h.record().open[&1].attempt, 0);
+    assert_eq!(h.record().launches, 0);
+
+    h.fake.later(jiff::SignedDuration::from_mins(3));
+    let t2 = h.fake.now();
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "middleware quota.js held opus: budget cooling".to_owned(),
+        kind: None,
+        key: Some("budget-cool".to_owned()),
+    }));
+    h.advance();
+    assert_eq!(
+        h.work(1),
+        Work::Held {
+            since: t2,
+            hold: Hold::Room {
+                reason: "middleware quota.js held opus: budget cooling".to_owned(),
+                kind: None,
+                key: Some("budget-cool".to_owned()),
+            },
+        },
+        "different hold key must start a new hold with a fresh since timestamp"
+    );
+    assert_eq!(h.record().open[&1].attempt, 0);
+    assert_eq!(h.record().launches, 0);
+
+    h.fake.set_launch_hold(None);
+    h.advance();
+    assert!(matches!(h.work(1), Work::Launch { .. }));
+    assert_eq!(h.record().open[&1].attempt, 1);
+    assert_eq!(h.record().launches, 1);
+    assert_eq!(
+        h.journal()
+            .into_iter()
+            .filter(|event| matches!(event, Event::Start { .. }))
+            .collect::<Vec<_>>(),
+        vec![Event::Start {
+            step: 1,
+            attempt: 1,
+        }]
+    );
+
+    let h = Harness::new();
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "middleware gate.js held opus: window closed".to_owned(),
+        kind: None,
+        key: Some("maint".to_owned()),
+    }));
+    let mut input = h.input(script(&format!(
+        "try {{ {AGENT} }} catch (e) {{ return [e.cause, e.reason] }}"
+    )));
+    input.give_up = Some("1h".to_owned());
+    let status = h.start_with(input).unwrap();
+    assert_eq!(status.next, h.record().give_up);
+    h.fake.later(jiff::SignedDuration::from_hours(2));
+    h.advance();
+    assert_eq!(
+        h.done(),
+        json!([
+            "capacity",
+            "the room held the launch past its give_up: middleware gate.js held opus: window closed"
+        ])
+    );
+    assert_eq!(h.record().launches, 0);
+    assert_eq!(h.lines()[0].attempts, Some(0));
+
+    let h = Harness::new();
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "middleware gate.js held opus: window closed".to_owned(),
+        kind: None,
+        key: Some("maint".to_owned()),
+    }));
+    h.start(script(
+        "return await workflow({ script: \"export default async function () { return (await agent({ profile: 'opus', prompt: 'p' })).report }\", skip_capacity: true })",
+    ));
+    assert!(
+        matches!(
+            h.work(2),
+            Work::Held {
+                hold: Hold::Room {
+                    kind: None,
+                    key: Some(ref key),
+                    ..
+                },
+                ..
+            } if key == "maint"
+        ),
+        "skip_capacity must not bypass middleware holds: {:?}",
+        h.work(2)
+    );
+}
+
+#[test]
+fn a_middleware_hold_with_changing_key_does_not_spin_advance_rounds() {
+    use std::cell::Cell;
+
+    let h = Harness::new();
+    let seq = Rc::new(Cell::new(0u32));
+    let fake = Rc::clone(&h.fake);
+    let seq_hook = Rc::clone(&seq);
+    fake.set_launch_hold(Some(Launched::Held {
+        reason: "middleware gate.js held opus: rotating key 0".to_owned(),
+        kind: None,
+        key: Some("k-0".to_owned()),
+    }));
+    h.fake.hook("launch", move || {
+        let next = seq_hook.get() + 1;
+        seq_hook.set(next);
+        assert!(
+            next <= 4,
+            "middleware hold with changing key spun advance_rounds ({next} launch calls)"
+        );
+        fake.set_launch_hold(Some(Launched::Held {
+            reason: format!("middleware gate.js held opus: rotating key {next}"),
+            kind: None,
+            key: Some(format!("k-{next}")),
+        }));
+        false
+    });
+    h.start(script(AGENT));
+
+    let calls_before = h.fake.calls("launch");
+    h.fake.later(jiff::SignedDuration::from_mins(1));
+    h.advance();
+    assert_eq!(
+        h.fake.calls("launch") - calls_before,
+        1,
+        "changing middleware hold key must not trigger another round in the same advance"
+    );
+    assert_eq!(h.record().open[&1].attempt, 0);
+    assert_eq!(h.record().launches, 0);
+}
+
+#[test]
+fn a_policy_refused_launch_fails_invalid_counted_catchable_and_marks_uncaught_ending() {
+    let h = Harness::new();
+    h.fake.answer_next_launch(Launched::PolicyRefused(
+        "middleware gate.js rejected opus: blocked".to_owned(),
+    ));
+    h.start(script(&format!(
+        "try {{ {AGENT} }} catch (e) {{ return [e.cause, e.reason] }}"
+    )));
+    assert_eq!(
+        h.done(),
+        json!(["invalid", "middleware gate.js rejected opus: blocked"])
+    );
+    assert_eq!(h.record().launches, 1);
+    assert_eq!(h.lines()[0].attempts, Some(1));
+    assert!(h.lines()[0].launch_refused);
+
+    let h = Harness::new();
+    h.fake.answer_next_launch(Launched::PolicyRefused(
+        "middleware gate.js rejected opus: blocked".to_owned(),
+    ));
+    h.start(script(AGENT));
+    assert!(matches!(
+        h.ending(),
+        Some(Ending::Failed {
+            step: Some(1),
+            launch_refused: true,
+            ..
+        })
+    ));
+    assert_eq!(h.record().launches, 1);
+    assert!(h.lines()[0].launch_refused);
+
+    let h = Harness::new();
+    h.fake.set_admit(Admit::PolicyRefused(
+        "cannot launch: config.toml unreadable".to_owned(),
+    ));
+    h.start(script(AGENT));
+    assert!(matches!(
+        h.ending(),
+        Some(Ending::Failed {
+            step: Some(1),
+            launch_refused: true,
+            ..
+        })
+    ));
+    assert_eq!(h.record().launches, 0);
+    assert!(h.lines()[0].launch_refused);
+
+    let h = Harness::new();
+    h.fake
+        .answer_next_launch(Launched::Refused("no profile is named opus".to_owned()));
+    h.start(script(AGENT));
+    assert!(matches!(
+        h.ending(),
+        Some(Ending::Failed {
+            step: Some(1),
+            launch_refused: false,
+            ..
+        })
+    ));
+    assert!(!h.lines()[0].launch_refused);
 }

@@ -100,6 +100,7 @@ pub fn room_hold(since: jiff::Timestamp, reason: &str, kind: Option<rimz::ids::H
         hold: Hold::Room {
             reason: reason.to_owned(),
             kind,
+            key: None,
         },
     }
 }

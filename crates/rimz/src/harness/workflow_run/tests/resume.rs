@@ -584,6 +584,7 @@ fn can_resume_matches_resumes_liveness_gate() {
             reason: "boom".to_owned(),
             step: Some(1),
             failure: None,
+            launch_refused: false,
         };
     });
     assert!(can_resume(&h.record(), &*h.room));

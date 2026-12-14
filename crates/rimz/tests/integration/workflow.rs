@@ -267,6 +267,70 @@ fn workflow_agent_step_refuses_under_unreadable_core_config() {
         uncaught_shown["record"]["ended"]["ending"]["state"], "failed",
         "{uncaught_shown:#}"
     );
+    assert_eq!(
+        uncaught_shown["record"]["ended"]["ending"]["launch_refused"], true,
+        "{uncaught_shown:#}"
+    );
+}
+
+#[test]
+fn workflow_agent_step_rejected_by_middleware_fails_invalid_and_marks_launch_refused() {
+    let env = room();
+    let mw_dir = env.rimz_home().join("middleware");
+    fs::create_dir_all(&mw_dir).unwrap();
+    fs::write(
+        mw_dir.join("deny.js"),
+        "export default function () { return reject('off hours', ['wait until morning']); }\n",
+    )
+    .unwrap();
+    let config = env.rimz_home().join("config.toml");
+    fs::write(&config, "[middleware]\nlaunch = [\"deny\"]\n").unwrap();
+
+    install(
+        &env,
+        "caught-reject",
+        "try { await agent({ profile: 'claude', prompt: 'p' }); return { caught: false } } \
+         catch (e) { return { caught: true, cause: e.cause, reason: e.reason } }",
+    );
+    let caught_id = start(&env, "caught-reject");
+    let (code, waited) = wait(&env, &caught_id, "60s");
+    let shown = show(&env, &caught_id);
+    assert_eq!(code, Some(0), "{waited}{shown:#}");
+    let result = &shown["record"]["ended"]["ending"]["result"];
+    assert_eq!(result["caught"], true, "{shown:#}");
+    assert_eq!(result["cause"], "invalid", "{shown:#}");
+    assert_eq!(shown["record"]["launches"], 1, "{shown:#}");
+    let reason = result["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("off hours") && reason.contains("wait until morning"),
+        "expected middleware reject reason and fix, got {shown:#}"
+    );
+
+    install(
+        &env,
+        "uncaught-reject",
+        "await agent({ profile: 'claude', prompt: 'p' })",
+    );
+    let uncaught_id = start(&env, "uncaught-reject");
+    let (uncaught_code, uncaught_waited) = wait(&env, &uncaught_id, "60s");
+    let uncaught_shown = show(&env, &uncaught_id);
+    assert_ne!(
+        uncaught_code,
+        Some(0),
+        "{uncaught_waited}{uncaught_shown:#}"
+    );
+    assert_eq!(
+        uncaught_shown["record"]["ended"]["ending"]["state"], "failed",
+        "{uncaught_shown:#}"
+    );
+    assert_eq!(
+        uncaught_shown["record"]["ended"]["ending"]["launch_refused"], true,
+        "{uncaught_shown:#}"
+    );
+    assert_eq!(
+        uncaught_shown["record"]["launches"], 1,
+        "{uncaught_shown:#}"
+    );
 }
 
 #[test]

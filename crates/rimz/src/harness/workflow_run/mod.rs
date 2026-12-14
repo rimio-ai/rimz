@@ -519,6 +519,13 @@ impl Change {
         self.settle_with(number, settled, at, StepFacts::default(), None, Vec::new());
     }
 
+    fn settle_refused(&mut self, number: u64, settled: Settled, at: Timestamp) {
+        self.settle(number, settled, at);
+        if let Some(line) = self.lines.last_mut().filter(|line| line.number == number) {
+            line.launch_refused = true;
+        }
+    }
+
     /// Answer open step `number` with `settled` and the step facts collected off the lock.
     fn settle_with(
         &mut self,
@@ -550,6 +557,7 @@ impl Change {
             at_timeout: facts.at_timeout,
             last_look,
             dropped,
+            launch_refused: false,
             settled,
         });
     }

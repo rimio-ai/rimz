@@ -43,6 +43,7 @@ fn line(number: u64, result: Value) -> AnswerLine {
         at_timeout: None,
         last_look: None,
         dropped: Vec::new(),
+        launch_refused: false,
         settled: Settled::Result(result),
     }
 }
@@ -742,6 +743,7 @@ fn a_line_carrying_every_new_fact_decodes_in_an_older_binary() {
             block: "agent".to_owned(),
             summary: "sweeper".to_owned(),
         }],
+        launch_refused: false,
         settled: Settled::Failure(json!({
             "block": "team",
             "cause": "timeout",
@@ -773,6 +775,7 @@ fn a_line_carrying_every_new_fact_decodes_in_an_older_binary() {
         at_timeout: None,
         last_look: None,
         dropped: Vec::new(),
+        launch_refused: false,
         settled: Settled::Result(json!({ "report": "r".repeat(LINE_RESULT_CAP + 16) })),
     };
     let inline_result = AnswerLine {
@@ -1896,4 +1899,107 @@ fn workflow_listing_drops_unreadable_records_recovers_and_never_caches_strict_fa
     assert_eq!(recovered.len(), 2);
     assert!(recovered.iter().any(|run| run.id == restored.id));
     assert_eq!(unended_under(dir.path(), true).unwrap().len(), 2);
+}
+
+#[test]
+fn hold_key_and_launch_refused_round_trip_and_decode_legacy_records() {
+    let legacy_hold: Hold =
+        serde_json::from_value(json!({ "by": "room", "reason": "5h headroom short" })).unwrap();
+    assert_eq!(
+        legacy_hold,
+        Hold::Room {
+            reason: "5h headroom short".to_owned(),
+            kind: None,
+            key: None,
+        }
+    );
+    let legacy_hold_json = serde_json::to_value(&legacy_hold).unwrap();
+    assert!(legacy_hold_json.get("key").is_none(), "{legacy_hold_json}");
+
+    let mw_hold = Hold::Room {
+        reason: "middleware gate.js held claude: window closed".to_owned(),
+        kind: None,
+        key: Some("maint".to_owned()),
+    };
+    let mw_hold_json = serde_json::to_value(&mw_hold).unwrap();
+    assert_eq!(mw_hold_json["key"], "maint");
+    assert_eq!(
+        serde_json::from_value::<Hold>(mw_hold_json).unwrap(),
+        mw_hold
+    );
+
+    let legacy_ending: Ending = serde_json::from_value(json!({
+        "state": "failed",
+        "reason": "boom",
+        "step": 1,
+    }))
+    .unwrap();
+    assert_eq!(
+        legacy_ending,
+        Ending::Failed {
+            reason: "boom".to_owned(),
+            step: Some(1),
+            failure: None,
+            launch_refused: false,
+        }
+    );
+    let legacy_ending_json = serde_json::to_value(&legacy_ending).unwrap();
+    assert!(
+        legacy_ending_json.get("launch_refused").is_none(),
+        "{legacy_ending_json}"
+    );
+
+    let refused_ending = Ending::Failed {
+        reason: "rejected".to_owned(),
+        step: Some(1),
+        failure: Some(json!({ "cause": "invalid", "step": 1, "reason": "rejected" })),
+        launch_refused: true,
+    };
+    let refused_ending_json = serde_json::to_value(&refused_ending).unwrap();
+    assert_eq!(refused_ending_json["launch_refused"], true);
+    assert_eq!(
+        serde_json::from_value::<Ending>(refused_ending_json).unwrap(),
+        refused_ending
+    );
+
+    let (_dir, state, paths) = home();
+    let (first, guard) = created(&state, &paths);
+    let legacy_line_json = json!({
+        "number": 1,
+        "block": "agent",
+        "digest": "d1",
+        "summary": "claude",
+        "at": Timestamp::UNIX_EPOCH,
+        "failure": { "cause": "invalid", "step": 1, "reason": "unknown" },
+    });
+    let mut legacy_bytes = serde_json::to_vec(&legacy_line_json).unwrap();
+    legacy_bytes.push(b'\n');
+    let decoded_legacy = decode_lines(&paths.answers(1), &legacy_bytes, false).unwrap();
+    assert!(!decoded_legacy[0].launch_refused);
+
+    let refused_line = AnswerLine {
+        launch_refused: true,
+        settled: Settled::Failure(json!({ "cause": "invalid", "step": 1, "reason": "denied" })),
+        ..line(1, Value::Null)
+    };
+    let plain_line = line(2, json!("ok"));
+    let committed = commit(
+        &paths,
+        &first,
+        first.clone(),
+        &[refused_line.clone(), plain_line.clone()],
+        &[],
+        &[],
+        &guard,
+    )
+    .unwrap();
+    let decoded = answers(&paths, &committed).unwrap();
+    assert_eq!(decoded, [refused_line, plain_line]);
+    let raw = std::fs::read_to_string(paths.answers(1)).unwrap();
+    let raw_lines: Vec<Value> = raw
+        .lines()
+        .map(|entry| serde_json::from_str(entry).unwrap())
+        .collect();
+    assert_eq!(raw_lines[0]["launch_refused"], true);
+    assert!(raw_lines[1].get("launch_refused").is_none());
 }

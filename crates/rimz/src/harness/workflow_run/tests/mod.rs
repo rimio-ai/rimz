@@ -194,6 +194,7 @@ impl Harness {
                 reason,
                 step,
                 failure,
+                ..
             }) => (reason, step, failure),
             other => panic!(
                 "the run did not end failed: {other:?}\n{:#?}",
