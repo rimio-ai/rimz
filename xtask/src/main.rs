@@ -236,7 +236,7 @@ const TASKS: &[TaskInfo] = &[
     TaskInfo {
         name: "palette-latency",
         summary: "Measure palette spawn-to-first-frame latency on an isolated seeded PTY room.",
-        runs: "cargo xtask palette-latency [--bin <path>]... [--runs N] [--mode cards|commands|new]... [--profiles N] [--cards N] [--seed-from <dir>] [--cols C] [--rows R] [--pause-ms MS] [--json]",
+        runs: "cargo xtask palette-latency [--bin <path>]... [--runs N] [--mode cards|commands|new|keys]... [--profiles N] [--cards N] [--seed-from <dir>] [--cols C] [--rows R] [--pause-ms MS] [--json]",
     },
     TaskInfo {
         name: "gate",
