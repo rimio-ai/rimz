@@ -2,33 +2,33 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                                                            rimz-7552
- > █                                                                                            195
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > █                                                                                            203
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  RECENT                                                   │ doctor
   worktree list        List RimZ-owned worktrees          │ Environment and backend report
   stats --window week  Spend, token activity, and agent…  │ ───────────────────────────────────────
 ▶ doctor               Environment and backend report     │   flags   none set               4 more
- OPEN AND CONNECT ROOMS                                   │   output  default
-  sessions             Full-screen picker: live rooms, …  │ ───────────────────────────────────────
-  remote ports         Show automatic port forwards for…  │   then    shows its output here; esc
-  remote add …         Save a named remote target         │           returns to this list
-  remote update …      Change a saved remote target or …  │   used    4 times · last 1d ago
-  remote setup …       Install rimz on a remote alias, …  │   key     none bound
+ SETTINGS                                                 │   output  default
+  Theme                TokyoNight Night · default         │ ───────────────────────────────────────
+  Theme style          default                            │   then    shows its output here; esc
+  Colour depth         auto · default                     │           returns to this list
+  Sidebar width        auto · default                     │   used    4 times · last 1d ago
+  Card density         auto · default                     │   key     none bound
+  Pets                 off · default                      │
+  Room style           native · default                   │
+  Keymap               rimz · unused under native         │
+ OPEN AND CONNECT ROOMS                                   │
+  sessions             Full-screen picker: live rooms, …  │
+  remote ports         Show automatic port forwards for…  │
+  remote add …         Save a named remote target         │
+  remote update …      Change a saved remote target or …  │
+  remote setup …       Install rimz on a remote alias, …  │
   remote rm …          Delete a saved remote alias        │
   remote rename …      Rename a saved remote alias        │
   remote list          List saved remote aliases          │
   web open             Open the current workspace's web…  │
   web url              Print the current workspace's we…  │
-  web share            Share one live room as an unauth…  │
-  web unshare          Stop sharing one room or every r…  │
-  web status           Show whether the browser daemons…  │
-  web start            Start the writable browser daemon  │
-  web restart          Restart the browser daemons and …  │
-  web stop             Stop both browser daemons (the s…  │
-  web token create …   Mint a token named NAME and rest…  │
-  web token show       Print a token's password (defaul…  │
-  web token list       List tokens and when each was cr…  │
-  web token revoke …   Delete a token and restart the w… ↓│
+  web share            Share one live room as an unauth… ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
  $ rimz doctor                                   ⏎ show output  ⇥ arguments  esc for j/k  ^x forget

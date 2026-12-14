@@ -10,6 +10,7 @@ use rimz::command_history::{self, CommandHistoryErr, CommandUse};
 use rimz::config::AnimationRole;
 use rimz::config::keys::registry::{self, ActionRuns, KeyBinding};
 use rimz::config::keys::{KeyChord, KeyMode, RoomKeymap};
+use rimz::config::quick::QuickSetting;
 
 use super::actions::{
     ActionTarget, CardActionInvoke, TargetAction, TargetActionKind, TeamSeatLoadState,
@@ -286,6 +287,8 @@ pub(super) enum CommandRowKind {
     Recent {
         history_argv: Vec<String>,
     },
+    Setting(&'static QuickSetting),
+    Reload,
     Catalog {
         numbered_placeholder: Option<String>,
     },
@@ -657,7 +660,7 @@ pub(super) fn entry_declares_session_name(entry: &CatalogEntry) -> bool {
     entry.args.iter().any(is_session_name_arg)
 }
 
-fn strip_session_name_owned(args: &[String]) -> Vec<String> {
+pub(super) fn strip_session_name_owned(args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut iter = args.iter();
     let mut after_dd = false;
@@ -1129,18 +1132,29 @@ fn history_score_map(uses: &[CommandUse]) -> HistoryScores<'_> {
     }
 }
 
-pub(super) fn settings_slot_rows() -> Vec<Entry> {
-    Vec::new()
+pub(super) struct CommandEntriesInput<'a> {
+    pub(super) cache: &'a CommandCatalogCache,
+    pub(super) target: Option<&'a ActionTarget>,
+    pub(super) team_load: &'a TeamSeatLoadState,
+    pub(super) history: &'a [CommandUse],
+    pub(super) settings: &'a super::settings::SettingsState,
+    pub(super) reload_after_setting: Option<&'static str>,
+    pub(super) session: &'a str,
 }
 
 pub(super) fn build_command_entries(
     raw_query_after_prefix: &str,
-    cache: &CommandCatalogCache,
-    target: Option<&ActionTarget>,
-    team_load: &TeamSeatLoadState,
-    history: &[CommandUse],
-    session: &str,
+    input: CommandEntriesInput<'_>,
 ) -> Vec<Entry> {
+    let CommandEntriesInput {
+        cache,
+        target,
+        team_load,
+        history,
+        settings,
+        reload_after_setting,
+        session,
+    } = input;
     let HistoryScores {
         exact: exact_history,
         target_verb_scores,
@@ -1369,9 +1383,8 @@ pub(super) fn build_command_entries(
         ));
     }
 
-    let settings_entries = settings_slot_rows();
-
     if trimmed.is_empty() {
+        let settings_entries = super::settings::settings_slot_rows(settings, reload_after_setting);
         let mut out = Vec::with_capacity(
             for_entries.len() + recent_entries.len() + settings_entries.len() + cache.rows.len(),
         );
@@ -1387,6 +1400,8 @@ pub(super) fn build_command_entries(
         }
         return out;
     }
+
+    let settings_entries = super::settings::settings_slot_rows(settings, None);
 
     let short_query = trimmed.chars().count() < 3;
     let mut ranked: Vec<RankedCommand> = Vec::new();
@@ -1433,7 +1448,14 @@ pub(super) fn build_command_entries(
     }
 
     ranked.sort_by_key(RankedCommand::sort_key);
-    ranked.into_iter().map(|item| item.entry).collect()
+    let mut entries: Vec<Entry> = ranked.into_iter().map(|item| item.entry).collect();
+    if let Some(reload_key) = reload_after_setting {
+        let target_id = format!("setting:{reload_key}");
+        if let Some(pos) = entries.iter().position(|entry| entry.id == target_id) {
+            entries.insert(pos + 1, super::settings::reload_command_entry(0));
+        }
+    }
+    entries
 }
 
 pub(super) fn initial_command_selection(entries: &[Entry]) -> usize {
@@ -1524,6 +1546,7 @@ fn entry_from_command_row(
         highlight,
         action,
         command_row: Some(Box::new(row)),
+        key_row: None,
     }
 }
 
@@ -1581,28 +1604,50 @@ fn score_command_entry(
     recency: f64,
 ) -> Option<RankedCommand> {
     let row = entry.command_row.as_deref()?;
-    let mut best: Option<(MatchClass, CommandFieldPriority, i64, Vec<usize>)> = None;
-    let mut consider = |priority: CommandFieldPriority, kind: FieldKind, text: &str| {
-        if text.is_empty() {
-            return;
-        }
-        let Some(matched) = match_field(query, text, kind) else {
-            return;
+    let mut best: Option<(MatchClass, CommandFieldPriority, i64, Vec<usize>, bool)> = None;
+    let mut consider =
+        |priority: CommandFieldPriority, kind: FieldKind, text: &str, highlight_help: bool| {
+            if text.is_empty() {
+                return;
+            }
+            let Some(matched) = match_field(query, text, kind) else {
+                return;
+            };
+            let key = (matched.class, priority, matched.score);
+            if best
+                .as_ref()
+                .is_none_or(|(bc, bp, bs, _, _)| key > (*bc, *bp, *bs))
+            {
+                best = Some((
+                    matched.class,
+                    priority,
+                    matched.score,
+                    matched.indices,
+                    highlight_help,
+                ));
+            }
         };
-        let key = (matched.class, priority, matched.score);
-        if best
-            .as_ref()
-            .is_none_or(|(bc, bp, bs, _)| key > (*bc, *bp, *bs))
-        {
-            best = Some((matched.class, priority, matched.score, matched.indices));
-        }
-    };
 
     consider(
         CommandFieldPriority::Path,
         FieldKind::Identity,
         &row.path_display,
+        false,
     );
+    if let CommandRowKind::Setting(setting) = row.kind {
+        consider(
+            CommandFieldPriority::Alias,
+            FieldKind::Identity,
+            setting.key,
+            false,
+        );
+        consider(
+            CommandFieldPriority::Help,
+            FieldKind::Prose,
+            setting.summary,
+            false,
+        );
+    }
     if let Some(cat_entry) = row.entry {
         for alias in &cat_entry.aliases {
             let alias_text = alias.join(" ");
@@ -1610,12 +1655,18 @@ fn score_command_entry(
                 CommandFieldPriority::Alias,
                 FieldKind::Identity,
                 &alias_text,
+                false,
             );
         }
     }
-    consider(CommandFieldPriority::Help, FieldKind::Prose, &row.about);
+    consider(
+        CommandFieldPriority::Help,
+        FieldKind::Prose,
+        &row.about,
+        true,
+    );
 
-    let (class, field_priority, fuzzy_score, indices) = best?;
+    let (class, field_priority, fuzzy_score, indices, highlight_help) = best?;
     let demoted_danger = short_query && row.danger;
     let catalog_order = row.catalog_order;
 
@@ -1624,7 +1675,7 @@ fn score_command_entry(
             entry.highlight = MatchHighlight::from_indices(MatchField::Command, indices);
         }
         CommandFieldPriority::Help => {
-            if let Some(row_mut) = entry.command_row.as_deref_mut() {
+            if highlight_help && let Some(row_mut) = entry.command_row.as_deref_mut() {
                 row_mut.help_match_indices = indices;
             }
             entry.highlight = None;

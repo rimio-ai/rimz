@@ -2918,7 +2918,7 @@ rimz palette
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     --from-pane <FROM_PANE>  [action=set takes=1..=1]
     -h, --help  [action=help takes=0..=0]
-    --mode <MODE>  [action=set takes=1..=1 default=cards values=cards|commands|worktrees|new]
+    --mode <MODE>  [action=set takes=1..=1 default=cards values=cards|commands|worktrees|new|keys]
     --mux <MUX>  [action=set takes=1..=1 global]
     --new-worktree  [action=set-true takes=0..=0]
     --popup  [action=set-true takes=0..=0]

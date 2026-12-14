@@ -2,19 +2,19 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                    rimz-7552
- > █                                                    195
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > █                                                    203
  RECENT
   worktree list        List RimZ-owned worktrees
   stats --window week  Spend, token activity, and agent a…
 ▶ doctor               Environment and backend report
- OPEN AND CONNECT ROOMS
-  sessions             Full-screen picker: live rooms, th…
-  remote ports         Show automatic port forwards for t…
-  remote add …         Save a named remote target
-  remote update …      Change a saved remote target or se…
-  remote setup …       Install rimz on a remote alias, `[…
-  remote rm …          Delete a saved remote alias
-  remote rename …      Rename a saved remote alias         ↓
+ SETTINGS
+  Theme                TokyoNight Night · default
+  Theme style          default
+  Colour depth         auto · default
+  Sidebar width        auto · default
+  Card density         auto · default
+  Pets                 off · default
+  Room style           native · default                    ↓
  shows its output here · used 4 times, last 1d ago
  $ rimz doctor      ⏎ show output  ⇥ arguments  esc for j/k

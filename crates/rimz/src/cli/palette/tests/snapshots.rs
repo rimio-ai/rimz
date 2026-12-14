@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 188);
+    assert_eq!(FIXTURES.len(), 202);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 188);
+    assert_eq!(unique.len(), 202);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 252);
+    assert_eq!(expected_pairs.len(), 268);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -1353,6 +1353,85 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             assert_eq!(act_running[(act_spin_x, 15)].fg, accent);
             let act_cmd_x = find_substring_x(&act_running, 15, "agents restart");
             assert_eq!(act_running[(act_cmd_x, 15)].fg, body);
+        }
+    }
+
+    let mocha_config = ThemeConfig {
+        scheme: Some("Catppuccin Mocha".to_owned()),
+        ..ThemeConfig::default()
+    };
+    let mocha_palette = Palette::resolve(
+        &mocha_config,
+        mocha_config.effective_theme_mode().depth(true),
+    );
+    let mocha_accent = tui_color(mocha_palette.accent);
+    let mocha_selection_bg = tui_color(mocha_palette.selection_bg);
+    assert_ne!(
+        mocha_accent, accent,
+        "Catppuccin Mocha preview must differ visibly from default scheme"
+    );
+    for no_color in [false, true] {
+        let picker =
+            render_fixture_buffer(fixture("settings.theme-picker"), FixtureSize::L, no_color);
+        let reload =
+            render_fixture_buffer(fixture("settings.saved-reload"), FixtureSize::S, no_color);
+        let keys_l = render_fixture_buffer(fixture("keys.list"), FixtureSize::L, no_color);
+        let native_tool =
+            render_fixture_buffer(fixture("keys.native-tool"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&picker);
+            assert_all_reset(&reload);
+            assert_all_reset(&keys_l);
+            assert_all_reset(&native_tool);
+        } else {
+            let picker_footer_x = find_substring_x(&picker, 29, "$ rimz config set");
+            assert_eq!(picker[(picker_footer_x, 29)].fg, mocha_accent);
+            let mocha_y = (3..picker.area.height)
+                .find(|&y| row_text(&picker, y).contains("Catppuccin Mocha"))
+                .expect("theme picker must render Catppuccin Mocha row");
+            assert_eq!(picker[(0, mocha_y)].bg, mocha_selection_bg);
+            let swatch_x = find_substring_x(&picker, mocha_y, "██████");
+            assert_ne!(picker[(swatch_x, mocha_y)].fg, Color::Reset);
+            assert_ne!(
+                picker[(swatch_x, mocha_y)].fg,
+                picker[(swatch_x + 3, mocha_y)].fg
+            );
+
+            let check_x = find_substring_x(&reload, 14, "✓");
+            assert_eq!(reload[(check_x, 14)].fg, accent);
+            let key_x = find_substring_x(&reload, 14, "keys.keymap");
+            assert_eq!(reload[(key_x, 14)].fg, body);
+            let reload_y = (2..reload.area.height)
+                .find(|&y| row_text(&reload, y).contains("↻ reload"))
+                .expect("saved-reload must show ↻ reload row");
+            let reload_glyph_x = find_substring_x(&reload, reload_y, "↻");
+            assert_eq!(reload[(reload_glyph_x, reload_y)].fg, accent);
+            assert_eq!(reload[(reload_glyph_x, reload_y)].bg, selection_bg);
+
+            let keys_tab_x = find_substring_x(&keys_l, 0, "[? Keys]");
+            assert!(keys_l[(keys_tab_x, 0)].modifier.contains(Modifier::BOLD));
+            assert_eq!(keys_l[(keys_tab_x, 0)].fg, selection);
+            assert_eq!(keys_l[(keys_tab_x, 0)].bg, selection_bg);
+            let walk_y = (3..keys_l.area.height)
+                .find(|&y| row_text(&keys_l, y).contains("sidebar walk next"))
+                .expect("keys.list must render sidebar walk next");
+            let walk_x = find_substring_x(&keys_l, walk_y, "sidebar walk next");
+            assert_eq!(keys_l[(walk_x, walk_y)].fg, muted);
+
+            let split_y = (3..native_tool.area.height)
+                .find(|&y| {
+                    let line = row_text(&native_tool, y);
+                    line.contains("Alt+s") && line.contains("Split pane down")
+                })
+                .expect("keys.native-tool must render Split pane down");
+            let chord_x = find_substring_x(&native_tool, split_y, "Alt+s");
+            assert!(
+                native_tool[(chord_x, split_y)]
+                    .modifier
+                    .contains(Modifier::BOLD)
+            );
+            let mux_x = find_substring_x(&native_tool, split_y, "tmux");
+            assert_eq!(native_tool[(mux_x, split_y)].fg, faint);
         }
     }
 }

@@ -1477,6 +1477,21 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
             "tmux:%1",
         ]
     );
+    args.mode = SeedMode::Keys;
+    assert_eq!(
+        popup_args(&args, "room", rimz::MuxName::Tmux, Some(&pane(1))),
+        [
+            "palette",
+            "--mode",
+            "keys",
+            "--session-name",
+            "room",
+            "--mux",
+            "tmux",
+            "--from-pane",
+            "tmux:%1",
+        ]
+    );
     args.mode = SeedMode::New;
     args.new_worktree = true;
     assert_eq!(
@@ -1535,7 +1550,12 @@ fn repeat_and_new_worktree_refuse_the_modes_they_cannot_run_with() {
     let args = parse(&["--mode", "new", "--new-worktree"]).unwrap();
     assert!(check_new_worktree(args.mode, args.new_worktree).is_ok());
     assert!(check_new_worktree(SeedMode::Cards, false).is_ok());
-    for mode in [SeedMode::Cards, SeedMode::Commands, SeedMode::Worktrees] {
+    for mode in [
+        SeedMode::Cards,
+        SeedMode::Commands,
+        SeedMode::Worktrees,
+        SeedMode::Keys,
+    ] {
         let error = check_new_worktree(mode, true).unwrap_err();
         assert_eq!(error.to_string(), "--new-worktree needs --mode new");
         assert!(
@@ -1663,8 +1683,12 @@ fn command_target_renders_without_inventing_an_action() {
         .unwrap();
     let text = fixtures::buffer_text(terminal.backend().buffer());
     assert!(!text.contains("FOR "), "{text}");
+    assert!(text.contains("SETTINGS"), "{text}");
     assert!(text.contains("OPEN AND CONNECT ROOMS"), "{text}");
-    assert!(text.contains("$ rimz sessions"), "{text}");
+    assert!(
+        text.contains("$ rimz config set theme.scheme ‹scheme›"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2974,8 +2998,13 @@ fn commands_read_error_resets_lost_for_selection_and_yields_to_action_notice() {
         })
     );
 
-    // An action failure notice takes precedence over the read error, and moving selection clears
-    // the action notice back to the active read-error notice.
+    let doctor_idx = state
+        .entries()
+        .iter()
+        .position(|entry| entry.label == "doctor")
+        .expect("catalog command should be present");
+    state.selected = doctor_idx;
+
     state.activate(|_| ChildOutcome::Failure("exit status: 1: action failed".to_owned()));
     assert_eq!(
         state.active_notice(),
@@ -17042,6 +17071,7 @@ fn prompt_history_off_switch_deletes_at_open_in_every_mode_surfaces_errors_and_r
         SeedMode::Commands,
         SeedMode::Worktrees,
         SeedMode::New,
+        SeedMode::Keys,
     ] {
         std::fs::write(&path, "{\"at\":100,\"text\":\"secret\",\"to\":\"coder\"}\n").unwrap();
         let mut opened = open_palette_state(mode, None, "room");
@@ -36046,5 +36076,1032 @@ fn actions_routing_restart_show_logs_and_reopen_continue_off_act_runner() {
         reopen_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
         KeyOutcome::Continue,
         "Esc must not cancel a Reopen launch"
+    );
+}
+
+#[test]
+fn quick_settings_order_custom_width_unchanged_refusal_reload_and_unreadable() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    let rimz_values: Vec<_> = QUICK_SETTINGS
+        .iter()
+        .map(|s| {
+            let v = if s.key == "room.style" {
+                CurrentValue::Set("rimz".to_owned())
+            } else {
+                CurrentValue::Unset
+            };
+            (s, v)
+        })
+        .collect();
+    state.with_settings(rimz_values);
+
+    let entries = state.entries();
+    let setting_labels: Vec<&str> = entries
+        .iter()
+        .filter(|e| e.group == Some(super::commands::CommandGroup::Settings))
+        .map(|e| e.label.as_str())
+        .collect();
+    assert_eq!(
+        setting_labels,
+        vec![
+            "Theme",
+            "Theme style",
+            "Colour depth",
+            "Sidebar width",
+            "Card density",
+            "Pets",
+            "Room style",
+            "Keymap",
+        ]
+    );
+
+    state.open_setting_picker_for_test("theme.scheme");
+    assert_eq!(
+        state.preview_theme_scheme().as_deref(),
+        Some("TokyoNight Night")
+    );
+    for ch in "catp".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.preview_theme_scheme().as_deref(),
+        Some("Catppuccin Mocha")
+    );
+
+    let write = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let KeyOutcome::RunSettingWrite {
+        setting,
+        argv,
+        display_value,
+        is_unset,
+    } = write
+    else {
+        panic!("expected RunSettingWrite, got {write:?}");
+    };
+    assert_eq!(
+        argv,
+        vec!["config", "set", "theme.scheme", "Catppuccin Mocha"]
+    );
+    state.begin_setting_write(super::settings::PendingSettingWrite {
+        setting,
+        display_value,
+        is_unset,
+    });
+    let refusal = super::output::format_setting_failure_notice(
+        "config set theme.scheme",
+        Some(1),
+        "error: cannot set theme.scheme: the existing config is invalid\nhelp: run rimz doctor",
+    );
+    assert_eq!(
+        refusal,
+        "cannot set theme.scheme: the existing config is invalid"
+    );
+    state.finish_act(super::output::ActOutcome::Failed {
+        notice: refusal.clone(),
+    });
+    assert!(
+        state.resolve_setting_picker().is_some(),
+        "refusal must keep the setting picker open"
+    );
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: refusal,
+        })
+    );
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.resolve_setting_picker().is_none());
+    assert_eq!(state.preview_theme_scheme(), None);
+
+    state.open_setting_picker_for_test("theme.display.width_percent");
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(state.resolve_setting_picker().is_none());
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Muted,
+            text: "unchanged".to_owned(),
+        })
+    );
+
+    state.open_setting_picker_for_test("theme.display.width_percent");
+    for ch in "27".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let KeyOutcome::RunSettingWrite {
+        argv,
+        display_value,
+        ..
+    } = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("custom width 27 must emit RunSettingWrite");
+    };
+    assert_eq!(
+        argv,
+        vec!["config", "set", "theme.display.width_percent", "27"]
+    );
+    assert_eq!(display_value, "27%");
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.open_setting_picker_for_test("theme.display.width_percent");
+    for ch in "51".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    assert!(
+        state
+            .resolve_setting_picker()
+            .expect("picker")
+            .rows
+            .is_empty(),
+        "out-of-range width 51 must not offer a custom row"
+    );
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+
+    state.set_query(">keym".to_owned());
+    state.open_setting_picker_for_test("keys.keymap");
+    for ch in "vim".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let KeyOutcome::RunSettingWrite {
+        setting,
+        display_value,
+        is_unset,
+        ..
+    } = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("keymap vim must emit RunSettingWrite");
+    };
+    state.begin_setting_write(super::settings::PendingSettingWrite {
+        setting,
+        display_value,
+        is_unset,
+    });
+    state.finish_act(super::output::ActOutcome::Success);
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Success,
+            text: "keys.keymap = \"vim\" · open rooms rebind on reload".to_owned(),
+        })
+    );
+    let after_entries = state.entries();
+    assert_eq!(
+        after_entries[state.selected].id, "setting:reload",
+        "reload row must be inserted and selected under filtered query"
+    );
+    state.set_query("?".to_owned());
+    assert!(
+        state
+            .entries()
+            .first()
+            .is_some_and(|e| e.id == "key:reload"),
+        "pending reload must pin reload row at top of Keys tab"
+    );
+    state.begin_reload_act();
+    state.finish_act(super::output::ActOutcome::Success);
+    assert!(
+        !state.entries().iter().any(|e| e.id == "key:reload"),
+        "successful reload must clear pending reload row"
+    );
+
+    let mut native_state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    native_state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    native_state.open_setting_picker_for_test("keys.keymap");
+    for ch in "vim".chars() {
+        native_state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let KeyOutcome::RunSettingWrite {
+        setting,
+        display_value,
+        is_unset,
+        ..
+    } = native_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+    else {
+        panic!("native keymap write must emit RunSettingWrite");
+    };
+    native_state.begin_setting_write(super::settings::PendingSettingWrite {
+        setting,
+        display_value,
+        is_unset,
+    });
+    native_state.finish_act(super::output::ActOutcome::Success);
+    assert!(
+        !native_state
+            .entries()
+            .iter()
+            .any(|e| e.id == "setting:reload"),
+        "keymap write under native style must not offer reload row"
+    );
+
+    let mut unreadable_state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    unreadable_state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| {
+                (
+                    s,
+                    CurrentValue::Unreadable {
+                        path: std::path::PathBuf::from("/tmp/config.toml"),
+                        reason: "parse error".to_owned(),
+                    },
+                )
+            })
+            .collect(),
+    );
+    for entry in unreadable_state
+        .entries()
+        .iter()
+        .filter(|e| e.group == Some(super::commands::CommandGroup::Settings))
+    {
+        let row = entry.command_row.as_deref().expect("setting row");
+        assert_eq!(row.about, "config unreadable", "{}", entry.label);
+    }
+}
+
+#[test]
+fn theme_preview_resolution_is_fast_across_bundled_schemes() {
+    let schemes = [
+        "TokyoNight Night",
+        "Catppuccin Mocha",
+        "Catppuccin Latte",
+        "Gruvbox Dark",
+        "Nord",
+        "Dracula",
+        "Rose Pine",
+        "Solarized Dark",
+        "Kanagawa",
+        "Everforest Dark",
+    ];
+    let started = std::time::Instant::now();
+    for scheme in schemes {
+        let cfg = ThemeConfig {
+            scheme: Some(scheme.to_owned()),
+            ..ThemeConfig::default()
+        };
+        let resolved = PaletteTheme::resolve(&cfg, true, false);
+        assert_ne!(resolved.accent().fg, Some(ratatui::style::Color::Reset));
+    }
+    let avg = started.elapsed() / schemes.len() as u32;
+    assert!(
+        avg < std::time::Duration::from_millis(50),
+        "K5 theme re-resolve averaged {avg:?} per highlight"
+    );
+}
+
+#[test]
+fn keys_first_frame_does_not_initialize_catalog() {
+    use ratatui::backend::TestBackend;
+
+    assert!(
+        !crate::cli::catalog::catalog_is_initialized(),
+        "test process should start with uninitialized catalog"
+    );
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    state.ensure_keys_loaded();
+    let entries = state.entries();
+    assert!(!entries.is_empty(), "Keys mode must populate rows");
+    let _ = state.footer_command();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+    terminal
+        .draw(|frame| {
+            ui::render(frame, &mut state, &theme);
+        })
+        .unwrap();
+    assert!(
+        !crate::cli::catalog::catalog_is_initialized(),
+        "Keys mode first frame must not build the clap catalog synchronously"
+    );
+}
+
+#[test]
+fn keys_custom_run_classifies_through_catalog_and_allows_excluded_as_act() {
+    use rimz::config::MachineConfig;
+    use rimz::config::keys::sidebar::SidebarKeymap;
+
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+y\" = { run = \"rimz worktree list\" }
+\"Alt+w\" = { run = \"rimz events follow\" }
+\"Alt+e\" = { run = \"rimz sessions\" }
+\"Alt+u\" = { run = \"rimz pane list\" }
+\"Alt+m\" = { run = \"rimz pane send @coder hi\" }
+\"Alt+o\" = { run = \"rimz agents launch claude\" }
+";
+    let keymap = toml::from_str::<MachineConfig>(TOML)
+        .expect("custom keymap")
+        .room_keymap();
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    state.with_keys_data(super::keys::KeysData {
+        room_keymap: keymap,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices: Vec::new(),
+    });
+
+    state.set_query("?worktree list".to_owned());
+    let (exec, hist) = state.selected_key_exec().expect("worktree list exec");
+    assert_eq!(
+        exec,
+        super::commands::CommandExec::Output(vec!["worktree".to_owned(), "list".to_owned()])
+    );
+    assert!(exec.records_history());
+    assert_eq!(hist, Some(vec!["worktree".to_owned(), "list".to_owned()]));
+
+    state.set_query("?events follow".to_owned());
+    let (exec, _) = state.selected_key_exec().expect("events follow exec");
+    assert_eq!(
+        exec,
+        super::commands::CommandExec::Stream(vec!["events".to_owned(), "follow".to_owned()])
+    );
+
+    state.set_query("?sessions".to_owned());
+    let (exec, _) = state.selected_key_exec().expect("sessions exec");
+    assert_eq!(
+        exec,
+        super::commands::CommandExec::Terminal {
+            args: vec!["sessions".to_owned()],
+            after: crate::cli::catalog::TerminalAfter::CloseOnSuccess,
+        }
+    );
+
+    state.set_query("?pane list".to_owned());
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz pane list --session-name rimz-7552"
+    );
+    let (exec, _) = state.selected_key_exec().expect("pane list exec");
+    assert_eq!(
+        exec,
+        super::commands::CommandExec::Output(vec![
+            "pane".to_owned(),
+            "list".to_owned(),
+            "--session-name".to_owned(),
+            "rimz-7552".to_owned(),
+        ])
+    );
+
+    state.set_query("?pane send".to_owned());
+    let (exec, hist) = state.selected_key_exec().expect("excluded pane send exec");
+    assert_eq!(
+        exec,
+        super::commands::CommandExec::Act(vec![
+            "pane".to_owned(),
+            "send".to_owned(),
+            "@coder".to_owned(),
+            "hi".to_owned(),
+        ])
+    );
+    assert_eq!(
+        hist, None,
+        "excluded custom Keys bindings must run as Act without recording command history"
+    );
+
+    state.set_query("?agents launch".to_owned());
+    let (exec, hist) = state.selected_key_exec().expect("agents launch exec");
+    assert!(matches!(
+        exec,
+        super::commands::CommandExec::OpenNew {
+            prefer_team: false,
+            ..
+        }
+    ));
+    assert!(!exec.records_history());
+    assert_eq!(hist, None);
+}
+
+#[test]
+fn keys_sidebar_focus_carries_session_and_close_carries_from_pane() {
+    use rimz::config::MachineConfig;
+    use rimz::config::keys::sidebar::SidebarKeymap;
+
+    let native_km = toml::from_str::<MachineConfig>("[room]\nstyle = \"native\"\n")
+        .expect("native keymap")
+        .room_keymap();
+    let mut native = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    native.with_keys_data(super::keys::KeysData {
+        room_keymap: native_km,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices: Vec::new(),
+    });
+    assert_eq!(
+        native.footer_command().0,
+        "$ rimz sidebar focus --toggle --session-name rimz-7552"
+    );
+    let (focus_exec, focus_hist) = native.selected_key_exec().expect("sidebar focus exec");
+    assert_eq!(
+        focus_exec,
+        super::commands::CommandExec::Act(vec![
+            "sidebar".to_owned(),
+            "focus".to_owned(),
+            "--toggle".to_owned(),
+            "--session-name".to_owned(),
+            "rimz-7552".to_owned(),
+        ])
+    );
+    assert_eq!(
+        focus_hist, None,
+        "hidden non-catalog sidebar focus must not record command history"
+    );
+
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+y\" = { run = \"rimz sidebar close --pane tmux:%9\" }
+\"Alt+u\" = { run = \"rimz sidebar close --from-pane tmux:%7\" }
+";
+    let keymap = toml::from_str::<MachineConfig>(TOML)
+        .expect("rimz keymap")
+        .room_keymap();
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(2)), "rimz-7552");
+    state.with_keys_data(super::keys::KeysData {
+        room_keymap: keymap,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices: Vec::new(),
+    });
+
+    state.set_query("?card.close".to_owned());
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz sidebar close --from-pane tmux:%2 --session-name rimz-7552"
+    );
+    let (close_exec, close_hist) = state.selected_key_exec().expect("card close exec");
+    assert_eq!(
+        close_exec,
+        super::commands::CommandExec::Act(vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--from-pane".to_owned(),
+            "tmux:%2".to_owned(),
+            "--session-name".to_owned(),
+            "rimz-7552".to_owned(),
+        ])
+    );
+    assert_eq!(
+        close_hist,
+        Some(vec!["sidebar".to_owned(), "close".to_owned()])
+    );
+
+    state.set_query("?tab.close".to_owned());
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz sidebar close --tab --from-pane tmux:%2 --session-name rimz-7552"
+    );
+    let (tab_exec, tab_hist) = state.selected_key_exec().expect("tab close exec");
+    assert_eq!(
+        tab_exec,
+        super::commands::CommandExec::Act(vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--tab".to_owned(),
+            "--from-pane".to_owned(),
+            "tmux:%2".to_owned(),
+            "--session-name".to_owned(),
+            "rimz-7552".to_owned(),
+        ])
+    );
+    assert_eq!(
+        tab_hist,
+        Some(vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--tab".to_owned(),
+        ])
+    );
+
+    state.set_query("?--pane tmux:%9".to_owned());
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz sidebar close --pane tmux:%9 --session-name rimz-7552"
+    );
+
+    state.set_query("?--from-pane tmux:%7".to_owned());
+    assert_eq!(
+        state.footer_command().0,
+        "$ rimz sidebar close --from-pane tmux:%7 --session-name rimz-7552"
+    );
+    let (explicit_from_exec, explicit_from_hist) = state
+        .selected_key_exec()
+        .expect("explicit from-pane close exec");
+    assert_eq!(
+        explicit_from_exec,
+        super::commands::CommandExec::Act(vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--from-pane".to_owned(),
+            "tmux:%7".to_owned(),
+            "--session-name".to_owned(),
+            "rimz-7552".to_owned(),
+        ])
+    );
+    assert_eq!(
+        explicit_from_hist,
+        Some(vec![
+            "sidebar".to_owned(),
+            "close".to_owned(),
+            "--from-pane".to_owned(),
+            "tmux:%7".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn keys_unreachable_mode_omits_press_chord_and_also_entries() {
+    use rimz::config::MachineConfig;
+    use rimz::config::keys::KeyMode;
+    use rimz::config::keys::sidebar::SidebarKeymap;
+
+    let keymap =
+        toml::from_str::<MachineConfig>("[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n")
+            .expect("rimz keymap")
+            .room_keymap();
+    let mut state = PaletteState::new(Mode::Keys, None, "rimz-7552");
+    state.with_keys_data(super::keys::KeysData {
+        room_keymap: keymap,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices: Vec::new(),
+    });
+
+    let entries = state.entries();
+    let move_idx = entries
+        .iter()
+        .position(|e| {
+            e.key_row.as_deref().is_some_and(|r| {
+                matches!(
+                    r.group,
+                    super::keys::KeyGroup::Mode {
+                        mode: KeyMode::Move,
+                        ..
+                    }
+                ) && r.action_id == "pane.swap.left"
+            })
+        })
+        .expect("MOVE pane.swap.left row");
+    state.selected = move_idx;
+    assert_eq!(
+        state.footer_command(),
+        ("no key enters move mode".to_owned(), false),
+        "unreachable MOVE binding must not tell user to press bare h"
+    );
+
+    let prefix_swap = entries
+        .iter()
+        .find_map(|e| {
+            e.key_row.as_deref().filter(|r| {
+                matches!(
+                    r.group,
+                    super::keys::KeyGroup::Mode {
+                        mode: KeyMode::Prefix,
+                        ..
+                    }
+                ) && r.action_id == "pane.swap.left"
+            })
+        })
+        .expect("PREFIX pane.swap.left row");
+    assert!(
+        !prefix_swap.also.iter().any(|chord| chord == "h"),
+        "unreachable MOVE chord must not appear in also: {:?}",
+        prefix_swap.also
+    );
+
+    let prefix_exit = entries
+        .iter()
+        .find_map(|e| {
+            e.key_row.as_deref().filter(|r| {
+                matches!(
+                    r.group,
+                    super::keys::KeyGroup::Mode {
+                        mode: KeyMode::Prefix,
+                        ..
+                    }
+                ) && r.action_id == "mode.exit"
+            })
+        })
+        .expect("PREFIX mode.exit row");
+    assert!(
+        !prefix_exit
+            .also
+            .iter()
+            .any(|chord| chord == "Esc" || chord == "Enter"),
+        "unreachable MOVE Esc/Enter must not appear in also: {:?}",
+        prefix_exit.also
+    );
+}
+
+#[test]
+fn commands_reload_clears_pending_reload_warning_and_keys_row() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let make_pending = || {
+        let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+        state.with_settings(
+            QUICK_SETTINGS
+                .iter()
+                .map(|s| {
+                    let val = if s.key == "room.style" {
+                        CurrentValue::Set("rimz".to_owned())
+                    } else {
+                        CurrentValue::Unset
+                    };
+                    (s, val)
+                })
+                .collect(),
+        );
+        state.with_command_keymap(fixture_rimz_keymap(""));
+        state.with_command_history(Vec::new());
+        state.open_setting_picker_for_test("keys.keymap");
+        for ch in "vim".chars() {
+            state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+        }
+        let KeyOutcome::RunSettingWrite {
+            setting,
+            display_value,
+            is_unset,
+            ..
+        } = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10)
+        else {
+            panic!("expected RunSettingWrite");
+        };
+        state.begin_setting_write(super::settings::PendingSettingWrite {
+            setting,
+            display_value,
+            is_unset,
+        });
+        state.finish_act(super::output::ActOutcome::Success);
+        state
+    };
+
+    let mut via_output = make_pending();
+    via_output.set_query(">reload".to_owned());
+    via_output.open_output_view_from_commands(vec!["reload".to_owned()], true, false);
+    via_output.output_view_mut().expect("output view").status =
+        super::output::OutputStatus::Exited {
+            code: Some(0),
+            elapsed: Duration::from_millis(50),
+        };
+    via_output.finish_output_view_run();
+    via_output.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(
+        !via_output
+            .entries()
+            .iter()
+            .any(|e| e.id == "setting:reload"),
+        "Commands >reload exiting 0 must clear inline setting:reload row"
+    );
+    via_output.set_query("?".to_owned());
+    assert!(
+        !via_output.entries().iter().any(|e| e.id == "key:reload"),
+        "Commands >reload exiting 0 must clear Keys pending reload row"
+    );
+    assert!(
+        via_output.active_notice().is_none(),
+        "Commands >reload exiting 0 must clear Keys pending reload warning, got {:?}",
+        via_output.active_notice()
+    );
+
+    let mut via_act = make_pending();
+    via_act.begin_act(&["reload".to_owned()], "reload".to_owned());
+    via_act.finish_act(super::output::ActOutcome::Success);
+    via_act.set_query("?".to_owned());
+    assert!(
+        !via_act.entries().iter().any(|e| e.id == "key:reload"),
+        "Act reload exiting 0 without begin_reload_act must also clear Keys pending reload row"
+    );
+}
+
+#[test]
+fn setting_picker_printable_after_esc_returns_to_typing_and_filters() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let mut state = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    state.open_setting_picker_for_test("theme.scheme");
+    assert_eq!(state.input_mode, InputMode::Typing);
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+
+    state.handle_key(KeyCode::Char('t'), KeyModifiers::NONE, 10);
+    assert_eq!(
+        state.input_mode,
+        InputMode::Typing,
+        "printable after Esc in setting picker must return to Typing"
+    );
+    assert_eq!(
+        state.setting_picker().expect("setting picker state").filter,
+        "t"
+    );
+    let view = state
+        .resolve_setting_picker()
+        .expect("setting picker still open");
+    assert!(
+        !view.rows.is_empty()
+            && view
+                .rows
+                .iter()
+                .all(|row| row.value.display.to_ascii_lowercase().contains('t')),
+        "setting picker must filter by the typed printable character"
+    );
+}
+
+#[test]
+fn keys_sidebar_slot_family_also_lists_reachable_room_chords() {
+    use rimz::config::MachineConfig;
+    use rimz::config::keys::sidebar::SidebarKeymap;
+
+    let tmux_km =
+        toml::from_str::<MachineConfig>("[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"tmux\"\n")
+            .expect("tmux keymap")
+            .room_keymap();
+    let mut state = PaletteState::new(Mode::Keys, None, "rimz-7552");
+    state.with_keys_data(super::keys::KeysData {
+        room_keymap: tmux_km,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices: Vec::new(),
+    });
+    let entries = state.entries();
+    let slot_row = entries
+        .iter()
+        .find_map(|e| {
+            e.key_row
+                .as_deref()
+                .filter(|r| r.group == super::keys::KeyGroup::Sidebar && r.chord_display == "1…9")
+        })
+        .expect("IN THE SIDEBAR 1…9 row");
+    assert_eq!(
+        slot_row.also,
+        vec!["Ctrl+b 1…9".to_owned()],
+        "sidebar 1…9 family row must list reachable room card.slot.1..9 chords"
+    );
+
+    let rimz_km =
+        toml::from_str::<MachineConfig>("[room]\nstyle = \"rimz\"\n[keys]\nkeymap = \"rimz\"\n")
+            .expect("rimz keymap")
+            .room_keymap();
+    let mut rimz_state = PaletteState::new(Mode::Keys, None, "rimz-7552");
+    rimz_state.with_keys_data(super::keys::KeysData {
+        room_keymap: rimz_km,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices: Vec::new(),
+    });
+    let rimz_slot = rimz_state
+        .entries()
+        .into_iter()
+        .find_map(|e| {
+            e.key_row
+                .filter(|r| r.group == super::keys::KeyGroup::Sidebar && r.chord_display == "1…9")
+        })
+        .expect("IN THE SIDEBAR 1…9 row");
+    assert!(rimz_slot.also.is_empty());
+}
+
+#[test]
+fn keys_session_name_paths_matches_raw_cli_command() {
+    fn collect(
+        cmd: &clap::Command,
+        prefix: &[String],
+        out: &mut std::collections::BTreeSet<Vec<String>>,
+    ) {
+        let mut has_sub = false;
+        for sub in cmd.get_subcommands() {
+            if sub.get_name() == "help" {
+                continue;
+            }
+            has_sub = true;
+            let mut next = prefix.to_vec();
+            next.push(sub.get_name().to_owned());
+            collect(sub, &next, out);
+        }
+        if !has_sub
+            && !prefix.is_empty()
+            && cmd
+                .get_arguments()
+                .any(|arg| arg.get_long() == Some("session-name"))
+        {
+            out.insert(prefix.to_vec());
+        }
+    }
+
+    let mut actual = std::collections::BTreeSet::new();
+    collect(crate::cli::catalog::raw_cli_command(), &[], &mut actual);
+    let expected: std::collections::BTreeSet<Vec<String>> = super::keys::SESSION_NAME_PATHS
+        .iter()
+        .map(|path| path.iter().map(|part| (*part).to_owned()).collect())
+        .collect();
+    assert_eq!(
+        expected, actual,
+        "keys::SESSION_NAME_PATHS must match every CLI leaf declaring --session-name"
+    );
+}
+
+#[test]
+fn keys_tab_routing_groups_smart_case_enter_kinds_native_and_notices() {
+    use rimz::config::MachineConfig;
+    use rimz::config::keys::sidebar::SidebarKeymap;
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+    use rimz::ids::MuxName;
+
+    let mut cmds = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    cmds.set_query(">keys".to_owned());
+    let keys_idx = cmds
+        .entries()
+        .iter()
+        .position(|e| e.label == "keys")
+        .expect("keys command row");
+    cmds.selected = keys_idx;
+    assert_eq!(
+        cmds.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(cmds.mode(), Mode::Keys);
+    assert_eq!(cmds.query, "?");
+
+    let mut state = PaletteState::new(Mode::Keys, None, "rimz-7552");
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+s\" = \"pane.split.down\"
+\"Alt+y\" = { run = \"rimz worktree list\" }
+";
+    let keymap = toml::from_str::<MachineConfig>(TOML)
+        .expect("test keymap")
+        .room_keymap();
+    state.with_keys_data(super::keys::KeysData {
+        room_keymap: keymap,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices: vec![
+            "notice one".to_owned(),
+            "notice two".to_owned(),
+            "notice three".to_owned(),
+        ],
+    });
+    assert_eq!(
+        state.active_notice(),
+        Some(Notice {
+            tone: NoticeTone::Warn,
+            text: "notice one +2 more: rimz doctor".to_owned(),
+        })
+    );
+
+    let entries = state.entries();
+    let mut group_order = Vec::new();
+    for entry in &entries {
+        let row = entry.key_row.as_deref().expect("key row");
+        if let Some(heading) = row.group.header_label()
+            && group_order.last() != Some(&heading)
+        {
+            group_order.push(heading);
+        }
+    }
+    assert_eq!(
+        group_order,
+        vec!["NORMAL", "PREFIX", "RESIZE", "MOVE", "IN THE SIDEBAR"]
+    );
+    assert!(
+        entries.iter().any(|e| e
+            .key_row
+            .as_deref()
+            .is_some_and(|r| r.chord_display == "Alt+1…9")),
+        "tab.terminal.1..9 must collapse into Alt+1…9"
+    );
+    assert!(
+        entries.iter().any(|e| e
+            .key_row
+            .as_deref()
+            .is_some_and(|r| r.chord_display == "1…9")),
+        "sidebar card slots 1..9 must collapse into 1…9"
+    );
+
+    assert_eq!(
+        state.entries()[0].key_row.as_deref().unwrap().action_id,
+        "palette.cards"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.mode(), Mode::Cards);
+
+    state.set_query("?J".to_owned());
+    let upper_chords: Vec<String> = state
+        .entries()
+        .iter()
+        .filter_map(|e| e.key_row.as_deref().map(|r| r.chord_display.clone()))
+        .collect();
+    assert!(upper_chords.contains(&"Alt+J".to_owned()));
+    assert!(!upper_chords.contains(&"Alt+j".to_owned()));
+
+    state.set_query("?prefix ?".to_owned());
+    let help_entries = state.entries();
+    assert_eq!(
+        help_entries[0].key_row.as_deref().unwrap().action_id,
+        "keys.help"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.mode(), Mode::Keys);
+
+    state.set_query("?alt s".to_owned());
+    let split_entries = state.entries();
+    assert_eq!(
+        split_entries[0].key_row.as_deref().unwrap().action_id,
+        "pane.split.down"
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue,
+        "mux key must never run from Keys tab"
+    );
+    assert!(!state.closed);
+
+    state.set_query("?worktree list".to_owned());
+    let custom_outcome = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(
+        custom_outcome,
+        KeyOutcome::Activate,
+        "custom run binding must dispatch Activate"
+    );
+
+    let mut native = PaletteState::new(Mode::Keys, None, "rimz-7552").with_mux(MuxName::Zellij);
+    native.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    let native_km = toml::from_str::<MachineConfig>("[room]\nstyle = \"native\"\n")
+        .expect("native keymap")
+        .room_keymap();
+    native.with_keys_data(super::keys::KeysData {
+        room_keymap: native_km,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices: Vec::new(),
+    });
+    let native_entries = native.entries();
+    assert!(
+        native_entries.iter().any(|e| {
+            matches!(
+                e.key_row.as_deref().map(|r| &r.kind),
+                Some(super::keys::KeyRowKind::NativeRoomStyle)
+            )
+        }),
+        "native style Keys tab must include selectable Room style row"
+    );
+    assert_eq!(
+        super::keys::native_style_note_lines(MuxName::Zellij)[1],
+        "every other key is your zellij config's own."
+    );
+    let room_style_idx = native_entries
+        .iter()
+        .position(|e| {
+            matches!(
+                e.key_row.as_deref().map(|r| &r.kind),
+                Some(super::keys::KeyRowKind::NativeRoomStyle)
+            )
+        })
+        .expect("Room style row");
+    native.selected = room_style_idx;
+    assert_eq!(
+        native.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert!(
+        native.resolve_setting_picker().is_some(),
+        "Enter on native Room style row must open room.style picker"
     );
 }

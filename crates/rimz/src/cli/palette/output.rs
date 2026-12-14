@@ -34,6 +34,7 @@ pub(super) enum OutputOrigin {
         entry: Option<&'static CatalogEntry>,
         form_args: Vec<String>,
     },
+    Keys,
     CardActions(Box<CardActionsState>),
 }
 
@@ -43,7 +44,7 @@ impl OutputOrigin {
             Self::Commands { entry, .. } => {
                 entry.is_some_and(|e| e.args.iter().any(|arg| !is_session_name_arg(arg)))
             }
-            Self::CardActions(_) => false,
+            Self::Keys | Self::CardActions(_) => false,
         }
     }
 }
@@ -796,17 +797,33 @@ fn poll_into_locked<'a>(
     (changed, false)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ActFailureFormat {
+    Standard,
+    RawFirstLine,
+}
+
 pub(super) struct RunningAct {
     child: StreamChild,
     command_path: String,
+    failure_format: ActFailureFormat,
 }
 
 impl RunningAct {
     pub(super) fn spawn(command: Command, command_path: String) -> io::Result<Self> {
+        Self::spawn_with_format(command, command_path, ActFailureFormat::Standard)
+    }
+
+    pub(super) fn spawn_with_format(
+        command: Command,
+        command_path: String,
+        failure_format: ActFailureFormat,
+    ) -> io::Result<Self> {
         let child = StreamChild::spawn(command)?;
         Ok(Self {
             child,
             command_path,
+            failure_format,
         })
     }
 
@@ -845,13 +862,17 @@ impl RunningAct {
                         }
                         joined.push_str(line);
                     }
-                    ActOutcome::Failed {
-                        notice: format_act_failure_notice(
+                    let notice = match self.failure_format {
+                        ActFailureFormat::Standard => {
+                            format_act_failure_notice(&self.command_path, status.code(), &joined)
+                        }
+                        ActFailureFormat::RawFirstLine => format_setting_failure_notice(
                             &self.command_path,
                             status.code(),
                             &joined,
                         ),
-                    }
+                    };
+                    ActOutcome::Failed { notice }
                 }
                 EndKind::Canceled => ActOutcome::Canceled {
                     command_path: self.command_path.clone(),
@@ -918,6 +939,19 @@ pub(super) fn format_act_failure_notice(
     }
 }
 
+pub(super) fn format_setting_failure_notice(
+    command_path: &str,
+    exit_code: Option<i32>,
+    output_text: &str,
+) -> String {
+    let stripped = anstream::adapter::strip_str(output_text).to_string();
+    match (extract_error_line(&stripped), exit_code) {
+        (Some(reason), _) => reason,
+        (None, Some(code)) => format!("{command_path} exited {code}"),
+        (None, None) => format!("{command_path} terminated by signal"),
+    }
+}
+
 pub(super) fn format_handoff_banner(
     cmd_display: &str,
     status: &io::Result<ExitStatus>,
@@ -968,6 +1002,7 @@ pub(super) fn render_output_input(
     };
     let (sigil, parent_label) = match &view.origin {
         OutputOrigin::Commands { .. } => (">", view.command_path.clone()),
+        OutputOrigin::Keys => ("?", view.command_path.clone()),
         OutputOrigin::CardActions(actions) => (
             "",
             format!("{} › {}", actions.input_label(), view.command_path),

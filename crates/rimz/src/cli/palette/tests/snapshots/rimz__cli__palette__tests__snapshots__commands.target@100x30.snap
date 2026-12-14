@@ -2,8 +2,8 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                                                            rimz-7552
- > █                                                                                            202
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > █                                                                                            210
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  FOR @level-kernel · claude  ⢿ working                    │ agents restart
   pane focus           Jump to a pane                     │ Stop an agent and relaunch it in place,
@@ -17,18 +17,18 @@ expression: buffer_text(&buffer)
   worktree list        List RimZ-owned worktrees          │ ───────────────────────────────────────
   stats --window week  Spend, token activity, and agent…  │   target  @level-kernel · claude
   doctor               Environment and backend report     │           ⢿ working
- OPEN AND CONNECT ROOMS                                   │   then    Replaces @level-kernel's
-  sessions             Full-screen picker: live rooms, …  │           process in its pane and
-  remote ports         Show automatic port forwards for…  │           resumes the same provider
-  remote add …         Save a named remote target         │           session when it can, else
-  remote update …      Change a saved remote target or …  │           starts fresh.
-  remote setup …       Install rimz on a remote alias, …  │   key     none bound
-  remote rm …          Delete a saved remote alias        │
-  remote rename …      Rename a saved remote alias        │
-  remote list          List saved remote aliases          │
-  web open             Open the current workspace's web…  │
-  web url              Print the current workspace's we…  │
-  web share            Share one live room as an unauth…  │
-  web unshare          Stop sharing one room or every r… ↓│
+ SETTINGS                                                 │   then    Replaces @level-kernel's
+  Theme                TokyoNight Night · default         │           process in its pane and
+  Theme style          default                            │           resumes the same provider
+  Colour depth         auto · default                     │           session when it can, else
+  Sidebar width        auto · default                     │           starts fresh.
+  Card density         auto · default                     │   key     none bound
+  Pets                 off · default                      │
+  Room style           native · default                   │
+  Keymap               rimz · unused under native         │
+ OPEN AND CONNECT ROOMS                                   │
+  sessions             Full-screen picker: live rooms, …  │
+  remote ports         Show automatic port forwards for…  │
+  remote add …         Save a named remote target        ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
  $ rimz agents restart @level-kernel#root                       ⏎ restart  ⇥ arguments  esc for j/k

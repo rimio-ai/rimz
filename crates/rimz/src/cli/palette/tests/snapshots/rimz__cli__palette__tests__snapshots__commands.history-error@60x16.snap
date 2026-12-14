@@ -2,8 +2,8 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                    rimz-7552
- > █                                                    199
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > █                                                    207
  FOR @level-kernel · claude  ? waiting 4m
 ▶ pane focus           Jump to a pane
   agents show          Show one agent card
@@ -12,9 +12,9 @@ expression: buffer_text(&buffer)
   agents compact       Compact an agent's context at its …
   agents restart       Stop an agent and relaunch it in p…
   agents stop          Stop a supervised run or close an …
- OPEN AND CONNECT ROOMS
-  sessions             Full-screen picker: live rooms, th…
-  remote ports         Show automatic port forwards for t…
-  remote add …         Save a named remote target          ↓
+ SETTINGS
+  Theme                TokyoNight Night · default
+  Theme style          default
+  Colour depth         auto · default                      ↓
  ⚠ command history unreadable: /home/user/.rimz/command-his…
  $ rimz pane focus @level-kernel         ⏎ run  ⇥ arguments

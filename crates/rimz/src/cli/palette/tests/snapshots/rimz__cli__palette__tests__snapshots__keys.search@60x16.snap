@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New   > Commands  [? Keys]           rimz-7552
+ ? card█                                                 14
+ NORMAL
+▶ Alt+/    Agents palette                          palette
+  Alt+j    Next card                     sidebar walk next
+  Alt+k    Previous card                 sidebar walk prev
+  Alt+;    Last card                          sidebar last
+  Alt+x    Close card                        sidebar close
+  Alt+T    Reopen closed card               sidebar reopen
+ PREFIX                                        Alt+p, then
+  /        Agents palette                          palette
+  x        Close card                        sidebar close
+  u        Reopen closed card               sidebar reopen
+ IN THE SIDEBAR                                            ↓
+ palette.cards · also Alt+p /
+ opens the Agents tab                   ⏎ open  esc for j/k

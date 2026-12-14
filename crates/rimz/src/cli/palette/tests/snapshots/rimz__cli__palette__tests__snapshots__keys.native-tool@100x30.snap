@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New   > Commands  [? Keys]                                                   rimz-7552
+ ? split█                                                                                         4
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NORMAL                                                   │ Split pane down
+▶ Alt+s    Split pane down                          tmux  │ pane.split.down · normal mode
+  Alt+v    Split pane right                         tmux  │ ───────────────────────────────────────
+ PREFIX                                      Alt+p, then  │   runs    tmux's own split, in the pane
+  s        Split pane down                          tmux  │           you press it in
+  v        Split pane right                         tmux  │   sidebar rimz sidebar split down
+                                                          │   also    Alt+p s
+                                                          │   from    your [keys.bind.normal]
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ press Alt+s in your pane                                                               esc for j/k

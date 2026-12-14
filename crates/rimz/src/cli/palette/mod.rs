@@ -3,6 +3,7 @@
 mod actions;
 mod command_form;
 mod commands;
+mod keys;
 mod launch;
 mod model;
 mod new_draft;
@@ -11,6 +12,7 @@ mod picker;
 mod plan;
 mod prompt_editor;
 mod score;
+mod settings;
 mod ui;
 
 #[cfg(test)]
@@ -68,10 +70,11 @@ use model::{
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
 use output::{
-    ActOutcome, ActPoll, RunningAct, RunningOutput, command_path_for_args,
+    ActFailureFormat, ActOutcome, ActPoll, RunningAct, RunningOutput, command_path_for_args,
     format_act_failure_notice, format_handoff_banner,
 };
 use plan::{ExplainChildOutcome, RunningExplain};
+use settings::PendingSettingWrite;
 use ui::{PaletteTheme, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -378,6 +381,7 @@ enum SeedMode {
     Commands,
     Worktrees,
     New,
+    Keys,
 }
 
 impl SeedMode {
@@ -386,6 +390,7 @@ impl SeedMode {
             Self::Cards | Self::Worktrees => Mode::Cards,
             Self::Commands => Mode::Commands,
             Self::New => Mode::New,
+            Self::Keys => Mode::Keys,
         }
     }
 
@@ -395,6 +400,7 @@ impl SeedMode {
             Self::Commands => "commands",
             Self::Worktrees => "worktrees",
             Self::New => "new",
+            Self::Keys => "keys",
         }
     }
 }
@@ -405,6 +411,7 @@ enum Mode {
     Cards,
     Commands,
     New,
+    Keys,
 }
 
 impl Mode {
@@ -412,6 +419,7 @@ impl Mode {
         match query.chars().next() {
             Some('>') => Self::Commands,
             Some('+') => Self::New,
+            Some('?') => Self::Keys,
             _ => Self::Cards,
         }
     }
@@ -421,13 +429,14 @@ impl Mode {
             Self::Cards => "",
             Self::Commands => ">",
             Self::New => "+",
+            Self::Keys => "?",
         }
     }
 }
 
 #[derive(Debug, Args)]
 pub(super) struct PaletteArgs {
-    /// Seed the query: cards, > commands, # worktrees, or + new agent.
+    /// Seed the query: cards, > commands, # worktrees, + new agent, or ? keys.
     #[arg(long, value_enum, default_value = "cards")]
     mode: SeedMode,
     /// Address this room rather than the current directory's room.
@@ -964,6 +973,19 @@ fn open_palette_state(mode: SeedMode, opener: Option<PaneId>, session_name: &str
     state
 }
 
+fn resolve_palette_theme(
+    config: &ThemeConfig,
+    no_color: bool,
+    detected_truecolor: &mut Option<bool>,
+) -> PaletteTheme {
+    let truecolor = if !no_color && matches!(config.effective_theme_mode(), ThemeMode::Auto) {
+        *detected_truecolor.get_or_insert_with(rimz::tui::truecolor)
+    } else {
+        false
+    };
+    PaletteTheme::resolve(config, truecolor, no_color)
+}
+
 fn run_terminal(
     ctx: &Ctx,
     mode: SeedMode,
@@ -986,12 +1008,12 @@ fn run_terminal(
         cursor::MoveTo(0, 0)
     )?;
     let no_color = rimz::tui::no_color();
-    let theme_config = ThemeConfig::load_lenient();
-    let truecolor = !no_color
-        && matches!(theme_config.effective_theme_mode(), ThemeMode::Auto)
-        && rimz::tui::truecolor();
-    let theme = PaletteTheme::resolve(&theme_config, truecolor, no_color);
-    let mut state = open_palette_state(mode, opener, &ctx.workspace.session_name);
+    let mut saved_theme_config = ThemeConfig::load_lenient();
+    let mut detected_truecolor: Option<bool> = None;
+    let mut saved_theme =
+        resolve_palette_theme(&saved_theme_config, no_color, &mut detected_truecolor);
+    let mut preview_theme_cache: Option<(String, PaletteTheme)> = None;
+    let mut state = open_palette_state(mode, opener, &ctx.workspace.session_name).with_mux(mux);
     let last_launch = ctx.runtime().palette_last_launch_path();
     let mut running_launch: Option<RunningLaunch> = None;
     let mut running_explain: Option<RunningExplain> = None;
@@ -1044,7 +1066,10 @@ fn run_terminal(
     }
     // Opening in `+` draws the empty launch frame before reading the room snapshot or waiting
     // on profiles, overlapping the first snapshot read with the launch worker.
-    let mut driver = LoopDriver::new(mode == SeedMode::New && !repeat, next_refresh);
+    let mut driver = LoopDriver::new(
+        matches!(mode, SeedMode::New | SeedMode::Keys) && !repeat,
+        next_refresh,
+    );
     loop {
         let now = Instant::now();
         driver.poll_launch_at(&mut running_launch, &last_launch, &mut state, Some(now));
@@ -1058,6 +1083,7 @@ fn run_terminal(
             driver.mark_dirty(changed);
             if finished {
                 running_output = None;
+                state.finish_output_view_run();
             }
         }
         if let Some(running) = running_act.as_ref() {
@@ -1096,6 +1122,16 @@ fn run_terminal(
         }
         if state.mode() == Mode::Commands {
             driver.mark_dirty(state.ensure_commands_loaded(Timestamp::now()));
+        }
+        if state.mode() == Mode::Keys {
+            driver.mark_dirty(state.ensure_keys_loaded());
+        }
+        if state.take_theme_reload_needed() {
+            saved_theme_config = ThemeConfig::load_lenient();
+            saved_theme =
+                resolve_palette_theme(&saved_theme_config, no_color, &mut detected_truecolor);
+            preview_theme_cache = None;
+            driver.mark_dirty(true);
         }
         if let Some((req_id, completer)) = state.take_pending_command_completer() {
             command_completer_loader.request(req_id, completer);
@@ -1170,7 +1206,25 @@ fn run_terminal(
             };
             driver.next_refresh = after_refresh + refresh_gap;
         }
-        let (drew, preview_needed) = driver.draw_if_dirty(&mut terminal, &mut state, &theme)?;
+        let active_theme = if let Some(scheme_name) = state.preview_theme_scheme() {
+            let needs_rebuild = preview_theme_cache
+                .as_ref()
+                .is_none_or(|(cached, _)| cached != &scheme_name);
+            if needs_rebuild {
+                let mut preview_cfg = saved_theme_config.clone();
+                preview_cfg.scheme = Some(scheme_name.clone());
+                let resolved =
+                    resolve_palette_theme(&preview_cfg, no_color, &mut detected_truecolor);
+                preview_theme_cache = Some((scheme_name, resolved));
+            }
+            preview_theme_cache
+                .as_ref()
+                .map_or(&saved_theme, |(_, resolved)| resolved)
+        } else {
+            &saved_theme
+        };
+        let (drew, preview_needed) =
+            driver.draw_if_dirty(&mut terminal, &mut state, active_theme)?;
         if driver.defer_first_refresh {
             driver.defer_first_refresh = false;
             let (changed, snapshot) = refresh(&mut state, &mut reader, ctx);
@@ -1329,6 +1383,25 @@ fn run_terminal(
                 }
                 driver.mark_dirty(true);
             }
+            KeyOutcome::RunSettingWrite {
+                setting,
+                argv,
+                display_value,
+                is_unset,
+            } => {
+                running_act = spawn_setting_write_in_frame(
+                    ctx,
+                    mux,
+                    PendingSettingWrite {
+                        setting,
+                        display_value,
+                        is_unset,
+                    },
+                    &argv,
+                    &mut state,
+                );
+                driver.mark_dirty(true);
+            }
             KeyOutcome::AnswerLaunch(answer) => {
                 if let Some(running) = running_launch.as_mut() {
                     if !answer {
@@ -1368,88 +1441,129 @@ fn run_terminal(
                 }
             }
             KeyOutcome::Activate => {
-                if state.mode() == Mode::Commands && state.takeover().is_none() {
-                    if let Some(exec) = state.selected_command_exec() {
+                let command_exec = if state.mode() == Mode::Commands && state.takeover().is_none() {
+                    state.selected_command_exec().map(|exec| {
                         let should_record = exec.records_history();
-                        match exec {
-                            CommandExec::OpenNew {
-                                seed_query,
-                                prefer_team,
-                            } => {
-                                state.open_new_from_commands(seed_query, prefer_team);
-                                driver.mark_dirty(true);
-                            }
-                            CommandExec::OpenKeys { args } => {
-                                state.open_output_view_from_commands(args.clone(), false, false);
-                                running_output = spawn_output_in_frame(
-                                    ctx,
-                                    mux,
-                                    &args,
-                                    driver.body_width,
-                                    &mut state,
-                                );
-                                driver.mark_dirty(true);
-                            }
-                            CommandExec::Act(args) => {
-                                if should_record {
-                                    state.record_command_run(&args, Timestamp::now());
-                                }
-                                running_act = spawn_act_in_frame(ctx, mux, &args, &mut state);
-                                driver.mark_dirty(true);
-                            }
-                            CommandExec::Output(args) => {
-                                if should_record {
-                                    state.record_command_run(&args, Timestamp::now());
-                                }
-                                state.open_output_view_from_commands(args.clone(), true, false);
-                                running_output = spawn_output_in_frame(
-                                    ctx,
-                                    mux,
-                                    &args,
-                                    driver.body_width,
-                                    &mut state,
-                                );
-                                driver.mark_dirty(true);
-                            }
-                            CommandExec::Stream(args) => {
-                                if should_record {
-                                    state.record_command_run(&args, Timestamp::now());
-                                }
-                                state.open_output_view_from_commands(args.clone(), true, true);
-                                running_output = spawn_output_in_frame(
-                                    ctx,
-                                    mux,
-                                    &args,
-                                    driver.body_width,
-                                    &mut state,
-                                );
-                                driver.mark_dirty(true);
-                            }
-                            CommandExec::Terminal { args, after } => {
-                                if should_record {
-                                    state.record_command_run(&args, Timestamp::now());
-                                }
-                                let should_close = run_terminal_handoff(
-                                    ctx,
-                                    mux,
-                                    &args,
-                                    after,
-                                    &theme,
-                                    &mut guard,
-                                    &mut terminal,
-                                )?;
-                                if should_close {
-                                    return Ok(());
-                                }
-                                driver.next_refresh = Instant::now();
-                                driver.mark_dirty(true);
-                            }
+                        (exec, None, should_record, true)
+                    })
+                } else if state.mode() == Mode::Keys && state.takeover().is_none() {
+                    state.selected_key_exec().map(|(exec, history_args)| {
+                        let should_record = history_args.is_some();
+                        (exec, history_args, should_record, false)
+                    })
+                } else {
+                    None
+                };
+                if let Some((exec, history_args, should_record, from_commands)) = command_exec {
+                    match exec {
+                        CommandExec::OpenNew {
+                            seed_query,
+                            prefer_team,
+                        } => {
+                            state.open_new_from_commands(seed_query, prefer_team);
+                            driver.mark_dirty(true);
                         }
-                        continue;
+                        CommandExec::OpenKeys { .. } => {
+                            state.set_query("?".to_owned());
+                            driver.mark_dirty(true);
+                        }
+                        CommandExec::Act(args) => {
+                            if should_record {
+                                state.record_command_run(
+                                    history_args.as_deref().unwrap_or(&args),
+                                    Timestamp::now(),
+                                );
+                            }
+                            running_act = spawn_act_in_frame(ctx, mux, &args, &mut state);
+                            driver.mark_dirty(true);
+                        }
+                        CommandExec::Output(args) => {
+                            if should_record {
+                                state.record_command_run(
+                                    history_args.as_deref().unwrap_or(&args),
+                                    Timestamp::now(),
+                                );
+                            }
+                            if from_commands {
+                                state.open_output_view_from_commands(
+                                    args.clone(),
+                                    should_record,
+                                    false,
+                                );
+                            } else {
+                                state.open_output_view_from_keys(
+                                    args.clone(),
+                                    should_record,
+                                    false,
+                                );
+                            }
+                            running_output = spawn_output_in_frame(
+                                ctx,
+                                mux,
+                                &args,
+                                driver.body_width,
+                                &mut state,
+                            );
+                            driver.mark_dirty(true);
+                        }
+                        CommandExec::Stream(args) => {
+                            if should_record {
+                                state.record_command_run(
+                                    history_args.as_deref().unwrap_or(&args),
+                                    Timestamp::now(),
+                                );
+                            }
+                            if from_commands {
+                                state.open_output_view_from_commands(
+                                    args.clone(),
+                                    should_record,
+                                    true,
+                                );
+                            } else {
+                                state.open_output_view_from_keys(args.clone(), should_record, true);
+                            }
+                            running_output = spawn_output_in_frame(
+                                ctx,
+                                mux,
+                                &args,
+                                driver.body_width,
+                                &mut state,
+                            );
+                            driver.mark_dirty(true);
+                        }
+                        CommandExec::Terminal { args, after } => {
+                            if should_record {
+                                state.record_command_run(
+                                    history_args.as_deref().unwrap_or(&args),
+                                    Timestamp::now(),
+                                );
+                            }
+                            let should_close = run_terminal_handoff(
+                                ctx,
+                                mux,
+                                &args,
+                                after,
+                                &saved_theme,
+                                &mut guard,
+                                &mut terminal,
+                            )?;
+                            if should_close {
+                                return Ok(());
+                            }
+                            driver.next_refresh = Instant::now();
+                            driver.mark_dirty(true);
+                        }
                     }
-                    if !state.selected_is_continue_launch() {
-                        continue;
-                    }
+                    continue;
+                }
+                if state.mode() == Mode::Commands
+                    && state.takeover().is_none()
+                    && !state.selected_is_continue_launch()
+                {
+                    continue;
+                }
+                if state.mode() == Mode::Keys && state.takeover().is_none() {
+                    continue;
                 }
                 let Some(action) = state.selected_action() else {
                     continue;
@@ -1944,6 +2058,36 @@ fn spawn_act_in_frame(
     };
     let command = child_command(&program, &ctx.workspace, mux, args);
     match RunningAct::spawn(command, command_path) {
+        Ok(running) => Some(running),
+        Err(error) => {
+            state.finish_act(ActOutcome::Failed {
+                notice: format!("could not start: {error}"),
+            });
+            None
+        }
+    }
+}
+
+fn spawn_setting_write_in_frame(
+    ctx: &Ctx,
+    mux: MuxName,
+    pending: PendingSettingWrite,
+    args: &[String],
+    state: &mut PaletteState,
+) -> Option<RunningAct> {
+    let command_path = format!("config set {}", pending.setting.key);
+    state.begin_setting_write(pending);
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => {
+            state.finish_act(ActOutcome::Failed {
+                notice: format!("could not start: {error}"),
+            });
+            return None;
+        }
+    };
+    let command = child_command(&program, &ctx.workspace, mux, args);
+    match RunningAct::spawn_with_format(command, command_path, ActFailureFormat::RawFirstLine) {
         Ok(running) => Some(running),
         Err(error) => {
             state.finish_act(ActOutcome::Failed {

@@ -17,9 +17,10 @@ use rimz::agents::{
     single_line_description,
 };
 use rimz::config::keys::RoomKeymap;
+use rimz::config::quick::{CurrentValue, QuickSetting};
 use rimz::config::tiers::ModelTier;
 use rimz::config::{AnimationRole, CombinationKey, MachineConfig};
-use rimz::ids::PaneId;
+use rimz::ids::{MuxName, PaneId};
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::store::snapshot::{
     AgentCard, CardDescription, InboxKey, InboxTier, NeedsYou, NeedsYouAsk, PrStack, ProcessCard,
@@ -52,10 +53,14 @@ use super::command_form::{
 };
 pub(super) use super::commands::CommandGroup;
 use super::commands::{
-    CommandCatalogCache, CommandExec, CommandHistoryState, CommandRowData, build_command_entries,
-    command_args_with_session, effective_run_for_args, initial_command_selection,
-    is_teams_launch_args, record_palette_command, seed_new_query_for_args,
-    target_address_for_history,
+    CommandCatalogCache, CommandEntriesInput, CommandExec, CommandHistoryState, CommandRowData,
+    CommandRowKind, build_command_entries, command_args_with_session, effective_run_for_args,
+    initial_command_selection, is_teams_launch_args, record_palette_command,
+    seed_new_query_for_args, target_address_for_history,
+};
+use super::keys::{
+    KeyRowData, KeyRowKind, KeysData, PENDING_RELOAD_NOTICE, build_key_entries,
+    format_resolver_notice,
 };
 use super::launch::{
     ContinueFocusTarget, ContinuePlan, ContinueReason, ContinueReport, ContinueRunKind,
@@ -91,6 +96,10 @@ pub(super) use super::score::fuzzy_score;
 use super::score::{
     CardField, ClosedField, ProfileField, RecentField, TeamField, score_card, score_closed,
     score_profile, score_recent, score_team, score_worktree_scope,
+};
+use super::settings::{
+    PendingSettingWrite, SettingPickerState, SettingPickerView, SettingsState,
+    build_setting_picker_view, is_keymap_key, is_theme_key, setting_by_key, setting_row_footer,
 };
 use super::ui::ScrollState;
 
@@ -794,6 +803,7 @@ pub(super) struct Entry {
     pub(super) highlight: Option<MatchHighlight>,
     pub(super) action: Option<Action>,
     pub(super) command_row: Option<Box<CommandRowData>>,
+    pub(super) key_row: Option<Box<KeyRowData>>,
 }
 
 pub(super) const REPEAT_NONE_NOTICE: &str =
@@ -1980,16 +1990,26 @@ fn default_commands_cache() -> &'static Arc<CommandCatalogCache> {
     CACHE.get_or_init(|| Arc::new(CommandCatalogCache::build(RoomKeymap::default())))
 }
 
+fn default_keys_data() -> &'static Arc<KeysData> {
+    static DATA: OnceLock<Arc<KeysData>> = OnceLock::new();
+    DATA.get_or_init(|| Arc::new(KeysData::from_machine(&MachineConfig::default())))
+}
+
 #[cfg(test)]
 pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<Entry> {
     let wrapped = target.map(|card| ActionTarget::LiveCard(Box::new(card.clone())));
+    let settings = SettingsState::default();
     build_command_entries(
         "",
-        default_commands_cache(),
-        wrapped.as_ref(),
-        &TeamSeatLoadState::NotNeeded,
-        &[],
-        session,
+        CommandEntriesInput {
+            cache: default_commands_cache(),
+            target: wrapped.as_ref(),
+            team_load: &TeamSeatLoadState::NotNeeded,
+            history: &[],
+            settings: &settings,
+            reload_after_setting: None,
+            session,
+        },
     )
 }
 
@@ -2036,6 +2056,7 @@ fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
             effect: Effect::Act,
         }),
         command_row: None,
+        key_row: None,
     }
 }
 
@@ -2058,6 +2079,7 @@ fn rowless_group_entry(group: &RoomGroup) -> Entry {
         highlight: None,
         action: None,
         command_row: None,
+        key_row: None,
     }
 }
 
@@ -2094,6 +2116,7 @@ fn closed_entry(row: &ClosedRow, highlight: Option<MatchHighlight>) -> Entry {
         highlight,
         action: None,
         command_row: None,
+        key_row: None,
     }
 }
 
@@ -2131,6 +2154,12 @@ pub(super) enum KeyOutcome {
     CancelOutput,
     RerunOutput,
     CancelAct,
+    RunSettingWrite {
+        setting: &'static QuickSetting,
+        argv: Vec<String>,
+        display_value: String,
+        is_unset: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2421,6 +2450,7 @@ pub(super) fn add_existing_to_team_query(raw: &str, name: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NoticeTone {
     Muted,
+    Success,
     Warn,
     Alarm,
 }
@@ -2506,6 +2536,15 @@ pub(super) struct PaletteState {
     pub(super) command_field: Option<CommandFieldState>,
     commands_cache: Option<Arc<CommandCatalogCache>>,
     command_history: CommandHistoryState,
+    settings: SettingsState,
+    setting_picker: Option<SettingPickerState>,
+    keys_data: Option<Arc<KeysData>>,
+    mux: MuxName,
+    pending_setting_write: Option<PendingSettingWrite>,
+    theme_reload_needed: bool,
+    reload_after_setting: Option<&'static str>,
+    pending_reload_keys: bool,
+    reload_act_in_flight: bool,
     command_completer_seq: u64,
     command_completer_pending: Option<(u64, CompleterId)>,
     takeover: Option<BodyTakeover>,
@@ -2558,6 +2597,15 @@ impl PaletteState {
             command_field: None,
             commands_cache: None,
             command_history: CommandHistoryState::Unloaded,
+            settings: SettingsState::Unloaded,
+            setting_picker: None,
+            keys_data: None,
+            mux: MuxName::Tmux,
+            pending_setting_write: None,
+            theme_reload_needed: false,
+            reload_after_setting: None,
+            pending_reload_keys: false,
+            reload_act_in_flight: false,
             command_completer_seq: 0,
             command_completer_pending: None,
             takeover: None,
@@ -2632,11 +2680,72 @@ impl PaletteState {
         self.act_running.is_some()
     }
 
+    pub(super) fn with_mux(mut self, mux: MuxName) -> Self {
+        self.mux = mux;
+        self
+    }
+
+    pub(super) fn mux(&self) -> MuxName {
+        self.mux
+    }
+
+    pub(super) fn settings(&self) -> &SettingsState {
+        &self.settings
+    }
+
+    pub(super) fn setting_picker(&self) -> Option<&SettingPickerState> {
+        self.setting_picker.as_ref()
+    }
+
+    pub(super) fn setting_picker_mut(&mut self) -> Option<&mut SettingPickerState> {
+        self.setting_picker.as_mut()
+    }
+
+    pub(super) fn keys_data(&self) -> &KeysData {
+        self.keys_data
+            .as_deref()
+            .unwrap_or_else(|| default_keys_data().as_ref())
+    }
+
+    pub(super) fn resolve_setting_picker(&self) -> Option<SettingPickerView> {
+        let picker = self.setting_picker.as_ref()?;
+        let current = self.settings.value_of(picker.setting.key);
+        Some(build_setting_picker_view(picker, current))
+    }
+
+    pub(super) fn preview_theme_scheme(&self) -> Option<String> {
+        let picker = self.setting_picker.as_ref()?;
+        if picker.setting.key != "theme.scheme" {
+            return None;
+        }
+        let view = self.resolve_setting_picker()?;
+        view.selected_row().map(|row| row.value.display.clone())
+    }
+
+    pub(super) fn take_theme_reload_needed(&mut self) -> bool {
+        std::mem::take(&mut self.theme_reload_needed)
+    }
+
     pub(super) fn begin_act(&mut self, args: &[String], command_path: String) {
         let cmd = command_line(args);
         let display_command = cmd.strip_prefix("rimz ").unwrap_or(&cmd).to_owned();
+        self.begin_act_with_display(display_command, command_path);
+    }
+
+    pub(super) fn begin_act_with_display(&mut self, display_command: String, command_path: String) {
         self.notice = None;
         self.act_running = Some(ActRunningState::starting(display_command, command_path));
+    }
+
+    pub(super) fn begin_setting_write(&mut self, pending: PendingSettingWrite) {
+        let display = format!("setting {}…", pending.setting.key);
+        let command_path = format!("config set {}", pending.setting.key);
+        self.pending_setting_write = Some(pending);
+        self.begin_act_with_display(display, command_path);
+    }
+
+    pub(super) fn begin_reload_act(&mut self) {
+        self.reload_act_in_flight = true;
     }
 
     pub(super) fn tick_act(&mut self, elapsed: Duration, frame: usize, canceling: bool) -> bool {
@@ -2661,9 +2770,87 @@ impl PaletteState {
     }
 
     pub(super) fn finish_act(&mut self, outcome: ActOutcome) {
-        self.act_running = None;
+        let finished_path = self.act_running.take().map(|running| running.command_path);
+        if let Some(pending) = self.pending_setting_write.take() {
+            match outcome {
+                ActOutcome::Success => {
+                    let return_input_mode = self
+                        .setting_picker
+                        .take()
+                        .map_or(InputMode::Typing, |picker| picker.return_input_mode);
+                    self.input_mode = return_input_mode;
+                    if self.settings.is_in_memory() {
+                        let next_value = if pending.is_unset {
+                            CurrentValue::Unset
+                        } else {
+                            CurrentValue::Set(pending.display_value.clone())
+                        };
+                        self.settings
+                            .apply_in_memory(pending.setting.key, next_value);
+                    } else {
+                        self.settings.reload_from_disk();
+                    }
+                    if is_theme_key(pending.setting.key) {
+                        self.theme_reload_needed = true;
+                    }
+                    if is_keymap_key(pending.setting.key) && !self.settings.is_in_memory() {
+                        let machine = MachineConfig::load_settings_lenient();
+                        if self.commands_cache.is_some() {
+                            self.commands_cache =
+                                Some(Arc::new(CommandCatalogCache::build(machine.room_keymap())));
+                        }
+                        self.keys_data = Some(Arc::new(KeysData::from_machine(&machine)));
+                    }
+                    let after = pending
+                        .setting
+                        .after_write(&pending.display_value, self.settings.effective_room_style());
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Success,
+                        text: after.sentence,
+                    });
+                    if after.offers_reload {
+                        self.reload_after_setting = Some(pending.setting.key);
+                        self.pending_reload_keys = true;
+                        let entries = self.entries();
+                        if self.mode() == Mode::Commands {
+                            if let Some(idx) = entries
+                                .iter()
+                                .position(|entry| entry.id == "setting:reload")
+                            {
+                                self.selected = idx;
+                            }
+                        } else if self.mode() == Mode::Keys {
+                            self.selected = 0;
+                            self.scroll = 0;
+                        }
+                    }
+                }
+                ActOutcome::Failed { notice } => {
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Alarm,
+                        text: notice,
+                    });
+                }
+                ActOutcome::Canceled {
+                    command_path,
+                    killed,
+                } => {
+                    let verb = if killed { "killed" } else { "canceled" };
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Muted,
+                        text: format!("{verb} {command_path}"),
+                    });
+                }
+            }
+            return;
+        }
+        let was_reload = std::mem::take(&mut self.reload_act_in_flight);
         match outcome {
             ActOutcome::Success => {
+                if was_reload || finished_path.as_deref() == Some("reload") {
+                    self.reload_after_setting = None;
+                    self.pending_reload_keys = false;
+                }
                 self.closed = true;
             }
             ActOutcome::Failed { notice } => {
@@ -2715,6 +2902,25 @@ impl PaletteState {
         let origin = OutputOrigin::Commands { entry, form_args };
         let view = OutputViewState::starting(
             origin,
+            command_path,
+            args,
+            records_history,
+            stream_follow_default,
+        );
+        self.notice = None;
+        self.command_field = None;
+        self.takeover = Some(BodyTakeover::Output(Box::new(view)));
+    }
+
+    pub(super) fn open_output_view_from_keys(
+        &mut self,
+        args: Vec<String>,
+        records_history: bool,
+        stream_follow_default: bool,
+    ) {
+        let command_path = command_path_for_args(&args);
+        let view = OutputViewState::starting(
+            OutputOrigin::Keys,
             command_path,
             args,
             records_history,
@@ -4697,6 +4903,7 @@ impl PaletteState {
             Mode::Cards => None,
             Mode::Commands => Some(">"),
             Mode::New => Some("+"),
+            Mode::Keys => Some("?"),
         }
     }
 
@@ -5011,7 +5218,7 @@ impl PaletteState {
             Mode::Cards => {
                 !matches!(self.room_state, RoomState::Published) || !self.has_agents_rows()
             }
-            Mode::Commands => false,
+            Mode::Commands | Mode::Keys => false,
             Mode::New => !matches!(self.launch, LaunchDataState::Ready(_)),
         }
     }
@@ -5070,6 +5277,18 @@ impl PaletteState {
                 history.scroll = 0;
                 self.clear_transient_notice(true);
             }
+            return;
+        }
+        if let Some(picker) = self.setting_picker.as_mut() {
+            let flat = flatten_single_line_paste(raw);
+            if flat.is_empty() {
+                return;
+            }
+            picker.filter.push_str(&flat);
+            picker.selected = 0;
+            picker.scroll = 0;
+            self.input_mode = InputMode::Typing;
+            self.clear_transient_notice(false);
             return;
         }
         if let Some(active) = self.command_field.as_mut() {
@@ -5263,6 +5482,19 @@ impl PaletteState {
             }
             return self.handle_prompt_history_key(code, modifiers, page_size);
         }
+        if self.setting_picker.is_some() {
+            if is_bare_enter && in_burst {
+                if let Some(picker) = self.setting_picker.as_mut() {
+                    picker.filter.push(' ');
+                    picker.selected = 0;
+                    picker.scroll = 0;
+                }
+                self.input_mode = InputMode::Typing;
+                self.clear_transient_notice(false);
+                return KeyOutcome::Continue;
+            }
+            return self.handle_setting_picker_key(code, modifiers, page_size);
+        }
         if self.command_field.is_some() {
             if is_bare_enter && in_burst {
                 if let Some(active) = self.command_field.as_mut() {
@@ -5318,7 +5550,33 @@ impl PaletteState {
                 } else if self.mode() == Mode::Cards {
                     self.open_card_actions();
                 } else if self.mode() == Mode::Commands {
+                    let entries = self.entries();
+                    if let Some(row) = entries
+                        .get(self.selected)
+                        .and_then(|entry| entry.command_row.as_deref())
+                    {
+                        match row.kind {
+                            CommandRowKind::Setting(setting) => {
+                                self.open_setting_picker(setting, Mode::Commands);
+                                return KeyOutcome::Continue;
+                            }
+                            CommandRowKind::Reload => {
+                                return KeyOutcome::Continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     self.open_command_field_from_list(true, now);
+                } else if self.mode() == Mode::Keys {
+                    let entries = self.entries();
+                    if entries
+                        .get(self.selected)
+                        .and_then(|entry| entry.key_row.as_deref())
+                        .is_some_and(|row| matches!(row.kind, KeyRowKind::NativeRoomStyle))
+                        && let Some(setting) = setting_by_key("room.style")
+                    {
+                        self.open_setting_picker(setting, Mode::Keys);
+                    }
                 }
                 KeyOutcome::Continue
             }
@@ -5443,17 +5701,33 @@ impl PaletteState {
                                         );
                                         return KeyOutcome::Continue;
                                     }
+                                    if parsed.effective_run == RunKind::OpenKeys {
+                                        self.set_query("?".to_owned());
+                                        return KeyOutcome::Continue;
+                                    }
                                     return KeyOutcome::Activate;
                                 }
                             }
                         }
                         if let Some(row) = entry.command_row.as_deref() {
+                            if let CommandRowKind::Setting(setting) = row.kind {
+                                self.open_setting_picker(setting, Mode::Commands);
+                                return KeyOutcome::Continue;
+                            }
+                            if matches!(row.kind, CommandRowKind::Reload) {
+                                self.begin_reload_act();
+                                return KeyOutcome::Activate;
+                            }
                             if row.run == RunKind::OpenNew {
                                 let seed = seed_new_query_for_args(&row.base_args);
                                 self.open_new_from_commands(
                                     seed,
                                     is_teams_launch_args(&row.base_args),
                                 );
+                                return KeyOutcome::Continue;
+                            }
+                            if row.run == RunKind::OpenKeys {
+                                self.set_query("?".to_owned());
                                 return KeyOutcome::Continue;
                             }
                             if let Some(cat_entry) = row.entry
@@ -5476,6 +5750,49 @@ impl PaletteState {
                     } else {
                         KeyOutcome::Continue
                     };
+                }
+                if self.mode() == Mode::Keys {
+                    let entries = self.entries();
+                    if let Some(row) = entries
+                        .get(self.selected)
+                        .and_then(|entry| entry.key_row.as_deref())
+                    {
+                        match &row.kind {
+                            KeyRowKind::NativeRoomStyle => {
+                                if let Some(setting) = setting_by_key("room.style") {
+                                    self.open_setting_picker(setting, Mode::Keys);
+                                }
+                                return KeyOutcome::Continue;
+                            }
+                            KeyRowKind::PaletteTab {
+                                mode,
+                                seed_worktree,
+                            } => {
+                                let target_mode = *mode;
+                                let seed_wt = *seed_worktree;
+                                self.set_query(target_mode.prefix().to_owned());
+                                if seed_wt && target_mode == Mode::New {
+                                    self.seed_new_worktree();
+                                }
+                                return KeyOutcome::Continue;
+                            }
+                            KeyRowKind::ReloadRow => {
+                                self.begin_reload_act();
+                                return KeyOutcome::Activate;
+                            }
+                            KeyRowKind::RimzCommand { .. } | KeyRowKind::CustomRun { .. } => {
+                                return KeyOutcome::Activate;
+                            }
+                            KeyRowKind::KeysHelp
+                            | KeyRowKind::MuxAction
+                            | KeyRowKind::ModeSwitch(_)
+                            | KeyRowKind::SidebarAction
+                            | KeyRowKind::Family { .. } => {
+                                return KeyOutcome::Continue;
+                            }
+                        }
+                    }
+                    return KeyOutcome::Continue;
                 }
                 if self.selected_action().is_some() {
                     KeyOutcome::Activate
@@ -7451,9 +7768,20 @@ impl PaletteState {
 
     pub(super) fn ensure_commands_loaded(&mut self, now: Timestamp) -> bool {
         let mut changed = false;
-        if self.commands_cache.is_none() {
-            let keymap = MachineConfig::load_settings_lenient().room_keymap();
-            self.commands_cache = Some(Arc::new(CommandCatalogCache::build(keymap)));
+        if self.commands_cache.is_none() || self.keys_data.is_none() {
+            let machine = MachineConfig::load_settings_lenient();
+            if self.commands_cache.is_none() {
+                self.commands_cache =
+                    Some(Arc::new(CommandCatalogCache::build(machine.room_keymap())));
+                changed = true;
+            }
+            if self.keys_data.is_none() {
+                self.keys_data = Some(Arc::new(KeysData::from_machine(&machine)));
+                changed = true;
+            }
+        }
+        if matches!(self.settings, SettingsState::Unloaded) {
+            self.settings = SettingsState::load_from_disk();
             changed = true;
         }
         if matches!(self.command_history, CommandHistoryState::Unloaded) {
@@ -7466,6 +7794,217 @@ impl PaletteState {
             self.initial_selection_pending = false;
         }
         changed
+    }
+
+    pub(super) fn ensure_keys_loaded(&mut self) -> bool {
+        let mut changed = false;
+        if self.keys_data.is_none() {
+            let machine = MachineConfig::load_settings_lenient();
+            self.keys_data = Some(Arc::new(KeysData::from_machine(&machine)));
+            changed = true;
+        }
+        if matches!(self.settings, SettingsState::Unloaded) {
+            self.settings = SettingsState::load_from_disk();
+            changed = true;
+        }
+        changed
+    }
+
+    fn open_setting_picker(&mut self, setting: &'static QuickSetting, return_mode: Mode) {
+        let current = self.settings.value_of(setting.key);
+        let picker = SettingPickerState::open(setting, current, return_mode, self.input_mode);
+        self.setting_picker = Some(picker);
+        self.input_mode = InputMode::Typing;
+        self.clear_transient_notice(false);
+    }
+
+    fn move_setting_picker_selection(&mut self, delta: isize) {
+        let Some(view) = self.resolve_setting_picker() else {
+            return;
+        };
+        let count = view.rows.len();
+        if count == 0 {
+            return;
+        }
+        if let Some(picker) = self.setting_picker.as_mut() {
+            let next = picker.selected.saturating_add_signed(delta).min(count - 1);
+            if next != picker.selected {
+                picker.selected = next;
+                self.clear_transient_notice(false);
+            }
+        }
+    }
+
+    fn handle_setting_picker_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+    ) -> KeyOutcome {
+        let Some(active) = self.setting_picker.clone() else {
+            return KeyOutcome::Continue;
+        };
+        if matches!(
+            (code, modifiers),
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL)
+        ) {
+            return KeyOutcome::Close;
+        }
+        match (code, modifiers) {
+            (KeyCode::Up, _) => {
+                self.move_setting_picker_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) => {
+                self.move_setting_picker_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_setting_picker_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_setting_picker_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageUp, _) => {
+                self.move_setting_picker_selection(-(page_size.max(1) as isize));
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageDown, _) => {
+                self.move_setting_picker_selection(page_size.max(1) as isize);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Esc, _) => {
+                match self.input_mode {
+                    InputMode::Typing => self.input_mode = InputMode::Navigating,
+                    InputMode::Navigating => {
+                        self.setting_picker = None;
+                        self.input_mode = InputMode::Navigating;
+                        self.clear_transient_notice(false);
+                    }
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Backspace, _) => {
+                if active.filter.is_empty() {
+                    self.setting_picker = None;
+                    self.input_mode = active.return_input_mode;
+                    self.clear_transient_notice(false);
+                } else {
+                    self.input_mode = InputMode::Typing;
+                    if let Some(picker) = self.setting_picker.as_mut() {
+                        picker.filter.pop();
+                        picker.selected = 0;
+                        picker.scroll = 0;
+                    }
+                    self.clear_transient_notice(false);
+                }
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.input_mode = InputMode::Typing;
+                if let Some(picker) = self.setting_picker.as_mut() {
+                    picker.filter.clear();
+                    picker.selected = 0;
+                    picker.scroll = 0;
+                }
+                self.clear_transient_notice(false);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                let Some(view) = self.resolve_setting_picker() else {
+                    return KeyOutcome::Continue;
+                };
+                let Some(row) = view.selected_row() else {
+                    return KeyOutcome::Continue;
+                };
+                if row.is_current {
+                    self.setting_picker = None;
+                    self.input_mode = active.return_input_mode;
+                    self.notice = Some(Notice {
+                        tone: NoticeTone::Muted,
+                        text: "unchanged".to_owned(),
+                    });
+                    return KeyOutcome::Continue;
+                }
+                let is_unset = row.value.is_default
+                    && row.value.argv.get(1).map(String::as_str) == Some("unset");
+                KeyOutcome::RunSettingWrite {
+                    setting: active.setting,
+                    argv: row.value.argv.clone(),
+                    display_value: row.value.display.clone(),
+                    is_unset,
+                }
+            }
+            (KeyCode::Char(ch), mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if self.input_mode == InputMode::Navigating {
+                    match ch {
+                        'j' => self.move_setting_picker_selection(1),
+                        'k' => self.move_setting_picker_selection(-1),
+                        'g' => {
+                            if let Some(picker) = self.setting_picker.as_mut() {
+                                picker.selected = 0;
+                                picker.scroll = 0;
+                            }
+                            self.clear_transient_notice(false);
+                        }
+                        'G' => {
+                            if let Some(view) = self.resolve_setting_picker()
+                                && !view.rows.is_empty()
+                                && let Some(picker) = self.setting_picker.as_mut()
+                            {
+                                picker.selected = view.rows.len() - 1;
+                            }
+                            self.clear_transient_notice(false);
+                        }
+                        '/' => {
+                            self.input_mode = InputMode::Typing;
+                            return KeyOutcome::Continue;
+                        }
+                        _ => {
+                            self.input_mode = InputMode::Typing;
+                        }
+                    }
+                    if self.input_mode == InputMode::Navigating {
+                        return KeyOutcome::Continue;
+                    }
+                }
+                if let Some(picker) = self.setting_picker.as_mut() {
+                    picker.filter.push(ch);
+                    picker.selected = 0;
+                    picker.scroll = 0;
+                }
+                self.clear_transient_notice(false);
+                KeyOutcome::Continue
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_settings(&mut self, values: Vec<(&'static QuickSetting, CurrentValue)>) {
+        self.settings = SettingsState::from_values(values);
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_keys_data(&mut self, data: KeysData) {
+        self.keys_data = Some(Arc::new(data));
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_pending_reload(&mut self, pending: bool) {
+        self.pending_reload_keys = pending;
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_setting_picker_for_test(&mut self, key: &str) {
+        if let Some(setting) = setting_by_key(key) {
+            let mode = self.mode();
+            self.open_setting_picker(setting, mode);
+        }
     }
 
     #[cfg(test)]
@@ -7637,6 +8176,58 @@ impl PaletteState {
         (Some(parsed), form, None)
     }
 
+    pub(super) fn finish_output_view_run(&mut self) {
+        if let Some(view) = self.output_view()
+            && matches!(
+                view.status,
+                super::output::OutputStatus::Exited { code: Some(0), .. }
+            )
+            && view.command_path == "reload"
+        {
+            self.reload_after_setting = None;
+            self.pending_reload_keys = false;
+        }
+    }
+
+    pub(super) fn selected_key_exec(&self) -> Option<(CommandExec, Option<Vec<String>>)> {
+        if self.mode() != Mode::Keys || self.takeover.is_some() {
+            return None;
+        }
+        let entries = self.entries();
+        let entry = entries.get(self.selected)?;
+        let row = entry.key_row.as_deref()?;
+        match &row.kind {
+            KeyRowKind::ReloadRow => Some((
+                CommandExec::Act(vec!["reload".to_owned()]),
+                Some(vec!["reload".to_owned()]),
+            )),
+            KeyRowKind::RimzCommand { argv } | KeyRowKind::CustomRun { argv } => {
+                let args = super::keys::key_rimz_args_with_session(
+                    argv,
+                    &self.session,
+                    self.opener.as_ref(),
+                );
+                let stripped = super::commands::strip_room_flags_owned(argv);
+                if let Some(cat) = super::keys::catalog_entry_for_key_argv(&stripped) {
+                    let run = effective_run_for_args(cat, &stripped);
+                    let exec = if run == RunKind::OpenNew {
+                        CommandExec::OpenNew {
+                            seed_query: seed_new_query_for_args(&stripped),
+                            prefer_team: is_teams_launch_args(&stripped),
+                        }
+                    } else {
+                        CommandExec::from_run_kind(run, args)
+                    };
+                    let history_args = exec.records_history().then(|| argv.clone());
+                    Some((exec, history_args))
+                } else {
+                    Some((CommandExec::Act(args), None))
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn selected_command_exec(&self) -> Option<CommandExec> {
         if self.mode() != Mode::Commands || self.takeover.is_some() {
             return None;
@@ -7658,6 +8249,9 @@ impl PaletteState {
             return Some(CommandExec::from_run_kind(parsed.effective_run, args));
         }
         let row = entry.command_row.as_deref()?;
+        if matches!(row.kind, CommandRowKind::Setting(_)) {
+            return None;
+        }
         if row.run == RunKind::OpenNew {
             return Some(CommandExec::OpenNew {
                 seed_query: seed_new_query_for_args(&row.base_args),
@@ -8449,6 +9043,20 @@ impl PaletteState {
                 text: error.clone(),
             });
         }
+        if self.mode() == Mode::Keys && self.setting_picker.is_none() {
+            if self.pending_reload_keys {
+                return Some(Notice {
+                    tone: NoticeTone::Warn,
+                    text: PENDING_RELOAD_NOTICE.to_owned(),
+                });
+            }
+            if let Some(text) = format_resolver_notice(&self.keys_data().resolver_notices) {
+                return Some(Notice {
+                    tone: NoticeTone::Warn,
+                    text,
+                });
+            }
+        }
         None
     }
 
@@ -8456,7 +9064,7 @@ impl PaletteState {
     pub(super) fn active_notice(&self) -> Option<Notice> {
         let entries = match self.mode() {
             Mode::New | Mode::Commands => Some(self.entries()),
-            Mode::Cards => None,
+            Mode::Cards | Mode::Keys => None,
         };
         let (draft, picker) = match (self.mode(), entries.as_deref()) {
             (Mode::New, Some(list)) => self.resolve_new_draft_and_picker(list),
@@ -8478,7 +9086,7 @@ impl PaletteState {
         entries_empty: bool,
         picker: Option<&PickerView>,
     ) -> Option<ListMessage> {
-        if self.command_field.is_some() {
+        if self.setting_picker.is_some() || self.command_field.is_some() {
             return None;
         }
         if let Some(picker) = picker {
@@ -8540,6 +9148,10 @@ impl PaletteState {
             Mode::Commands => entries_empty.then(|| ListMessage {
                 tone: ListMessageTone::Muted,
                 text: "no matching command".to_owned(),
+            }),
+            Mode::Keys => entries_empty.then(|| ListMessage {
+                tone: ListMessageTone::Muted,
+                text: "no matching key".to_owned(),
             }),
             Mode::New => match &self.launch {
                 LaunchDataState::Loading { slow: false } => None,
@@ -8768,6 +9380,22 @@ impl PaletteState {
                 enabled: false,
             };
         }
+        if let Some(view) = self.resolve_setting_picker() {
+            return match view.selected_row() {
+                Some(row) => FooterCommand {
+                    text: format!("$ {}", command_line(&row.value.argv)),
+                    prompt: None,
+                    muted_suffix: None,
+                    enabled: true,
+                },
+                None => FooterCommand {
+                    text: "nothing to run".to_owned(),
+                    prompt: None,
+                    muted_suffix: None,
+                    enabled: false,
+                },
+            };
+        }
         if self.mode() == Mode::New {
             match &self.launch {
                 LaunchDataState::Loading { .. }
@@ -8812,6 +9440,22 @@ impl PaletteState {
                     };
                 }
                 if let Some(row) = entry.command_row.as_deref() {
+                    if let CommandRowKind::Setting(setting) = row.kind {
+                        return FooterCommand {
+                            text: setting_row_footer(setting),
+                            prompt: None,
+                            muted_suffix: None,
+                            enabled: false,
+                        };
+                    }
+                    if matches!(row.kind, CommandRowKind::Reload) {
+                        return FooterCommand {
+                            text: "$ rimz reload".to_owned(),
+                            prompt: None,
+                            muted_suffix: None,
+                            enabled: true,
+                        };
+                    }
                     if row.run == RunKind::OpenNew {
                         return FooterCommand {
                             text: "opens New with this launch".to_owned(),
@@ -8844,6 +9488,18 @@ impl PaletteState {
                 muted_suffix: None,
                 enabled: false,
             };
+        }
+        if self.mode() == Mode::Keys {
+            return entries
+                .get(self.selected)
+                .and_then(|entry| entry.key_row.as_deref())
+                .map(|row| row.footer_command(&self.session, self.opener.as_ref()))
+                .unwrap_or_else(|| FooterCommand {
+                    text: "nothing to run".to_owned(),
+                    prompt: None,
+                    muted_suffix: None,
+                    enabled: false,
+                });
         }
         if self.mode() == Mode::Cards
             && let Some(entry) = entries.get(self.selected)
@@ -9008,6 +9664,7 @@ impl PaletteState {
         self.cursor = cursor.min(self.query.len());
         self.command_field = None;
         self.command_completer_pending = None;
+        self.setting_picker = None;
         self.initial_selection_pending = false;
         if !same_new_filter {
             self.selected = if self.is_commands_empty_query() {
@@ -9098,6 +9755,7 @@ impl PaletteState {
             highlight,
             action: None,
             command_row: None,
+            key_row: None,
         };
         let profile_entry = |idx: usize,
                              section: NewSection,
@@ -9120,6 +9778,7 @@ impl PaletteState {
             highlight,
             action: None,
             command_row: None,
+            key_row: None,
         };
 
         let team_entry = |idx: usize,
@@ -9143,6 +9802,7 @@ impl PaletteState {
             highlight,
             action: None,
             command_row: None,
+            key_row: None,
         };
 
         let mut entries = Vec::new();
@@ -9289,6 +9949,7 @@ impl PaletteState {
         self.field = None;
         self.command_field = None;
         self.command_completer_pending = None;
+        self.setting_picker = None;
         if self.prompt_editor().is_some() || self.prompt_history().is_some() {
             self.takeover = None;
         }
@@ -9505,14 +10166,26 @@ impl PaletteState {
                     });
                 build_command_entries(
                     raw_query,
-                    self.commands_cache(),
-                    target.as_ref(),
-                    team_load.unwrap_or(&TeamSeatLoadState::NotNeeded),
-                    self.command_history.uses(),
-                    &self.session,
+                    CommandEntriesInput {
+                        cache: self.commands_cache(),
+                        target: target.as_ref(),
+                        team_load: team_load.unwrap_or(&TeamSeatLoadState::NotNeeded),
+                        history: self.command_history.uses(),
+                        settings: &self.settings,
+                        reload_after_setting: self.reload_after_setting,
+                        session: &self.session,
+                    },
                 )
             }
             Mode::New => self.launch_entries(query),
+            Mode::Keys => build_key_entries(
+                raw_query,
+                self.keys_data(),
+                self.mux,
+                self.pending_reload_keys,
+                &self.session,
+                self.opener.as_ref(),
+            ),
         }
     }
 

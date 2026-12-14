@@ -2,8 +2,8 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                                                            rimz-7552
- > █                                                                                            202
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > █                                                                                            210
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  FOR @ux-palette-r4 · claude  ⢿ working                   │ pane focus
 ▶ pane focus           Jump to a pane                     │ Jump to a pane
@@ -17,18 +17,18 @@ expression: buffer_text(&buffer)
   worktree list        List RimZ-owned worktrees          │   key     none bound
   stats --window week  Spend, token activity, and agent…  │
   doctor               Environment and backend report     │
+ SETTINGS                                                 │
+  Theme                TokyoNight Night · default         │
+  Theme style          default                            │
+  Colour depth         auto · default                     │
+  Sidebar width        auto · default                     │
+  Card density         auto · default                     │
+  Pets                 off · default                      │
+  Room style           rimz                               │
+  Keymap               rimz · default                     │
  OPEN AND CONNECT ROOMS                                   │
   sessions             Full-screen picker: live rooms, …  │
   remote ports         Show automatic port forwards for…  │
-  remote add …         Save a named remote target         │
-  remote update …      Change a saved remote target or …  │
-  remote setup …       Install rimz on a remote alias, …  │
-  remote rm …          Delete a saved remote alias        │
-  remote rename …      Rename a saved remote alias        │
-  remote list          List saved remote aliases          │
-  web open             Open the current workspace's web…  │
-  web url              Print the current workspace's we…  │
-  web share            Share one live room as an unauth…  │
-  web unshare          Stop sharing one room or every r… ↓│
+  remote add …         Save a named remote target        ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
  $ rimz pane focus @ux-palette-r4                                   ⏎ run  ⇥ arguments  esc for j/k

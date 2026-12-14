@@ -18,6 +18,8 @@ use rimz::agents::{
 };
 use rimz::command_history::CommandUse;
 use rimz::config::keys::RoomKeymap;
+use rimz::config::keys::sidebar::SidebarKeymap;
+use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
 use rimz::config::{CombinationFields, CombinationKey, MachineConfig, ThemeConfig};
 use rimz::ids::{AgentKind, AskId, Lane, LoginKey, PaneId, WorkspaceId};
 use rimz::launch_history::{self, LaunchOrigin};
@@ -41,6 +43,7 @@ use crate::cli::agents_cmd::draft::{
 use crate::cli::complete::Candidate as CompleteCandidate;
 use crate::cli::palette::actions::{CardPlace, load_team_seats};
 use crate::cli::palette::command_form::{CommandPickerKind, CompleterLoadState};
+use crate::cli::palette::keys::KeysData;
 use crate::cli::palette::launch::{
     ContinueFocusTarget, ContinueReason, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
     ContinueStopKind, FoldedHistory, LaunchDataState, LaunchSetup, Profile, SeatOutcomeKind, Team,
@@ -54,6 +57,7 @@ use crate::cli::palette::model::{
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
 use crate::cli::palette::output::{ActOutcome, OutputStatus, format_act_failure_notice};
 use crate::cli::palette::plan::ExplainPlan;
+use crate::cli::palette::settings::PendingSettingWrite;
 use crate::cli::palette::ui::{PaletteTheme, render};
 use crate::cli::palette::{Mode, prepare_repeat};
 
@@ -698,6 +702,90 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::S],
         isolated_home: false,
         build: build_output_find_none,
+    },
+    PaletteFixture {
+        name: "settings.theme-picker",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_settings_theme_picker,
+    },
+    PaletteFixture {
+        name: "settings.saved-live",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_settings_saved_live,
+    },
+    PaletteFixture {
+        name: "settings.saved-width",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_settings_saved_width,
+    },
+    PaletteFixture {
+        name: "settings.saved-reload",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_settings_saved_reload,
+    },
+    PaletteFixture {
+        name: "settings.keymap-native",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_settings_keymap_native,
+    },
+    PaletteFixture {
+        name: "settings.refused",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_settings_refused,
+    },
+    PaletteFixture {
+        name: "keys.list",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_list,
+    },
+    PaletteFixture {
+        name: "keys.search",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_search,
+    },
+    PaletteFixture {
+        name: "keys.no-match",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_no_match,
+    },
+    PaletteFixture {
+        name: "keys.native-style",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_native_style,
+    },
+    PaletteFixture {
+        name: "keys.notices",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_notices,
+    },
+    PaletteFixture {
+        name: "keys.pending-reload",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_pending_reload,
+    },
+    PaletteFixture {
+        name: "keys.custom",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_keys_custom,
+    },
+    PaletteFixture {
+        name: "keys.native-tool",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_keys_native_tool,
     },
     PaletteFixture {
         name: "new.loading",
@@ -1572,7 +1660,11 @@ pub(crate) fn render_state_buffer(
     height: u16,
     no_color: bool,
 ) -> Buffer {
-    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, no_color);
+    let mut config = ThemeConfig::default();
+    if let Some(scheme) = state.preview_theme_scheme() {
+        config.scheme = Some(scheme);
+    }
+    let theme = PaletteTheme::resolve(&config, true, no_color);
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
@@ -4309,6 +4401,22 @@ fn fixture_worktree_picker_snapshot(now: Timestamp) -> SidebarSnapshot {
     snap
 }
 
+fn fixture_settings_values(
+    rimz_style: bool,
+) -> Vec<(&'static rimz::config::quick::QuickSetting, CurrentValue)> {
+    QUICK_SETTINGS
+        .iter()
+        .map(|setting| {
+            let value = if rimz_style && setting.key == "room.style" {
+                CurrentValue::Set("rimz".to_owned())
+            } else {
+                CurrentValue::Unset
+            };
+            (setting, value)
+        })
+        .collect()
+}
+
 fn commands_state_m5(
     opener: Option<PaneId>,
     history: Vec<CommandUse>,
@@ -4316,12 +4424,14 @@ fn commands_state_m5(
 ) -> PaletteState {
     let now = inbox_fixture_now();
     let snap = inbox_room_snapshot(now);
+    let rimz_style = keymap.style.is_some();
     let mut state = PaletteState::new(Mode::Commands, opener, SESSION);
     state.refresh_room_at(
         room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
         true,
         now,
     );
+    state.with_settings(fixture_settings_values(rimz_style));
     state.with_command_keymap(keymap);
     state.with_command_history(history);
     state
@@ -4900,6 +5010,175 @@ fn build_output_find_none() -> PaletteState {
     let mut state = build_output_done();
     press_key(&mut state, KeyCode::Char('/'), KeyModifiers::NONE);
     type_chars(&mut state, "zzqxy");
+    state
+}
+
+fn finish_setting_picker_enter(state: &mut PaletteState, outcome: ActOutcome) {
+    match state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10) {
+        KeyOutcome::RunSettingWrite {
+            setting,
+            display_value,
+            is_unset,
+            ..
+        } => {
+            state.begin_setting_write(PendingSettingWrite {
+                setting,
+                display_value,
+                is_unset,
+            });
+            state.finish_act(outcome);
+        }
+        other => panic!("expected RunSettingWrite on setting picker Enter, got {other:?}"),
+    }
+}
+
+fn build_settings_theme_picker() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    state.open_setting_picker_for_test("theme.scheme");
+    type_chars(&mut state, "catp");
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    press_key(&mut state, KeyCode::Down, KeyModifiers::NONE);
+    state
+}
+
+fn build_settings_saved_live() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "theme");
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    type_chars(&mut state, "Catppuccin Mocha");
+    finish_setting_picker_enter(&mut state, ActOutcome::Success);
+    state
+}
+
+fn build_settings_saved_width() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "width");
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    type_chars(&mut state, "35");
+    finish_setting_picker_enter(&mut state, ActOutcome::Success);
+    state
+}
+
+fn build_settings_saved_reload() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "keym");
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    type_chars(&mut state, "vim");
+    finish_setting_picker_enter(&mut state, ActOutcome::Success);
+    state
+}
+
+fn build_settings_keymap_native() -> PaletteState {
+    let mut state = commands_state_m5(None, Vec::new(), fixture_native_keymap());
+    type_chars(&mut state, "keym");
+    press_key(&mut state, KeyCode::Enter, KeyModifiers::NONE);
+    type_chars(&mut state, "vim");
+    finish_setting_picker_enter(&mut state, ActOutcome::Success);
+    state
+}
+
+fn build_settings_refused() -> PaletteState {
+    let mut state = build_settings_theme_picker();
+    finish_setting_picker_enter(
+        &mut state,
+        ActOutcome::Failed {
+            notice: "cannot set theme.scheme: the existing config is invalid".to_owned(),
+        },
+    );
+    state
+}
+
+fn keys_state_m5(keymap: RoomKeymap, resolver_notices: Vec<String>) -> PaletteState {
+    let rimz_style = keymap.style.is_some();
+    let mut state = PaletteState::new(Mode::Keys, Some(pane(1)), SESSION);
+    state.with_settings(fixture_settings_values(rimz_style));
+    state.with_keys_data(KeysData {
+        room_keymap: keymap,
+        sidebar_keymap: SidebarKeymap::default(),
+        resolver_notices,
+    });
+    state
+}
+
+fn build_keys_list() -> PaletteState {
+    keys_state_m5(fixture_commands_keymap(), Vec::new())
+}
+
+fn build_keys_search() -> PaletteState {
+    let mut state = build_keys_list();
+    type_chars(&mut state, "card");
+    state
+}
+
+fn build_keys_no_match() -> PaletteState {
+    let mut state = build_keys_list();
+    type_chars(&mut state, "zzqxy");
+    state
+}
+
+fn build_keys_native_style() -> PaletteState {
+    keys_state_m5(fixture_native_keymap(), Vec::new())
+}
+
+fn build_keys_notices() -> PaletteState {
+    keys_state_m5(
+        fixture_commands_keymap(),
+        vec![
+            "keys.bind.normal.\"Alt+ü\": not a chord; ignored".to_owned(),
+            "keys.bind.prefix.\"q\": unknown action \"bogus\"; ignored".to_owned(),
+        ],
+    )
+}
+
+fn build_keys_pending_reload() -> PaletteState {
+    let mut state = build_keys_list();
+    state.with_pending_reload(true);
+    state
+}
+
+fn build_keys_custom() -> PaletteState {
+    const TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+s\" = \"pane.split.down\"
+\"Alt+v\" = \"pane.split.right\"
+\"Alt+y\" = { run = \"rimz message @coder 'ready for review'\" }
+";
+    let keymap = toml::from_str::<MachineConfig>(TOML)
+        .expect("static fixture custom keymap")
+        .room_keymap();
+    let mut state = keys_state_m5(keymap, Vec::new());
+    type_chars(&mut state, "message");
+    state
+}
+
+fn build_keys_native_tool() -> PaletteState {
+    let mut state = build_keys_list();
+    type_chars(&mut state, "split");
     state
 }
 

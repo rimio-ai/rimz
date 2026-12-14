@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New   > Commands  [? Keys]           rimz-7552
+ ? █                                                    114
+ NORMAL                               anywhere in the room
+▶ Alt+/    Agents palette                          palette
+  Alt+P    Commands palette                        palette
+  Alt+n    New agent                               palette
+  Alt+j    Next card                     sidebar walk next
+  Alt+k    Previous card                 sidebar walk prev
+  Alt+;    Last card                          sidebar last
+  Alt+J    Next worktree      sidebar walk next --worktree
+  Alt+K    Previous worktree  sidebar walk prev --worktree
+  Alt+?    Needs-you filter         sidebar filter needs-…
+  Alt+x    Close card                        sidebar close
+  Alt+T    Reopen closed card               sidebar reopen ↓
+ ⚠ keys.bind.normal."Alt+ü": not a cho… +1 more: rimz doctor
+ opens the Agents tab                   ⏎ open  esc for j/k
