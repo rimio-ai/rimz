@@ -407,12 +407,9 @@ fn is_executable_mode(metadata: &std::fs::Metadata) -> bool {
 
 const MAX_FRONTMATTER_PROBE_BYTES: usize = 1024 * 1024;
 
-pub(super) type ReviewText = std::result::Result<Arc<str>, Arc<std::io::Error>>;
-
 struct StreamedFile {
     digest: CachedFileDigest,
     text: Option<String>,
-    review_text: Option<ReviewText>,
     declared_name: Option<String>,
     fstat_before: std::fs::Metadata,
     fstat_after: std::fs::Metadata,
@@ -421,7 +418,6 @@ struct StreamedFile {
 pub(super) struct DefinitionFileRead {
     pub cached: CachedFileDigest,
     pub text: Option<String>,
-    pub review_text: Option<ReviewText>,
     pub declared_name: Option<String>,
 }
 
@@ -429,7 +425,6 @@ fn hash_file_streaming(
     path: &Path,
     need_text: bool,
     probe_name: bool,
-    need_review_text: bool,
 ) -> std::io::Result<StreamedFile> {
     #[cfg(any(test, feature = "testkit"))]
     super::testkit::count_repo_file_read();
@@ -441,7 +436,6 @@ fn hash_file_streaming(
     let mut text_buf = Vec::new();
     let mut too_large = false;
     let mut name_prefix = Vec::new();
-    let mut full_buf = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
         let read = file.read(&mut buf)?;
@@ -450,20 +444,16 @@ fn hash_file_streaming(
         }
         let chunk = &buf[..read];
         hasher.update(chunk);
-        if need_review_text {
-            full_buf.extend_from_slice(chunk);
-        } else {
-            if probe_name && name_prefix.len() < MAX_FRONTMATTER_PROBE_BYTES {
-                let room = MAX_FRONTMATTER_PROBE_BYTES - name_prefix.len();
-                name_prefix.extend_from_slice(&chunk[..chunk.len().min(room)]);
-            }
-            if need_text && !too_large {
-                if text_buf.len() + read <= MAX_STORED_TEXT_BYTES {
-                    text_buf.extend_from_slice(chunk);
-                } else {
-                    too_large = true;
-                    text_buf.clear();
-                }
+        if probe_name && name_prefix.len() < MAX_FRONTMATTER_PROBE_BYTES {
+            let room = MAX_FRONTMATTER_PROBE_BYTES - name_prefix.len();
+            name_prefix.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
+        if need_text && !too_large {
+            if text_buf.len() + read <= MAX_STORED_TEXT_BYTES {
+                text_buf.extend_from_slice(chunk);
+            } else {
+                too_large = true;
+                text_buf.clear();
             }
         }
     }
@@ -479,45 +469,19 @@ fn hash_file_streaming(
     } else {
         "file".to_owned()
     };
-    let (text, declared_name, review_text) = if need_review_text {
-        let declared_name = if probe_name {
-            let prefix_len = full_buf.len().min(MAX_FRONTMATTER_PROBE_BYTES);
-            crate::config::definitions::frontmatter::probe_name_in_bytes(&full_buf[..prefix_len])
-        } else {
-            None
-        };
-        match String::from_utf8(full_buf) {
-            Ok(full_text) => {
-                let stored = (need_text && full_text.len() <= MAX_STORED_TEXT_BYTES)
-                    .then(|| full_text.clone());
-                (stored, declared_name, Some(Ok(Arc::from(full_text))))
-            }
-            Err(err) => (
-                None,
-                declared_name,
-                Some(Err(Arc::new(std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    err,
-                )))),
-            ),
-        }
+    let text = if !need_text || too_large {
+        None
     } else {
-        let text = if !need_text || too_large {
-            None
-        } else {
-            String::from_utf8(text_buf).ok()
-        };
-        let declared_name = if probe_name {
-            crate::config::definitions::frontmatter::probe_name_in_bytes(&name_prefix)
-        } else {
-            None
-        };
-        (text, declared_name, None)
+        String::from_utf8(text_buf).ok()
+    };
+    let declared_name = if probe_name {
+        crate::config::definitions::frontmatter::probe_name_in_bytes(&name_prefix)
+    } else {
+        None
     };
     Ok(StreamedFile {
         digest: CachedFileDigest { digest, mode },
         text,
-        review_text,
         declared_name,
         fstat_before,
         fstat_after,
@@ -577,7 +541,7 @@ pub(super) fn read_file_digest_cached(
     }
 
     let now_before_open = SystemTime::now();
-    let streamed = match hash_file_streaming(path, false, false, false) {
+    let streamed = match hash_file_streaming(path, false, false) {
         Ok(res) => res,
         Err(err) => {
             if enabled {
@@ -601,11 +565,7 @@ pub(super) fn read_file_digest_cached(
     Ok(streamed.digest)
 }
 
-fn read_file_with_options(
-    path: &Path,
-    probe_name: bool,
-    need_review_text: bool,
-) -> std::io::Result<DefinitionFileRead> {
+fn read_file_with_options(path: &Path, probe_name: bool) -> std::io::Result<DefinitionFileRead> {
     let enabled = cache_enabled();
     let now_before_open = SystemTime::now();
     let pre_stamp = if enabled {
@@ -617,7 +577,7 @@ fn read_file_with_options(
         None
     };
 
-    let streamed = match hash_file_streaming(path, true, probe_name, need_review_text) {
+    let streamed = match hash_file_streaming(path, true, probe_name) {
         Ok(res) => res,
         Err(err) => {
             if enabled {
@@ -641,7 +601,6 @@ fn read_file_with_options(
     Ok(DefinitionFileRead {
         cached: streamed.digest,
         text: streamed.text,
-        review_text: streamed.review_text,
         declared_name: streamed.declared_name,
     })
 }
@@ -649,29 +608,15 @@ fn read_file_with_options(
 pub(super) fn read_file_with_text(
     path: &Path,
 ) -> std::io::Result<(CachedFileDigest, Option<String>)> {
-    let read = read_file_with_options(path, false, false)?;
+    let read = read_file_with_options(path, false)?;
     Ok((read.cached, read.text))
-}
-
-pub(super) fn read_file_with_review_text(
-    path: &Path,
-) -> std::io::Result<(CachedFileDigest, Option<String>, Option<ReviewText>)> {
-    let read = read_file_with_options(path, false, true)?;
-    Ok((read.cached, read.text, read.review_text))
 }
 
 pub(super) fn read_definition_file_with_text(
     path: &Path,
     probe_name: bool,
 ) -> std::io::Result<DefinitionFileRead> {
-    read_file_with_options(path, probe_name, false)
-}
-
-pub(super) fn read_definition_file_for_grant(
-    path: &Path,
-    probe_name: bool,
-) -> std::io::Result<DefinitionFileRead> {
-    read_file_with_options(path, probe_name, true)
+    read_file_with_options(path, probe_name)
 }
 
 fn read_stamped_cached<V, E>(

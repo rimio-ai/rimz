@@ -7,9 +7,6 @@ use crate::config::definitions::{
     ContainedSymlink, RepoDefinitionEntry, SymlinkTarget, contained_symlink, encode_path_component,
     repo_definition_files, repo_dot_rimz,
 };
-use crate::config::trust_review::{
-    MaterializedEmbeddedNamespace, MaterializedReview, MaterializedWorkflowReview,
-};
 
 use super::cache::{
     self, CachedConfigItem, CachedConfigKind, CachedConfigOutcome, ItemGrantHeader,
@@ -29,8 +26,6 @@ const SPECIAL_PREFIX: &str = "special:";
 pub(super) enum ScanContent {
     Config,
     Definition {
-        kind: crate::packs::ItemType,
-        relative: String,
         resolved: PathBuf,
         symlink_target: Option<PathBuf>,
     },
@@ -581,14 +576,12 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                             }
                             None => cached.digest,
                         };
-                        scanned.definitions.push(relative.clone());
+                        scanned.definitions.push(relative);
                         scanned.items.insert(
                             id,
                             ScannedItem::Ready {
                                 digest,
                                 content: ScanContent::Definition {
-                                    kind,
-                                    relative,
                                     resolved,
                                     symlink_target,
                                 },
@@ -944,143 +937,26 @@ fn symlink_file_mode(file_mode: &str) -> String {
     }
 }
 
-struct WorkflowReviewRecorder {
-    wf_dir: PathBuf,
-    review: MaterializedWorkflowReview,
-    texts: BTreeMap<PathBuf, cache::ReviewText>,
-}
-
-impl WorkflowReviewRecorder {
-    fn new(wf_dir: &Path) -> Self {
-        Self {
-            wf_dir: wf_dir.to_path_buf(),
-            review: MaterializedWorkflowReview::default(),
-            texts: BTreeMap::new(),
-        }
-    }
-
-    fn slot_mut(&mut self, namespace: &str) -> Option<&mut Option<MaterializedEmbeddedNamespace>> {
-        match namespace {
-            "agents" => Some(&mut self.review.agents),
-            "subagents" => Some(&mut self.review.subagents),
-            _ => None,
-        }
-    }
-
-    fn mark_script(&mut self, file_name: &str) {
-        if file_name == WORKFLOW_SCRIPT {
-            self.review.has_workflow_js = true;
-        } else if file_name == "workflow.toml" {
-            self.review.has_workflow_toml = true;
-        }
-    }
-
-    fn begin_namespace(&mut self, namespace: &str) {
-        if let Some(slot) = self.slot_mut(namespace) {
-            *slot = Some(MaterializedEmbeddedNamespace::Entries(Vec::new()));
-        }
-    }
-
-    fn refuse_namespace(&mut self, namespace: &str, reason: String) {
-        let path = self.wf_dir.join(namespace);
-        if let Some(slot) = self.slot_mut(namespace) {
-            *slot = Some(MaterializedEmbeddedNamespace::Refused { path, reason });
-        }
-    }
-
-    fn record_embedded_ok(
-        &mut self,
-        namespace: &str,
-        file_name: &std::ffi::OsStr,
-        text: Option<cache::ReviewText>,
-    ) {
-        let path = self.wf_dir.join(namespace).join(file_name);
-        if let Some(text) = text {
-            self.texts.insert(path.clone(), text);
-        }
-        if let Some(slot) = self.slot_mut(namespace) {
-            match slot {
-                Some(MaterializedEmbeddedNamespace::Entries(entries)) => {
-                    entries.push((path, Ok(())));
-                }
-                _ => {
-                    *slot = Some(MaterializedEmbeddedNamespace::Entries(vec![(path, Ok(()))]));
-                }
-            }
-        }
-    }
-
-    fn record_embedded_err(
-        &mut self,
-        namespace: &str,
-        file_name: &std::ffi::OsStr,
-        reason: String,
-    ) {
-        let path = self.wf_dir.join(namespace).join(file_name);
-        if let Some(slot) = self.slot_mut(namespace) {
-            match slot {
-                Some(MaterializedEmbeddedNamespace::Entries(entries)) => {
-                    entries.push((path, Err(reason)));
-                }
-                _ => {
-                    *slot = Some(MaterializedEmbeddedNamespace::Entries(vec![(
-                        path,
-                        Err(reason),
-                    )]));
-                }
-            }
-        }
-    }
-}
-
-fn is_embedded_md_file(file_name: &std::ffi::OsStr) -> bool {
-    Path::new(file_name)
-        .extension()
-        .is_some_and(|extension| extension == "md")
-        && !matches!(
-            file_name.to_str(),
-            Some("AGENTS.md" | "CLAUDE.md" | "README.md")
-        )
-}
-
 enum WorkflowEntries {
     Digests(BTreeMap<String, String>),
-    Full {
-        files: BTreeMap<String, WorkflowFileSnapshot>,
-        recorder: Option<WorkflowReviewRecorder>,
-    },
+    Full(BTreeMap<String, WorkflowFileSnapshot>),
 }
 
 impl WorkflowEntries {
-    fn recorder_mut(&mut self) -> Option<&mut WorkflowReviewRecorder> {
-        match self {
-            Self::Digests(_) => None,
-            Self::Full { recorder, .. } => recorder.as_mut(),
-        }
-    }
-
     fn insert_regular_file(
         &mut self,
         rel: String,
         path: &Path,
         meta: &std::fs::Metadata,
-        embedded: Option<(&str, &std::ffi::OsStr)>,
     ) -> std::io::Result<()> {
         match self {
             Self::Digests(map) => {
                 let cached = cache::read_file_digest_cached(path, meta)?;
                 map.insert(rel, cached.digest);
             }
-            Self::Full { files, recorder } => {
-                let (cached, text) =
-                    if let (Some((ns, file_name)), Some(rec)) = (embedded, recorder.as_mut()) {
-                        let (cached, text, review_text) = cache::read_file_with_review_text(path)?;
-                        rec.record_embedded_ok(ns, file_name, review_text);
-                        (cached, text)
-                    } else {
-                        cache::read_file_with_text(path)?
-                    };
-                files.insert(
+            Self::Full(map) => {
+                let (cached, text) = cache::read_file_with_text(path)?;
+                map.insert(
                     rel,
                     WorkflowFileSnapshot {
                         digest: cached.digest,
@@ -1099,7 +975,6 @@ impl WorkflowEntries {
         target: &Path,
         target_meta: &std::fs::Metadata,
         link_target: &Path,
-        embedded: Option<(&str, &std::ffi::OsStr)>,
     ) -> std::io::Result<()> {
         match self {
             Self::Digests(map) => {
@@ -1109,17 +984,9 @@ impl WorkflowEntries {
                     format_symlink("symlink-file", Some(&cached.digest), link_target),
                 );
             }
-            Self::Full { files, recorder } => {
-                let (cached, text) = if let (Some((ns, file_name)), Some(rec)) =
-                    (embedded, recorder.as_mut())
-                {
-                    let (cached, text, review_text) = cache::read_file_with_review_text(target)?;
-                    rec.record_embedded_ok(ns, file_name, review_text);
-                    (cached, text)
-                } else {
-                    cache::read_file_with_text(target)?
-                };
-                files.insert(
+            Self::Full(map) => {
+                let (cached, text) = cache::read_file_with_text(target)?;
+                map.insert(
                     rel,
                     WorkflowFileSnapshot {
                         digest: format_symlink("symlink-file", Some(&cached.digest), link_target),
@@ -1137,8 +1004,8 @@ impl WorkflowEntries {
             Self::Digests(map) => {
                 map.insert(rel, digest);
             }
-            Self::Full { files, .. } => {
-                files.insert(
+            Self::Full(map) => {
+                map.insert(
                     rel,
                     WorkflowFileSnapshot {
                         digest,
@@ -1173,26 +1040,14 @@ fn snapshot_workflow_dir_digest(
     Ok(cache::workflow_tree_digest_cached(&root, &digests))
 }
 
-struct WorkflowFullSnapshot {
-    digest: String,
-    files: BTreeMap<String, WorkflowFileSnapshot>,
-    recorded: Option<(
-        MaterializedWorkflowReview,
-        BTreeMap<PathBuf, cache::ReviewText>,
-    )>,
-}
-
 fn snapshot_workflow_dir_full(
     wf_dir: &Path,
-    record_review: bool,
-) -> std::result::Result<WorkflowFullSnapshot, (PathBuf, std::io::Error)> {
+) -> std::result::Result<(String, BTreeMap<String, WorkflowFileSnapshot>), (PathBuf, std::io::Error)>
+{
     let root = wf_dir
         .canonicalize()
         .map_err(|source| (wf_dir.to_path_buf(), source))?;
-    let mut entries = WorkflowEntries::Full {
-        files: BTreeMap::new(),
-        recorder: record_review.then(|| WorkflowReviewRecorder::new(wf_dir)),
-    };
+    let mut entries = WorkflowEntries::Full(BTreeMap::new());
     if let Err((err_path, source)) =
         snapshot_workflow_tree(&root, &root, "", &mut Vec::new(), &mut entries)
     {
@@ -1202,24 +1057,15 @@ fn snapshot_workflow_dir_full(
         };
         return Err((reported, source));
     }
-    let WorkflowEntries::Full { files, recorder } = entries else {
-        return Ok(WorkflowFullSnapshot {
-            digest: String::new(),
-            files: BTreeMap::new(),
-            recorded: None,
-        });
+    let WorkflowEntries::Full(files) = entries else {
+        return Ok((String::new(), BTreeMap::new()));
     };
     let digests: BTreeMap<String, String> = files
         .iter()
         .map(|(path, snap)| (path.clone(), snap.digest.clone()))
         .collect();
     let digest = cache::workflow_tree_digest_cached(&root, &digests);
-    let recorded = recorder.map(|rec| (rec.review, rec.texts));
-    Ok(WorkflowFullSnapshot {
-        digest,
-        files,
-        recorded,
-    })
+    Ok((digest, files))
 }
 
 fn snapshot_workflow_tree(
@@ -1236,20 +1082,14 @@ fn snapshot_workflow_tree(
         entries.push(entry.map_err(|source| (from.to_path_buf(), source))?);
     }
     entries.sort_by_key(std::fs::DirEntry::file_name);
-    let top_level = rel_prefix.is_empty();
-    let embedded_ns = matches!(rel_prefix, "agents" | "subagents");
     for entry in entries {
         let path = entry.path();
-        let entry_name = entry.file_name();
-        let entry_name_str = entry_name.to_str();
-        let component = encode_path_component(&entry_name);
-        let rel = if top_level {
+        let component = encode_path_component(&entry.file_name());
+        let rel = if rel_prefix.is_empty() {
             component
         } else {
             format!("{rel_prefix}/{component}")
         };
-        let is_embedded_md = embedded_ns && is_embedded_md_file(&entry_name);
-        let embedded = is_embedded_md.then_some((rel_prefix, entry_name.as_os_str()));
         let link_meta =
             std::fs::symlink_metadata(&path).map_err(|source| (path.clone(), source))?;
         let file_type = link_meta.file_type();
@@ -1261,18 +1101,6 @@ fn snapshot_workflow_tree(
                         std::fs::metadata(&target).map_err(|source| (target.clone(), source))?;
                     let target_type = target_meta.file_type();
                     if target_type.is_dir() {
-                        if let Some(rec) = entries_out.recorder_mut() {
-                            if top_level && let Some(ns @ ("agents" | "subagents")) = entry_name_str
-                            {
-                                rec.begin_namespace(ns);
-                            } else if is_embedded_md {
-                                rec.record_embedded_err(
-                                    rel_prefix,
-                                    &entry_name,
-                                    "links to a non-regular file; embedded definitions must be regular files inside the workflow's directory".to_owned(),
-                                );
-                            }
-                        }
                         entries_out.insert_non_file(
                             rel.clone(),
                             format_symlink("symlink-dir", None, &link_target),
@@ -1282,23 +1110,10 @@ fn snapshot_workflow_tree(
                             snapshot_workflow_tree(root, &target, &rel, seen, entries_out)?;
                         }
                     } else if target_type.is_file() {
-                        if top_level
-                            && let (Some(name), Some(rec)) =
-                                (entry_name_str, entries_out.recorder_mut())
-                        {
-                            rec.mark_script(name);
-                        }
                         entries_out
-                            .insert_symlink_file(rel, &target, &target_meta, &link_target, embedded)
+                            .insert_symlink_file(rel, &target, &target_meta, &link_target)
                             .map_err(|source| (target.clone(), source))?;
                     } else {
-                        if is_embedded_md && let Some(rec) = entries_out.recorder_mut() {
-                            rec.record_embedded_err(
-                                rel_prefix,
-                                &entry_name,
-                                "links to a non-regular file; embedded definitions must be regular files inside the workflow's directory".to_owned(),
-                            );
-                        }
                         let kind = special_file_kind(&target_type);
                         entries_out.insert_non_file(
                             rel,
@@ -1307,36 +1122,7 @@ fn snapshot_workflow_tree(
                         );
                     }
                 }
-                Ok(_) => {
-                    if let Some(rec) = entries_out.recorder_mut() {
-                        let reason = "links outside the workflow's directory; keep embedded definitions inside the workflow's directory".to_owned();
-                        if top_level && let Some(ns @ ("agents" | "subagents")) = entry_name_str {
-                            rec.refuse_namespace(ns, reason);
-                        } else if is_embedded_md {
-                            rec.record_embedded_err(rel_prefix, &entry_name, reason);
-                        }
-                    }
-                    entries_out.insert_non_file(
-                        rel,
-                        format_symlink("symlink", None, &link_target),
-                        "symlink".to_owned(),
-                    );
-                }
-                Err(error) => {
-                    if let Some(rec) = entries_out.recorder_mut() {
-                        let reason = if error.kind() == std::io::ErrorKind::NotFound {
-                            format!(
-                                "symlink does not resolve inside the workflow's directory: {error}"
-                            )
-                        } else {
-                            error.to_string()
-                        };
-                        if top_level && let Some(ns @ ("agents" | "subagents")) = entry_name_str {
-                            rec.refuse_namespace(ns, reason);
-                        } else if is_embedded_md {
-                            rec.record_embedded_err(rel_prefix, &entry_name, reason);
-                        }
-                    }
+                Ok(_) | Err(_) => {
                     entries_out.insert_non_file(
                         rel,
                         format_symlink("symlink", None, &link_target),
@@ -1345,21 +1131,10 @@ fn snapshot_workflow_tree(
                 }
             }
         } else if file_type.is_dir() {
-            if top_level
-                && let (Some(ns @ ("agents" | "subagents")), Some(rec)) =
-                    (entry_name_str, entries_out.recorder_mut())
-            {
-                rec.begin_namespace(ns);
-            }
             snapshot_workflow_tree(root, &path, &rel, seen, entries_out)?;
         } else if file_type.is_file() {
-            if top_level
-                && let (Some(name), Some(rec)) = (entry_name_str, entries_out.recorder_mut())
-            {
-                rec.mark_script(name);
-            }
             entries_out
-                .insert_regular_file(rel, &path, &link_meta, embedded)
+                .insert_regular_file(rel, &path, &link_meta)
                 .map_err(|source| (path.clone(), source))?;
         } else {
             let kind = special_file_kind(&file_type);
@@ -1417,35 +1192,6 @@ pub(super) fn materialize_item_content(
     scanned_digest: &str,
     content: &ScanContent,
 ) -> std::result::Result<(String, GrantedContent), String> {
-    materialize_item_content_inner(scanned, id, scanned_digest, content, None, None)
-}
-
-pub(super) fn materialize_item_content_for_grant(
-    scanned: &ScannedProject,
-    id: &ItemId,
-    scanned_digest: &str,
-    content: &ScanContent,
-    source_path: Option<&Path>,
-    review: &mut MaterializedReview,
-) -> std::result::Result<(String, GrantedContent), String> {
-    materialize_item_content_inner(
-        scanned,
-        id,
-        scanned_digest,
-        content,
-        source_path,
-        Some(review),
-    )
-}
-
-fn materialize_item_content_inner(
-    scanned: &ScannedProject,
-    id: &ItemId,
-    scanned_digest: &str,
-    content: &ScanContent,
-    source_path: Option<&Path>,
-    review: Option<&mut MaterializedReview>,
-) -> std::result::Result<(String, GrantedContent), String> {
     match content {
         ScanContent::Config => {
             let doc = scanned
@@ -1457,8 +1203,6 @@ fn materialize_item_content_inner(
             Ok((scanned_digest.to_owned(), content))
         }
         ScanContent::Definition {
-            kind,
-            relative,
             resolved,
             symlink_target,
         } => {
@@ -1466,27 +1210,8 @@ fn materialize_item_content_inner(
                 id.kind,
                 ItemKind::Agent | ItemKind::Subagent | ItemKind::Team
             );
-            let read = if review.is_some() {
-                cache::read_definition_file_for_grant(resolved, probe_name)
-            } else {
-                cache::read_definition_file_with_text(resolved, probe_name)
-            }
-            .map_err(|err| err.to_string())?;
-            if let (Some(review), Some(source_path), Some(review_text)) =
-                (review, source_path, read.review_text)
-            {
-                review.definitions.insert(
-                    source_path.to_path_buf(),
-                    RepoDefinitionEntry::File {
-                        kind: *kind,
-                        path: source_path.to_path_buf(),
-                        resolved: resolved.clone(),
-                        relative: relative.clone(),
-                        symlink_target: symlink_target.clone(),
-                    },
-                );
-                review.texts.insert(source_path.to_path_buf(), review_text);
-            }
+            let read = cache::read_definition_file_with_text(resolved, probe_name)
+                .map_err(|err| err.to_string())?;
             let (digest, mode, link_text) = match symlink_target {
                 Some(link_target) => (
                     format_symlink("symlink-file", Some(&read.cached.digest), link_target),
@@ -1506,18 +1231,9 @@ fn materialize_item_content_inner(
             ))
         }
         ScanContent::Workflow { dir } => {
-            let snapshot = snapshot_workflow_dir_full(dir, review.is_some())
-                .map_err(|(_, err)| err.to_string())?;
-            if let (Some(review), Some((wf_review, wf_texts))) = (review, snapshot.recorded) {
-                review.texts.extend(wf_texts);
-                review.workflows.insert(id.name.clone(), wf_review);
-            }
-            Ok((
-                snapshot.digest,
-                GrantedContent::Workflow {
-                    files: snapshot.files,
-                },
-            ))
+            let (digest, files) =
+                snapshot_workflow_dir_full(dir).map_err(|(_, err)| err.to_string())?;
+            Ok((digest, GrantedContent::Workflow { files }))
         }
     }
 }

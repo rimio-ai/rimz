@@ -9113,7 +9113,6 @@ fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
             old_toml_teams: &empty_toml,
             repo_items: &repo_items,
             unreadable_granted_names: &empty_unreadable_texts,
-            materialized: None,
         },
         |_| None,
     );
@@ -9629,7 +9628,6 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
             old_toml_teams: &empty_toml,
             repo_items: &repo_items,
             unreadable_granted_names: &empty_unreadable_texts,
-            materialized: None,
         },
         |_| None,
     );
