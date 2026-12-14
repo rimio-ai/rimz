@@ -15,7 +15,7 @@ fn ctx(observed_at: Timestamp) -> AgentContext {
         last_cache_write: None,
         recorded_request_at: None,
         unstopped_rest_at: None,
-        post_compaction_tokens: None,
+        post_compaction_estimate: None,
         source: "claude".to_owned(),
         session_name: None,
         session_preview: None,
@@ -341,12 +341,18 @@ fn post_compaction_estimate_survives_whole_context_statusline_refresh() {
     let (_dir, runtime) = runtime();
     let now = Timestamp::now();
     let mut record = AgentContextRecord::new("claude", "sess-1", ctx(now));
-    record.context.post_compaction_tokens = Some(14_786);
+    let expected = crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::post_compaction_estimate(
+            crate::agents::context::reading::Occupancy::tokens(14_786),
+            now,
+        ),
+    );
+    record.context.post_compaction_estimate = Some(expected.clone());
     write_record(&runtime, &record).unwrap();
 
     write(&runtime, "claude", "sess-1", &ctx(now), None, false).unwrap();
     let stored = read_one(&runtime, "claude", "sess-1").unwrap();
-    assert_eq!(stored.context.post_compaction_tokens, Some(14_786));
+    assert_eq!(stored.context.post_compaction_estimate, Some(expected));
     assert!(stored.context.tokens.is_none());
 }
 

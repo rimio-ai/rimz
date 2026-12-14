@@ -9,10 +9,18 @@ fn post_compaction_patch(content: &str) -> FieldPatch<u64> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
     std::fs::write(&path, content).unwrap();
-    refresh(&path, None, None)
+    match refresh(&path, None, None)
         .unwrap()
         .context
-        .post_compaction_tokens
+        .post_compaction_estimate
+    {
+        FieldPatch::Keep => FieldPatch::Keep,
+        FieldPatch::Clear => FieldPatch::Clear,
+        FieldPatch::Set(reading) => {
+            assert!(reading.is_estimate());
+            FieldPatch::Set(reading.occupancy_tokens().expect("token estimate"))
+        }
+    }
 }
 
 #[test]
@@ -96,7 +104,13 @@ fn post_compaction_local_refresh_persists_set_keep_and_clear_without_measuring_t
         std::fs::write(&sidecar, serde_json::to_vec(&record).unwrap()).unwrap();
         let stored: AgentContextRecord =
             serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
-        assert_eq!(stored.context.post_compaction_tokens, expected);
+        assert_eq!(
+            stored
+                .context
+                .post_compaction_estimate_reading()
+                .and_then(|reading| reading.occupancy_tokens()),
+            expected
+        );
         assert_eq!(
             stored
                 .context
@@ -113,6 +127,45 @@ fn post_compaction_local_refresh_persists_set_keep_and_clear_without_measuring_t
             .get("post_compaction_tokens")
             .is_none()
     );
+}
+
+#[test]
+fn post_compaction_local_refresh_writes_estimate_reading_without_legacy_key_and_decodes_legacy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let boundary =
+        json!({ "subtype": "compact_boundary", "compactMetadata": {"postTokens": 14_786} });
+    std::fs::write(&path, format!("{boundary}\n")).unwrap();
+    let mut record = AgentContextRecord::new("claude", "session-1", Default::default());
+    record.apply_local_refresh(
+        ClaudeAdapter.spec(),
+        refresh(&path, None, None).unwrap(),
+        Timestamp::UNIX_EPOCH,
+    );
+    let serialized = serde_json::to_value(&record.context).unwrap();
+    assert!(
+        serialized.get("post_compaction_tokens").is_none(),
+        "new writes must not emit legacy post_compaction_tokens key: {serialized}"
+    );
+    let stored: crate::agents::AgentContext = serde_json::from_value(serialized).unwrap();
+    let estimate = stored
+        .post_compaction_estimate_reading()
+        .expect("estimate reading round-trips");
+    assert!(estimate.is_estimate());
+    assert_eq!(estimate.occupancy_tokens(), Some(14_786));
+
+    let legacy: crate::agents::AgentContext = serde_json::from_value(json!({
+        "source": "claude",
+        "observed_at": "2026-06-04T03:00:00Z",
+        "post_compaction_tokens": 14_786,
+        "tokens": { "context_window_size": 1_000_000 }
+    }))
+    .unwrap();
+    let legacy_estimate = legacy
+        .post_compaction_estimate_reading()
+        .expect("legacy post_compaction_tokens still decodes");
+    assert!(legacy_estimate.is_estimate());
+    assert_eq!(legacy_estimate.occupancy_tokens(), Some(14_786));
 }
 
 #[test]
