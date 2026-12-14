@@ -129,6 +129,7 @@ A new `pub` or `pub(crate)` item, widened visibility, module, or cross-module im
 - For a new import, name the imported module in the importing module's `allowed-dependencies` or `upward-dependencies`, with a short current-reason comment on that admission explaining why the edge is deliberate. Update or drop that comment when the edge changes or disappears.
 - A `pub(super)` item whose parent module sits inside the same `[[module]]` boundary (`harness::spec` inside `crates/rimz/src/harness`) escapes nothing and needs no admission. Share a helper at that visibility in preference to copying it.
 - A file with its own `[[module]]` entry (`crates/rimz/src/harness/plan.rs`) is a boundary of its own, so its `pub(super)` items count toward that entry's `surface-budget`.
+- `cli/`, `main.rs`, and `bin/` build into binary crates that import the library as `rimz::…`, so a library item they use must be `pub` (not `pub(crate)`), which the surface ratchet counts.
 
 ### Find the entries
 
