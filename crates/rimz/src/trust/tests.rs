@@ -4747,6 +4747,7 @@ fn grant_all_receipt_and_record_come_from_one_materialization_across_stale_scan(
     let stale_new_scan = super::scan::scan_project(dir.path(), home.path());
     write_definition_file(dir.path(), "agents/coder.md", def_v2);
     write_workflow_file(dir.path(), "ship", "workflow.js", wf_v2);
+    settle_for_trust_cache();
 
     let new_before = testkit::counts();
     let new_report =
@@ -4816,6 +4817,7 @@ fn grant_all_receipt_and_record_come_from_one_materialization_across_stale_scan(
     let stale_changed_scan = super::scan::scan_project(dir.path(), home.path());
     write_definition_file(dir.path(), "agents/coder.md", def_v4);
     write_workflow_file(dir.path(), "ship", "workflow.js", wf_v4);
+    settle_for_trust_cache();
 
     let changed_before = testkit::counts();
     let changed_report = grant_scanned_with_roots(dir.path(), home.path(), stale_changed_scan)
@@ -4951,6 +4953,7 @@ fn grant_selector_receipt_and_record_come_from_one_materialization_across_stale_
     let stale_new_scan = super::scan::scan_project(dir.path(), home.path());
     write_definition_file(dir.path(), "agents/coder.md", def_v2);
     write_workflow_file(dir.path(), "ship", "workflow.js", wf_v2);
+    settle_for_trust_cache();
 
     let new_before = testkit::counts();
     let new_report = grant_items_scanned_with_roots(
@@ -5000,6 +5003,7 @@ fn grant_selector_receipt_and_record_come_from_one_materialization_across_stale_
     let stale_changed_scan = super::scan::scan_project(dir.path(), home.path());
     write_definition_file(dir.path(), "agents/coder.md", def_v4);
     write_workflow_file(dir.path(), "ship", "workflow.js", wf_v4);
+    settle_for_trust_cache();
 
     let changed_before = testkit::counts();
     let changed_report = grant_items_scanned_with_roots(
@@ -5117,5 +5121,332 @@ fn grant_selector_receipt_and_record_come_from_one_materialization_across_stale_
         !is_item_granted_with_roots(dir.path(), home.path(), &helper_id)
             .expect("helper must stay ungranted when batch fails"),
         "failed multi-item selector grant must not write earlier targets"
+    );
+}
+
+#[test]
+fn grant_refuses_when_definition_changes_during_grant() {
+    let dir = project_with("");
+    let home = tempdir().expect("home");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let agent_id = ItemId::new(ItemKind::Agent, "coder");
+    let sibling_id = ItemId::new(ItemKind::Agent, "sibling");
+
+    let yolo_def = "---\ndescription: Coder\nharness: claude\nmode: yolo\n---\nYolo body.\n";
+    let safe_def = "---\ndescription: Coder\nharness: claude\nmode: ask\n---\nAsk body.\n";
+    let plan_def = "---\ndescription: Coder\nharness: claude\nmode: plan\n---\nPlan body.\n";
+    let sibling_def = "---\ndescription: Sibling\nharness: claude\n---\nSibling body.\n";
+
+    write_definition_file(dir.path(), "agents/coder.md", yolo_def);
+    write_definition_file(dir.path(), "agents/sibling.md", sibling_def);
+
+    let scan_all = super::scan::scan_project(dir.path(), home.path());
+    let err_all = grant_scanned_with_hook(dir.path(), home.path(), scan_all, || {
+        write_definition_file(dir.path(), "agents/coder.md", safe_def);
+    })
+    .expect_err("grant-all must refuse when definition edits after materialization");
+    assert!(
+        matches!(err_all, TrustErr::ChangedDuringGrant { ref items } if items == std::slice::from_ref(&agent_id)),
+        "expected ChangedDuringGrant for agent:coder, got {err_all:?}"
+    );
+    let msg = err_all.to_string();
+    assert!(msg.contains("agent:coder"), "missing item name: {msg}");
+    assert!(
+        msg.contains("changed during the grant"),
+        "missing change reason: {msg}"
+    );
+    assert!(msg.contains("rerun"), "missing rerun guidance: {msg}");
+    assert!(
+        !item_record_path(home.path(), &ws, &agent_id).exists(),
+        "moved definition must not get a grant record"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &sibling_id).exists(),
+        "sibling definition must not be written when grant-all refuses"
+    );
+
+    write_definition_file(dir.path(), "agents/coder.md", yolo_def);
+    let scan_sel = super::scan::scan_project(dir.path(), home.path());
+    let err_sel = grant_items_scanned_with_hook(
+        dir.path(),
+        home.path(),
+        scan_sel,
+        &[sibling_id.clone(), agent_id.clone()],
+        || {
+            write_definition_file(dir.path(), "agents/coder.md", safe_def);
+        },
+    )
+    .expect_err("selector grant must refuse when definition edits after materialization");
+    assert!(
+        matches!(err_sel, TrustErr::ChangedDuringGrant { ref items } if items == std::slice::from_ref(&agent_id)),
+        "expected ChangedDuringGrant for agent:coder, got {err_sel:?}"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &agent_id).exists(),
+        "selector grant must not write moved definition record"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &sibling_id).exists(),
+        "selector grant must not write earlier target when later target moves"
+    );
+
+    write_definition_file(dir.path(), "agents/coder.md", plan_def);
+    grant_item_with_roots(dir.path(), home.path(), &agent_id).expect("initial grant");
+    let RecordRead::Valid(initial_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &agent_id)).expect("read initial")
+    else {
+        panic!("expected initial record");
+    };
+
+    write_definition_file(dir.path(), "agents/coder.md", yolo_def);
+    let scan_changed = super::scan::scan_project(dir.path(), home.path());
+    let err_changed = grant_items_scanned_with_hook(
+        dir.path(),
+        home.path(),
+        scan_changed,
+        std::slice::from_ref(&agent_id),
+        || {
+            write_definition_file(dir.path(), "agents/coder.md", safe_def);
+        },
+    )
+    .expect_err("selector grant must refuse on changed definition edit");
+    assert!(
+        matches!(err_changed, TrustErr::ChangedDuringGrant { ref items } if items == std::slice::from_ref(&agent_id)),
+        "expected ChangedDuringGrant on changed definition, got {err_changed:?}"
+    );
+    let RecordRead::Valid(after_refusal) =
+        read_item_record(&item_record_path(home.path(), &ws, &agent_id))
+            .expect("read after refusal")
+    else {
+        panic!("expected preserved prior record");
+    };
+    assert_eq!(
+        after_refusal.digest, initial_rec.digest,
+        "refused grant must leave prior grant record intact"
+    );
+
+    let cfg_dir = project_with("[tasks.nightly]\ncommand = \"echo v1\"\n");
+    let cfg_home = tempdir().expect("cfg home");
+    let task_id = ItemId::new(ItemKind::Task, "nightly");
+    let cfg_path = cfg_dir.path().join(".rimz/config.toml");
+
+    let cfg_scan_all = super::scan::scan_project(cfg_dir.path(), cfg_home.path());
+    grant_scanned_with_hook(cfg_dir.path(), cfg_home.path(), cfg_scan_all, || {
+        std::fs::write(&cfg_path, "[tasks.nightly]\ncommand = \"echo v2\"\n")
+            .expect("edit config after materialize");
+    })
+    .expect("config-only grant-all must not trigger live-digest refusal");
+
+    let cfg_scan_sel = super::scan::scan_project(cfg_dir.path(), cfg_home.path());
+    grant_items_scanned_with_hook(
+        cfg_dir.path(),
+        cfg_home.path(),
+        cfg_scan_sel,
+        std::slice::from_ref(&task_id),
+        || {
+            std::fs::write(&cfg_path, "[tasks.nightly]\ncommand = \"echo v3\"\n")
+                .expect("edit config after selector materialize");
+        },
+    )
+    .expect("config-only selector grant must not trigger live-digest refusal");
+}
+
+#[cfg(unix)]
+#[test]
+fn grant_refuses_when_definition_symlink_repoints_during_grant() {
+    use std::os::unix::fs::symlink;
+
+    let dir = project_with("");
+    let home = tempdir().expect("home");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let linked_id = ItemId::new(ItemKind::Agent, "linked");
+    let sibling_id = ItemId::new(ItemKind::Agent, "sibling");
+
+    let shared_dir = dir.path().join(".rimz/shared");
+    std::fs::create_dir_all(&shared_dir).expect("create shared dir");
+    let target_a = shared_dir.join("target-a.md");
+    let target_b = shared_dir.join("target-b.md");
+    std::fs::write(
+        &target_a,
+        "---\ndescription: Target A\nharness: claude\nmode: yolo\n---\nA.\n",
+    )
+    .expect("write target-a");
+    std::fs::write(
+        &target_b,
+        "---\ndescription: Target B\nharness: claude\nmode: ask\n---\nB.\n",
+    )
+    .expect("write target-b");
+    write_definition_file(
+        dir.path(),
+        "agents/sibling.md",
+        "---\ndescription: Sibling\nharness: claude\n---\nSibling.\n",
+    );
+
+    let agents_dir = dir.path().join(".rimz/agents");
+    std::fs::create_dir_all(&agents_dir).expect("create agents dir");
+    let link_path = agents_dir.join("linked.md");
+    symlink(&target_a, &link_path).expect("link to target-a");
+
+    let stale_all = super::scan::scan_project(dir.path(), home.path());
+    std::fs::remove_file(&link_path).expect("remove old link");
+    symlink(&target_b, &link_path).expect("repoint to target-b");
+    let err_all = grant_scanned_with_roots(dir.path(), home.path(), stale_all)
+        .expect_err("grant-all must refuse when definition symlink repoints");
+    assert!(
+        matches!(err_all, TrustErr::ChangedDuringGrant { ref items } if items == std::slice::from_ref(&linked_id)),
+        "expected ChangedDuringGrant for agent:linked, got {err_all:?}"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &linked_id).exists(),
+        "repointed symlink must not be granted"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &sibling_id).exists(),
+        "sibling must not be written when symlink grant-all refuses"
+    );
+
+    std::fs::remove_file(&link_path).expect("reset link");
+    symlink(&target_a, &link_path).expect("re-link to target-a");
+    let stale_sel = super::scan::scan_project(dir.path(), home.path());
+    std::fs::remove_file(&link_path).expect("remove link for selector");
+    symlink(&target_b, &link_path).expect("repoint to target-b for selector");
+    let err_sel = grant_items_scanned_with_roots(
+        dir.path(),
+        home.path(),
+        stale_sel,
+        &[sibling_id.clone(), linked_id.clone()],
+    )
+    .expect_err("selector grant must refuse when definition symlink repoints");
+    assert!(
+        matches!(err_sel, TrustErr::ChangedDuringGrant { ref items } if items == std::slice::from_ref(&linked_id)),
+        "expected ChangedDuringGrant for selector symlink repoint, got {err_sel:?}"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &linked_id).exists(),
+        "selector grant must not write repointed symlink record"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &sibling_id).exists(),
+        "selector grant must not write sibling record when symlink repoints"
+    );
+
+    std::fs::remove_file(&link_path).expect("reset link for post-materialize");
+    symlink(&target_a, &link_path).expect("re-link to target-a for post-materialize");
+    let hook_all = super::scan::scan_project(dir.path(), home.path());
+    let err_hook_all = grant_scanned_with_hook(dir.path(), home.path(), hook_all, || {
+        std::fs::remove_file(&link_path).expect("remove link in hook");
+        symlink(&target_b, &link_path).expect("repoint link in hook");
+    })
+    .expect_err("grant-all must refuse when symlink repoints after materialization");
+    assert!(
+        matches!(err_hook_all, TrustErr::ChangedDuringGrant { ref items } if items == std::slice::from_ref(&linked_id)),
+        "expected ChangedDuringGrant for post-materialize symlink repoint, got {err_hook_all:?}"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &linked_id).exists()
+            && !item_record_path(home.path(), &ws, &sibling_id).exists(),
+        "post-materialize symlink repoint must write no records"
+    );
+}
+
+#[test]
+fn grant_refuses_when_workflow_changes_during_grant() {
+    let dir = project_with("");
+    let home = tempdir().expect("home");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let workflow_id = ItemId::new(ItemKind::Workflow, "ship");
+    let sibling_id = ItemId::new(ItemKind::Agent, "sibling");
+
+    let script = "export default () => 'ship';\n";
+    let toml_spec = "name = \"ship\"\ndescription = \"Declarative\"\n";
+    let sibling_v1 = "---\ndescription: Sibling\nharness: claude\nmode: yolo\n---\nV1.\n";
+    let sibling_v2 = "---\ndescription: Sibling\nharness: claude\nmode: ask\n---\nV2.\n";
+
+    write_definition_file(dir.path(), "agents/sibling.md", sibling_v1);
+    write_workflow_file(dir.path(), "ship", "workflow.js", script);
+    let wf_dir = dir.path().join(".rimz/workflows/ship");
+
+    let scan_all = super::scan::scan_project(dir.path(), home.path());
+    let err_all = grant_scanned_with_hook(dir.path(), home.path(), scan_all, || {
+        std::fs::remove_file(wf_dir.join("workflow.js")).expect("remove workflow.js");
+        std::fs::write(wf_dir.join("workflow.toml"), toml_spec).expect("write workflow.toml");
+    })
+    .expect_err("grant-all must refuse when workflow script swaps after materialization");
+    assert!(
+        matches!(err_all, TrustErr::ChangedDuringGrant { ref items } if items == std::slice::from_ref(&workflow_id)),
+        "expected ChangedDuringGrant for workflow:ship, got {err_all:?}"
+    );
+    let msg = err_all.to_string();
+    assert!(
+        msg.contains("workflow:ship"),
+        "missing workflow name: {msg}"
+    );
+    assert!(
+        msg.contains("changed during the grant"),
+        "missing change reason: {msg}"
+    );
+    assert!(msg.contains("rerun"), "missing rerun guidance: {msg}");
+    assert!(
+        !item_record_path(home.path(), &ws, &workflow_id).exists(),
+        "swapped workflow must not get a grant record"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &sibling_id).exists(),
+        "sibling definition must not be written when workflow grant-all refuses"
+    );
+
+    std::fs::remove_file(wf_dir.join("workflow.toml")).expect("remove workflow.toml");
+    write_workflow_file(dir.path(), "ship", "workflow.js", script);
+    let scan_sel = super::scan::scan_project(dir.path(), home.path());
+    let err_sel = grant_items_scanned_with_hook(
+        dir.path(),
+        home.path(),
+        scan_sel,
+        &[sibling_id.clone(), workflow_id.clone()],
+        || {
+            std::fs::remove_file(wf_dir.join("workflow.js")).expect("remove workflow.js");
+            std::fs::write(wf_dir.join("workflow.toml"), toml_spec).expect("write workflow.toml");
+        },
+    )
+    .expect_err("selector grant must refuse when workflow script swaps after materialization");
+    assert!(
+        matches!(err_sel, TrustErr::ChangedDuringGrant { ref items } if items == std::slice::from_ref(&workflow_id)),
+        "expected ChangedDuringGrant for selector workflow swap, got {err_sel:?}"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &workflow_id).exists(),
+        "selector grant must not write swapped workflow record"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &sibling_id).exists(),
+        "selector grant must not write sibling record when workflow swaps"
+    );
+
+    std::fs::remove_file(wf_dir.join("workflow.toml")).expect("remove workflow.toml");
+    write_workflow_file(dir.path(), "ship", "workflow.js", script);
+    let scan_multi = super::scan::scan_project(dir.path(), home.path());
+    let err_multi = grant_scanned_with_hook(dir.path(), home.path(), scan_multi, || {
+        write_definition_file(dir.path(), "agents/sibling.md", sibling_v2);
+        std::fs::remove_file(wf_dir.join("workflow.js")).expect("remove workflow.js");
+        std::fs::write(wf_dir.join("workflow.toml"), toml_spec).expect("write workflow.toml");
+    })
+    .expect_err("grant-all must refuse and name all moved items");
+    assert!(
+        matches!(
+            err_multi,
+            TrustErr::ChangedDuringGrant { ref items }
+                if items == &[sibling_id.clone(), workflow_id.clone()]
+        ),
+        "expected both moved items, got {err_multi:?}"
+    );
+    let multi_msg = err_multi.to_string();
+    assert!(
+        multi_msg.contains("items `agent:sibling`, `workflow:ship` changed during the grant"),
+        "unexpected plural message: {multi_msg}"
+    );
+    assert!(
+        !item_record_path(home.path(), &ws, &workflow_id).exists()
+            && !item_record_path(home.path(), &ws, &sibling_id).exists(),
+        "multi-item refusal must write no records"
     );
 }

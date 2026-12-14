@@ -173,6 +173,26 @@ pub enum TrustErr {
         crate::packs::one_line(reason)
     )]
     UnreadableItem { item: ItemId, reason: String },
+    #[error("{}", format_changed_during_grant(items))]
+    ChangedDuringGrant { items: Vec<ItemId> },
+}
+
+fn format_changed_during_grant(items: &[ItemId]) -> String {
+    let listed: Vec<String> = items
+        .iter()
+        .map(|item| format!("`{}`", item.display_escaped()))
+        .collect();
+    if listed.len() == 1 {
+        format!(
+            "item {} changed during the grant; rerun `rimz trust grant`",
+            listed[0]
+        )
+    } else {
+        format!(
+            "items {} changed during the grant; rerun `rimz trust grant`",
+            listed.join(", ")
+        )
+    }
 }
 
 impl TrustErr {
@@ -553,10 +573,46 @@ fn update_scanned_digest(scanned: &mut scan::ScannedProject, id: &ItemId, fresh_
     }
 }
 
+fn verify_materialized_live_digests(
+    project_root: &Path,
+    config_root: &Path,
+    materialized: &BTreeMap<ItemId, (String, store::GrantedContent)>,
+) -> Result<()> {
+    let targets: BTreeSet<&ItemId> = materialized
+        .keys()
+        .filter(|id| id.kind.is_definition_item() || id.kind == ItemKind::Workflow)
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let live = scan::live_file_backed_digests(project_root, config_root, &targets);
+    let moved: Vec<ItemId> = targets
+        .into_iter()
+        .filter(|id| {
+            let expected = materialized.get(*id).map(|(digest, _)| digest.as_str());
+            live.get(*id).map(String::as_str) != expected
+        })
+        .cloned()
+        .collect();
+    if !moved.is_empty() {
+        return Err(TrustErr::ChangedDuringGrant { items: moved });
+    }
+    Ok(())
+}
+
 fn grant_scanned_with_roots(
     project_root: &Path,
     config_root: &Path,
+    scanned: scan::ScannedProject,
+) -> Result<TrustReport> {
+    grant_scanned_with_hook(project_root, config_root, scanned, || {})
+}
+
+fn grant_scanned_with_hook(
+    project_root: &Path,
+    config_root: &Path,
     mut scanned: scan::ScannedProject,
+    after_materialize: impl FnOnce(),
 ) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
@@ -607,6 +663,8 @@ fn grant_scanned_with_roots(
         materialized.insert(id, (fresh_digest, granted_content));
     }
 
+    after_materialize();
+
     let pre_items = capture_pre_grant_items(
         project_root,
         config_root,
@@ -620,6 +678,8 @@ fn grant_scanned_with_roots(
             )
         },
     )?;
+
+    verify_materialized_live_digests(project_root, config_root, &materialized)?;
 
     let now = Timestamp::now();
     let mut written_ids = BTreeSet::new();
@@ -690,8 +750,18 @@ fn grant_items_with_roots(
 fn grant_items_scanned_with_roots(
     project_root: &Path,
     config_root: &Path,
+    scanned: scan::ScannedProject,
+    ids: &[ItemId],
+) -> Result<TrustReport> {
+    grant_items_scanned_with_hook(project_root, config_root, scanned, ids, || {})
+}
+
+fn grant_items_scanned_with_hook(
+    project_root: &Path,
+    config_root: &Path,
     mut scanned: scan::ScannedProject,
     ids: &[ItemId],
+    after_materialize: impl FnOnce(),
 ) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
@@ -741,6 +811,8 @@ fn grant_items_scanned_with_roots(
         materialized.insert(id, (fresh_digest, granted_content));
     }
 
+    after_materialize();
+
     let pre_items = capture_pre_grant_items(
         project_root,
         config_root,
@@ -749,6 +821,9 @@ fn grant_items_scanned_with_roots(
         &materialized,
         |item| ids.contains(&item.id) && matches!(item.state, ItemState::New | ItemState::Changed),
     )?;
+
+    verify_materialized_live_digests(project_root, config_root, &materialized)?;
+
     let now = Timestamp::now();
     let mut written_ids = BTreeSet::new();
     for (id, (fresh_digest, granted_content)) in materialized {

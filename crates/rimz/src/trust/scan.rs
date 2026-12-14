@@ -195,7 +195,7 @@ pub(super) fn scan_workflows_only(project_root: &Path, config_root: &Path) -> Sc
     #[cfg(any(test, feature = "testkit"))]
     super::testkit::count_workflow_scan();
     let mut scanned = ScannedProject::default();
-    scan_workflow_items(project_root, config_root, &mut scanned);
+    scan_workflow_items(project_root, config_root, None, &mut scanned);
     scanned
         .unreadable_files
         .sort_by(|left, right| (&left.path, &left.workflow).cmp(&(&right.path, &right.workflow)));
@@ -204,12 +204,39 @@ pub(super) fn scan_workflows_only(project_root: &Path, config_root: &Path) -> Sc
 
 pub(super) fn scan_seat_policy_items(project_root: &Path, config_root: &Path) -> ScannedProject {
     let mut scanned = ScannedProject::default();
-    scan_definition_items(project_root, config_root, &mut scanned);
-    scan_workflow_items(project_root, config_root, &mut scanned);
+    scan_definition_items(project_root, config_root, None, &mut scanned);
+    scan_workflow_items(project_root, config_root, None, &mut scanned);
     scanned
         .unreadable_files
         .sort_by(|left, right| (&left.path, &left.workflow).cmp(&(&right.path, &right.workflow)));
     scanned
+}
+
+pub(super) fn live_file_backed_digests(
+    project_root: &Path,
+    config_root: &Path,
+    ids: &BTreeSet<&ItemId>,
+) -> BTreeMap<ItemId, String> {
+    let need_definitions = ids.iter().any(|id| id.kind.is_definition_item());
+    let need_workflows = ids.iter().any(|id| id.kind == ItemKind::Workflow);
+    if !need_definitions && !need_workflows {
+        return BTreeMap::new();
+    }
+    let mut scanned = ScannedProject::default();
+    if need_definitions {
+        scan_definition_items(project_root, config_root, Some(ids), &mut scanned);
+    }
+    if need_workflows {
+        scan_workflow_items(project_root, config_root, Some(ids), &mut scanned);
+    }
+    scanned
+        .items
+        .into_iter()
+        .filter_map(|(id, item)| match item {
+            ScannedItem::Ready { digest, .. } => Some((id, digest)),
+            ScannedItem::Unreadable { .. } => None,
+        })
+        .collect()
 }
 
 pub(super) fn unreadable_reason(reason: &str, source_path: Option<&Path>) -> String {
@@ -238,8 +265,8 @@ pub(super) fn scan_project(project_root: &Path, config_root: &Path) -> ScannedPr
         &ItemKind::CONFIG_KINDS,
         &mut scanned,
     );
-    scan_definition_items(project_root, config_root, &mut scanned);
-    scan_workflow_items(project_root, config_root, &mut scanned);
+    scan_definition_items(project_root, config_root, None, &mut scanned);
+    scan_workflow_items(project_root, config_root, None, &mut scanned);
     scanned.definitions.sort();
     scanned
         .unreadable_files
@@ -535,7 +562,12 @@ pub(crate) fn definition_item_id(kind: crate::packs::ItemType, relative: &str) -
     ))
 }
 
-fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut ScannedProject) {
+fn scan_definition_items(
+    project_root: &Path,
+    config_root: &Path,
+    only: Option<&BTreeSet<&ItemId>>,
+    scanned: &mut ScannedProject,
+) {
     let entries = match repo_definition_files(project_root, config_root) {
         Ok(entries) => entries,
         Err((path, source)) => {
@@ -566,6 +598,9 @@ fn scan_definition_items(project_root: &Path, config_root: &Path, scanned: &mut 
                 let Some(id) = definition_item_id(kind, &relative) else {
                     continue;
                 };
+                if only.is_some_and(|filter| !filter.contains(&id)) {
+                    continue;
+                }
                 match std::fs::metadata(&resolved)
                     .and_then(|meta| cache::read_file_digest_cached(&resolved, &meta))
                 {
@@ -776,7 +811,12 @@ fn mark_workflows_scope_unreadable(
     scanned.warnings.push(warning);
 }
 
-fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut ScannedProject) {
+fn scan_workflow_items(
+    project_root: &Path,
+    config_root: &Path,
+    only: Option<&BTreeSet<&ItemId>>,
+    scanned: &mut ScannedProject,
+) {
     let canon_rimz = match repo_dot_rimz(project_root, config_root) {
         Ok(Some((_, canon_rimz))) => canon_rimz,
         Ok(None) => return,
@@ -858,6 +898,9 @@ fn scan_workflow_items(project_root: &Path, config_root: &Path, scanned: &mut Sc
         let Some(name) = repo_workflow_name(&path) else {
             continue;
         };
+        if only.is_some_and(|filter| !filter.contains(&ItemId::new(ItemKind::Workflow, &name))) {
+            continue;
+        }
         let file_type = match entry.file_type() {
             Ok(file_type) => file_type,
             Err(source) => {
@@ -1264,7 +1307,7 @@ pub(super) fn scan_single_item_digest(
         scan_workflows_only(project_root, config_root)
     } else {
         let mut scanned = ScannedProject::default();
-        scan_definition_items(project_root, config_root, &mut scanned);
+        scan_definition_items(project_root, config_root, None, &mut scanned);
         scanned
     };
     match scanned.items.get(id) {
