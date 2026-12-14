@@ -428,4 +428,67 @@ await test("enrich stops at completed compaction boundary", async () => {
   assert.equal(last()?.input_tokens, 100, "failed compaction must not hide the pre-compaction split");
   await cleanupFailed?.();
 });
+await test("unfocused tab compaction clears its cached gauge", async () => {
+  const f = fixture();
+  await f.start();
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "step", model, agent: "build" });
+  await f.emit("session.step.ended", { sessionID: "A", assistantMessageID: "step", tokens: usage });
+  f.select("B"); await tick();
+  await f.emit("session.compaction.ended", { sessionID: "A" });
+  f.permissions.set("A", [permission("bg-ask", "A")]);
+  await f.emit("permission.asked", permission("bg-ask", "A"));
+  assert.equal(last().hook_event_name, "permission_ask");
+  assert.equal(last().session_id, "A");
+  assert.equal(last().input_tokens, undefined, "unfocused tab compaction must clear cached gauge");
+  assert.equal(last().total_tokens, undefined);
+});
+await test("enrich clears cached gauge when meeting completed compaction first", async () => {
+  const f = fixture();
+  await f.start();
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "step", model, agent: "build" });
+  await f.emit("session.step.ended", { sessionID: "A", assistantMessageID: "step", tokens: usage });
+  f.select("B"); await tick();
+  f.messages.set("A", [assistant(usage, "pre"), { type: "compaction", id: "cmp", status: "completed" }]);
+  f.select("A"); await tick();
+  assert.equal(last().hook_event_name, "client_idle");
+  assert.equal(last().session_id, "A");
+  assert.equal(last().input_tokens, undefined, "enrich seeing completed compaction must clear stale cached gauge");
+  assert.equal(last().total_tokens, undefined);
+});
+await test("server fallback walk stops at completed compaction", async () => {
+  const f = fixture();
+  const serverRows = [
+    { type: "compaction", id: "cmp", status: "completed" },
+    assistant(usage, "pre"),
+  ];
+  f.ctx.client.message.list = async (params) => ({
+    data: params?.type ? serverRows.filter((item) => item.type === params.type) : serverRows,
+    cursor: {},
+  });
+  await f.start();
+  assert.equal(last()?.hook_event_name, "client_idle");
+  assert.equal(last().input_tokens, undefined, "server fallback walk must stop at compaction instead of filtering it out");
+  assert.equal(last().total_tokens, undefined);
+});
+await test("session revert clears cached gauge on focused and unfocused tabs", async () => {
+  const f = fixture();
+  await f.start();
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "s1", model, agent: "build" });
+  await f.emit("session.step.ended", { sessionID: "A", assistantMessageID: "s1", tokens: usage });
+  await f.emit("session.revert.committed", { sessionID: "A" });
+  await f.emit("session.inbox.enqueued", { sessionID: "A", item: { type: "user", payload: { text: "retry" } } });
+  assert.equal(last().hook_event_name, "chat_message");
+  assert.equal(last().input_tokens, undefined, "session.revert.committed must clear focused gauge");
+  assert.equal(last().total_tokens, undefined);
+
+  await f.emit("session.step.started", { sessionID: "A", assistantMessageID: "s2", model, agent: "build" });
+  await f.emit("session.step.ended", { sessionID: "A", assistantMessageID: "s2", tokens: usage });
+  f.select("B"); await tick();
+  await f.emit("session.revert.staged", { sessionID: "A" });
+  f.permissions.set("A", [permission("after-revert", "A")]);
+  await f.emit("permission.asked", permission("after-revert", "A"));
+  assert.equal(last().session_id, "A");
+  assert.equal(last().input_tokens, undefined, "session.revert.staged must clear unfocused tab gauge");
+  assert.equal(last().total_tokens, undefined);
+});
 assert.deepEqual(failures, [], failures.join("\n"));
