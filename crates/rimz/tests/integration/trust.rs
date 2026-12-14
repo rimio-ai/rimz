@@ -3672,3 +3672,131 @@ fn trust_grant_prints_receipt_and_warns_when_clearing_folder_trust_dismissal_fai
         "grant-all JSON must warn on stderr naming dismissal path:\n{all_json_stderr}"
     );
 }
+
+#[test]
+fn trust_grant_clears_folder_trust_dismissal_on_post_grant_error() {
+    use std::process::Stdio;
+
+    let broken_pipe = || -> Stdio {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Stdio::from(writer)
+    };
+
+    let env = Env::new();
+    env.write_config(
+        &env.project_root,
+        concat!(
+            "unknown_key = true\n\n",
+            "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'alpha']\n\n",
+            "[tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'beta']\n",
+        ),
+    );
+    let ws_dir = env
+        .rimz_home()
+        .join("trust")
+        .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str());
+    let dismissal = ws_dir.join("folder-trust-prompt.toml");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    std::fs::write(&dismissal, "declined = [\"claude\"]\n").unwrap();
+    let sel_text = env
+        .rimz()
+        .args(["--color", "never", "trust", "grant", "task:alpha"])
+        .stdout(broken_pipe())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert!(
+        !sel_text.status.success(),
+        "selector text grant must fail when writing stdout fails"
+    );
+    assert!(
+        rimz::trust::is_item_granted_with_roots(
+            &env.project_root,
+            &env.rimz_home(),
+            &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "alpha"),
+        )
+        .unwrap(),
+        "task:alpha must already be granted before stdout write failed"
+    );
+    assert!(
+        !dismissal.exists(),
+        "selector grant must clear folder-trust dismissal even when post-grant output fails"
+    );
+
+    std::fs::write(&dismissal, "declined = [\"claude\"]\n").unwrap();
+    let all_json = env
+        .rimz()
+        .args(["trust", "grant", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(broken_pipe())
+        .spawn()
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert!(
+        !all_json.status.success(),
+        "grant-all --json must fail when writing warnings to stderr fails"
+    );
+    assert!(
+        rimz::trust::is_item_granted_with_roots(
+            &env.project_root,
+            &env.rimz_home(),
+            &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "beta"),
+        )
+        .unwrap(),
+        "task:beta must already be granted before JSON warning write failed"
+    );
+    assert!(
+        !dismissal.exists(),
+        "grant-all --json must clear folder-trust dismissal even when post-grant output fails"
+    );
+
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(env.project_root.join(".git")).unwrap();
+        std::fs::write(env.project_root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        env.write_config(
+            &env.project_root,
+            concat!(
+                "[tasks.alpha]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'alpha']\n\n",
+                "[tasks.beta]\ncron = '0 * * * *'\ntimeout = '1m'\nargs = ['echo', 'beta-v2']\n",
+            ),
+        );
+        let bin = write_env_dump_shim(&env, "codex");
+        let config = env.home_root.join("codex.toml");
+        std::fs::write(&config, "# preserved\n").unwrap();
+        std::fs::write(&dismissal, "declined = [\"codex\"]\n").unwrap();
+        let harness_fail = env
+            .rimz()
+            .env("PATH", &bin)
+            .env("RIMZ_CODEX_CONFIG", &config)
+            .args(["--color", "never", "trust", "grant", "--harness", "codex"])
+            .stdout(Stdio::piped())
+            .stderr(broken_pipe())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
+        assert!(
+            !harness_fail.status.success(),
+            "--harness grant must fail when folder-trust preview cannot write stderr"
+        );
+        assert!(
+            rimz::trust::is_item_granted_with_roots(
+                &env.project_root,
+                &env.rimz_home(),
+                &rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "beta"),
+            )
+            .unwrap(),
+            "task:beta v2 must be granted before folder-trust preview fails"
+        );
+        assert!(
+            !dismissal.exists(),
+            "grant --harness must clear folder-trust dismissal even when post-grant preview fails"
+        );
+    }
+}

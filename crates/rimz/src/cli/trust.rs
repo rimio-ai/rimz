@@ -154,144 +154,150 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
             trust::revoke(&workspace.project_root).context("revoking trust")?
         }
     };
-    let mut warnings = collect_project_warnings(&report, legacy_notice);
-    let mut stopped_lsp = Vec::new();
-    if matches!(command, TrustSubcmd::Revoke { .. }) {
-        match reconcile_revoked_lsp(&workspace) {
-            Ok(reconciled) => {
-                for warning in reconciled.warnings {
+    let outcome: Result<()> = (|| {
+        let mut warnings = collect_project_warnings(&report, legacy_notice);
+        let mut stopped_lsp = Vec::new();
+        if matches!(command, TrustSubcmd::Revoke { .. }) {
+            match reconcile_revoked_lsp(&workspace) {
+                Ok(reconciled) => {
+                    for warning in reconciled.warnings {
+                        let line = format!("trust: lsp: {}", rimz::packs::one_line(&warning));
+                        if !args.json {
+                            writeln!(render::err(), "{line}")?;
+                        }
+                        push_unique_warning(&mut warnings, line);
+                    }
+                    stopped_lsp = reconciled.stopped;
+                    stopped_lsp.sort_by(|left, right| {
+                        left.server
+                            .cmp(&right.server)
+                            .then_with(|| left.root.cmp(&right.root))
+                    });
+                }
+                Err(warning) => {
                     let line = format!("trust: lsp: {}", rimz::packs::one_line(&warning));
                     if !args.json {
                         writeln!(render::err(), "{line}")?;
                     }
                     push_unique_warning(&mut warnings, line);
                 }
-                stopped_lsp = reconciled.stopped;
-                stopped_lsp.sort_by(|left, right| {
-                    left.server
-                        .cmp(&right.server)
-                        .then_with(|| left.root.cmp(&right.root))
-                });
-            }
-            Err(warning) => {
-                let line = format!("trust: lsp: {}", rimz::packs::one_line(&warning));
-                if !args.json {
-                    writeln!(render::err(), "{line}")?;
-                }
-                push_unique_warning(&mut warnings, line);
             }
         }
-    }
-    let mut rows = match folder_trust::collect(&workspace) {
-        Ok(rows) => rows,
-        Err(error)
-            if !matches!(
-                command,
-                TrustSubcmd::Grant {
-                    agents: Some(_),
-                    ..
-                }
-            ) =>
-        {
-            writeln!(render::err(), "trust: agents: {error:#}")?;
-            Vec::new()
-        }
-        Err(error) => return Err(error.context("resolving agent folder trust")),
-    };
-    if !args.json {
-        print_project_report(&report, &stopped_lsp, &warnings)?;
-    }
-    let mut succeeded = true;
-    if let TrustSubcmd::Grant { agents, .. } = command {
-        if let Some(kinds) = agents {
-            let selected: Vec<_> = rows
-                .iter()
-                .filter(|row| {
-                    if kinds.is_empty() {
-                        matches!(row.trust, FolderTrust::Undecided(_))
-                    } else {
-                        kinds.iter().any(|kind| kind == row.kind)
+        let mut rows = match folder_trust::collect(&workspace) {
+            Ok(rows) => rows,
+            Err(error)
+                if !matches!(
+                    command,
+                    TrustSubcmd::Grant {
+                        agents: Some(_),
+                        ..
                     }
-                })
-                .collect();
-            for kind in &kinds {
-                if !rows.iter().any(|row| row.kind == kind) {
-                    writeln!(
-                        render::err(),
-                        "trust: {kind}: unknown or undetected agent with folder trust"
-                    )?;
-                    succeeded = false;
-                }
-            }
-            folder_trust::preview(&selected, "rimz trust grant")?;
-            succeeded &= folder_trust::grant(&selected, "trust", "rimz trust grant")?;
-        } else if io::stdin().is_terminal() {
-            let undecided: Vec<_> = rows
-                .iter()
-                .filter(|row| matches!(row.trust, FolderTrust::Undecided(_)))
-                .collect();
-            let kinds = folder_trust::preview(&undecided, "rimz trust grant")?;
-            if !kinds.is_empty()
-                && super::confirm_with_default(
-                    &format!("Also trust this folder for {}?", kinds.join(", ")),
-                    false,
-                )?
+                ) =>
             {
-                let grantable: Vec<_> = undecided
-                    .into_iter()
-                    .filter(|row| kinds.iter().any(|kind| kind == row.kind))
-                    .collect();
-                succeeded = folder_trust::grant(&grantable, "trust", "rimz trust grant")?;
+                writeln!(render::err(), "trust: agents: {error:#}")?;
+                Vec::new()
             }
-        } else {
-            for row in &rows {
-                if matches!(row.trust, FolderTrust::Undecided(_)) {
-                    writeln!(
-                        render::err(),
-                        "trust: {} undecided; run `rimz trust grant --harness` to write it",
-                        row.kind
-                    )?;
+            Err(error) => return Err(error.context("resolving agent folder trust")),
+        };
+        if !args.json {
+            print_project_report(&report, &stopped_lsp, &warnings)?;
+        }
+        let mut succeeded = true;
+        if let TrustSubcmd::Grant { agents, .. } = command {
+            if let Some(kinds) = agents {
+                let selected: Vec<_> = rows
+                    .iter()
+                    .filter(|row| {
+                        if kinds.is_empty() {
+                            matches!(row.trust, FolderTrust::Undecided(_))
+                        } else {
+                            kinds.iter().any(|kind| kind == row.kind)
+                        }
+                    })
+                    .collect();
+                for kind in &kinds {
+                    if !rows.iter().any(|row| row.kind == kind) {
+                        writeln!(
+                            render::err(),
+                            "trust: {kind}: unknown or undetected agent with folder trust"
+                        )?;
+                        succeeded = false;
+                    }
+                }
+                folder_trust::preview(&selected, "rimz trust grant")?;
+                succeeded &= folder_trust::grant(&selected, "trust", "rimz trust grant")?;
+            } else if io::stdin().is_terminal() {
+                let undecided: Vec<_> = rows
+                    .iter()
+                    .filter(|row| matches!(row.trust, FolderTrust::Undecided(_)))
+                    .collect();
+                let kinds = folder_trust::preview(&undecided, "rimz trust grant")?;
+                if !kinds.is_empty()
+                    && super::confirm_with_default(
+                        &format!("Also trust this folder for {}?", kinds.join(", ")),
+                        false,
+                    )?
+                {
+                    let grantable: Vec<_> = undecided
+                        .into_iter()
+                        .filter(|row| kinds.iter().any(|kind| kind == row.kind))
+                        .collect();
+                    succeeded = folder_trust::grant(&grantable, "trust", "rimz trust grant")?;
+                }
+            } else {
+                for row in &rows {
+                    if matches!(row.trust, FolderTrust::Undecided(_)) {
+                        writeln!(
+                            render::err(),
+                            "trust: {} undecided; run `rimz trust grant --harness` to write it",
+                            row.kind
+                        )?;
+                    }
                 }
             }
+            if let Ok(fresh) = folder_trust::collect(&workspace) {
+                rows = fresh;
+            }
         }
-        if let Ok(fresh) = folder_trust::collect(&workspace) {
-            rows = fresh;
+        let empty_dir = match collect_empty_dir() {
+            Ok(rows) => rows,
+            Err(error) => {
+                writeln!(render::err(), "trust: empty-dir: {error:#}")?;
+                Vec::new()
+            }
+        };
+        if args.json {
+            for warning in &warnings {
+                writeln!(render::err(), "warning: {warning}")?;
+            }
+            print_json_report(
+                &report,
+                &rows,
+                &empty_dir,
+                &stopped_lsp,
+                &warnings,
+                is_grant,
+            )?;
+        } else {
+            print_agent_report(&rows)?;
+            print_empty_dir_report(&empty_dir, &rimz::disk::paths::empty_dir_root())?;
         }
-    }
-    let empty_dir = match collect_empty_dir() {
-        Ok(rows) => rows,
-        Err(error) => {
-            writeln!(render::err(), "trust: empty-dir: {error:#}")?;
-            Vec::new()
+        if is_grant {
+            render::out().flush()?;
         }
-    };
-    if args.json {
-        for warning in &warnings {
-            writeln!(render::err(), "warning: {warning}")?;
-        }
-        print_json_report(
-            &report,
-            &rows,
-            &empty_dir,
-            &stopped_lsp,
-            &warnings,
-            is_grant,
-        )?;
-    } else {
-        print_agent_report(&rows)?;
-        print_empty_dir_report(&empty_dir, &rimz::disk::paths::empty_dir_root())?;
-    }
+        anyhow::ensure!(succeeded, "one or more agent folder-trust grants failed");
+        Ok(())
+    })();
     if is_grant {
-        render::out().flush()?;
+        let _ = render::out().flush();
         if let Err(error) = trust::clear_folder_trust_dismissal(&workspace.project_root) {
-            writeln!(
+            let _ = writeln!(
                 render::err(),
                 "warning: clearing folder-trust decline: {error}"
-            )?;
+            );
         }
     }
-    anyhow::ensure!(succeeded, "one or more agent folder-trust grants failed");
-    Ok(())
+    outcome
 }
 
 fn validate_harness_kinds_before_grant(
