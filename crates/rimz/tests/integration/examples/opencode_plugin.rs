@@ -626,3 +626,137 @@ fn client_tracks_focus_and_background_asks_without_navigation_edges() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+#[cfg(unix)]
+fn plugin_clears_gauge_on_child_compaction_and_session_revert() {
+    let capability = std::process::Command::new("node")
+        .args([
+            "--experimental-strip-types",
+            "--input-type=module-typescript",
+            "--eval",
+            "const value: number = 1;",
+        ])
+        .output();
+    let Ok(capability) = capability else {
+        crate::common::skip("node not on PATH");
+        return;
+    };
+    if !capability.status.success() {
+        crate::common::skip("node cannot strip TypeScript syntax");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_path = dir.path().join("index.ts");
+    std::fs::write(
+        &plugin_path,
+        include_str!("../../../src/agents/adapters/opencode/index.ts"),
+    )
+    .unwrap();
+    let harness = dir.path().join("harness.mjs");
+    std::fs::write(&harness, r#"
+import assert from "node:assert/strict";
+import {EventEmitter} from "node:events";
+import childProcess from "node:child_process";
+import {syncBuiltinESMExports} from "node:module";
+import {pathToFileURL} from "node:url";
+
+const delivered = [];
+childProcess.spawn = () => {
+  const child = new EventEmitter();
+  child.stdin = new EventEmitter();
+  child.stdin.end = (line) => {
+    delivered.push(JSON.parse(line));
+    setImmediate(() => child.emit("close", 0));
+  };
+  return child;
+};
+syncBuiltinESMExports();
+process.env.RIMZ_BIN = process.execPath;
+process.env.RIMZ_WORKSPACE_ID = "workspace";
+const {default: plugin} = await import(pathToFileURL(process.argv[2]));
+
+const hooks = new Map();
+let deliver, handled;
+const ctx = {
+  location: {directory: "/tmp"},
+  session: {
+    get: async () => ({}),
+    hook: async (name, cb) => { hooks.set(name, cb); return {dispose: async () => hooks.delete(name)}; },
+  },
+  tool: {hook: async (name, cb) => { hooks.set(name, cb); return {dispose: async () => hooks.delete(name)}; }},
+  permission: {reply: async () => {}},
+  model: {list: async () => ({data: [{id: "gpt-5", providerID: "openai", name: "GPT-5", limit: {input: 200000, context: 200000}}]})},
+  event: {subscribe: async function* ({signal}) {
+    while (!signal.aborted) {
+      const next = await new Promise((resolve) => {
+        deliver = resolve;
+        signal.addEventListener("abort", () => resolve(undefined), {once: true});
+      });
+      if (!next) break;
+      yield next;
+      await Promise.resolve();
+      handled?.();
+    }
+  }},
+};
+const cleanup = await plugin.setup(ctx);
+while (!deliver) await new Promise((resolve) => setTimeout(resolve, 5));
+const emit = async (type, data) => {
+  const done = new Promise((resolve) => { handled = resolve; });
+  deliver({type, location: {directory: "/tmp"}, data});
+  await done;
+  await new Promise((resolve) => setTimeout(resolve, 15));
+};
+
+const model = {id: "gpt-5", providerID: "openai"};
+await emit("session.created", {sessionID: "root-1", version: "2.5.1", location: {directory: "/tmp"}, model});
+await emit("session.created", {sessionID: "child-1", parentID: "root-1", version: "2.5.1", location: {directory: "/tmp"}, model});
+await emit("session.step.started", {sessionID: "child-1", assistantMessageID: "c-step-1", model, agent: "build"});
+await emit("session.step.ended", {sessionID: "child-1", assistantMessageID: "c-step-1", tokens: {input: 500, output: 20, cache: {read: 100, write: 0}}});
+await emit("session.compaction.ended", {sessionID: "child-1"});
+await emit("session.execution.succeeded", {sessionID: "child-1"});
+
+await emit("session.step.started", {sessionID: "root-1", assistantMessageID: "r-step-1", model, agent: "build"});
+await emit("session.step.ended", {sessionID: "root-1", assistantMessageID: "r-step-1", tokens: {input: 4125, output: 3, cache: {read: 768, write: 0}}});
+await emit("session.revert.committed", {sessionID: "root-1"});
+await hooks.get("prompt")({sessionID: "root-1", prompt: {text: "Reply with only the word TWO."}});
+
+await emit("session.step.started", {sessionID: "root-1", assistantMessageID: "r-step-2", model, agent: "build"});
+await emit("session.step.ended", {sessionID: "root-1", assistantMessageID: "r-step-2", tokens: {input: 4200, output: 4, cache: {read: 800, write: 0}}});
+await emit("session.revert.staged", {sessionID: "root-1"});
+await hooks.get("prompt")({sessionID: "root-1", prompt: {text: "Reply with only the word THREE."}});
+
+await cleanup();
+
+const childStop = delivered.find((ev) => ev.hook_event_name === "SubagentStop" && ev.session_id === "child-1");
+assert.ok(childStop, "SubagentStop must be delivered");
+assert.equal(childStop.input_tokens, undefined, "child compaction must clear child gauge before SubagentStop");
+assert.equal(childStop.total_tokens, undefined);
+assert.equal(
+  delivered.some((ev) => ev.hook_event_name === "session_compacted" && ev.session_id === "child-1"),
+  false,
+  "child compaction must not emit a root session_compacted event",
+);
+
+const prompts = delivered.filter((ev) => ev.hook_event_name === "chat_message" && ev.session_id === "root-1");
+assert.equal(prompts.length, 2);
+assert.equal(prompts[0].input_tokens, undefined, "session.revert.committed must clear gauge before replacement prompt");
+assert.equal(prompts[0].cache_read_input_tokens, undefined);
+assert.equal(prompts[0].total_tokens, undefined);
+assert.equal(prompts[1].input_tokens, undefined, "session.revert.staged must clear gauge before replacement prompt");
+assert.equal(prompts[1].total_tokens, undefined);
+"#).unwrap();
+    let output = std::process::Command::new("node")
+        .arg("--experimental-strip-types")
+        .arg(&harness)
+        .arg(&plugin_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "server plugin harness failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

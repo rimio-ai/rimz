@@ -368,6 +368,17 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
       if (!parent) refreshSession(sessionID);
       return;
     }
+    if (event.type === "session.compaction.ended") {
+      clearGaugeUsage(sessionID);
+      if (!children.has(sessionID)) {
+        void send(base("session_compacted", sessionID, { is_error: false }));
+      }
+      return;
+    }
+    if (event.type === "session.revert.staged" || event.type === "session.revert.committed") {
+      clearGaugeUsage(sessionID);
+      return;
+    }
     if (children.has(sessionID) || sessionID === "global") return;
     switch (event.type) {
       case "session.renamed":
@@ -375,10 +386,6 @@ async function activate(ctx: Context, rimz: string): Promise<Cleanup> {
         break;
       case "session.compaction.started":
         void send(base("session_compacting", sessionID));
-        break;
-      case "session.compaction.ended":
-        clearGaugeUsage(sessionID);
-        void send(base("session_compacted", sessionID, { is_error: false }));
         break;
       case "session.compaction.failed":
         void send(base("session_compacted", sessionID, { is_error: true }));

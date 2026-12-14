@@ -168,10 +168,12 @@ function activate(ctx: Context, rimz: string): Cleanup {
   async function enrich(sessionID: string, state: Session): Promise<void> {
     const revision = state.usageRevision;
     await ctx.data.session.message.sync(sessionID);
+    const isCompletedCompaction = (item: any) =>
+      item.type === "compaction" && item.status !== "failed" && item.status !== "running";
     let message: any;
     let sawCompaction = false;
     for (const item of [...ctx.data.session.message.list(sessionID)].reverse()) {
-      if (item.type === "compaction" && item.status !== "failed" && item.status !== "running") {
+      if (isCompletedCompaction(item)) {
         sawCompaction = true;
         break;
       }
@@ -184,14 +186,26 @@ function activate(ctx: Context, rimz: string): Cleanup {
       let cursor: string | undefined;
       do {
         if (disposed || sessions.get(sessionID) !== state) return;
-        const page = await ctx.client.message.list({ sessionID, limit: 200, type: "assistant", ...(cursor ? { cursor } : { order: "desc" as const }) });
-        message = page.data.find((item) => item.type === "assistant" && tokenTotal(item.tokens) > 0);
-        if (message || disposed || !page.data.length || !page.cursor.next || cursor === page.cursor.next) break;
+        const page = await ctx.client.message.list({ sessionID, limit: 200, ...(cursor ? { cursor } : { order: "desc" as const }) });
+        for (const item of page.data) {
+          if (isCompletedCompaction(item)) {
+            sawCompaction = true;
+            break;
+          }
+          if (item.type === "assistant" && tokenTotal(item.tokens) > 0) {
+            message = item;
+            break;
+          }
+        }
+        if (message || sawCompaction || disposed || !page.data.length || !page.cursor.next || cursor === page.cursor.next) break;
         cursor = page.cursor.next;
       } while (sessions.get(sessionID) === state);
     }
     if (disposed || sessions.get(sessionID) !== state || state.usageRevision !== revision) return;
-    if (message?.type === "assistant") {
+    if (sawCompaction) {
+      clearGaugeUsage(state);
+      if (state.info.model) await rememberModel(state, state.info.model);
+    } else if (message?.type === "assistant") {
       rememberUsage(state, message.tokens);
       await rememberModel(state, message.model);
     } else if (state.info.model) {
@@ -311,6 +325,15 @@ function activate(ctx: Context, rimz: string): Cleanup {
       sessions.delete(sessionID);
       for (const [id, ask] of forwarded) if (ask.sessionID === sessionID) forwarded.delete(id);
       return;
+    }
+    if (
+      event.type === "session.compaction.ended"
+      || event.type === "session.revert.staged"
+      || event.type === "session.revert.committed"
+    ) {
+      const existing = sessions.get(sessionID);
+      if (existing) clearGaugeUsage(existing);
+      if (event.type !== "session.compaction.ended") return;
     }
     const focused = sessionID === current();
     const replyEvent = ["permission.replied", "form.replied", "form.cancelled"].includes(event.type);
