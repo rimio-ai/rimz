@@ -2789,10 +2789,11 @@ fn project_team_form_and_strip(
         default_place == DefaultPlace::Channel,
         false,
     );
-    let mut also_tokens: Vec<String> = also_extras.iter().map(|tok| quote_word(tok)).collect();
+    let mut also_tokens: Vec<String> = Vec::new();
     if fields.existing {
         also_tokens.push("--existing".to_owned());
     }
+    also_tokens.extend(also_extras.iter().map(|tok| quote_word(tok)));
     let also_flag_count = also_extras
         .iter()
         .filter(|tok| tok.starts_with('-'))
@@ -5043,10 +5044,11 @@ fn project_form_and_strip(
         default_place == DefaultPlace::Channel,
         account_in_form,
     );
-    let mut also_tokens: Vec<String> = also_extras.iter().map(|tok| quote_word(tok)).collect();
+    let mut also_tokens: Vec<String> = Vec::new();
     if fields.existing {
         also_tokens.push("--existing".to_owned());
     }
+    also_tokens.extend(also_extras.iter().map(|tok| quote_word(tok)));
     if !fields.passthrough.is_empty() {
         also_tokens.push("--".to_owned());
         also_tokens.extend(fields.passthrough.iter().map(|tok| quote_word(tok)));
