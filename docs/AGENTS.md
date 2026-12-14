@@ -28,21 +28,20 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 - State current behaviour; keep change-relative words ("unchanged", "now", "no longer") out of docs.
 - Run `cargo xtask docs-links` after Markdown changes (`cargo xtask lint` skips Markdown).
 - When moving, renaming, or deleting a page or heading, grep the repo for old links or anchors, including [CHANGELOG.md](../CHANGELOG.md) for moved or deleted pages.
-- List a new page in its index ([docs/README.md](./README.md) for `guide/`, the tree's `README.md` for `reference/`, `internals/`, and `externals/`, and [the documentation map](#documentation-map) for `contributing/`), and update linking-page summaries when a page gains a new kind of content.
+- List a new page in its tree's index ([Documentation map](#documentation-map); `contributing/` pages are indexed there), and update linking-page summaries when a page gains a new kind of content.
 - Edit `AGENTS.md` (never its `CLAUDE.md` symlink), and add a `CLAUDE.md` symlink beside every new `AGENTS.md`.
 
 ## Sentences about the code
 
 - Read the code yourself before writing a sentence (a subagent's summary is not grounded), and check the whole paragraph against code before editing any part of it.
 - Verify every code claim across all sources it covers: full boolean expressions, callers to CLI `run` and callees via `rimz lsp`, and quantified sets (`every`, `only`, `most`) member by member.
-- Check documented flags against clap, verify command claims in a named setup by running them or reading every refusal from CLI `run`, keep `sh` blocks copy-runnable, and run written or rewritten procedures end to end on the setup they name.
+- Check documented flags against clap; verify command claims on their named setup by running them or reading every refusal from CLI `run`; keep `sh` blocks copy-runnable and run written or rewritten procedures end to end on their setup.
 - Capture `console` blocks verbatim per [Console blocks](./contributing/probes.md#console-blocks); never invent or hand-edit them.
 
 ## Sweeps
 
-- Grep prose verbs describing a changed or removed mechanism (and any old key sharing the outcome), not only identifiers.
-- When a command changes on a surface, grep it across that surface's page and its reference page, including known-gaps and limits lists.
-- When a refusal's suggested fix changes or splits by case, grep the command the old fix named (`rg -n 'rimz loop add' docs`) and reread each hit: guides paraphrase a refusal's fix instead of quoting its text.
+- Grep prose paraphrases, not only exact identifiers or error text: verbs for a changed or removed mechanism, old keys sharing the outcome, and commands an old refusal or fix named.
+- When a command changes, grep it across its surface page and reference page, including known-gaps and limits lists.
 - When a set gains or loses a member, grep two existing members in both orders (`A.*B` and `B.*A`), the old count beside the set's noun, and a member as a table cell.
 - On tree-wide sweeps, run `rg --no-ignore-dot -g '!examples/**'` (add `--hidden` or `.github` for workflows).
 
