@@ -606,7 +606,6 @@ fn runtime_reconfigure_kdl_combines_options_and_room_keybinds() {
     let kdl = runtime_reconfigure_kdl(&RuntimeReconfigure {
         plugin_id: Some(42),
         keymap: Some(&native_keys()),
-        rimz_bin: None,
         // Key order, the order `load` collects the host's entries from the
         // `BTreeMap` Zellij hands it.
         session_options: &[

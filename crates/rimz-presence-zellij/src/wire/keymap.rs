@@ -44,7 +44,7 @@ impl Keymap {
         serde_json::from_str(&encoded.replace("%2C", ",").replace("%25", "%")).ok()
     }
 
-    pub(super) fn kdl(&self, plugin_id: u32, rimz_bin: &str) -> String {
+    pub(super) fn kdl(&self, plugin_id: u32) -> String {
         let mut modes = String::new();
         for raw in &self.modes {
             let Ok(mode) = serde_json::from_value::<Mode>(raw.clone()) else {
@@ -69,7 +69,7 @@ impl Keymap {
                 let Some(steps) = bind
                     .steps
                     .iter()
-                    .map(|step| self.step_kdl(step, plugin_id, rimz_bin))
+                    .map(|step| self.step_kdl(step, plugin_id))
                     .collect::<Option<Vec<_>>>()
                 else {
                     continue;
@@ -137,7 +137,7 @@ impl Keymap {
         )
     }
 
-    fn step_kdl(&self, step: &Step, plugin_id: u32, rimz_bin: &str) -> Option<String> {
+    fn step_kdl(&self, step: &Step, plugin_id: u32) -> Option<String> {
         match step {
             Step::Run(index) => {
                 self.commands.get(*index)?;
@@ -151,7 +151,9 @@ impl Keymap {
                     "MessagePluginId {plugin_id} {{ name \"rimz:focused-key\"; payload \"{index}\"; }}"
                 ))
             }
-            Step::Palette(mode) if matches!(mode.as_str(), "cards" | "commands" | "new") => {
+            Step::Palette(mode)
+                if matches!(mode.as_str(), "cards" | "commands" | "new" | "keys") =>
+            {
                 Some(format!(
                     "MessagePluginId {plugin_id} {{ name \"rimz:palette\"; payload {}; }}",
                     kdl_string(mode)
@@ -173,18 +175,6 @@ impl Keymap {
                 Some(format!(
                     "MessagePluginId {plugin_id} {{ name \"rimz:guard\"; payload {}; }}",
                     kdl_string(&payload)
-                ))
-            }
-            Step::Float(index) => {
-                let args = self.commands.get(*index)?;
-                let command = std::iter::once(rimz_bin)
-                    .chain(args.iter().map(String::as_str))
-                    .map(kdl_string)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                Some(format!(
-                    "Run {command} {{ floating true; close_on_exit true; \
-                     x \"10%\"; y \"10%\"; width \"80%\"; height \"80%\"; }}"
                 ))
             }
             _ => None,
@@ -217,7 +207,6 @@ enum Step {
     Action(Vec<String>),
     Mode(String),
     Palette(String),
-    Float(usize),
     Guard(GuardStep),
 }
 
@@ -344,7 +333,7 @@ mod tests {
         assert!(decoded.is_some(), "the host's encoded keymap must decode");
         let decoded = decoded.unwrap();
         assert_eq!(decoded.commands[0][1], "a,%2C=word");
-        assert!(decoded.kdl(42, "/bin/rimz").contains("bind \"Alt ,\""));
+        assert!(decoded.kdl(42).contains("bind \"Alt ,\""));
     }
 
     #[test]
@@ -354,10 +343,9 @@ mod tests {
             {"key":"Alt x","steps":[{"run_focused":0}]},
             {"key":"Alt h","steps":[{"action":["MoveFocus","Left"]}]},
             {"key":"Alt n","steps":[{"palette":"new"}]},
-            {"key":"Alt p","steps":[{"mode":"tmux"}]},
-            {"key":"Alt ?","steps":[{"float":1}]}
+            {"key":"Alt p","steps":[{"mode":"tmux"}]}
         ]}]));
-        let kdl = map.kdl(42, "/bin/a\"\\rimz");
+        let kdl = map.kdl(42);
         assert!(kdl.contains("locked clear-defaults=true {"), "{kdl}");
         assert!(
             kdl.contains("MessagePluginId 42 { name \"rimz:key\"; payload \"0\"; }"),
@@ -370,11 +358,6 @@ mod tests {
         assert!(kdl.contains("MoveFocus \"Left\";"));
         assert!(kdl.contains("name \"rimz:palette\"; payload \"new\";"));
         assert!(kdl.contains("SwitchToMode \"tmux\";"));
-        assert!(kdl.contains("Run \"/bin/a\\\"\\\\rimz\" \"keys\" \"--wait\""));
-        assert!(kdl.contains(concat!(
-            "floating true; close_on_exit true; x \"10%\"; y \"10%\"; ",
-            "width \"80%\"; height \"80%\";"
-        )));
     }
 
     #[test]
@@ -398,12 +381,34 @@ mod tests {
                 {"key":"h","steps":[{"action":["Resize","Increase Left"]}]}
             ]}
         ]));
-        let kdl = map.kdl(42, "/bin/rimz");
+        let kdl = map.kdl(42);
         assert_eq!(kdl.matches("bind ").count(), 2, "{kdl}");
         assert!(kdl.contains("locked {"));
         assert!(kdl.contains("resize clear-defaults=true {"));
         assert!(!kdl.contains("raw kdl"));
         assert!(!kdl.contains("Run sh"));
+    }
+
+    #[test]
+    fn palette_steps_render_each_supported_mode_and_drop_unknown_ones() {
+        let map = map(json!([{"mode":"tmux","clear":true,"binds":[
+            {"key":"1","steps":[{"palette":"cards"}]},
+            {"key":"2","steps":[{"palette":"commands"}]},
+            {"key":"3","steps":[{"palette":"new"}]},
+            {"key":"?","steps":[{"palette":"keys"},{"mode":"locked"}]},
+            {"key":"4","steps":[{"palette":"unknown"}]}
+        ]}]));
+        let kdl = map.kdl(42);
+        assert_eq!(kdl.matches("bind ").count(), 4, "{kdl}");
+        for mode in ["cards", "commands", "new", "keys"] {
+            assert!(
+                kdl.contains(&format!(
+                    "MessagePluginId 42 {{ name \"rimz:palette\"; payload \"{mode}\"; }}"
+                )),
+                "{mode}: {kdl}"
+            );
+        }
+        assert!(!kdl.contains("unknown"), "{kdl}");
     }
 
     #[test]
@@ -426,7 +431,7 @@ mod tests {
                 {"key":"o","steps":[{"action":["SearchToggleOption","WholeWord"]}]}
             ]}
         ]));
-        let kdl = map.kdl(42, "/bin/rimz");
+        let kdl = map.kdl(42);
         assert_eq!(kdl.matches("bind ").count(), 10, "{kdl}");
         for expected in [
             "pane clear-defaults=true {",
@@ -457,7 +462,7 @@ mod tests {
             {"key":"c","steps":[{"guard":{"action":["Detach"]}}]},
             {"key":"e","steps":[{"guard":{"action":["CloseFocus"],"raw":"Run sh"}}]}
         ]}]));
-        let kdl = map.kdl(42, "/bin/rimz");
+        let kdl = map.kdl(42);
         assert_eq!(kdl.matches("bind ").count(), 3, "{kdl}");
         let guard = |payload: &str| {
             format!("MessagePluginId 42 {{ name \"rimz:guard\"; payload \"{payload}\"; }}")
@@ -513,15 +518,12 @@ mod tests {
             let map = map(json!([{"mode":"locked","clear":true,"binds":[
                 {"key":"Alt x","steps":[{"action":args}]}
             ]}]));
-            assert!(!map.kdl(42, "/bin/rimz").contains("bind "), "{args}");
+            assert!(!map.kdl(42).contains("bind "), "{args}");
         }
         let map = map(json!([{"mode":"locked","clear":true,"binds":[
             {"key":"Alt x","steps":[{"action":["Write","0","1","2","3","4","5","6","255"]}]}
         ]}]));
-        assert!(
-            map.kdl(42, "/bin/rimz")
-                .contains("Write 0 1 2 3 4 5 6 255;")
-        );
+        assert!(map.kdl(42).contains("Write 0 1 2 3 4 5 6 255;"));
     }
 
     /// The host checks in each bundled keymap's wire; the allowlists must render
@@ -547,7 +549,7 @@ mod tests {
             ),
         ] {
             let map: Keymap = serde_json::from_str(fixture).unwrap();
-            let kdl = map.kdl(42, "/bin/rimz");
+            let kdl = map.kdl(42);
             let mut rendered = Vec::new();
             for line in kdl.lines() {
                 if line.starts_with("    ") && !line.starts_with("     ") && line.ends_with('{') {
@@ -618,7 +620,7 @@ mod tests {
             let map = map(json!([{"mode":"tmux","clear":true,"binds":[
                 {"key":key,"steps":[{"mode":"locked"}]}
             ]}]));
-            let kdl = map.kdl(42, "/bin/rimz");
+            let kdl = map.kdl(42);
             assert!(kdl.contains("bind "), "{key}: {kdl}");
         }
         for key in [
@@ -637,8 +639,20 @@ mod tests {
             let map = map(json!([{"mode":"tmux","clear":true,"binds":[
                 {"key":key,"steps":[{"mode":"locked"}]}
             ]}]));
-            let kdl = map.kdl(42, "/bin/rimz");
+            let kdl = map.kdl(42);
             assert!(!kdl.contains("bind "), "{key}: {kdl}");
         }
+    }
+
+    #[test]
+    fn removed_float_step_is_rejected() {
+        let map = map(json!([{"mode":"locked","clear":true,"binds":[
+            {"key":"Alt ?","steps":[{"float":1}]}
+        ]}]));
+        let kdl = map.kdl(42);
+        assert!(
+            !kdl.contains("bind "),
+            "removed float wire step must not render a bind: {kdl}"
+        );
     }
 }

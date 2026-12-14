@@ -116,7 +116,6 @@ fn kdl_string(value: &str) -> String {
 pub struct RuntimeReconfigure<'a> {
     pub plugin_id: Option<u32>,
     pub keymap: Option<&'a Keymap>,
-    pub rimz_bin: Option<&'a str>,
     pub session_options: &'a [(String, String)],
 }
 
@@ -149,7 +148,7 @@ pub fn runtime_reconfigure_kdl(config: &RuntimeReconfigure<'_>) -> Option<String
     if let Some(plugin_id) = config.plugin_id
         && let Some(keymap) = config.keymap
     {
-        kdl.push_str(&keymap.kdl(plugin_id, config.rimz_bin.unwrap_or("rimz")));
+        kdl.push_str(&keymap.kdl(plugin_id));
     }
     (!kdl.is_empty()).then_some(kdl)
 }
