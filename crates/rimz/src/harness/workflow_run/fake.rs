@@ -62,11 +62,11 @@ struct Inner {
     seats: BTreeMap<(u64, u32), Vec<StepSeat>>,
     timeout_snapshots: BTreeMap<(u64, u32), TimeoutSnapshot>,
     admit: Admit,
-    admits: BTreeMap<String, Admit>,
     admit_owners: Vec<(String, Option<String>)>,
     admit_dirs: Vec<(String, PathBuf)>,
     launch_answer: Option<Launched>,
     launch_hold: Option<Launched>,
+    launch_holds: BTreeMap<String, Launched>,
     launch_skips: Vec<bool>,
     shown: Vec<(Record, Record)>,
     hosts: Vec<(Pin, Process)>,
@@ -106,11 +106,11 @@ impl Fake {
                 seats: BTreeMap::new(),
                 timeout_snapshots: BTreeMap::new(),
                 admit: Admit::Go,
-                admits: BTreeMap::new(),
                 admit_owners: Vec::new(),
                 admit_dirs: Vec::new(),
                 launch_answer: None,
                 launch_hold: None,
+                launch_holds: BTreeMap::new(),
                 launch_skips: Vec::new(),
                 shown: Vec::new(),
                 hosts: Vec::new(),
@@ -265,18 +265,19 @@ impl Fake {
         self.inner.borrow_mut().admit = admit;
     }
 
-    /// Answer `admit` for a call that names `profile`.
-    pub fn set_admit_for(&self, profile: &str, admit: Admit) {
-        let admits = &mut self.inner.borrow_mut().admits;
-        admits.insert(profile.to_owned(), admit);
-    }
-
     pub fn answer_next_launch(&self, launched: Launched) {
         self.inner.borrow_mut().launch_answer = Some(launched);
     }
 
     pub fn set_launch_hold(&self, held: Option<Launched>) {
         self.inner.borrow_mut().launch_hold = held;
+    }
+
+    pub fn set_launch_hold_for(&self, profile: &str, held: Launched) {
+        self.inner
+            .borrow_mut()
+            .launch_holds
+            .insert(profile.to_owned(), held);
     }
 
     pub fn shown(&self) -> Vec<(Record, Record)> {
@@ -537,7 +538,7 @@ impl Room for Fake {
         _block: BlockName,
         object: &Value,
         checkout: &Path,
-        skip: bool,
+        _skip: bool,
         owner: Option<&str>,
     ) -> Admit {
         self.at("admit", false);
@@ -554,15 +555,7 @@ impl Room for Fake {
                 .admit_dirs
                 .push((profile.unwrap_or("").to_owned(), checkout.to_path_buf()));
         }
-        let inner = self.inner.borrow();
-        let admit = profile
-            .and_then(|profile| inner.admits.get(profile))
-            .unwrap_or(&inner.admit)
-            .clone();
-        if skip && !matches!(admit, Admit::PolicyRefused(_)) {
-            return Admit::Go;
-        }
-        admit
+        self.inner.borrow().admit.clone()
     }
 
     fn launch(
@@ -575,12 +568,17 @@ impl Room for Fake {
         owner: Option<&str>,
     ) -> Launched {
         self.at("launch", false);
+        let profile = object
+            .get("profile")
+            .or_else(|| object.get("team"))
+            .and_then(Value::as_str);
         let answer = {
             let mut inner = self.inner.borrow_mut();
             inner.launch_skips.push(skip);
-            let held = inner
-                .launch_hold
-                .clone()
+            let held = profile
+                .and_then(|profile| inner.launch_holds.get(profile))
+                .or(inner.launch_hold.as_ref())
+                .cloned()
                 .filter(|held| !skip || matches!(held, Launched::Held { key: Some(_), .. }));
             match held.or_else(|| inner.launch_answer.take()) {
                 Some(

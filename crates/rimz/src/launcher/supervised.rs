@@ -502,6 +502,21 @@ pub(super) fn prepare(
                         return Ok(start_gate::AttemptStep::Hold { reason, key });
                     }
                 };
+                if matches!(starter, Starter::Workflow) && !skip_capacity {
+                    let headroom_checkout = args
+                        .workflow_base
+                        .as_deref()
+                        .or(cwd.as_deref())
+                        .unwrap_or(&workspace.project_root);
+                    super::workflow_host::check_accepted_headroom(
+                        &pass.seats,
+                        &effective,
+                        crate::config::effective::ProfileScope::Agents,
+                        headroom_checkout,
+                        store.runtime_paths(),
+                        attempt_now,
+                    )?;
+                }
                 let leader_index = crate::harness::spec::prompt_leader(&pass.layout)?;
                 crate::harness::lanes::admit_launch_worktree_name(
                     &workspace,
@@ -761,6 +776,17 @@ pub(super) fn prepare(
                         ..
                     } => (handle, request, change_notice),
                 };
+                if matches!(starter, Starter::Workflow) && !skip_capacity {
+                    let headroom_checkout = cwd.as_deref().unwrap_or(&workspace.project_root);
+                    super::workflow_host::check_accepted_headroom(
+                        std::slice::from_ref(&resolved),
+                        &effective,
+                        scope,
+                        headroom_checkout,
+                        store.runtime_paths(),
+                        attempt_now,
+                    )?;
+                }
                 crate::harness::lanes::admit_launch_worktree_name(
                     &workspace,
                     &machine_config.agents.worktree,

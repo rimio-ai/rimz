@@ -857,6 +857,21 @@ fn prepare_layout_with_clock(
                             return Ok(start_gate::AttemptStep::Hold { reason, key });
                         }
                     };
+                    if matches!(args.starter, Starter::Workflow) && !args.skip_capacity {
+                        let headroom_checkout = args
+                            .workflow_base
+                            .as_deref()
+                            .or(cwd.as_deref())
+                            .unwrap_or(&workspace.project_root);
+                        workflow_host::check_accepted_headroom(
+                            &pass.seats,
+                            &effective,
+                            args.launch.profile_scope(),
+                            headroom_checkout,
+                            store.runtime_paths(),
+                            attempt_now,
+                        )?;
+                    }
                     let admission = if start_gate::should_gate(start_class) {
                         let pass_cells = cohort_cells(&pass.layout);
                         let pass_inputs = reconcile::reconcile_inputs(
