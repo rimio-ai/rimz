@@ -808,3 +808,62 @@ fn team_seat_molt_hook_trust_fix_works_from_live_team_lane() {
         assert!(replacement_recorded(&env), "{label}");
     }
 }
+
+#[test]
+fn restart_does_not_run_middleware() {
+    let (env, mut command) = owed_planner_restart(true, &listing(&[1, 9999]));
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        mw_dir.join("deny.js"),
+        "export default function () { return reject('must not run on restart'); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+    )
+    .unwrap();
+    let output = command
+        .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
+        .bounded_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "restart must skip middleware:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(replacement_recorded(&env));
+}
+
+#[test]
+fn restart_fresh_fallback_does_not_run_middleware() {
+    let (env, mut command) = owed_planner_restart(false, &listing(&[1, 9999]));
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        mw_dir.join("deny.js"),
+        "export default function () { return reject('must not run on fresh-fallback restart'); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['deny']\n",
+    )
+    .unwrap();
+    let output = command
+        .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
+        .bounded_output()
+        .unwrap();
+    let receipt = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "fresh-fallback restart must skip middleware:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        receipt.starts_with("restarted @planner") && receipt.contains(" fresh — "),
+        "{receipt}"
+    );
+    assert!(replacement_recorded(&env));
+}
