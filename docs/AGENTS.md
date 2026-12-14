@@ -42,6 +42,7 @@ Keep each `AGENTS.md` to rules every turn under its directory needs (root [AGENT
 
 - Grep prose verbs describing a changed or removed mechanism (and any old key sharing the outcome), not only identifiers.
 - When a command changes on a surface, grep it across that surface's page and its reference page, including known-gaps and limits lists.
+- When a refusal's suggested fix changes or splits by case, grep the command the old fix named (`rg -n 'rimz loop add' docs`) and reread each hit: guides paraphrase a refusal's fix instead of quoting its text.
 - When a set gains or loses a member, grep two existing members in both orders (`A.*B` and `B.*A`), the old count beside the set's noun, and a member as a table cell.
 - On tree-wide sweeps, run `rg --no-ignore-dot -g '!examples/**'` (add `--hidden` or `.github` for workflows).
 
