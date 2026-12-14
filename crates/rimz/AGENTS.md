@@ -8,6 +8,13 @@ Local contract for `crates/rimz/`. Extends the root [AGENTS.md](../../AGENTS.md)
 - One agent is one launch id: a match that decides whether two rows are the same agent compares launch ids, never `(kind, session id)`.
 - Domain modules carry no Zellij, tmux, or agent-specific knowledge: backend knowledge enters through `mux/`, agent knowledge through `agents/`.
 - Outside `mux/`, a pane ID is always the normalized form (`zellij:terminal_3`, `tmux:%3`); raw IDs stay inside the backend adapters.
-- Read [The surface ratchet](../../docs/contributing/running-gates.md#the-surface-ratchet) before you add a `pub` item, widen an item's visibility, or add a cross-module call; [Cross-target checks](../../docs/contributing/running-gates.md#cross-target-checks) before you touch `nix`, `libc`, `rustix`, or platform-gated code; [Timestamps and clocks](../../docs/contributing/rust-conventions.md#timestamps-and-clocks) before you stamp, compare, or wait on a time; and [Timing comparisons](../../docs/contributing/running-gates.md#timing-comparisons) before you compare timings.
-- `cli/`, `main.rs`, and `bin/` build into binary crates that import the library as `rimz::…`, so a library item they use must be `pub`, which the surface ratchet counts.
-- A sentence or `console` block in rustdoc or help text follows [Sentences about the code](../../docs/AGENTS.md#sentences-about-the-code).
+
+## Before a change
+
+Read the linked section before:
+
+- Adding a `pub` item, widening visibility, or adding a cross-module call: [The surface ratchet](../../docs/contributing/running-gates.md#the-surface-ratchet).
+- Touching `nix`, `libc`, `rustix`, or platform-gated code: [Cross-target checks](../../docs/contributing/running-gates.md#cross-target-checks).
+- Stamping, comparing, or waiting on a time: [Timestamps and clocks](../../docs/contributing/rust-conventions.md#timestamps-and-clocks).
+- Comparing timings: [Timing comparisons](../../docs/contributing/running-gates.md#timing-comparisons).
+- Writing a sentence or `console` block in rustdoc or help text: [Sentences about the code](../../docs/AGENTS.md#sentences-about-the-code).
