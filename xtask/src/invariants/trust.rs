@@ -4,9 +4,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 
-use super::{code_without_comments, is_test_source_path, lines_outside_inline_tests};
+use super::{
+    expr_attrs, impl_item_attrs, is_cfg_test_only, is_test_source_path, item_attrs, stmt_attrs,
+};
 
 const TRUST_COVERED_CONFIG_FIELDS: &[(&str, &str)] = &[
     ("ProjectFile", "agents"),
@@ -96,6 +99,10 @@ const RAW_REPO_INPUT_READERS: &[(&str, &str)] = &[
         "privilege review path labels for repository config items",
     ),
     (
+        "crates/rimz/src/config/definitions/mod.rs",
+        "repository .rimz/ containment and definition-file enumerator shared by trust::scan and definitions::project",
+    ),
+    (
         "crates/rimz/src/config/definitions/project.rs",
         "repository definition loader gated by per-item trust states",
     ),
@@ -108,9 +115,28 @@ const RAW_REPO_INPUT_READERS: &[(&str, &str)] = &[
         "read-only malformed-config check for LSP admission hint",
     ),
     (
-        "crates/rimz/src/cli/setup.rs",
-        "machine ~/.rimz/config.toml path under user home, not a repository config",
+        "crates/rimz/src/room/judgment.rs",
+        "room-entry warning path label for .rimz/config.toml; never reads the file",
     ),
+];
+
+const RAW_REPO_READER_FNS: &[&str] = &[
+    "project_config_value_with_roots",
+    "project_config_text",
+    "read_repo_config_text",
+    "read_repo_config_value",
+    "repo_dot_rimz",
+    "repo_definition_files",
+];
+
+const REPO_INPUT_SUBPATHS: &[&str] = &[
+    "config.toml",
+    "workflows",
+    "agents",
+    "subagents",
+    "teams",
+    "traits",
+    "skills",
 ];
 
 pub(super) fn ensure_trust_covers_repo_inputs(root: &Path, files: &[PathBuf]) -> Result<()> {
@@ -628,6 +654,207 @@ fn check_config_extraction_and_workflow_claims(
     Ok(())
 }
 
+fn is_repo_input_subpath(segment: &str) -> bool {
+    REPO_INPUT_SUBPATHS.iter().any(|sub| {
+        segment == *sub
+            || segment
+                .strip_prefix(sub)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+fn is_repo_input_rel_path(segment: &str) -> bool {
+    segment
+        .strip_prefix(".rimz/")
+        .is_some_and(is_repo_input_subpath)
+}
+
+fn string_lit(expr: &syn::Expr) -> Option<String> {
+    match expr {
+        syn::Expr::Group(group) => string_lit(&group.expr),
+        syn::Expr::Paren(paren) => string_lit(&paren.expr),
+        syn::Expr::Reference(reference) => string_lit(&reference.expr),
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(lit),
+            ..
+        }) => Some(lit.value()),
+        _ => None,
+    }
+}
+
+fn expr_is_dot_rimz(expr: &syn::Expr, locals: &BTreeSet<String>) -> bool {
+    match expr {
+        syn::Expr::Group(group) => expr_is_dot_rimz(&group.expr, locals),
+        syn::Expr::Paren(paren) => expr_is_dot_rimz(&paren.expr, locals),
+        syn::Expr::Reference(reference) => expr_is_dot_rimz(&reference.expr, locals),
+        syn::Expr::Try(try_expr) => expr_is_dot_rimz(&try_expr.expr, locals),
+        syn::Expr::MethodCall(call) => {
+            call.method == "join"
+                && call.args.len() == 1
+                && string_lit(&call.args[0]).as_deref() == Some(".rimz")
+        }
+        syn::Expr::Call(call) => {
+            call.args.len() == 1
+                && string_lit(&call.args[0]).as_deref() == Some(".rimz")
+                && matches!(
+                    call.func.as_ref(),
+                    syn::Expr::Path(path)
+                        if path
+                            .path
+                            .segments
+                            .last()
+                            .is_some_and(|seg| seg.ident == "new" || seg.ident == "from")
+                )
+        }
+        syn::Expr::Path(path) => {
+            path.qself.is_none()
+                && path
+                    .path
+                    .get_ident()
+                    .is_some_and(|ident| locals.contains(&ident.to_string()))
+        }
+        _ => false,
+    }
+}
+
+fn pat_binding_ident(pat: &syn::Pat) -> Option<String> {
+    match pat {
+        syn::Pat::Ident(ident) => Some(ident.ident.to_string()),
+        syn::Pat::Type(pat_type) => pat_binding_ident(&pat_type.pat),
+        syn::Pat::Reference(pat_ref) => pat_binding_ident(&pat_ref.pat),
+        syn::Pat::Paren(pat_paren) => pat_binding_ident(&pat_paren.pat),
+        _ => None,
+    }
+}
+
+struct RawRepoInputVisitor<'a> {
+    path: &'a Path,
+    dot_rimz_locals: BTreeSet<String>,
+    violations: Vec<String>,
+}
+
+impl RawRepoInputVisitor<'_> {
+    fn record(&mut self, line: usize, detail: &str) {
+        self.violations.push(format!(
+            "{}:{line}: unallowlisted raw repo input read `{detail}`",
+            self.path.display()
+        ));
+    }
+}
+
+impl<'ast> Visit<'ast> for RawRepoInputVisitor<'_> {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        if is_cfg_test_only(item_attrs(item))
+            || matches!(item, syn::Item::Mod(item_mod) if item_mod.ident == "tests" && item_mod.content.is_some())
+        {
+            return;
+        }
+        match item {
+            syn::Item::Const(item_const) => {
+                if let Some(lit) = string_lit(&item_const.expr)
+                    && is_repo_input_rel_path(&lit)
+                {
+                    self.record(item_const.expr.span().start().line, &lit);
+                }
+            }
+            syn::Item::Static(item_static) => {
+                if let Some(lit) = string_lit(&item_static.expr)
+                    && is_repo_input_rel_path(&lit)
+                {
+                    self.record(item_static.expr.span().start().line, &lit);
+                }
+            }
+            _ => {}
+        }
+        visit::visit_item(self, item);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        if is_cfg_test_only(impl_item_attrs(item)) {
+            return;
+        }
+        visit::visit_impl_item(self, item);
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        if is_cfg_test_only(stmt_attrs(stmt)) {
+            return;
+        }
+        visit::visit_stmt(self, stmt);
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let saved = self.dot_rimz_locals.clone();
+        visit::visit_block(self, block);
+        self.dot_rimz_locals = saved;
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let Some(init) = &local.init
+            && let Some(lit) = string_lit(&init.expr)
+            && is_repo_input_rel_path(&lit)
+        {
+            self.record(init.expr.span().start().line, &lit);
+        }
+        visit::visit_local(self, local);
+        if let Some(ident) = pat_binding_ident(&local.pat) {
+            let binds_dot_rimz = local
+                .init
+                .as_ref()
+                .is_some_and(|init| expr_is_dot_rimz(&init.expr, &self.dot_rimz_locals));
+            if binds_dot_rimz {
+                self.dot_rimz_locals.insert(ident);
+            } else {
+                self.dot_rimz_locals.remove(&ident);
+            }
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+        if is_cfg_test_only(expr_attrs(expr)) {
+            return;
+        }
+        visit::visit_expr(self, expr);
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(expr_path) = call.func.as_ref()
+            && let Some(last) = expr_path.path.segments.last()
+        {
+            let name = last.ident.to_string();
+            if RAW_REPO_READER_FNS.contains(&name.as_str()) {
+                self.record(last.ident.span().start().line, &format!("{name}("));
+            }
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let method = call.method.to_string();
+        if RAW_REPO_READER_FNS.contains(&method.as_str()) {
+            self.record(call.method.span().start().line, &format!("{method}("));
+        } else if (method == "join" || method == "push")
+            && call.args.len() == 1
+            && let Some(segment) = string_lit(&call.args[0])
+        {
+            if is_repo_input_rel_path(&segment) {
+                self.record(
+                    call.method.span().start().line,
+                    &format!(".{method}({segment:?})"),
+                );
+            } else if is_repo_input_subpath(&segment)
+                && expr_is_dot_rimz(&call.receiver, &self.dot_rimz_locals)
+            {
+                self.record(
+                    call.method.span().start().line,
+                    &format!(".join(\".rimz\").{method}({segment:?})"),
+                );
+            }
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+}
+
 fn check_raw_repo_input_readers(root: &Path, files: &[PathBuf]) -> Result<()> {
     for &(rel, _) in RAW_REPO_INPUT_READERS {
         if !root.join(rel).is_file() {
@@ -642,22 +869,6 @@ fn check_raw_repo_input_readers(root: &Path, files: &[PathBuf]) -> Result<()> {
         .map(|(rel, _)| root.join(rel))
         .collect();
 
-    let needles = [
-        concat!("project_config_value_with_", "roots("),
-        concat!("project_config_", "text("),
-        concat!("read_repo_config_", "text("),
-        concat!("read_repo_config_", "value("),
-        concat!(".join(\".rimz/", "config.toml\")"),
-        concat!(".join(\".rimz/", "workflows\")"),
-        concat!(".join(\".rimz/", "agents\")"),
-        concat!(".join(\".rimz/", "subagents\")"),
-        concat!(".join(\".rimz/", "teams\")"),
-        concat!(".join(\".rimz/", "traits\")"),
-        concat!(".join(\".rimz/", "skills\")"),
-        concat!(" = \".rimz/", "config.toml\""),
-        concat!(" = \".rimz/", "workflows\""),
-    ];
-
     let mut violations = Vec::new();
     for path in files {
         if !path.starts_with(&src_root)
@@ -670,15 +881,15 @@ fn check_raw_repo_input_readers(root: &Path, files: &[PathBuf]) -> Result<()> {
         }
         let source =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let stripped = code_without_comments(&source);
-        for (line_number, line) in lines_outside_inline_tests(&stripped) {
-            if let Some(needle) = needles.iter().find(|needle| line.contains(*needle)) {
-                violations.push(format!(
-                    "{}:{line_number}: unallowlisted raw repo input read `{needle}`",
-                    path.display()
-                ));
-            }
-        }
+        let parsed =
+            syn::parse_file(&source).with_context(|| format!("parsing {}", path.display()))?;
+        let mut visitor = RawRepoInputVisitor {
+            path,
+            dot_rimz_locals: BTreeSet::new(),
+            violations: Vec::new(),
+        };
+        visitor.visit_file(&parsed);
+        violations.extend(visitor.violations);
     }
 
     if !violations.is_empty() {

@@ -2912,7 +2912,7 @@ fn every_item_kind_and_field_variation_produces_distinct_digests() {}
         ("crates/rimz/src/config/definitions/project.rs", ""),
         ("crates/rimz/src/harness/schedule/config_edit.rs", ""),
         ("crates/rimz/src/launcher/lsp_admission.rs", ""),
-        ("crates/rimz/src/cli/setup.rs", ""),
+        ("crates/rimz/src/room/judgment.rs", ""),
     ];
     let mut tracked = Vec::new();
     for (rel, body) in files {
@@ -3022,6 +3022,64 @@ fn trust_coverage_gate_enforces_schema_namespaces_readers_and_tests() {
     assert!(err.contains("ItemKind::ALL"), "{err}");
     std::fs::write(&trust_tests, &orig_tests).unwrap();
 
+    trust::ensure_trust_covers_repo_inputs(&root, &files).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn trust_coverage_gate_catches_split_rimz_joins_and_raw_definition_helpers() {
+    let root = temp_repo_root("trust-coverage-gate-split-joins");
+    let mut files = seed_trust_coverage_repo(&root);
+    let rogue = root.join("crates/rimz/src/cli/rogue.rs");
+    std::fs::create_dir_all(rogue.parent().unwrap()).unwrap();
+    files.push(rogue.clone());
+
+    for (label, source) in [
+        (
+            "single-line split join",
+            "fn f(p: &Path) { let _ = p.join(\".rimz\").join(\"config.toml\"); }\n",
+        ),
+        (
+            "multi-line split join",
+            "fn f(p: &Path) {\n    let _ = p\n        .join(\".rimz\")\n        .join(\"workflows\");\n}\n",
+        ),
+        (
+            "local-binding split join",
+            "fn f(p: &Path) {\n    let dot_rimz = p.join(\".rimz\");\n    let _ = dot_rimz.join(\"agents\");\n}\n",
+        ),
+        (
+            "local-binding push",
+            "fn f(p: &Path) {\n    let mut dot_rimz = p.join(\".rimz\");\n    dot_rimz.push(\"skills\");\n}\n",
+        ),
+        (
+            "unallowlisted repo_dot_rimz call",
+            "fn f(p: &Path) { let _ = crate::config::definitions::repo_dot_rimz(p, p); }\n",
+        ),
+        (
+            "unallowlisted repo_definition_files call",
+            "fn f(p: &Path) { let _ = repo_definition_files(p, p); }\n",
+        ),
+    ] {
+        std::fs::write(&rogue, source).unwrap();
+        let err = trust::ensure_trust_covers_repo_inputs(&root, &files)
+            .expect_err(&format!("{label} must fail"))
+            .to_string();
+        assert!(err.contains("rogue.rs:"), "{label}: {err}");
+    }
+
+    std::fs::write(
+        &rogue,
+        "fn ok(p: &Path) {\n\
+             let _ = p.join(\".rimz\");\n\
+             let _ = p.join(\".rimz\").join(\"team\");\n\
+             let _ = p.join(\".rimz\").join(\"mods\").join(\"claude\");\n\
+         }\n\
+         #[cfg(test)]\n\
+         mod unit_tests {\n\
+             fn f(p: &Path) { let _ = p.join(\".rimz\").join(\"config.toml\"); }\n\
+         }\n",
+    )
+    .unwrap();
     trust::ensure_trust_covers_repo_inputs(&root, &files).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
