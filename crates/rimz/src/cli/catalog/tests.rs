@@ -422,6 +422,24 @@ fn flag_overrides_reference_real_visible_args_and_change_effective_run() {
     assert_eq!(entry(&["agents", "launch"]).run, RunKind::OpenNew);
     assert_eq!(entry(&["teams", "launch"]).run, RunKind::OpenNew);
     assert_eq!(entry(&["keys"]).run, RunKind::OpenKeys);
+    assert_eq!(
+        entry(&["events", "emit"]).effective_run(&[]),
+        RunKind::Output
+    );
+    assert_eq!(
+        entry(&["teams", "flip"]).effective_run(&[]),
+        RunKind::Output
+    );
+    assert_eq!(
+        entry(&["teams", "record"]).effective_run(&[]),
+        RunKind::Output
+    );
+    assert_eq!(
+        entry(&["teams", "record"]).effective_run(&["stdin"]),
+        RunKind::Terminal {
+            after: TerminalAfter::Return
+        }
+    );
 }
 
 #[test]
@@ -471,6 +489,115 @@ fn variants_cover_key_bound_command_families() {
         v,
         Variant::Fixed { args, .. } if args == &["needs-you", "--toggle"]
     )));
+
+    let close = entry(&["sidebar", "close"]);
+    assert!(!close.omit_bare);
+    assert_eq!(
+        close.variants,
+        vec![Variant::Fixed {
+            args: vec!["--tab".to_owned()],
+            about: Some("Close tab".to_owned()),
+        }]
+    );
+}
+
+#[test]
+fn required_args_cover_single_member_groups_and_hidden_alternatives() {
+    let launch_spec = entry(&["agents", "launch"])
+        .args
+        .iter()
+        .find(|arg| arg.id == "spec")
+        .expect("agents launch spec");
+    assert!(launch_spec.required, "agents launch spec must be required");
+    let launch_model = entry(&["agents", "launch"])
+        .args
+        .iter()
+        .find(|arg| arg.id == "model")
+        .expect("agents launch --model");
+    assert!(!launch_model.required);
+
+    let hibernate_ref = entry(&["agents", "hibernate"])
+        .args
+        .iter()
+        .find(|arg| arg.id == "reference")
+        .expect("agents hibernate reference");
+    assert!(
+        hibernate_ref.required,
+        "agents hibernate reference must be required"
+    );
+    let hibernate_unload = entry(&["agents", "hibernate"])
+        .args
+        .iter()
+        .find(|arg| arg.id == "unload")
+        .expect("agents hibernate --unload");
+    assert!(!hibernate_unload.required);
+
+    let accounts_use = entry(&["accounts", "use"]);
+    for optional_id in ["kind", "name", "reset"] {
+        let arg = accounts_use
+            .args
+            .iter()
+            .find(|arg| arg.id == optional_id)
+            .expect(optional_id);
+        assert!(
+            !arg.required,
+            "accounts use `{optional_id}` has visible alternative --reset"
+        );
+    }
+
+    let root = raw_cli_command();
+    let mut multi_member_groups: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut conditional_only: Vec<String> = Vec::new();
+    for item in catalog().entries() {
+        let mut cmd = root;
+        for segment in &item.path {
+            cmd = cmd
+                .get_subcommands()
+                .find(|sub| sub.get_name() == segment)
+                .expect("catalog leaf exists");
+        }
+        let visible_ids: std::collections::HashSet<&str> =
+            item.args.iter().map(|arg| arg.id.as_str()).collect();
+        for group in cmd.get_groups().filter(|group| group.is_required_set()) {
+            let members: Vec<String> = group
+                .get_args()
+                .map(|id| id.as_str())
+                .filter(|id| visible_ids.contains(id))
+                .map(str::to_owned)
+                .collect();
+            if members.len() > 1 {
+                multi_member_groups.push((
+                    item.path.join(" "),
+                    group.get_id().to_string(),
+                    members,
+                ));
+            }
+        }
+        if !item.args.iter().any(|arg| arg.required)
+            && matches!(
+                cmd.clone().try_get_matches_from([cmd.get_name()]),
+                Err(err) if err.kind() == clap::error::ErrorKind::MissingRequiredArgument
+            )
+        {
+            conditional_only.push(item.path.join(" "));
+        }
+    }
+    conditional_only.sort();
+    assert!(
+        multi_member_groups.is_empty(),
+        "unexpected multi-member required ArgGroups on admitted leaves: {multi_member_groups:?}"
+    );
+    assert_eq!(
+        conditional_only,
+        [
+            "accounts use",
+            "agents register",
+            "agents wait",
+            "loop disable",
+            "loop enable",
+        ],
+        "admitted leaf rejects bare invocation without any single required arg; check hidden alternatives or update PR-C conditional list"
+    );
 }
 
 #[test]

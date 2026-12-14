@@ -19,7 +19,7 @@ pub(super) struct HibernateArgs {
     /// Agent to hibernate: @handle, @handle#lane, pet name, or pane id (tmux:%12).
     #[arg(
         value_name = "TARGET",
-        required_unless_present = "request_file",
+        required = true,
         conflicts_with = "request_file",
         add = clap_complete::ArgValueCandidates::new(crate::cli::complete::agent_refs)
     )]
@@ -288,6 +288,28 @@ mod tests {
         };
         assert!(args.reference.is_none());
         assert!(!args.unload);
+        assert_eq!(
+            args.request_file.as_deref(),
+            Some(std::path::Path::new("/tmp/batch-01.json"))
+        );
+
+        let cli = Cli::try_parse_from([
+            "rimz",
+            "--root",
+            "/tmp/room",
+            "agents",
+            "hibernate",
+            "--request-file",
+            "/tmp/batch-01.json",
+        ])
+        .unwrap();
+        let Subcmd::Agents(agents) = cli.subcommand.unwrap() else {
+            panic!("expected agents");
+        };
+        let Some(AgentsSubcmd::Hibernate(args)) = agents.command else {
+            panic!("expected hibernate");
+        };
+        assert!(args.reference.is_none());
         assert_eq!(
             args.request_file.as_deref(),
             Some(std::path::Path::new("/tmp/batch-01.json"))
