@@ -35,7 +35,14 @@ impl Fire<'_> {
         // run's starter, whose evidence its command reads as `RIMZ_LOOP_TRIGGER`, names the one
         // served.
         let trigger = self.effect_prompt(String::new());
-        let created_tree = self.prepare_row_tree()?;
+        let created_tree = match self.prepare_row_tree()? {
+            RowTree::Ready { created } => created,
+            RowTree::Refused(reason) => {
+                return Ok(TaskFirePlan::Done(
+                    self.record_gate(LoopRunResult::LaunchRefused, reason),
+                ));
+            }
+        };
         // Before the fire opens its mark: a failed test leaves the checkout's mark as it is.
         let checkout = self.fire_dir();
         std::fs::metadata(&checkout)

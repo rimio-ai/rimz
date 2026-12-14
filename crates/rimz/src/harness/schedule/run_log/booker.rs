@@ -81,7 +81,8 @@ impl Owed {
     /// delivery row's own message, and a row that is no outcome (a skip, a deferral), owe none,
     /// nor does a launch: the launched agent's or team's own report is the message
     /// (`harness::fleet::report_recipient`). A command or workflow run the fire started that is
-    /// canceled or gives up on capacity is a failure here, as the starter report words it.
+    /// canceled, gives up on capacity, or fails a launch refusal is a failure here, as the starter
+    /// report words it.
     pub(super) fn new(
         root: &std::path::Path,
         booker: Option<Booker>,
@@ -92,7 +93,9 @@ impl Owed {
         let polarity = match (&ran, record.result) {
             (
                 Ran::Command | Ran::Workflow(..),
-                LoopRunResult::Canceled | LoopRunResult::ThrottleSkipped,
+                LoopRunResult::Canceled
+                | LoopRunResult::ThrottleSkipped
+                | LoopRunResult::LaunchRefused,
             ) => RunPolarity::Failure,
             _ => record.polarity()?,
         };
@@ -251,7 +254,11 @@ mod tests {
             Owed::new(std::path::Path::new("/repo"), booker, &record, ran).is_some()
         };
         let workflow = || Ran::Workflow(String::new());
-        for result in [LoopRunResult::Canceled, LoopRunResult::ThrottleSkipped] {
+        for result in [
+            LoopRunResult::Canceled,
+            LoopRunResult::ThrottleSkipped,
+            LoopRunResult::LaunchRefused,
+        ] {
             for on in [None, Some(CheckOn::Fail)] {
                 assert!(owes(on, result, Ran::Command), "{on:?} {result:?}");
                 assert!(owes(on, result, workflow()), "{on:?} {result:?}");

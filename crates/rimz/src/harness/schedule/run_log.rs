@@ -923,7 +923,10 @@ impl RunOutcome {
             Ending::Done { .. } => (LoopRunResult::Completed, None),
             Ending::Canceled => (LoopRunResult::Canceled, None),
             Ending::Failed {
-                reason, failure, ..
+                reason,
+                failure,
+                launch_refused,
+                ..
             } => {
                 let capacity = failure
                     .as_ref()
@@ -932,6 +935,8 @@ impl RunOutcome {
                     == Some("capacity");
                 let result = if capacity {
                     LoopRunResult::ThrottleSkipped
+                } else if *launch_refused {
+                    LoopRunResult::LaunchRefused
                 } else {
                     LoopRunResult::Failed
                 };
@@ -1375,6 +1380,7 @@ pub enum LoopRunResult {
     AccountSkipped,
     ThrottleSkipped,
     CapacityHeld,
+    LaunchRefused,
     Canceled,
     Delivered,
     /// A shell's outcome a `join` claimed: answered to the join, never sent.
@@ -1418,6 +1424,7 @@ impl LoopRunResult {
             Self::AccountSkipped => "account skipped",
             Self::ThrottleSkipped => "throttle skipped",
             Self::CapacityHeld => "capacity held",
+            Self::LaunchRefused => "launch refused",
             Self::Canceled => "canceled",
             Self::Deferred => "deferred",
             Self::Replaced => "replaced",

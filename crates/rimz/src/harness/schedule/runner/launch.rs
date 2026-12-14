@@ -41,7 +41,11 @@ impl Fire<'_> {
         {
             return self.prepare_overlap(&blocker);
         }
-        core?;
+        if let Err(err) = core {
+            return Ok(TaskFirePlan::Done(
+                self.record_gate(LoopRunResult::LaunchRefused, err.to_string()),
+            ));
+        }
         let workflow = launch.launch.kind == LaunchKind::Workflow;
         if workflow && let Some(run) = self.hand_started_run(&state, &launch.launch.target)? {
             return Ok(TaskFirePlan::Done(self.record_hand_started(&run)));
@@ -89,7 +93,8 @@ impl Fire<'_> {
     /// The fire's outcome by its kind: a workflow run carrying the fire reports through its own
     /// collection; otherwise the fire is `launched` once an agent fire's `-p` run is published
     /// (the run's own end is not the fire's outcome), and else the child's exit decides at the
-    /// fire (0 `launched`, 125 the neutral budget skip, else `error` with the child's words). A
+    /// fire (0 `launched`, 125 the neutral budget skip, 122 the neutral launch refusal, else
+    /// `error` with the child's words). A
     /// workflow launch that exited 0 published its run, whose id is the one the child printed.
     pub(super) fn launch_outcome(
         &mut self,
@@ -127,6 +132,18 @@ impl Fire<'_> {
             (true, _) => (LoopRunResult::Launched, None),
             (false, Some((Some(0), _))) => (LoopRunResult::Launched, None),
             (false, Some((Some(125), tail))) => (LoopRunResult::BudgetSkipped, Some(tail)),
+            (false, Some((Some(code), tail)))
+                if code == i32::from(crate::config::LAUNCH_REFUSAL_EXIT_CODE) =>
+            {
+                (
+                    LoopRunResult::LaunchRefused,
+                    Some(if tail.is_empty() {
+                        format!("the {} launch was refused", kind.as_str())
+                    } else {
+                        tail
+                    }),
+                )
+            }
             // A launch child ends by a signal only when it is stopped (`rimz loop stop`, a
             // `replace`, the user): neutral, as a stopped shell fire is.
             (false, Some((None, _))) => (LoopRunResult::Canceled, None),

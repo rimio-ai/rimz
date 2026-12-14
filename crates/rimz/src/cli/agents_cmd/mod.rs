@@ -1451,7 +1451,12 @@ fn dispatch_launch(
         return match run_print(request, presentation, history_origin, globals) {
             Ok(Some(exit_code)) => std::process::exit(exit_code),
             Ok(None) => Ok(()),
-            Err(err) if err.downcast_ref::<crate::cli::ExitCodeError>().is_some() => Err(err),
+            Err(err)
+                if err.downcast_ref::<crate::cli::ExitCodeError>().is_some()
+                    || rimz::launcher::is_launch_refusal_error(&err) =>
+            {
+                Err(err)
+            }
             Err(err) => exit_print_usage_error(in_flag_terms(err, one_task_flag)),
         };
     }

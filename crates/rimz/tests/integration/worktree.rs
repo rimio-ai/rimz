@@ -120,7 +120,7 @@ fn unreadable_machine_config_refuses_worktree_creation() {
     env.rimz()
         .args(["worktree", "new", "demo"])
         .assert()
-        .failure()
+        .code(1)
         .stderr(contains("cannot create a worktree"))
         .stderr(contains("TOML error"))
         .stderr(contains(config.display().to_string()))
