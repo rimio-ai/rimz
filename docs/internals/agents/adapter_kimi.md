@@ -140,7 +140,7 @@ The folds read these records:
 | assistant-role `context.append_message` | transcript: explicit hook or block output. User and injected context messages are ignored |
 | `config.update`, `llm.request` | attribution: display alias, provider and canonical model, thinking effort |
 | `usage.record` | cost |
-| `step.end.usage`, `context.clear`, `context.apply_compaction` | the context fill |
+| `step.end.usage`, `context.clear`, `context.undo`, `context.apply_compaction` | the context fill |
 | `subagent.*`, `turn.ended`, `step.begin`, `step.end`, `turn.prompt` | child derivation and the child-fired check |
 
 The log also carries approval, interaction, compaction-bracket, retry, and task records ([other record types](../../externals/agent-adapter/kimi-reference.md#other-record-types)). No fold reads them: hooks own turn, approval, and question edges, and pane and process liveness reconcile a missed hook.
@@ -153,6 +153,7 @@ Kimi's stock pane does not persist its live `agent.status.updated` ratio, so `wi
 
 - A `step.end` with nonzero input usage (`inputOther`, `inputCacheRead`, `inputCacheCreation`) builds a `Call` reading from that step's own split. An empty or zero-input step keeps the earlier state.
 - `context.clear` builds an occupancy-only reading of 0 tokens with no call split.
+- `context.undo` emits an explicit clear (`AgentTokenUsage::cleared`) so any prior count and split are dropped until the next measured step.
 - `context.apply_compaction` with `tokensAfter` builds an occupancy-only reading of `tokensAfter` tokens with no call split; when `tokensAfter` is absent it emits an explicit clear so any prior count and split are dropped rather than retained.
 
 The window is `max_context_size` from `[models.<alias>.overrides]`, else from `[models.<alias>]`, in `config.toml`, else 262,144 tokens. With no context boundary in the tail, the refresh emits only `context_window_size` with no reading under `LocalTokenPatch::PreserveEstablished`, so an established meter holds its value ([reading rules](./adapter.md#reading-rules)).

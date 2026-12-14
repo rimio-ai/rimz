@@ -47,13 +47,14 @@ export default function rimz(pi) {
   const hydrate = (ctx) => {
     const branch = ctx.sessionManager.getBranch();
     if (!Array.isArray(branch)) return;
-    const compactionIndex = branch.findLastIndex(entry => entry?.type === "compaction");
-    const postCompaction = compactionIndex >= 0 ? branch.slice(compactionIndex + 1) : branch;
-    const assistant = postCompaction
+    const boundaryIndex = branch.findLastIndex(entry => entry?.type === "compaction" || entry?.type === "reset_boundary");
+    const boundaryType = boundaryIndex >= 0 ? branch[boundaryIndex]?.type : undefined;
+    const afterBoundary = boundaryIndex >= 0 ? branch.slice(boundaryIndex + 1) : branch;
+    const assistant = afterBoundary
       .map(entry => entry?.message)
       .findLast(message => message?.role === "assistant" && hasMeasuredInput(message?.usage));
     lastUsage = assistant?.usage;
-    postCompactionEstimate = compactionIndex >= 0 && !assistant;
+    postCompactionEstimate = boundaryType === "compaction" && !assistant;
   };
   const envelope = (event, ctx, fields = {}) => {
     const usage = ctx.getContextUsage();
@@ -63,7 +64,7 @@ export default function rimz(pi) {
       cwd: ctx.sessionManager.getCwd(),
       model: ctx.model?.id,
       effort: pi.getThinkingLevel(),
-      context_pct: rounded(usage?.percent),
+      context_pct: number(usage?.percent),
       context_window: rounded(usage?.contextWindow ?? ctx.model?.contextWindow),
       total_tokens: rounded(usage?.tokens),
       input_tokens: rounded(lastUsage?.input),
@@ -199,6 +200,11 @@ export default function rimz(pi) {
     if (ctx.agent?.kind === "sub") return;
     if (settled) return;
     feed("tool_approval_resolved", ctx, { tool_call_id: ev.toolCallId });
+  });
+  pi.on("session_tree", (_ev, ctx) => {
+    if (ctx.agent?.kind === "sub") return;
+    hydrate(ctx);
+    lastGauge = undefined;
   });
   pi.on("session_before_compact", (_ev, ctx) => {
     if (ctx.agent?.kind === "sub") return;
