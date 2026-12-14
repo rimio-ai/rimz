@@ -4524,3 +4524,401 @@ fn refused_or_non_directory_namespace_holds_granted_items_unreadable() {
         file_report.unreadable_files
     );
 }
+
+#[test]
+fn grant_all_receipt_and_record_come_from_one_materialization_across_stale_scan() {
+    let dir = project_with("");
+    let home = tempdir().expect("home");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let agent_id = ItemId::new(ItemKind::Agent, "coder");
+    let workflow_id = ItemId::new(ItemKind::Workflow, "ship");
+
+    let def_v1 = "---\ndescription: Coder v1\nharness: claude\n---\nBody v1.\n";
+    let def_v2 = "---\ndescription: Coder v2\nharness: claude\n---\nBody v2 edited.\n";
+    let def_v3 = "---\ndescription: Coder v3\nharness: claude\n---\nBody v3 before race.\n";
+    let def_v4 = "---\ndescription: Coder v4\nharness: claude\n---\nBody v4 after race.\n";
+    let def_v5 = "---\ndescription: Coder v5\nharness: claude\n---\nBody v5 temporary.\n";
+
+    let wf_v1 = "export default () => 'v1';\n";
+    let wf_v2 = "export default () => 'v2-edited';\n";
+    let wf_v3 = "export default () => 'v3-before-race';\n";
+    let wf_v4 = "export default () => 'v4-after-race';\n";
+
+    write_definition_file(dir.path(), "agents/coder.md", def_v1);
+    write_workflow_file(dir.path(), "ship", "workflow.js", wf_v1);
+
+    let stale_new_scan = super::scan::scan_project(dir.path(), home.path());
+    write_definition_file(dir.path(), "agents/coder.md", def_v2);
+    write_workflow_file(dir.path(), "ship", "workflow.js", wf_v2);
+
+    let new_before = testkit::counts();
+    let new_report =
+        grant_scanned_with_roots(dir.path(), home.path(), stale_new_scan).expect("grant new all");
+    let new_delta = testkit::counts().delta(new_before);
+    assert_eq!(
+        new_delta.repo_file_reads, 2,
+        "grant-all must materialize each new item once: {new_delta:?}"
+    );
+
+    let RecordRead::Valid(agent_v2_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &agent_id)).expect("read agent v2")
+    else {
+        panic!("expected valid agent v2 record");
+    };
+    let RecordRead::Valid(wf_v2_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &workflow_id)).expect("read wf v2")
+    else {
+        panic!("expected valid workflow v2 record");
+    };
+    match &agent_v2_rec.content {
+        GrantedContent::File { text, .. } => assert_eq!(text.as_deref(), Some(def_v2)),
+        other => panic!("expected file content, got {other:?}"),
+    }
+    match &wf_v2_rec.content {
+        GrantedContent::Workflow { files } => {
+            assert_eq!(
+                files.get("workflow.js").and_then(|f| f.text.as_deref()),
+                Some(wf_v2)
+            );
+        }
+        other => panic!("expected workflow content, got {other:?}"),
+    }
+    let agent_new_receipt = new_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == agent_id)
+        .expect("agent new receipt");
+    let wf_new_receipt = new_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == workflow_id)
+        .expect("workflow new receipt");
+    assert_eq!(agent_new_receipt.state, ItemState::New);
+    assert_eq!(
+        agent_new_receipt.current_digest.as_deref(),
+        Some(agent_v2_rec.digest.as_str())
+    );
+    assert_eq!(wf_new_receipt.state, ItemState::New);
+    assert_eq!(
+        wf_new_receipt.current_digest.as_deref(),
+        Some(wf_v2_rec.digest.as_str())
+    );
+    assert_eq!(
+        find_item(&new_report, &agent_id).current_digest.as_deref(),
+        Some(agent_v2_rec.digest.as_str())
+    );
+    assert_eq!(
+        find_item(&new_report, &workflow_id)
+            .current_digest
+            .as_deref(),
+        Some(wf_v2_rec.digest.as_str())
+    );
+
+    write_definition_file(dir.path(), "agents/coder.md", def_v3);
+    write_workflow_file(dir.path(), "ship", "workflow.js", wf_v3);
+    let stale_changed_scan = super::scan::scan_project(dir.path(), home.path());
+    write_definition_file(dir.path(), "agents/coder.md", def_v4);
+    write_workflow_file(dir.path(), "ship", "workflow.js", wf_v4);
+
+    let changed_before = testkit::counts();
+    let changed_report = grant_scanned_with_roots(dir.path(), home.path(), stale_changed_scan)
+        .expect("grant changed all");
+    let changed_delta = testkit::counts().delta(changed_before);
+    assert_eq!(
+        changed_delta.repo_file_reads, 2,
+        "grant-all must materialize each changed item once: {changed_delta:?}"
+    );
+
+    let RecordRead::Valid(agent_v4_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &agent_id)).expect("read agent v4")
+    else {
+        panic!("expected valid agent v4 record");
+    };
+    let RecordRead::Valid(wf_v4_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &workflow_id)).expect("read wf v4")
+    else {
+        panic!("expected valid workflow v4 record");
+    };
+    match &agent_v4_rec.content {
+        GrantedContent::File { text, .. } => assert_eq!(text.as_deref(), Some(def_v4)),
+        other => panic!("expected file content, got {other:?}"),
+    }
+    match &wf_v4_rec.content {
+        GrantedContent::Workflow { files } => {
+            assert_eq!(
+                files.get("workflow.js").and_then(|f| f.text.as_deref()),
+                Some(wf_v4)
+            );
+        }
+        other => panic!("expected workflow content, got {other:?}"),
+    }
+    let agent_changed_receipt = changed_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == agent_id)
+        .expect("agent changed receipt");
+    assert_eq!(agent_changed_receipt.state, ItemState::Changed);
+    assert_eq!(
+        agent_changed_receipt.granted_digest.as_deref(),
+        Some(agent_v2_rec.digest.as_str())
+    );
+    assert_eq!(
+        agent_changed_receipt.current_digest.as_deref(),
+        Some(agent_v4_rec.digest.as_str())
+    );
+    match &agent_changed_receipt.diff {
+        Some(ItemDiff::Text {
+            granted, current, ..
+        }) => {
+            assert_eq!(granted, def_v2);
+            assert_eq!(current, def_v4);
+        }
+        other => panic!("expected text diff for agent, got {other:?}"),
+    }
+    let wf_changed_receipt = changed_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == workflow_id)
+        .expect("workflow changed receipt");
+    assert_eq!(wf_changed_receipt.state, ItemState::Changed);
+    assert_eq!(
+        wf_changed_receipt.granted_digest.as_deref(),
+        Some(wf_v2_rec.digest.as_str())
+    );
+    assert_eq!(
+        wf_changed_receipt.current_digest.as_deref(),
+        Some(wf_v4_rec.digest.as_str())
+    );
+    match &wf_changed_receipt.diff {
+        Some(ItemDiff::Workflow { files }) => {
+            let script = files
+                .iter()
+                .find(|file| file.path == "workflow.js")
+                .expect("workflow.js diff");
+            assert_eq!(script.granted.as_deref(), Some(wf_v2));
+            assert_eq!(script.current.as_deref(), Some(wf_v4));
+        }
+        other => panic!("expected workflow diff, got {other:?}"),
+    }
+
+    write_definition_file(dir.path(), "agents/coder.md", def_v5);
+    let reverted_scan = super::scan::scan_project(dir.path(), home.path());
+    write_definition_file(dir.path(), "agents/coder.md", def_v4);
+    let reverted_report = grant_scanned_with_roots(dir.path(), home.path(), reverted_scan)
+        .expect("grant reverted scan");
+    assert!(
+        reverted_report.granted_items.is_empty(),
+        "item reverted to already-granted bytes before materialize must not emit a changed receipt: {:?}",
+        reverted_report.granted_items
+    );
+    assert_eq!(
+        find_item(&reverted_report, &agent_id).state,
+        ItemState::Granted
+    );
+    assert_eq!(
+        find_item(&reverted_report, &agent_id)
+            .current_digest
+            .as_deref(),
+        Some(agent_v4_rec.digest.as_str())
+    );
+}
+
+#[test]
+fn grant_selector_receipt_and_record_come_from_one_materialization_across_stale_scan() {
+    let dir = project_with("");
+    let home = tempdir().expect("home");
+    let ws = WorkspaceId::from_project_root(dir.path());
+    let agent_id = ItemId::new(ItemKind::Agent, "coder");
+    let helper_id = ItemId::new(ItemKind::Agent, "helper");
+    let workflow_id = ItemId::new(ItemKind::Workflow, "ship");
+
+    let def_v1 = "---\ndescription: Coder v1\nharness: claude\n---\nBody v1.\n";
+    let def_v2 = "---\ndescription: Coder v2\nharness: claude\n---\nBody v2 edited.\n";
+    let def_v3 = "---\ndescription: Coder v3\nharness: claude\n---\nBody v3 before race.\n";
+    let def_v4 = "---\ndescription: Coder v4\nharness: claude\n---\nBody v4 after race.\n";
+    let def_v5 = "---\ndescription: Coder v5\nharness: claude\n---\nBody v5 from granted.\n";
+
+    let wf_v1 = "export default () => 'v1';\n";
+    let wf_v2 = "export default () => 'v2-edited';\n";
+    let wf_v3 = "export default () => 'v3-before-race';\n";
+    let wf_v4 = "export default () => 'v4-after-race';\n";
+
+    write_definition_file(dir.path(), "agents/coder.md", def_v1);
+    write_definition_file(
+        dir.path(),
+        "agents/helper.md",
+        "---\ndescription: Helper\nharness: claude\n---\nHelper.\n",
+    );
+    write_workflow_file(dir.path(), "ship", "workflow.js", wf_v1);
+
+    let stale_new_scan = super::scan::scan_project(dir.path(), home.path());
+    write_definition_file(dir.path(), "agents/coder.md", def_v2);
+    write_workflow_file(dir.path(), "ship", "workflow.js", wf_v2);
+
+    let new_before = testkit::counts();
+    let new_report = grant_items_scanned_with_roots(
+        dir.path(),
+        home.path(),
+        stale_new_scan,
+        &[agent_id.clone(), workflow_id.clone()],
+    )
+    .expect("selector grant new");
+    let new_delta = testkit::counts().delta(new_before);
+    assert_eq!(
+        new_delta.repo_file_reads, 2,
+        "selector grant must materialize each targeted new item once: {new_delta:?}"
+    );
+
+    let RecordRead::Valid(agent_v2_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &agent_id)).expect("read agent v2")
+    else {
+        panic!("expected valid agent v2 record");
+    };
+    let RecordRead::Valid(wf_v2_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &workflow_id)).expect("read wf v2")
+    else {
+        panic!("expected valid workflow v2 record");
+    };
+    let agent_new_receipt = new_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == agent_id)
+        .expect("agent new receipt");
+    let wf_new_receipt = new_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == workflow_id)
+        .expect("workflow new receipt");
+    assert_eq!(
+        agent_new_receipt.current_digest.as_deref(),
+        Some(agent_v2_rec.digest.as_str())
+    );
+    assert_eq!(
+        wf_new_receipt.current_digest.as_deref(),
+        Some(wf_v2_rec.digest.as_str())
+    );
+
+    write_definition_file(dir.path(), "agents/coder.md", def_v3);
+    write_workflow_file(dir.path(), "ship", "workflow.js", wf_v3);
+    let stale_changed_scan = super::scan::scan_project(dir.path(), home.path());
+    write_definition_file(dir.path(), "agents/coder.md", def_v4);
+    write_workflow_file(dir.path(), "ship", "workflow.js", wf_v4);
+
+    let changed_before = testkit::counts();
+    let changed_report = grant_items_scanned_with_roots(
+        dir.path(),
+        home.path(),
+        stale_changed_scan,
+        &[agent_id.clone(), workflow_id.clone()],
+    )
+    .expect("selector grant changed");
+    let changed_delta = testkit::counts().delta(changed_before);
+    assert_eq!(
+        changed_delta.repo_file_reads, 2,
+        "selector grant must materialize each targeted changed item once: {changed_delta:?}"
+    );
+
+    let RecordRead::Valid(agent_v4_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &agent_id)).expect("read agent v4")
+    else {
+        panic!("expected valid agent v4 record");
+    };
+    let RecordRead::Valid(wf_v4_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &workflow_id)).expect("read wf v4")
+    else {
+        panic!("expected valid workflow v4 record");
+    };
+    let agent_changed_receipt = changed_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == agent_id)
+        .expect("agent changed receipt");
+    assert_eq!(agent_changed_receipt.state, ItemState::Changed);
+    assert_eq!(
+        agent_changed_receipt.current_digest.as_deref(),
+        Some(agent_v4_rec.digest.as_str())
+    );
+    match &agent_changed_receipt.diff {
+        Some(ItemDiff::Text {
+            granted, current, ..
+        }) => {
+            assert_eq!(granted, def_v2);
+            assert_eq!(current, def_v4);
+        }
+        other => panic!("expected text diff for agent, got {other:?}"),
+    }
+    let wf_changed_receipt = changed_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == workflow_id)
+        .expect("workflow changed receipt");
+    assert_eq!(wf_changed_receipt.state, ItemState::Changed);
+    assert_eq!(
+        wf_changed_receipt.current_digest.as_deref(),
+        Some(wf_v4_rec.digest.as_str())
+    );
+    match &wf_changed_receipt.diff {
+        Some(ItemDiff::Workflow { files }) => {
+            let script = files
+                .iter()
+                .find(|file| file.path == "workflow.js")
+                .expect("workflow.js diff");
+            assert_eq!(script.granted.as_deref(), Some(wf_v2));
+            assert_eq!(script.current.as_deref(), Some(wf_v4));
+        }
+        other => panic!("expected workflow diff, got {other:?}"),
+    }
+
+    let granted_scan = super::scan::scan_project(dir.path(), home.path());
+    write_definition_file(dir.path(), "agents/coder.md", def_v5);
+    let raced_granted_report = grant_items_scanned_with_roots(
+        dir.path(),
+        home.path(),
+        granted_scan,
+        std::slice::from_ref(&agent_id),
+    )
+    .expect("selector grant edited after granted scan");
+    let RecordRead::Valid(agent_v5_rec) =
+        read_item_record(&item_record_path(home.path(), &ws, &agent_id)).expect("read agent v5")
+    else {
+        panic!("expected valid agent v5 record");
+    };
+    let raced_receipt = raced_granted_report
+        .granted_items
+        .iter()
+        .find(|item| item.id == agent_id)
+        .expect("edited item granted via selector must appear in receipt");
+    assert_eq!(raced_receipt.state, ItemState::Changed);
+    assert_eq!(
+        raced_receipt.current_digest.as_deref(),
+        Some(agent_v5_rec.digest.as_str())
+    );
+    match &raced_receipt.diff {
+        Some(ItemDiff::Text {
+            granted, current, ..
+        }) => {
+            assert_eq!(granted, def_v4);
+            assert_eq!(current, def_v5);
+        }
+        other => panic!("expected text diff for raced granted item, got {other:?}"),
+    }
+
+    let failing_scan = super::scan::scan_project(dir.path(), home.path());
+    std::fs::remove_file(dir.path().join(".rimz/agents/coder.md")).expect("remove coder");
+    let err = grant_items_scanned_with_roots(
+        dir.path(),
+        home.path(),
+        failing_scan,
+        &[helper_id.clone(), agent_id.clone()],
+    )
+    .expect_err("missing second target must fail selector grant");
+    assert!(
+        matches!(err, TrustErr::UnreadableItem { ref item, .. } if item == &agent_id),
+        "expected UnreadableItem for agent:coder, got {err:?}"
+    );
+    assert!(
+        !is_item_granted_with_roots(dir.path(), home.path(), &helper_id)
+            .expect("helper must stay ungranted when batch fails"),
+        "failed multi-item selector grant must not write earlier targets"
+    );
+}

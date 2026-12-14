@@ -1278,6 +1278,15 @@ pub(super) fn build_item_reports(
     records: &BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>,
     extra_corrupt: &mut Vec<store::CorruptRecord>,
 ) -> Result<Vec<ItemReport>> {
+    build_item_reports_with_materialized(scanned, records, None, extra_corrupt)
+}
+
+pub(super) fn build_item_reports_with_materialized(
+    scanned: &ScannedProject,
+    records: &BTreeMap<ItemId, (PathBuf, Arc<ItemGrantHeader>)>,
+    materialized: Option<&BTreeMap<ItemId, (String, GrantedContent)>>,
+    extra_corrupt: &mut Vec<store::CorruptRecord>,
+) -> Result<Vec<ItemReport>> {
     let ids: BTreeSet<&ItemId> = scanned.items.keys().chain(records.keys()).collect();
     let mut reports = Vec::with_capacity(ids.len());
     for id in ids {
@@ -1306,6 +1315,26 @@ pub(super) fn build_item_reports(
                 Some((record_path, _)),
             ) = (live_item, record)
         {
+            let pre_materialized = match materialized {
+                Some(map) => match map.get(id) {
+                    Some(entry) => Some(entry),
+                    None => {
+                        reports.push(ItemReport {
+                            id: id.clone(),
+                            state: decision.state,
+                            current_digest: decision.current_digest,
+                            granted_digest: decision.granted_digest,
+                            granted_at: decision.granted_at,
+                            diff: None,
+                            reason: decision.reason,
+                            privilege: None,
+                            source_path,
+                        });
+                        continue;
+                    }
+                },
+                None => None,
+            };
             match store::read_item_record(record_path)? {
                 store::RecordRead::Missing => {
                     decision = ItemDecision {
@@ -1341,19 +1370,41 @@ pub(super) fn build_item_reports(
                 store::RecordRead::Valid(full_record) => {
                     decision.granted_digest = Some(full_record.digest);
                     decision.granted_at = Some(full_record.granted_at);
-                    match materialize_item_content(scanned, id, digest, content) {
-                        Ok((live_digest, live_content)) => {
-                            diff = Some(diff_item_content(
-                                &full_record.content,
-                                &live_content,
-                                decision.granted_digest.as_deref(),
-                                Some(live_digest.as_str()),
-                            ));
-                        }
-                        Err(reason) => {
-                            decision.state = ItemState::Unreadable;
-                            decision.current_digest = None;
-                            decision.reason = Some(reason);
+                    if let Some((live_digest, live_content)) = pre_materialized {
+                        decision.current_digest = Some(live_digest.clone());
+                        diff = Some(diff_item_content(
+                            &full_record.content,
+                            live_content,
+                            decision.granted_digest.as_deref(),
+                            Some(live_digest.as_str()),
+                        ));
+                    } else {
+                        match materialize_item_content(scanned, id, digest, content) {
+                            Ok((live_digest, live_content)) => {
+                                if Some(live_digest.as_str()) == decision.granted_digest.as_deref()
+                                {
+                                    decision = ItemDecision {
+                                        state: ItemState::Granted,
+                                        current_digest: Some(live_digest),
+                                        granted_digest: decision.granted_digest,
+                                        granted_at: decision.granted_at,
+                                        reason: None,
+                                    };
+                                } else {
+                                    decision.current_digest = Some(live_digest.clone());
+                                    diff = Some(diff_item_content(
+                                        &full_record.content,
+                                        &live_content,
+                                        decision.granted_digest.as_deref(),
+                                        Some(live_digest.as_str()),
+                                    ));
+                                }
+                            }
+                            Err(reason) => {
+                                decision.state = ItemState::Unreadable;
+                                decision.current_digest = None;
+                                decision.reason = Some(reason);
+                            }
                         }
                     }
                 }
