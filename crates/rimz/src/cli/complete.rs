@@ -550,15 +550,11 @@ fn all_message_ids_from(
         .collect())
 }
 
-fn all_message_ids_shell(context: &RoomContext) -> Vec<Candidate> {
-    all_message_ids_from(context, true).unwrap_or_default()
-}
-
 pub(crate) fn all_message_ids() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    to_clap(all_message_ids_shell(&context))
+    to_clap(all_message_ids_from(&context, true).unwrap_or_default())
 }
 
 fn message_target(message: &rimz::store::message::MessageRecord) -> String {
@@ -713,15 +709,11 @@ fn agent_refs_from(context: &RoomContext, lenient: bool) -> Result<Vec<Candidate
     Ok(candidates)
 }
 
-fn agent_refs_shell(context: &RoomContext) -> Vec<Candidate> {
-    agent_refs_from(context, true).unwrap_or_default()
-}
-
 pub(crate) fn agent_refs() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    to_clap(agent_refs_shell(&context))
+    to_clap(agent_refs_from(&context, true).unwrap_or_default())
 }
 
 fn pane_targets_from(context: &RoomContext) -> Vec<Candidate> {

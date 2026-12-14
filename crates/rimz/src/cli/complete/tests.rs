@@ -694,12 +694,15 @@ fn shell_all_message_ids_and_agent_refs_tolerate_one_unreadable_source() {
         candidates(CompleterId::AllMessageIds, &ctx),
         Err(CompletionErr::Failed(_))
     ));
-    assert_eq!(values(&all_message_ids_shell(room)), [message_id.as_str()]);
+    assert_eq!(
+        values(&all_message_ids_from(room, true).unwrap()),
+        [message_id.as_str()]
+    );
 
     assert!(matches!(
         candidates(CompleterId::AgentRefs, &ctx),
         Err(CompletionErr::Failed(_))
     ));
-    let shell_refs = values(&agent_refs_shell(room));
+    let shell_refs = values(&agent_refs_from(room, true).unwrap());
     assert!(shell_refs.contains(&"@coder".to_owned()), "{shell_refs:?}");
 }
