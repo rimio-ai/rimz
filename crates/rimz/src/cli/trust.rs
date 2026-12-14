@@ -142,17 +142,10 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
             report
         }
         (TrustSubcmd::Grant { .. }, Some(item_id)) => {
-            let report = trust::grant_item(&workspace.project_root, item_id)
-                .context("granting item trust")?;
-            trust::clear_folder_trust_dismissal(&workspace.project_root)
-                .context("clearing folder-trust decline")?;
-            report
+            trust::grant_item(&workspace.project_root, item_id).context("granting item trust")?
         }
         (TrustSubcmd::Grant { .. }, None) => {
-            let report = trust::grant(&workspace.project_root).context("granting trust")?;
-            trust::clear_folder_trust_dismissal(&workspace.project_root)
-                .context("clearing folder-trust decline")?;
-            report
+            trust::grant(&workspace.project_root).context("granting trust")?
         }
         (TrustSubcmd::Revoke { .. }, Some(item_id)) => {
             trust::revoke_item(&workspace.project_root, item_id).context("revoking item trust")?
@@ -287,6 +280,15 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
     } else {
         print_agent_report(&rows)?;
         print_empty_dir_report(&empty_dir, &rimz::disk::paths::empty_dir_root())?;
+    }
+    if is_grant {
+        render::out().flush()?;
+        if let Err(error) = trust::clear_folder_trust_dismissal(&workspace.project_root) {
+            writeln!(
+                render::err(),
+                "warning: clearing folder-trust decline: {error}"
+            )?;
+        }
     }
     anyhow::ensure!(succeeded, "one or more agent folder-trust grants failed");
     Ok(())
