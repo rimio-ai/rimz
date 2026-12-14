@@ -1757,6 +1757,158 @@ fn worktree_inspection_holds_a_forge_condition_probed_before_its_fire_stamp() {
 }
 
 #[test]
+fn fanout_inspect_reads_fired_from_durable_latch_and_runtime_cache() {
+    let temp = tempfile::tempdir().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "--allow-empty", "-qm", "initial"]);
+    let add_worktree = |name: &str, stage: &str| {
+        let checkout = temp.path().join(name);
+        git(
+            &repo,
+            &["worktree", "add", "-qb", name, checkout.to_str().unwrap()],
+        );
+        let checkout = checkout.canonicalize().unwrap();
+        let marker = crate::worktree::WorktreeMarker {
+            loop_fire: None,
+            external: None,
+            version: 4,
+            name: name.into(),
+            branch: name.into(),
+            base_branch: Some("main".into()),
+            from_pr: None,
+            base_ref: "main".into(),
+            repo_root: repo.clone(),
+            worktree_path: checkout.clone(),
+            created_at: Timestamp::now(),
+            pr_head: None,
+        };
+        let git_dir = PathBuf::from(git(&checkout, &["rev-parse", "--absolute-git-dir"]));
+        std::fs::write(
+            git_dir.join("rimz-worktree.json"),
+            serde_json::to_vec(&marker).unwrap(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(checkout.join(".rimz/team")).unwrap();
+        std::fs::write(
+            checkout.join(".rimz/team/blackboard.md"),
+            format!("Stage: {stage}\n"),
+        )
+        .unwrap();
+        checkout
+    };
+    let alpha = add_worktree("alpha", "Done");
+    let beta = add_worktree("beta", "Done");
+    let runtime = RuntimePaths::under(WorkspaceId::from_project_root(&repo), &repo).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let now = zdt(2026, 6, 24, 8, 5, 0).timestamp();
+    let task = loaded(TaskEntry {
+        root: repo.clone(),
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        when: Some(vec!["team.stage=Done".to_owned()]),
+        repeat: true,
+        each_worktree: true,
+        ..TaskEntry::default()
+    });
+    let Trigger::Condition { expr, hold } = &task.trigger().as_ref().unwrap().trigger else {
+        panic!("expected condition trigger");
+    };
+    let matching = ConditionLatch::of(expr, *hold, &task.entry().run_dir());
+    let mismatched = ConditionLatch {
+        when: "team.stage=Review".to_owned(),
+        hold: *hold,
+        run_dir: task.entry().run_dir(),
+    };
+    let id = crate::ids::TaskId::new();
+    let mut record = task_record::TaskRecord::new(task.binding(NAME));
+    record
+        .condition_latches
+        .insert(task_record::checkout_key(Some(&alpha)), matching);
+    record
+        .condition_latches
+        .insert(task_record::checkout_key(Some(&beta)), mismatched);
+    let mut records = TaskRecords::default();
+    records.tasks.insert(id.clone(), record);
+
+    let rows = super::super::fanout::inspect(NAME, &task, &runtime, &records, None, now).unwrap();
+    let by_name: BTreeMap<_, _> = rows.into_iter().map(|row| (row.name, row.state)).collect();
+    match &by_name["alpha"] {
+        super::super::fanout::CheckoutState::Fired { since, verdict } => {
+            assert_eq!(*since, None);
+            assert_eq!(verdict.truth, Some(true));
+        }
+        other => panic!("durable latch with empty runtime cache must read Fired: {other:?}"),
+    }
+    assert!(
+        matches!(
+            by_name["beta"],
+            super::super::fanout::CheckoutState::Ready { .. }
+        ),
+        "mismatched durable latch must stay Ready: {:?}",
+        by_name["beta"]
+    );
+
+    let fired_at = seconds_before(now, 120);
+    let fired_clock = WhenState {
+        fingerprint: Some((expr.to_string(), *hold, task.entry().run_dir())),
+        since: fired_at,
+        fired: true,
+    };
+    let mut id_states = BTreeMap::new();
+    id_states.insert(scope_key(id.as_str(), &beta), fired_clock.clone());
+    write_temp_then_rename_cache(&when_state_path(&runtime), &id_states).unwrap();
+    let rows = super::super::fanout::inspect(NAME, &task, &runtime, &records, None, now).unwrap();
+    let by_name: BTreeMap<_, _> = rows.into_iter().map(|row| (row.name, row.state)).collect();
+    match &by_name["beta"] {
+        super::super::fanout::CheckoutState::Fired { since, verdict } => {
+            assert_eq!(*since, Some(fired_at));
+            assert_eq!(verdict.truth, Some(true));
+        }
+        other => panic!("id-keyed runtime fired clock must read Fired with its since: {other:?}"),
+    }
+
+    let empty_records = TaskRecords::default();
+    let mut name_states = BTreeMap::new();
+    name_states.insert(scope_key(NAME, &beta), fired_clock);
+    write_temp_then_rename_cache(&when_state_path(&runtime), &name_states).unwrap();
+    let rows =
+        super::super::fanout::inspect(NAME, &task, &runtime, &empty_records, None, now).unwrap();
+    let by_name: BTreeMap<_, _> = rows.into_iter().map(|row| (row.name, row.state)).collect();
+    match &by_name["beta"] {
+        super::super::fanout::CheckoutState::Fired { since, verdict } => {
+            assert_eq!(*since, Some(fired_at));
+            assert_eq!(verdict.truth, Some(true));
+        }
+        other => panic!("name-keyed runtime fired clock must read Fired with its since: {other:?}"),
+    }
+
+    std::fs::write(alpha.join(".rimz/team/blackboard.md"), "Stage: Review\n").unwrap();
+    let rows = super::super::fanout::inspect(NAME, &task, &runtime, &records, None, now).unwrap();
+    let by_name: BTreeMap<_, _> = rows.into_iter().map(|row| (row.name, row.state)).collect();
+    assert!(
+        matches!(
+            by_name["alpha"],
+            super::super::fanout::CheckoutState::Waiting { .. }
+        ),
+        "false reading must remain Waiting despite durable latch: {:?}",
+        by_name["alpha"]
+    );
+}
+
+#[test]
 fn a_task_fired_on_a_true_reading_skips_the_commit_fence_git_reads() {
     // Its row binds `task`, so in the shared home every other test's `task` would key by id.
     if super::super::test_homes::reexec_with_private_homes(

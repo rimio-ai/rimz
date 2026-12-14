@@ -384,6 +384,7 @@ impl WorktreeRow<'_> {
             CheckoutState::Launched { .. } | CheckoutState::Workflow { .. } => "launched",
             CheckoutState::Holding { .. } => "holding",
             CheckoutState::Ready { .. } => "ready",
+            CheckoutState::Fired { .. } => "fired",
             CheckoutState::Waiting { .. } => "waiting",
             CheckoutState::Unknown { .. } => "unknown",
         }
@@ -408,6 +409,7 @@ impl WorktreeRow<'_> {
                 3
             }
             CheckoutState::Waiting { .. } | CheckoutState::Unknown { .. } => 4,
+            CheckoutState::Fired { .. } => 5,
             CheckoutState::Workflow { .. } => 6,
         }
     }
@@ -444,6 +446,7 @@ fn worktree_verdict(state: &CheckoutState) -> Option<&Verdict> {
         CheckoutState::Launched { .. } | CheckoutState::Workflow { .. } => None,
         CheckoutState::Holding { verdict, .. }
         | CheckoutState::Ready { verdict, .. }
+        | CheckoutState::Fired { verdict, .. }
         | CheckoutState::Waiting { verdict }
         | CheckoutState::Unknown { verdict } => Some(verdict),
     }
@@ -514,7 +517,7 @@ fn write_worktrees(
     }
     let mut counts = vec![format!("{} owned", rows.len())];
     for state in [
-        "blocked", "ready", "holding", "capacity", "waiting", "unknown", "launched",
+        "blocked", "ready", "holding", "capacity", "waiting", "unknown", "fired", "launched",
     ] {
         let count = rows.iter().filter(|row| row.state_name() == state).count();
         if count > 0 {
@@ -547,7 +550,7 @@ fn write_worktrees(
     sort_worktree_rows(&mut rows);
     let rendered = rows
         .iter()
-        .filter(|row| view.all || row.rank() < 5)
+        .filter(|row| view.all || row.rank() < 6)
         .collect::<Vec<_>>();
     let source = runtime_for_root(&view.entry.resolved_root())
         .filter(|_| view.room_is_open)
@@ -598,6 +601,7 @@ fn write_worktrees(
                 .condition_label()
                 .unwrap_or_default(),
                 CheckoutState::Ready { .. } => "ready".into(),
+                CheckoutState::Fired { .. } => "fired".into(),
                 CheckoutState::Waiting { .. } => "waiting".into(),
                 CheckoutState::Unknown { .. } => "unknown".into(),
             }
@@ -830,6 +834,7 @@ fn worktrees_json(view: &ShowView) -> Vec<WorktreeJson<'_>> {
                     );
                 }
                 CheckoutState::Ready { since, .. } => json.since = Some(*since),
+                CheckoutState::Fired { since, .. } => json.since = *since,
                 CheckoutState::Workflow { at, .. } => json.since = Some(*at),
                 CheckoutState::Waiting { .. } | CheckoutState::Unknown { .. } => {}
             }

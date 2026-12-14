@@ -974,6 +974,16 @@ impl TaskTiming {
         self
     }
 
+    pub(super) fn mark_fired(mut self) -> Self {
+        if matches!(
+            self.state,
+            TaskTimingState::NoOccurrence | TaskTimingState::Unarmed
+        ) {
+            self.state = TaskTimingState::Fired;
+        }
+        self
+    }
+
     /// Keep an unmet condition's unread reasons, and the key unread for want of a supported
     /// forge, for the readers that show or decide on them; any other state keeps none.
     fn with_unread(mut self, unread: BTreeMap<String, String>, no_forge: Option<String>) -> Self {
