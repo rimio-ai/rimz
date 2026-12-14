@@ -237,14 +237,46 @@ impl From<LaunchKind> for TaskActionKind {
     }
 }
 
-/// The re-add advice every refused row ends with.
 const READD: &str = "delete the task and re-add it with `rimz loop add`";
+
+const PROJECT_REWRITE: &str =
+    "edit the task in `.rimz/config.toml`, or rewrite it with `rimz loop add --project`";
+
+const SHELL_TARGET_HINT: &str = "a shell row runs `args` alone";
+
+fn refused_reason(name: &str, detail: &str) -> String {
+    format!("loop task `{name}` is not a row this RimZ takes ({detail})")
+}
+
+fn missing_action_reason(name: &str) -> String {
+    format!("loop task `{name}` has no `args` and no `kind`")
+}
+
+fn missing_timeout_reason(name: &str) -> String {
+    format!("loop task `{name}` is a shell row without `timeout`; set `timeout = \"2h\"`")
+}
+
+fn missing_target_reason(name: &str, kind: &str) -> String {
+    format!("loop task `{name}` of kind `{kind}` has no `target`")
+}
+
+fn kind_field_reason(name: &str, kind: &str, field: &str, hint: &str) -> String {
+    format!("loop task `{name}` of kind `{kind}` sets `{field}`; {hint}")
+}
+
+fn window_without_provider_reason(name: &str) -> String {
+    format!(
+        "schedule `{name}` reads a provider window without `provider`; set `provider = \"<agent kind>\"`"
+    )
+}
 
 /// Invalid combinations of loop task action fields.
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum TaskActionErr {
-    #[error("loop task `{name}` is not a row this RimZ takes ({detail}); {READD}")]
+    #[error("{}; {READD}", refused_reason(.name, .detail))]
     Refused { name: String, detail: String },
+    #[error("{}; {PROJECT_REWRITE}", refused_reason(.name, .detail))]
+    ProjectRefused { name: String, detail: String },
     #[error("loop task `{name}` sets `{field}`; {hint}")]
     OverlapField {
         name: String,
@@ -253,15 +285,13 @@ pub enum TaskActionErr {
     },
     #[error("loop task `{name}` sets `{field}` beside `wait`; keep exactly one action")]
     ConflictingActions { name: String, field: &'static str },
-    #[error("loop task `{name}` has no `args` and no `kind`; {READD}")]
+    #[error("{}; {READD}", missing_action_reason(.name))]
     MissingAction { name: String },
-    #[error(
-        "loop task `{name}` is a shell row without `timeout`; set `timeout = \"2h\"`, or {READD}"
-    )]
+    #[error("{}, or {READD}", missing_timeout_reason(.name))]
     MissingTimeout { name: String },
-    #[error("loop task `{name}` of kind `{kind}` has no `target`; {READD}")]
+    #[error("{}; {READD}", missing_target_reason(.name, .kind))]
     MissingTarget { name: String, kind: &'static str },
-    #[error("loop task `{name}` of kind `{kind}` sets `{field}`; {hint}")]
+    #[error("{}", kind_field_reason(.name, .kind, .field, .hint))]
     KindField {
         name: String,
         kind: &'static str,
@@ -391,7 +421,7 @@ impl TaskAction {
             if entry.target.is_some() {
                 return Err(field(
                     "target",
-                    "a shell row runs `args` alone; re-add it with a kind flag",
+                    &format!("{SHELL_TARGET_HINT}; re-add it with a kind flag"),
                 ));
             }
             if entry.args.is_empty() {
@@ -529,7 +559,8 @@ pub enum ScheduleErr {
         source: Box<when::WhenError>,
     },
     #[error(
-        "schedule `{name}` reads a provider window without `provider`; set `provider = \"<agent kind>\"` or re-add the task with `rimz loop add`"
+        "{} or re-add the task with `rimz loop add`",
+        window_without_provider_reason(.name)
     )]
     WindowWithoutProvider { name: String },
     #[error("schedule `{name}` has an empty watched command")]
@@ -592,6 +623,55 @@ impl TaskShape {
             trigger: parse_trigger(name, entry),
             ephemeral: ephemeral_lifetime(entry),
             kind: lifecycle_kind(entry),
+        }
+    }
+
+    fn compile_for(name: &str, entry: &TaskEntry, source: catalog::TaskSource) -> Self {
+        let mut shape = Self::compile(name, entry);
+        if source == catalog::TaskSource::Project {
+            if let Err(TaskActionErr::Refused { name, detail }) = shape.action {
+                shape.action = Err(TaskActionErr::ProjectRefused { name, detail });
+            }
+            if let Err(ScheduleErr::Refused(TaskActionErr::Refused { name, detail })) =
+                shape.trigger
+            {
+                shape.trigger = Err(ScheduleErr::Refused(TaskActionErr::ProjectRefused {
+                    name,
+                    detail,
+                }));
+            }
+        }
+        shape
+    }
+
+    pub(crate) fn project_refusal_detail(&self) -> Option<String> {
+        if let Err(err) = &self.trigger {
+            return Some(match err {
+                ScheduleErr::Refused(action) => Self::action_project_refusal_detail(action),
+                ScheduleErr::WindowWithoutProvider { name } => window_without_provider_reason(name),
+                other => other.to_string(),
+            });
+        }
+        if let Err(err) = &self.action {
+            return Some(Self::action_project_refusal_detail(err));
+        }
+        None
+    }
+
+    fn action_project_refusal_detail(err: &TaskActionErr) -> String {
+        match err {
+            TaskActionErr::Refused { detail, .. }
+            | TaskActionErr::ProjectRefused { detail, .. } => detail.clone(),
+            TaskActionErr::MissingAction { name } => missing_action_reason(name),
+            TaskActionErr::MissingTimeout { name } => missing_timeout_reason(name),
+            TaskActionErr::MissingTarget { name, kind } => missing_target_reason(name, kind),
+            TaskActionErr::KindField {
+                name,
+                kind: kind @ "shell",
+                field: field @ "target",
+                ..
+            } => kind_field_reason(name, kind, field, SHELL_TARGET_HINT),
+            other => other.to_string(),
         }
     }
 

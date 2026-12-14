@@ -272,7 +272,7 @@ pub struct LoadedTask {
 
 impl LoadedTask {
     pub(crate) fn new(name: &str, entry: TaskEntry, source: TaskSource) -> Self {
-        let shape = TaskShape::compile(name, &entry);
+        let shape = TaskShape::compile_for(name, &entry, source);
         Self {
             entry,
             source,
@@ -937,7 +937,7 @@ impl TaskCatalog {
             let target = match task.action() {
                 Ok(TaskAction::Deliver(target)) => target.clone(),
                 Ok(TaskAction::Shell(_) | TaskAction::Launch(_))
-                | Err(TaskActionErr::Refused { .. }) => {
+                | Err(TaskActionErr::Refused { .. } | TaskActionErr::ProjectRefused { .. }) => {
                     continue;
                 }
                 // RimZ is the only writer of instance rows, so one that no

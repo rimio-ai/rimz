@@ -3526,6 +3526,25 @@ timeout = "1m"
 cron = "0 * * * *"
 args = ["true"]
 
+[tasks.bad-prompt]
+cron = "0 * * * *"
+args = ["true"]
+timeout = "1m"
+prompt = "hi"
+
+[tasks.bad-window]
+when = ["window.5h.left>=50"]
+repeat = true
+args = ["true"]
+timeout = "1m"
+
+[tasks.shell-target]
+cron = "0 * * * *"
+kind = "shell"
+target = "x"
+args = ["true"]
+timeout = "1m"
+
 [tasks.alpha]
 cron = "0 * * * *"
 args = ["true"]
@@ -3633,25 +3652,67 @@ dir = "/tmp"
             "trusted={trusted} list --json stderr:\n{json_err}"
         );
 
+        let repo_advice =
+            "edit the task in `.rimz/config.toml`, or rewrite it with `rimz loop add --project`";
+        let machine_readd = "delete the task and re-add it with `rimz loop add`";
+
         let (bad_show_out, bad_show_err) = run(&["loop", "show", "bad-row"]);
+        for (name, expected_detail) in [
+            (
+                "bad-row",
+                "task `bad-row` must repeat: a repository cannot delete its own one-shot row; set `cron`, or `repeat = true` beside `when`",
+            ),
+            (
+                "sync",
+                "loop task `sync` is a shell row without `timeout`; set `timeout = \"2h\"`",
+            ),
+            ("bad-prompt", "`prompt` belongs to a delivery row"),
+            (
+                "bad-window",
+                "schedule `bad-window` reads a provider window without `provider`; set `provider = \"<agent kind>\"`",
+            ),
+            (
+                "shell-target",
+                "loop task `shell-target` of kind `shell` sets `target`; a shell row runs `args` alone",
+            ),
+        ] {
+            let show_out = if name == "bad-row" {
+                bad_show_out.clone()
+            } else {
+                run(&["loop", "show", name]).0
+            };
+            let expected_message = format!(
+                "invalid: loop task `{name}` is not a row this RimZ takes ({expected_detail}); {repo_advice}"
+            );
+            assert!(
+                show_out.contains(&expected_message)
+                    && show_out.contains("· invalid")
+                    && !show_out.contains("next blocked · trust")
+                    && !show_out.contains("enable here with"),
+                "trusted={trusted} show {name} expected `{expected_message}` in stdout:\n{show_out}"
+            );
+            assert_eq!(
+                show_out.matches(repo_advice).count(),
+                1,
+                "trusted={trusted} show {name} must carry repo advice once:\n{show_out}"
+            );
+            assert_eq!(
+                show_out.matches("is not a row this RimZ takes").count(),
+                1,
+                "trusted={trusted} show {name} must not double-wrap refusal:\n{show_out}"
+            );
+            assert!(
+                !show_out.contains(machine_readd) && !show_out.contains("re-add"),
+                "trusted={trusted} show {name} must not carry machine re-add text:\n{show_out}"
+            );
+        }
         assert!(
-            bad_show_out.contains("invalid:")
-                && bad_show_out.contains("must repeat")
-                && bad_show_out.contains("· invalid"),
-            "trusted={trusted} show bad-row stdout:\n{bad_show_out}"
+            !list_out.contains(machine_readd) && !list_out.contains("re-add"),
+            "trusted={trusted} list stdout must not carry machine re-add text:\n{list_out}"
         );
-        let (sync_show_out, _sync_show_err) = run(&["loop", "show", "sync"]);
         assert!(
-            sync_show_out.contains("invalid:")
-                && sync_show_out.contains("timeout")
-                && sync_show_out.contains("· invalid")
-                && !sync_show_out.contains("next blocked · trust"),
-            "trusted={trusted} show sync stdout:\n{sync_show_out}"
-        );
-        assert!(
-            !bad_show_out.contains("next blocked · trust")
-                && !bad_show_out.contains("enable here with"),
-            "trusted={trusted} show bad-row should lead with invalid:\n{bad_show_out}"
+            list_out.contains(repo_advice),
+            "trusted={trusted} list stdout must carry repo advice:\n{list_out}"
         );
         assert!(
             !bad_show_err.contains("tasks.alpha.expires")

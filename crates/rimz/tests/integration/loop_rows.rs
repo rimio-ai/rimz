@@ -321,16 +321,29 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
         String::from_utf8_lossy(&list.stderr)
     );
     assert!(list.status.success(), "{text}");
-    for name in ["old-machine", "old-project", "old-instance"] {
+    let machine_advice = "delete the task and re-add it with `rimz loop add`";
+    let repo_advice =
+        "edit the task in `.rimz/config.toml`, or rewrite it with `rimz loop add --project`";
+    for (name, advice) in [
+        ("old-machine", machine_advice),
+        ("old-project", repo_advice),
+        ("old-instance", machine_advice),
+    ] {
         assert!(
-            text.contains(&format!("loop task `{name}` is not a row this RimZ takes"))
-                && text.contains("delete the task and re-add it with `rimz loop add`"),
+            text.lines().any(|line| {
+                line.contains(&format!("loop task `{name}` is not a row this RimZ takes"))
+                    && line.contains(advice)
+            }),
             "{name}: {text}"
         );
     }
     // A row on `every`, or on `signal` outside a team binding, is refused alone, and the
     // refusal names the trigger that takes its place.
-    for store in ["machine", "project", "instance"] {
+    for (store, advice) in [
+        ("machine", machine_advice),
+        ("project", repo_advice),
+        ("instance", machine_advice),
+    ] {
         for (trigger, detail) in [
             (
                 "every",
@@ -350,8 +363,7 @@ fn a_strict_row_refusal_stands_alone_in_each_of_the_three_stores() {
             let name = format!("{trigger}-{store}");
             assert!(
                 text.contains(&format!(
-                    "loop task `{name}` is not a row this RimZ takes ({detail}); delete the task \
-                     and re-add it with `rimz loop add`"
+                    "loop task `{name}` is not a row this RimZ takes ({detail}); {advice}"
                 )),
                 "{name}: {text}"
             );
