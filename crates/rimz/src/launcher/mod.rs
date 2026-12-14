@@ -2215,12 +2215,11 @@ fn launch_resume_layout(
     let mut plan = plan_cohort(&agents, &projection.agents)?;
     let base_layout = layout.clone();
     let restore_cells = |layout: &mut LayoutSpec,
-                         seeds: &[crate::harness::plan::CohortSeed],
-                         reported_warnings: &mut Vec<
-        crate::harness::plan::LaunchFinalizeWarning,
-    >,
-                         interaction: &mut dyn Interaction|
-     -> Result<crate::harness::resume::ResumeOverrides<'_>> {
+                         seeds: &[crate::harness::plan::CohortSeed]|
+     -> Result<(
+        crate::harness::resume::ResumeOverrides<'_>,
+        Vec<crate::harness::plan::LaunchFinalizeWarning>,
+    )> {
         let seat_logins: Vec<crate::ids::LoginKey> = layout
             .agent_cells()
             .zip(seeds)
@@ -2245,35 +2244,22 @@ fn launch_resume_layout(
         );
         let mut overrides = resume_overrides(launch_overrides, selection)?;
         overrides.team = team;
-        for warning in crate::harness::resume::restore_routed_cells(
+        let warnings = crate::harness::resume::restore_routed_cells(
             layout,
             seeds,
             &effective.profiles,
             Some(&effective.subagent_profiles),
             &overrides,
-        )? {
-            if let Some(index) = reported_warnings
-                .iter()
-                .position(|reported| reported == &warning)
-            {
-                reported_warnings.swap_remove(index);
-                continue;
-            }
-            interaction.notice(Notice::LaunchWarning(&warning))?;
-        }
-        Ok(overrides)
+        )?;
+        Ok((overrides, warnings))
     };
-    let mut overrides = restore_cells(
-        &mut layout,
-        &plan.seeds,
-        &mut reported_warnings,
-        interaction,
-    )?;
+    let (mut overrides, mut restore_warnings) = restore_cells(&mut layout, &plan.seeds)?;
     let mut cwd = plan
         .cwd
         .clone()
         .context("cohort resume matched no working directory")?;
     let mut fresh_seats = Vec::new();
+    let mut winning_pass = None;
     if plan
         .seeds
         .iter()
@@ -2297,29 +2283,28 @@ fn launch_resume_layout(
             .as_ref()
             .and_then(|run| run.loop_task.as_deref())
             .or(args.launch.loop_task.as_deref());
-        let automation_stamped = layout
-            .agent_cells()
-            .any(|cell| cell.launch.automation.is_some());
-        let start = refill::OffKernelStart {
-            workspace,
-            store,
-            machine: machine_config,
-            starter: args.starter,
-            workflow_pin: args
-                .leader_run
-                .as_ref()
-                .and_then(|run| run.workflow_step.as_ref()),
-            loop_task,
-            has_loop_fire,
-            caller: launch_caller,
-            automation_stamped,
-            skip_capacity: args.skip_capacity,
-        };
         let eval_refill = |layout: &LayoutSpec,
                            seeds: &[crate::harness::plan::CohortSeed],
                            resume_overrides: &crate::harness::resume::ResumeOverrides<'_>,
                            cwd: &Path,
                            interaction: &mut dyn Interaction| {
+            let start = refill::OffKernelStart {
+                workspace,
+                store,
+                machine: machine_config,
+                starter: args.starter,
+                workflow_pin: args
+                    .leader_run
+                    .as_ref()
+                    .and_then(|run| run.workflow_step.as_ref()),
+                loop_task,
+                has_loop_fire,
+                caller: launch_caller,
+                automation_stamped: layout
+                    .agent_cells()
+                    .any(|cell| cell.launch.automation.is_some()),
+                skip_capacity: args.skip_capacity,
+            };
             let tab = refill::RefillTab {
                 source: seat_resolver::LayoutSlotSource {
                     layout,
@@ -2339,9 +2324,12 @@ fn launch_resume_layout(
             };
             refill::resolve_refill_layout(&start, effective, cwd, &tab, interaction)
         };
-        let (mut pass, waited) = eval_refill(&layout, &plan.seeds, &overrides, &cwd, interaction)?;
-        let mut has_fresh = true;
-        if waited {
+        loop {
+            let (pass, waited) = eval_refill(&layout, &plan.seeds, &overrides, &cwd, interaction)?;
+            if !waited {
+                winning_pass = Some(pass);
+                break;
+            }
             let refreshed_projection = store.runtime_projection(crate::RuntimeScope::Audit)?;
             let refreshed_agents: Vec<AgentState> =
                 resume_scope_agents(&refreshed_projection.agents, &scope, workspace)
@@ -2349,59 +2337,65 @@ fn launch_resume_layout(
                     .cloned()
                     .collect();
             let refreshed_plan = plan_cohort(&refreshed_agents, &refreshed_projection.agents)?;
-            let fresh_mask = |seeds: &[crate::harness::plan::CohortSeed]| {
-                seeds
-                    .iter()
-                    .map(|seed| matches!(seed, crate::harness::plan::CohortSeed::Fresh))
-                    .collect::<Vec<_>>()
-            };
-            if fresh_mask(&refreshed_plan.seeds) != fresh_mask(&plan.seeds) {
-                plan = refreshed_plan;
-                cwd = plan
-                    .cwd
-                    .clone()
-                    .context("cohort resume matched no working directory")?;
-                layout = base_layout;
-                overrides = restore_cells(
-                    &mut layout,
-                    &plan.seeds,
-                    &mut reported_warnings,
-                    interaction,
-                )?;
-                has_fresh = plan
-                    .seeds
-                    .iter()
-                    .any(|seed| matches!(seed, crate::harness::plan::CohortSeed::Fresh));
-                if has_fresh {
-                    pass = eval_refill(&layout, &plan.seeds, &overrides, &cwd, interaction)?.0;
-                }
+            let refreshed_cwd = refreshed_plan
+                .cwd
+                .clone()
+                .context("cohort resume matched no working directory")?;
+            let mut refreshed_layout = base_layout.clone();
+            let (refreshed_overrides, refreshed_warnings) =
+                restore_cells(&mut refreshed_layout, &refreshed_plan.seeds)?;
+            if refreshed_plan == plan && refreshed_layout == layout {
+                winning_pass = Some(pass);
+                break;
+            }
+            plan = refreshed_plan;
+            cwd = refreshed_cwd;
+            layout = refreshed_layout;
+            overrides = refreshed_overrides;
+            restore_warnings = refreshed_warnings;
+            if !plan
+                .seeds
+                .iter()
+                .any(|seed| matches!(seed, crate::harness::plan::CohortSeed::Fresh))
+            {
+                break;
             }
         }
-        if has_fresh {
-            for notice in &pass.change_notices {
-                interaction.notice(Notice::Warning(notice))?;
+    }
+    for warning in &restore_warnings {
+        if let Some(index) = reported_warnings
+            .iter()
+            .position(|reported| reported == warning)
+        {
+            reported_warnings.swap_remove(index);
+            continue;
+        }
+        interaction.notice(Notice::LaunchWarning(warning))?;
+    }
+    if let Some(pass) = winning_pass {
+        for notice in &pass.change_notices {
+            interaction.notice(Notice::Warning(notice))?;
+        }
+        for warning in &pass.warnings {
+            if let Some(index) = reported_warnings
+                .iter()
+                .position(|reported| reported == warning)
+            {
+                reported_warnings.swap_remove(index);
+                continue;
             }
-            for warning in &pass.warnings {
-                if let Some(index) = reported_warnings
-                    .iter()
-                    .position(|reported| reported == warning)
-                {
-                    reported_warnings.swap_remove(index);
-                    continue;
-                }
-                interaction.notice(Notice::LaunchWarning(warning))?;
+            interaction.notice(Notice::LaunchWarning(warning))?;
+        }
+        let mut seat_iter = pass.seats.into_iter();
+        for (cell, seed) in layout.agent_cells_mut().zip(&plan.seeds) {
+            if !matches!(seed, crate::harness::plan::CohortSeed::Fresh) {
+                continue;
             }
-            let mut seat_iter = pass.seats.into_iter();
-            for (cell, seed) in layout.agent_cells_mut().zip(&plan.seeds) {
-                if !matches!(seed, crate::harness::plan::CohortSeed::Fresh) {
-                    continue;
-                }
-                let seat = seat_iter
-                    .next()
-                    .context("refill pass returned fewer seats than fresh cohort seeds")?;
-                *cell = seat.cell.clone();
-                fresh_seats.push(seat);
-            }
+            let seat = seat_iter
+                .next()
+                .context("refill pass returned fewer seats than fresh cohort seeds")?;
+            *cell = seat.cell.clone();
+            fresh_seats.push(seat);
         }
     }
     let seat_kinds: std::collections::BTreeSet<&crate::ids::AgentKind> = layout

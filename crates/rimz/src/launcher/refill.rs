@@ -21,7 +21,7 @@ use crate::harness::plan::{
     CohortSeed, EmbeddedAdmission, LaunchFinalizeOptions, LaunchFinalizeWarning,
     PermissionModeChoice, ResumeLaunchPosture,
 };
-use crate::harness::resume::{LaneRestorePlan, ResumeOverrides, ResumePosture};
+use crate::harness::resume::{LaneResumeAction, ResumeOverrides, ResumePosture};
 use crate::harness::seat::{LaunchKnobs, LaunchOverrides, SeatRequest, normalized_preset_value};
 use crate::harness::spec::AgentCell;
 
@@ -265,91 +265,107 @@ pub fn resolve_lane_fresh_seats(
     store: &crate::Store,
     machine: &MachineConfig,
     caller: Option<&AgentState>,
-    plan: &mut LaneRestorePlan,
+    action: &mut LaneResumeAction,
     interaction: &mut dyn Interaction,
-) -> Result<(Vec<ResolvedRefillSeat>, bool)> {
-    let tabs = plan.fresh_team_tabs();
-    if tabs.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    let effective = crate::config::effective::load(machine, &workspace.project_root)?;
+    mut replan: impl FnMut() -> Result<LaneResumeAction>,
+) -> Result<Vec<ResolvedRefillSeat>> {
     let start = OffKernelStart::human(workspace, store, machine, caller);
     let no_overrides = LaunchOverrides::default();
     let no_resume_overrides = ResumeOverrides::default();
-    let (passes, waited) = run_off_kernel_chain(&start, interaction, |attempt| {
-        let mut tab_passes = Vec::with_capacity(tabs.len());
-        for tab in &tabs {
-            let (teams, embedded) = if tab.is_machine_tier {
-                (&effective.machine_teams, EmbeddedAdmission::Machine)
-            } else {
-                (&effective.teams, EmbeddedAdmission::None)
-            };
-            let ctx_input = attempt
-                .ctx_input(tab.cwd)
-                .map_err(ResolveSeatError::plain)?;
-            let eval_tab = RefillTab {
-                source: LayoutSlotSource {
-                    layout: tab.layout,
-                    teams,
-                    team_name: Some(tab.team),
-                    effective_spec: Some(tab.team),
-                    scope: ProfileScope::Agents,
-                    teams_scene: true,
-                },
-                seeds: tab.seeds,
-                embedded,
-                launch_overrides: &no_overrides,
-                resume_overrides: &no_resume_overrides,
-                budget: None,
-                max_turns: None,
-                prompt: None,
-            };
-            match evaluate_refill_tab(
-                &eval_tab,
-                machine,
-                &effective,
-                &attempt.facts,
-                &attempt.chain,
-                ctx_input.as_ref(),
-                attempt.after_wait,
-            )? {
-                OffKernelOutcome::Ready(pass) => tab_passes.push(pass),
-                OffKernelOutcome::Hold { reason, key } => {
-                    return Ok(OffKernelOutcome::Hold { reason, key });
+    loop {
+        let LaneResumeAction::RestoreClosed { plan, .. } = &*action else {
+            return Ok(Vec::new());
+        };
+        let tabs = plan.fresh_team_tabs();
+        if tabs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let effective = crate::config::effective::load(machine, &workspace.project_root)?;
+        let (passes, waited) = run_off_kernel_chain(&start, interaction, |attempt| {
+            let mut tab_passes = Vec::with_capacity(tabs.len());
+            for tab in &tabs {
+                let (teams, embedded) = if tab.is_machine_tier {
+                    (&effective.machine_teams, EmbeddedAdmission::Machine)
+                } else {
+                    (&effective.teams, EmbeddedAdmission::None)
+                };
+                let ctx_input = attempt
+                    .ctx_input(tab.cwd)
+                    .map_err(ResolveSeatError::plain)?;
+                let eval_tab = RefillTab {
+                    source: LayoutSlotSource {
+                        layout: tab.layout,
+                        teams,
+                        team_name: Some(tab.team),
+                        effective_spec: Some(tab.team),
+                        scope: ProfileScope::Agents,
+                        teams_scene: true,
+                    },
+                    seeds: tab.seeds,
+                    embedded,
+                    launch_overrides: &no_overrides,
+                    resume_overrides: &no_resume_overrides,
+                    budget: None,
+                    max_turns: None,
+                    prompt: None,
+                };
+                match evaluate_refill_tab(
+                    &eval_tab,
+                    machine,
+                    &effective,
+                    &attempt.facts,
+                    &attempt.chain,
+                    ctx_input.as_ref(),
+                    attempt.after_wait,
+                )? {
+                    OffKernelOutcome::Ready(pass) => tab_passes.push(pass),
+                    OffKernelOutcome::Hold { reason, key } => {
+                        return Ok(OffKernelOutcome::Hold { reason, key });
+                    }
                 }
             }
+            Ok(OffKernelOutcome::Ready(tab_passes))
+        })?;
+        let cwds: Vec<PathBuf> = tabs.iter().map(|tab| tab.cwd.to_path_buf()).collect();
+        if waited {
+            let refreshed = replan()?;
+            if refreshed != *action {
+                *action = refreshed;
+                continue;
+            }
         }
-        Ok(OffKernelOutcome::Ready(tab_passes))
-    })?;
-    let cwds: Vec<PathBuf> = tabs.iter().map(|tab| tab.cwd.to_path_buf()).collect();
+        let LaneResumeAction::RestoreClosed { plan, .. } = action else {
+            return Ok(Vec::new());
+        };
 
-    for pass in &passes {
-        for notice in &pass.change_notices {
-            interaction.notice(Notice::Warning(notice))?;
+        for pass in &passes {
+            for notice in &pass.change_notices {
+                interaction.notice(Notice::Warning(notice))?;
+            }
+            for warning in &pass.warnings {
+                interaction.notice(Notice::LaunchWarning(warning))?;
+            }
         }
-        for warning in &pass.warnings {
-            interaction.notice(Notice::LaunchWarning(warning))?;
+
+        let mut preflight_seats = Vec::new();
+        let mut tab_updates = Vec::with_capacity(passes.len());
+        for (cwd, pass) in cwds.into_iter().zip(passes) {
+            let mut replacements = Vec::with_capacity(pass.seats.len());
+            for seat in pass.seats {
+                replacements.push((seat.cell.clone(), seat.login.name().clone()));
+                preflight_seats.push(ResolvedRefillSeat {
+                    cwd: cwd.clone(),
+                    cell: seat.cell,
+                    login: seat.login,
+                    isolation: seat.isolation,
+                });
+            }
+            tab_updates.push(replacements);
         }
+        plan.apply_fresh_team_seats(tab_updates)?;
+
+        return Ok(preflight_seats);
     }
-
-    let mut preflight_seats = Vec::new();
-    let mut tab_updates = Vec::with_capacity(passes.len());
-    for (cwd, pass) in cwds.into_iter().zip(passes) {
-        let mut replacements = Vec::with_capacity(pass.seats.len());
-        for seat in pass.seats {
-            replacements.push((seat.cell.clone(), seat.login.name().clone()));
-            preflight_seats.push(ResolvedRefillSeat {
-                cwd: cwd.clone(),
-                cell: seat.cell,
-                login: seat.login,
-                isolation: seat.isolation,
-            });
-        }
-        tab_updates.push(replacements);
-    }
-    plan.apply_fresh_team_seats(tab_updates)?;
-
-    Ok((preflight_seats, waited))
 }
 
 fn evaluate_refill_tab(

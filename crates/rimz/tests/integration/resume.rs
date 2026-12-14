@@ -6771,6 +6771,331 @@ mod agent_ref {
         assert_eq!(tier.model, "sonnet");
         assert_eq!(tier.skipped[0].model, "opus");
     }
+
+    fn record_closed_team_member(
+        fixture: &Fixture,
+        team: &str,
+        role: &str,
+        session_id: &str,
+        launch_id: &str,
+        name: &str,
+        pane_id: &str,
+    ) {
+        let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+        let store = fixture.env.store();
+        let transcript = fixture.cwd.join(format!("{session_id}.jsonl"));
+        std::fs::write(&transcript, "{}\n").unwrap();
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: session_id.into(),
+                    launch_id: Some(launch_id.into()),
+                    agent_name: name.into(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        profile: Some("worker".into()),
+                        team: Some(team.into()),
+                        role: Some(role.into()),
+                        lane: Some(crate::common::wait::stamped_lane(
+                            &fixture.env,
+                            &fixture.cwd,
+                            "saved",
+                        )),
+                        mode: Some(PermissionMode::Auto),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        record: Some(rimz::agents::LaunchRecord::replay_or_new(
+                            None,
+                            Some("sonnet"),
+                            None,
+                            None,
+                        )),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(PaneId::from_parts(MuxName::Zellij, pane_id)),
+                    runtime_owner: None,
+                    worktree_path: Some(fixture.cwd.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let mut observation =
+            AgentLifecycleObservation::new(Some(session_id.into()), LifecycleSignal::Ended);
+        observation.transcript_path = Some(transcript.display().to_string());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "claude",
+                "SessionEnd",
+                &observation,
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn lane_resume_replans_when_member_state_changes_during_hold_wait_with_fresh_seats_remaining() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("trio".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "trio",
+            "description: Trio\nleader: planner\nstages: [Plan, Review, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: reviewer, profile: worker, owns: [Review]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Trio.",
+        );
+        let mw_path = write_launch_middleware(
+            &fixture.env,
+            "gate",
+            "export default function () { return hold('lane-wait-1', { key: 'g8-lane-1' }); }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[throttle]\nwait-timeout = '15s'\n[middleware]\nlaunch = ['gate']\n",
+        )
+        .unwrap();
+
+        let mut child = fixture
+            .command_args(&["resume", "saved"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut lines = String::new();
+            let mut saw1 = false;
+            let mut saw2 = false;
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if !saw1 && line.contains("lane-wait-1") {
+                    saw1 = true;
+                    let _ = tx1.send(());
+                }
+                if !saw2 && line.contains("lane-wait-2") {
+                    saw2 = true;
+                    let _ = tx2.send(());
+                }
+                lines.push_str(&line);
+                lines.push('\n');
+            }
+            lines
+        });
+        rx1.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("lane resume did not enter first hold wait");
+
+        record_closed_team_member(
+            &fixture,
+            "trio",
+            "reviewer",
+            "reviewer-session",
+            "reviewer-launch",
+            "keen-heron",
+            "terminal_3",
+        );
+        std::fs::write(
+            &mw_path,
+            "export default function (req, ctx, next) { if (ctx.launch.seats.length === 1) { return hold('lane-wait-2', { key: 'g8-lane-2' }); } return next(req); }\n",
+        )
+        .unwrap();
+
+        rx2.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("lane resume did not re-plan and enter second hold wait");
+
+        record_closed_team_member(
+            &fixture,
+            "trio",
+            "planner",
+            "planner-session-2",
+            "planner-launch-2",
+            "bright-otter",
+            "terminal_4",
+        );
+        std::fs::write(
+            &mw_path,
+            "export default function (req, _ctx, next) { return next(req); }\n",
+        )
+        .unwrap();
+
+        let status = child.wait().unwrap();
+        let stderr_text = reader_thread.join().unwrap();
+        assert!(status.success(), "{stderr_text}");
+        assert!(stderr_text.contains("lane-wait-1"), "{stderr_text}");
+        assert!(stderr_text.contains("lane-wait-2"), "{stderr_text}");
+        let requests = all_exec_requests(&fixture.trace());
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        let planner = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("planner"))
+            .expect("planner seat");
+        let reviewer = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("reviewer"))
+            .expect("reviewer seat");
+        let coder = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+            .expect("coder seat");
+        assert!(
+            matches!(&planner.action, ExecAction::Resume { session_id, .. } if session_id == "planner-session-2"),
+            "planner must resume latest session after wait 2: {planner:?}"
+        );
+        assert!(
+            matches!(&reviewer.action, ExecAction::Resume { session_id, .. } if session_id == "reviewer-session"),
+            "reviewer must resume session recorded during wait 1: {reviewer:?}"
+        );
+        assert!(
+            matches!(&coder.action, ExecAction::Launch { .. }),
+            "coder must stay fresh: {coder:?}"
+        );
+    }
+
+    #[test]
+    fn continue_resume_replans_when_resumed_member_changes_during_hold_wait_and_loops_on_second_wait()
+     {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("trio".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "trio",
+            "description: Trio\nleader: planner\nstages: [Plan, Review, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: reviewer, profile: worker, owns: [Review]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Trio.",
+        );
+        let mw_path = write_launch_middleware(
+            &fixture.env,
+            "gate",
+            "export default function () { return hold('continue-wait-1', { key: 'g8-cont-1' }); }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[throttle]\nwait-timeout = '15s'\n[middleware]\nlaunch = ['gate']\n",
+        )
+        .unwrap();
+
+        let mut child = fixture
+            .command_args(&["trio", "--continue"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (tx1, rx1) = std::sync::mpsc::channel();
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut lines = String::new();
+            let mut saw1 = false;
+            let mut saw2 = false;
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if !saw1 && line.contains("continue-wait-1") {
+                    saw1 = true;
+                    let _ = tx1.send(());
+                }
+                if !saw2 && line.contains("continue-wait-2") {
+                    saw2 = true;
+                    let _ = tx2.send(());
+                }
+                lines.push_str(&line);
+                lines.push('\n');
+            }
+            lines
+        });
+        rx1.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("continue resume did not enter first hold wait");
+
+        record_closed_team_member(
+            &fixture,
+            "trio",
+            "reviewer",
+            "reviewer-session",
+            "reviewer-launch",
+            "keen-heron",
+            "terminal_3",
+        );
+        std::fs::write(
+            &mw_path,
+            "export default function (req, ctx, next) { if (ctx.launch.seats.length === 1) { return hold('continue-wait-2', { key: 'g8-cont-2' }); } return next(req); }\n",
+        )
+        .unwrap();
+
+        rx2.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("continue resume did not re-plan and enter second hold wait");
+
+        record_closed_team_member(
+            &fixture,
+            "trio",
+            "planner",
+            "planner-session-2",
+            "planner-launch-2",
+            "bright-otter",
+            "terminal_4",
+        );
+        std::fs::write(
+            &mw_path,
+            "export default function (req, _ctx, next) { return next(req); }\n",
+        )
+        .unwrap();
+
+        let status = child.wait().unwrap();
+        let stderr_text = reader_thread.join().unwrap();
+        assert!(status.success(), "{stderr_text}");
+        assert!(stderr_text.contains("continue-wait-1"), "{stderr_text}");
+        assert!(stderr_text.contains("continue-wait-2"), "{stderr_text}");
+        let requests = all_exec_requests(&fixture.trace());
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        let planner = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("planner"))
+            .expect("planner seat");
+        let reviewer = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("reviewer"))
+            .expect("reviewer seat");
+        let coder = requests
+            .iter()
+            .find(|req| req.identity.params.role.as_deref() == Some("coder"))
+            .expect("coder seat");
+        assert!(
+            matches!(&planner.action, ExecAction::Resume { session_id, .. } if session_id == "planner-session-2"),
+            "planner must resume latest session after wait 2: {planner:?}"
+        );
+        assert!(
+            matches!(&reviewer.action, ExecAction::Resume { session_id, .. } if session_id == "reviewer-session"),
+            "reviewer must resume session recorded during wait 1: {reviewer:?}"
+        );
+        assert!(
+            matches!(&coder.action, ExecAction::Launch { .. }),
+            "coder must stay fresh: {coder:?}"
+        );
+    }
 }
 
 #[test]
