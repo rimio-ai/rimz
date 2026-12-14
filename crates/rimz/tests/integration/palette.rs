@@ -65,7 +65,7 @@ fn palette_footer(env: &Env, query: &str) -> String {
                 .trim_end()
                 .to_owned();
             let prefix = if input.is_empty() {
-                "$ rimz sessions".to_owned()
+                "$ rimz config set theme.scheme ‹scheme›".to_owned()
             } else {
                 format!("$ rimz {input} --session-name")
             };
@@ -477,7 +477,8 @@ fn palette_draws_without_cursor_position_query() {
     let session = env.resolve_workspace(&env.project_root).session_name;
     for (mode, expected_footer) in [
         ("cards", "esc close"),
-        ("commands", "$ rimz sessions"),
+        ("commands", "$ rimz config set theme.scheme ‹scheme›"),
+        ("keys", "$ rimz sidebar focus --toggle"),
         ("new", "esc close"),
     ] {
         let mut command = CommandBuilder::new(env.rimz_bin());
@@ -584,7 +585,7 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
     let loads = env.home_root.join("machine-config-loads");
     let path_with_shim = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
 
-    let cases: [(&str, &std::path::Path, Vec<&str>, &str, bool); 4] = [
+    let cases: [(&str, &std::path::Path, Vec<&str>, &str, bool); 5] = [
         (
             "cards-pinned",
             &env.home_root,
@@ -612,7 +613,22 @@ fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
                 "--mux",
                 "tmux",
             ],
-            "$ rimz sessions",
+            "$ rimz config set theme.scheme ‹scheme›",
+            false,
+        ),
+        (
+            "keys-pinned",
+            &env.home_root,
+            vec![
+                "palette",
+                "--mode",
+                "keys",
+                "--session-name",
+                &session,
+                "--mux",
+                "tmux",
+            ],
+            "$ rimz sidebar focus --toggle",
             false,
         ),
         (
@@ -1275,6 +1291,246 @@ fn palette_terminal_handoff_runs_command_and_returns_preserving_state() {
     assert!(
         returned.contains("$ rimz notes add handoff handoff-check"),
         "returned palette must preserve selection and footer command:\n{returned}"
+    );
+
+    terminal.write(b"\x03");
+    assert!(child.wait().unwrap().success());
+    terminal.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn palette_keys_mode_and_commands_keys_row_switch_tabs() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.args([
+        "palette",
+        "--mode",
+        "keys",
+        "--session-name",
+        &session,
+        "--mux",
+        "tmux",
+    ]);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+    let wait_keys = |label: &str, pred: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&terminal.output());
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "{label} timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    let keys_screen = wait_keys("keys tab ready", &|screen| {
+        screen.contains("[? Keys]") && screen.contains("room style native:")
+    });
+    assert!(
+        keys_screen.contains("Sidebar focus") && keys_screen.contains("IN THE SIDEBAR"),
+        "native keys tab must render bound room keys and sidebar group:\n{keys_screen}"
+    );
+    terminal.write(b"focus");
+    let filtered = wait_keys("keys filtered", &|screen| {
+        screen.contains("? focus") && screen.contains("Sidebar focus")
+    });
+    assert!(
+        filtered.contains("$ rimz sidebar focus --toggle"),
+        "filtered keys row must keep rimz command footer:\n{filtered}"
+    );
+    terminal.write(b"\x03");
+    assert!(child.wait().unwrap().success());
+    terminal.finish();
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.args([
+        "palette",
+        "--mode",
+        "commands",
+        "--session-name",
+        &session,
+        "--mux",
+        "tmux",
+    ]);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+    let wait_cmd = |label: &str, pred: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&terminal.output());
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "{label} timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    wait_cmd("commands ready", &|screen| {
+        screen.contains("[> Commands]")
+            && screen.contains("$ rimz config set theme.scheme ‹scheme›")
+    });
+    terminal.write(b"keys");
+    wait_cmd("keys command row selected", &|screen| {
+        screen.contains("> keys") && screen.contains("opens the Keys tab")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+    let switched = wait_cmd("switched to Keys tab", &|screen| {
+        screen.contains("[? Keys]") && screen.contains("room style native:")
+    });
+    assert!(
+        switched.contains("Sidebar focus"),
+        "Commands keys row must switch in place to Keys tab:\n{switched}"
+    );
+    terminal.write(b"\x03");
+    assert!(child.wait().unwrap().success());
+    terminal.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn palette_quick_settings_write_config_and_offer_reload() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.args([
+        "palette",
+        "--mode",
+        "commands",
+        "--session-name",
+        &session,
+        "--mux",
+        "tmux",
+    ]);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+    let wait = |label: &str, pred: &dyn Fn(&str) -> bool| -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&terminal.output());
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "{label} timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    wait("commands settings ready", &|screen| {
+        screen.contains("[> Commands]")
+            && screen.contains("SETTINGS")
+            && screen.contains("$ rimz config set theme.scheme ‹scheme›")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+    wait("theme picker open", &|screen| {
+        screen.contains("Theme › scheme:") && screen.contains("THEME")
+    });
+    terminal.write(b"Catppuccin Mocha");
+    wait("catppuccin mocha selected", &|screen| {
+        screen.contains("$ rimz config set theme.scheme 'Catppuccin Mocha'")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+    let theme_saved = wait("theme saved notice", &|screen| {
+        screen.contains("✓ theme.scheme = \"Catppuccin Mocha\"")
+            && !screen.contains("Theme › scheme:")
+    });
+    assert!(
+        theme_saved.contains("Catppuccin Mocha"),
+        "Theme row must refresh to Catppuccin Mocha:\n{theme_saved}"
+    );
+    let theme_toml = std::fs::read_to_string(env.rimz_home().join("theme.toml")).unwrap();
+    assert!(
+        theme_toml.contains("scheme = \"Catppuccin Mocha\""),
+        "theme.toml must persist Catppuccin Mocha:\n{theme_toml}"
+    );
+
+    terminal.write(b"room style");
+    wait("room style selected", &|screen| {
+        screen.contains("> room style") && screen.contains("$ rimz config set room.style ‹style›")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+    wait("room style picker open", &|screen| {
+        screen.contains("Room style › style:")
+    });
+    terminal.write(b"rimz");
+    wait("room style rimz highlighted", &|screen| {
+        screen.contains("$ rimz config set room.style rimz")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+    let reload_offered = wait("room style saved and reload offered", &|screen| {
+        screen.contains("✓ room.style = \"rimz\" · open rooms rebind on reload")
+            && screen.contains("↻ reload")
+            && screen.contains("$ rimz reload")
+    });
+    assert!(
+        reload_offered.contains("rebind open rooms now"),
+        "reload row must appear after room style change:\n{reload_offered}"
+    );
+    let config_toml = std::fs::read_to_string(env.rimz_home().join("config.toml")).unwrap();
+    assert!(
+        config_toml.contains("style = \"rimz\""),
+        "config.toml must persist room.style = rimz:\n{config_toml}"
     );
 
     terminal.write(b"\x03");
