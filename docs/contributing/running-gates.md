@@ -171,6 +171,7 @@ A rebase runs no hook, and the gate builds only the head. Each case below names 
 - Run `cargo xtask atlas conform --ratchet` after a clean merge too: git merges two equal raises (or two changes that spend the same slack) without a conflict, and only the ratchet checks the merged tree's measured surface against the ceiling.
 - When the branch lowered a module's surface (for example, a refactor pass), run `cargo xtask atlas conform --tighten --only <path>` after the rebase to re-tighten its owned ceiling to the merged tree's measured value.
 - Keep comments on `allowed-dependencies` and `upward-dependencies` admissions accurate to the merged edges; `surface-budget` carries no comments.
+- On a branch whose commits edit the same `surface-budget` line, put a later change to that line (a raise the ratchet asks for after a rebase, or a tightening) in a fixup of the last commit that edits it. A fixup aimed further back conflicts with each later edit of the line when it folds, and the pre-commit hook ratchets the whole working tree, so the raises cannot be split across commits.
 
 ### Version bumps
 
