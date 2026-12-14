@@ -110,8 +110,26 @@ fn every_visible_leaf_is_classified_or_excluded_with_no_stale_or_duplicate_entri
 
     let cat = catalog();
     assert_eq!(cat.entries().len(), admitted_set.len());
-    assert_eq!(cat.entries().len(), 188);
-    assert_eq!(cat.excluded().len(), 20);
+    assert_eq!(cat.entries().len(), 187);
+    assert_eq!(cat.excluded().len(), 21);
+    assert!(
+        cat.lookup(&["message", "steer"]).is_none(),
+        "message steer must be excluded from the palette catalog"
+    );
+    assert!(
+        cat.lookup(&["msg", "steer"]).is_none(),
+        "msg steer alias must be excluded from the palette catalog"
+    );
+    let steer_excluded = cat
+        .excluded()
+        .iter()
+        .find(|item| item.path == ["message", "steer"])
+        .expect("message steer must appear in excluded list");
+    assert!(
+        steer_excluded.reason.contains("--force"),
+        "message steer exclusion reason should explain --force: {}",
+        steer_excluded.reason
+    );
 
     for path in &leaves {
         let refs = path_refs(path);
