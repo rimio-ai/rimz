@@ -776,10 +776,23 @@ fn canonical_json_preserves_plain_digests_and_diffs_pre_upgrade_typed_records() 
             upgraded_item.diff
         );
     };
-    assert!(
-        entries.iter().any(|entry| entry.path == vec!["limit"])
-            && entries.iter().any(|entry| entry.path == vec!["when"]),
-        "pre-upgrade diff must list both re-typed fields: {entries:?}"
+    assert_eq!(
+        entries,
+        &vec![
+            SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Changed,
+                path: vec!["limit".to_owned()],
+                granted: Some(serde_json::json!("\"inf\"")),
+                current: Some(serde_json::json!("inf")),
+            },
+            SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Changed,
+                path: vec!["when".to_owned()],
+                granted: Some(serde_json::json!("\"2026-01-01T00:00:00Z\"")),
+                current: Some(serde_json::json!("2026-01-01T00:00:00Z")),
+            },
+        ],
+        "pre-upgrade diff must render re-typed fields at their TOML paths"
     );
 
     grant_with_roots(typed_project.path(), typed_home.path()).expect("re-grant typed");
@@ -800,9 +813,122 @@ fn canonical_json_preserves_plain_digests_and_diffs_pre_upgrade_typed_records() 
             edited_item.diff
         );
     };
-    assert!(
-        !new_entries.is_empty(),
-        "edited typed record must produce diff entries"
+    assert_eq!(
+        new_entries,
+        &vec![
+            SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Changed,
+                path: vec!["limit".to_owned()],
+                granted: Some(serde_json::json!("inf")),
+                current: Some(serde_json::json!("-inf")),
+            },
+            SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Changed,
+                path: vec!["when".to_owned()],
+                granted: Some(serde_json::json!("2026-01-01T00:00:00Z")),
+                current: Some(serde_json::json!("2026-01-02T00:00:00Z")),
+            },
+        ],
+        "edited typed values must diff as leaves at their TOML paths"
+    );
+}
+
+#[test]
+fn tagged_toml_values_diff_as_leaf_toml_values() {
+    let diff_for = |before: &str, after: &str| -> Vec<SurfaceDiffEntry> {
+        let project = project_with(before);
+        let home = tempdir().expect("home");
+        let task_id = ItemId::new(ItemKind::Task, "typed");
+        grant_with_roots(project.path(), home.path()).expect("grant before");
+        std::fs::write(project.path().join(CONFIG_REL), after).expect("rewrite after");
+        let report = status_with_roots(project.path(), home.path()).expect("status after");
+        let item = find_item(&report, &task_id);
+        assert_eq!(item.state, ItemState::Changed);
+        match &item.diff {
+            Some(ItemDiff::Config { entries }) => entries.clone(),
+            other => panic!("expected config diff, got {other:?}"),
+        }
+    };
+
+    assert_eq!(
+        diff_for(
+            "[tasks.typed]\nargs = ['true']\n",
+            "[tasks.typed]\nargs = ['true']\nat = 2026-03-04T05:06:07Z\nratio = nan\n",
+        ),
+        vec![
+            SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Added,
+                path: vec!["at".to_owned()],
+                granted: None,
+                current: Some(serde_json::json!("2026-03-04T05:06:07Z")),
+            },
+            SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Added,
+                path: vec!["ratio".to_owned()],
+                granted: None,
+                current: Some(serde_json::json!("nan")),
+            },
+        ]
+    );
+
+    assert_eq!(
+        diff_for(
+            "[tasks.typed]\nargs = ['true']\nat = 2026-03-04T05:06:07Z\nratio = -inf\n",
+            "[tasks.typed]\nargs = ['true']\n",
+        ),
+        vec![
+            SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Removed,
+                path: vec!["at".to_owned()],
+                granted: Some(serde_json::json!("2026-03-04T05:06:07Z")),
+                current: None,
+            },
+            SurfaceDiffEntry {
+                kind: SurfaceDiffKind::Removed,
+                path: vec!["ratio".to_owned()],
+                granted: Some(serde_json::json!("-inf")),
+                current: None,
+            },
+        ]
+    );
+
+    assert_eq!(
+        diff_for(
+            "[tasks.typed]\nargs = ['true']\nlimit = 'inf'\n",
+            "[tasks.typed]\nargs = ['true']\nlimit = inf\n",
+        ),
+        vec![SurfaceDiffEntry {
+            kind: SurfaceDiffKind::Changed,
+            path: vec!["limit".to_owned()],
+            granted: Some(serde_json::json!("\"inf\"")),
+            current: Some(serde_json::json!("inf")),
+        }]
+    );
+
+    assert_eq!(
+        diff_for(
+            "[tasks.typed]\nargs = ['true']\nextra = { '$rimz_toml' = 'float', value = 'inf' }\n",
+            "[tasks.typed]\nargs = ['true']\nextra = inf\n",
+        ),
+        vec![SurfaceDiffEntry {
+            kind: SurfaceDiffKind::Changed,
+            path: vec!["extra".to_owned()],
+            granted: Some(serde_json::json!({"$rimz_toml": "float", "value": "inf"})),
+            current: Some(serde_json::json!("inf")),
+        }]
+    );
+
+    assert_eq!(
+        diff_for(
+            "[tasks.typed]\nargs = ['true']\nnested = { a = inf }\n",
+            "[tasks.typed]\nargs = ['true']\nnested = 1\n",
+        ),
+        vec![SurfaceDiffEntry {
+            kind: SurfaceDiffKind::Changed,
+            path: vec!["nested".to_owned()],
+            granted: Some(serde_json::json!({"a": "inf"})),
+            current: Some(serde_json::json!(1)),
+        }]
     );
 }
 
