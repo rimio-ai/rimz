@@ -278,6 +278,7 @@ fn palette_pipe_payloads_require_permission_and_default_to_cards() {
         (Some("cards"), "cards"),
         (Some("commands"), "commands"),
         (Some("new"), "new"),
+        (Some("keys"), "keys"),
         (None, "cards"),
         (Some("unknown"), "cards"),
         (Some("worktrees"), "cards"),

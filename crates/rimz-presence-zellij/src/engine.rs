@@ -1072,6 +1072,7 @@ impl Engine {
         let mode = match payload {
             Some("commands") => "commands",
             Some("new") => "new",
+            Some("keys") => "keys",
             _ => "cards",
         };
         vec![Effect::RunKeyCommand {
@@ -1488,7 +1489,6 @@ impl Engine {
         let config = wire::RuntimeReconfigure {
             plugin_id: self.config.plugin_id,
             keymap: self.config.keymap.as_ref(),
-            rimz_bin: self.config.rimz_bin.as_deref(),
             session_options: &self.config.session_options,
         };
         if let Some(kdl) = wire::runtime_reconfigure_kdl(&config) {
