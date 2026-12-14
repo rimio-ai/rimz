@@ -21,7 +21,7 @@ expression: buffer_text(&buffer)
                                                           │   fast    profile default
                                                           │   name    generated
                                                           │   prompt  none
-                                                          │   also    --budget 5 --existing
+                                                          │   also    --existing --budget 5
                                                           │
                                                           │
                                                           │
