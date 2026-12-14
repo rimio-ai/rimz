@@ -1075,13 +1075,47 @@ fn strip_hidden_expected_fields(mut error: &mut serde_saphyr::Error) {
     }
 }
 
-pub(super) fn probe_name_in_text(path: &Path, text: &str) -> Option<String> {
+fn trim_line_endings(mut line: &[u8]) -> &[u8] {
+    while let Some((last, rest)) = line.split_last() {
+        if matches!(last, b'\r' | b'\n') {
+            line = rest;
+        } else {
+            break;
+        }
+    }
+    line
+}
+
+fn split_frontmatter_bytes(bytes: &[u8]) -> Option<&[u8]> {
+    let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
+    let first = lines.next()?;
+    if trim_line_endings(first) != b"---" {
+        return None;
+    }
+    let mut offset = first.len();
+    for line in lines {
+        if trim_line_endings(line) == b"---" {
+            return Some(&bytes[first.len()..offset]);
+        }
+        offset += line.len();
+    }
+    None
+}
+
+pub(crate) fn probe_name_in_bytes(bytes: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct FrontmatterName {
         name: Option<String>,
     }
-    let (yaml, _) = split(path, text).ok()?;
-    from_yaml::<FrontmatterName>(yaml).ok()?.name
+    let yaml_bytes = split_frontmatter_bytes(bytes)?;
+    match std::str::from_utf8(yaml_bytes) {
+        Ok(yaml) => from_yaml::<FrontmatterName>(yaml).ok()?.name,
+        Err(_) => {
+            let lossy = String::from_utf8_lossy(yaml_bytes);
+            let name = from_yaml::<FrontmatterName>(&lossy).ok()?.name?;
+            (!name.contains('\u{FFFD}')).then_some(name)
+        }
+    }
 }
 
 pub(super) fn probe_name(
@@ -1091,7 +1125,7 @@ pub(super) fn probe_name(
 ) -> String {
     read_text(path)
         .ok()
-        .and_then(|text| probe_name_in_text(path, &text))
+        .and_then(|text| probe_name_in_bytes(text.as_bytes()))
         .unwrap_or(stem)
 }
 

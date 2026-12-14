@@ -76,6 +76,8 @@ pub(super) enum GrantedContent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         symlink_target: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
     Workflow {

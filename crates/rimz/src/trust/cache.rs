@@ -405,15 +405,110 @@ fn is_executable_mode(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
+const MAX_FRONTMATTER_PROBE_BYTES: usize = 1024 * 1024;
+
+fn trim_line_endings(mut line: &[u8]) -> &[u8] {
+    while let Some((last, rest)) = line.split_last() {
+        if matches!(last, b'\r' | b'\n') {
+            line = rest;
+        } else {
+            break;
+        }
+    }
+    line
+}
+
+enum FrontmatterCapture {
+    Open {
+        buf: Vec<u8>,
+        line_start: usize,
+        saw_opening: bool,
+    },
+    Complete(Vec<u8>),
+    Aborted,
+}
+
+impl FrontmatterCapture {
+    fn new() -> Self {
+        Self::Open {
+            buf: Vec::new(),
+            line_start: 0,
+            saw_opening: false,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        let Self::Open {
+            buf,
+            line_start,
+            saw_opening,
+        } = self
+        else {
+            return;
+        };
+        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+            if buf.len() + piece.len() > MAX_FRONTMATTER_PROBE_BYTES {
+                *self = Self::Aborted;
+                return;
+            }
+            buf.extend_from_slice(piece);
+            if piece.ends_with(b"\n") {
+                let line = trim_line_endings(&buf[*line_start..]);
+                if !*saw_opening {
+                    if line == b"---" {
+                        *saw_opening = true;
+                        *line_start = buf.len();
+                    } else {
+                        *self = Self::Aborted;
+                        return;
+                    }
+                } else if line == b"---" {
+                    let captured = std::mem::take(buf);
+                    *self = Self::Complete(captured);
+                    return;
+                } else {
+                    *line_start = buf.len();
+                }
+            }
+        }
+    }
+
+    fn finish(self) -> Option<String> {
+        match self {
+            Self::Complete(bytes) => {
+                crate::config::definitions::frontmatter::probe_name_in_bytes(&bytes)
+            }
+            Self::Open {
+                buf,
+                line_start,
+                saw_opening: true,
+            } if trim_line_endings(&buf[line_start..]) == b"---" => {
+                crate::config::definitions::frontmatter::probe_name_in_bytes(&buf)
+            }
+            Self::Open { .. } | Self::Aborted => None,
+        }
+    }
+}
+
+struct StreamedFile {
+    digest: CachedFileDigest,
+    text: Option<String>,
+    declared_name: Option<String>,
+    fstat_before: std::fs::Metadata,
+    fstat_after: std::fs::Metadata,
+}
+
+pub(super) struct DefinitionFileRead {
+    pub cached: CachedFileDigest,
+    pub text: Option<String>,
+    pub declared_name: Option<String>,
+}
+
 fn hash_file_streaming(
     path: &Path,
     need_text: bool,
-) -> std::io::Result<(
-    CachedFileDigest,
-    Option<String>,
-    std::fs::Metadata,
-    std::fs::Metadata,
-)> {
+    probe_name: bool,
+) -> std::io::Result<StreamedFile> {
     #[cfg(any(test, feature = "testkit"))]
     super::testkit::count_repo_file_read();
     #[cfg(any(test, feature = "testkit"))]
@@ -423,16 +518,21 @@ fn hash_file_streaming(
     let mut hasher = Sha256::new();
     let mut text_buf = Vec::new();
     let mut too_large = false;
+    let mut frontmatter = probe_name.then(FrontmatterCapture::new);
     let mut buf = [0u8; 8192];
     loop {
         let read = file.read(&mut buf)?;
         if read == 0 {
             break;
         }
-        hasher.update(&buf[..read]);
+        let chunk = &buf[..read];
+        hasher.update(chunk);
+        if let Some(capture) = frontmatter.as_mut() {
+            capture.push(chunk);
+        }
         if need_text && !too_large {
             if text_buf.len() + read <= MAX_STORED_TEXT_BYTES {
-                text_buf.extend_from_slice(&buf[..read]);
+                text_buf.extend_from_slice(chunk);
             } else {
                 too_large = true;
                 text_buf.clear();
@@ -456,12 +556,14 @@ fn hash_file_streaming(
     } else {
         String::from_utf8(text_buf).ok()
     };
-    Ok((
-        CachedFileDigest { digest, mode },
+    let declared_name = frontmatter.and_then(FrontmatterCapture::finish);
+    Ok(StreamedFile {
+        digest: CachedFileDigest { digest, mode },
         text,
+        declared_name,
         fstat_before,
         fstat_after,
-    ))
+    })
 }
 
 fn store_file_digest_if_stable(
@@ -517,7 +619,7 @@ pub(super) fn read_file_digest_cached(
     }
 
     let now_before_open = SystemTime::now();
-    let (value, _, fstat_before, fstat_after) = match hash_file_streaming(path, false) {
+    let streamed = match hash_file_streaming(path, false, false) {
         Ok(res) => res,
         Err(err) => {
             if enabled {
@@ -532,18 +634,16 @@ pub(super) fn read_file_digest_cached(
             path,
             caller_stamp,
             now_before_open,
-            &fstat_before,
-            &fstat_after,
-            &value,
+            &streamed.fstat_before,
+            &streamed.fstat_after,
+            &streamed.digest,
         );
     }
 
-    Ok(value)
+    Ok(streamed.digest)
 }
 
-pub(super) fn read_file_with_text(
-    path: &Path,
-) -> std::io::Result<(CachedFileDigest, Option<String>)> {
+fn read_file_with_options(path: &Path, probe_name: bool) -> std::io::Result<DefinitionFileRead> {
     let enabled = cache_enabled();
     let now_before_open = SystemTime::now();
     let pre_stamp = if enabled {
@@ -555,7 +655,7 @@ pub(super) fn read_file_with_text(
         None
     };
 
-    let (value, text, fstat_before, fstat_after) = match hash_file_streaming(path, true) {
+    let streamed = match hash_file_streaming(path, true, probe_name) {
         Ok(res) => res,
         Err(err) => {
             if enabled {
@@ -570,13 +670,31 @@ pub(super) fn read_file_with_text(
             path,
             pre_stamp,
             now_before_open,
-            &fstat_before,
-            &fstat_after,
-            &value,
+            &streamed.fstat_before,
+            &streamed.fstat_after,
+            &streamed.digest,
         );
     }
 
-    Ok((value, text))
+    Ok(DefinitionFileRead {
+        cached: streamed.digest,
+        text: streamed.text,
+        declared_name: streamed.declared_name,
+    })
+}
+
+pub(super) fn read_file_with_text(
+    path: &Path,
+) -> std::io::Result<(CachedFileDigest, Option<String>)> {
+    let read = read_file_with_options(path, false)?;
+    Ok((read.cached, read.text))
+}
+
+pub(super) fn read_definition_file_with_text(
+    path: &Path,
+    probe_name: bool,
+) -> std::io::Result<DefinitionFileRead> {
+    read_file_with_options(path, probe_name)
 }
 
 fn read_stamped_cached<V, E>(

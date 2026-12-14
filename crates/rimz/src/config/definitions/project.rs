@@ -149,14 +149,13 @@ fn old_toml_row_err(config_path: &Path, section: &str, dir: &str, name: &str) ->
 }
 
 fn unreadable_claimed_name(
-    path: &Path,
     item_id: Option<&ItemId>,
     stem: &str,
-    unreadable_granted_texts: &BTreeMap<ItemId, String>,
+    unreadable_granted_names: &BTreeMap<ItemId, String>,
 ) -> String {
     item_id
-        .and_then(|id| unreadable_granted_texts.get(id))
-        .and_then(|text| frontmatter::probe_name_in_text(path, text))
+        .and_then(|id| unreadable_granted_names.get(id))
+        .cloned()
         .unwrap_or_else(|| stem.to_owned())
 }
 
@@ -171,7 +170,7 @@ pub(in crate::config) struct RepoDefinitionsInput<'a> {
     pub old_toml_subagents: &'a BTreeSet<String>,
     pub old_toml_teams: &'a BTreeSet<String>,
     pub repo_items: &'a BTreeMap<ItemId, RepoItemStatus>,
-    pub unreadable_granted_texts: &'a BTreeMap<ItemId, String>,
+    pub unreadable_granted_names: &'a BTreeMap<ItemId, String>,
 }
 
 pub(in crate::config) struct RepoDefinitionsOutput {
@@ -577,10 +576,9 @@ pub(in crate::config) fn resolve_repo_definitions(
                             _ => RepoClaimKind::Team,
                         };
                         let claimed_name = unreadable_claimed_name(
-                            &path,
                             item_id.as_ref(),
                             stem.unwrap_or_default(),
-                            input.unreadable_granted_texts,
+                            input.unreadable_granted_names,
                         );
                         let Some(name) = repo_claim(kind, stem, &claimed_name, input.commands)
                         else {
@@ -681,10 +679,9 @@ pub(in crate::config) fn resolve_repo_definitions(
                         ItemType::Teams => {
                             let name = if is_unreadable {
                                 unreadable_claimed_name(
-                                    &path,
                                     item_id.as_ref(),
                                     stem.unwrap_or_default(),
-                                    input.unreadable_granted_texts,
+                                    input.unreadable_granted_names,
                                 )
                             } else {
                                 frontmatter::probe_name(
@@ -734,10 +731,9 @@ pub(in crate::config) fn resolve_repo_definitions(
                             };
                             let bare_name = if is_unreadable {
                                 unreadable_claimed_name(
-                                    &path,
                                     item_id.as_ref(),
                                     stem.unwrap_or_default(),
-                                    input.unreadable_granted_texts,
+                                    input.unreadable_granted_names,
                                 )
                             } else {
                                 frontmatter::probe_name(
@@ -955,12 +951,8 @@ pub(in crate::config) fn resolve_repo_definitions(
                     .project_root
                     .join(".rimz/teams")
                     .join(format!("{}.md", id.name));
-                let claimed_name = unreadable_claimed_name(
-                    &path,
-                    Some(id),
-                    &id.name,
-                    input.unreadable_granted_texts,
-                );
+                let claimed_name =
+                    unreadable_claimed_name(Some(id), &id.name, input.unreadable_granted_names);
                 let Some(name) = repo_claim(
                     ItemType::Teams,
                     Some(&id.name),
@@ -985,12 +977,8 @@ pub(in crate::config) fn resolve_repo_definitions(
                     .project_root
                     .join(".rimz/agents")
                     .join(format!("{}.md", id.name));
-                let claimed_name = unreadable_claimed_name(
-                    &path,
-                    Some(id),
-                    &id.name,
-                    input.unreadable_granted_texts,
-                );
+                let claimed_name =
+                    unreadable_claimed_name(Some(id), &id.name, input.unreadable_granted_names);
                 let Some(name) = repo_claim(
                     ItemType::Agents,
                     Some(&id.name),
@@ -1017,12 +1005,8 @@ pub(in crate::config) fn resolve_repo_definitions(
                     .project_root
                     .join(".rimz/subagents")
                     .join(format!("{}.md", id.name));
-                let claimed_name = unreadable_claimed_name(
-                    &path,
-                    Some(id),
-                    &id.name,
-                    input.unreadable_granted_texts,
-                );
+                let claimed_name =
+                    unreadable_claimed_name(Some(id), &id.name, input.unreadable_granted_names);
                 let Some(name) = repo_claim(
                     ItemType::Subagents,
                     Some(&id.name),

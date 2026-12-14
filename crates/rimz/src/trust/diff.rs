@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::item::HASH_PREFIX;
 use super::store::{GrantedContent, WorkflowFileSnapshot};
 
 pub const BINARY_OR_LARGE_CHANGED: &str = "binary or large file changed";
@@ -40,10 +41,21 @@ pub struct WorkflowFileDiff {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ItemDiff {
-    Config { entries: Vec<SurfaceDiffEntry> },
-    Text { granted: String, current: String },
-    Workflow { files: Vec<WorkflowFileDiff> },
-    Message { detail: String },
+    Config {
+        entries: Vec<SurfaceDiffEntry>,
+    },
+    Text {
+        granted: String,
+        current: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    Workflow {
+        files: Vec<WorkflowFileDiff>,
+    },
+    Message {
+        detail: String,
+    },
 }
 
 pub(super) fn parse_unbounded_json(json: &str) -> std::result::Result<Value, serde_json::Error> {
@@ -54,7 +66,24 @@ pub(super) fn parse_unbounded_json(json: &str) -> std::result::Result<Value, ser
     Ok(value)
 }
 
-pub(super) fn diff_item_content(granted: &GrantedContent, current: &GrantedContent) -> ItemDiff {
+fn definition_bytes_hash(digest: &str) -> Option<&str> {
+    let rest = digest
+        .strip_prefix("symlink-file:")
+        .or_else(|| digest.strip_prefix("symlink-file-raw:"))
+        .unwrap_or(digest);
+    let after_prefix = rest.strip_prefix(HASH_PREFIX)?;
+    let hex = after_prefix.get(..64)?;
+    hex.bytes()
+        .all(|byte| byte.is_ascii_hexdigit())
+        .then_some(hex)
+}
+
+pub(super) fn diff_item_content(
+    granted: &GrantedContent,
+    current: &GrantedContent,
+    granted_digest: Option<&str>,
+    current_digest: Option<&str>,
+) -> ItemDiff {
     match (granted, current) {
         (GrantedContent::Config { json: g_json }, GrantedContent::Config { json: c_json }) => {
             let g_val = match parse_unbounded_json(g_json) {
@@ -76,37 +105,56 @@ pub(super) fn diff_item_content(granted: &GrantedContent, current: &GrantedConte
                 mode: g_mode,
                 symlink_target: g_link,
                 text: g_text,
+                ..
             },
             GrantedContent::File {
                 mode: c_mode,
                 symlink_target: c_link,
                 text: c_text,
+                ..
             },
         ) => {
-            if let (Some(old), Some(new)) = (g_text, c_text)
-                && old != new
-            {
-                return ItemDiff::Text {
-                    granted: old.clone(),
-                    current: new.clone(),
-                };
-            }
+            let mut notes = Vec::new();
             if g_link != c_link {
-                return ItemDiff::Message {
-                    detail: format!(
-                        "symlink target changed: {} -> {}",
-                        g_link.as_deref().unwrap_or("(regular file)"),
-                        c_link.as_deref().unwrap_or("(regular file)"),
-                    ),
-                };
+                notes.push(format!(
+                    "symlink target changed: {} -> {}",
+                    g_link.as_deref().unwrap_or("(regular file)"),
+                    c_link.as_deref().unwrap_or("(regular file)"),
+                ));
             }
             if g_mode != c_mode {
-                return ItemDiff::Message {
-                    detail: format!("file mode changed: {g_mode} -> {c_mode}"),
-                };
+                notes.push(format!("file mode changed: {g_mode} -> {c_mode}"));
             }
-            ItemDiff::Message {
-                detail: BINARY_OR_LARGE_CHANGED.to_owned(),
+            let note = (!notes.is_empty()).then(|| notes.join("; "));
+            match (g_text, c_text) {
+                (Some(old), Some(new)) if old != new => ItemDiff::Text {
+                    granted: old.clone(),
+                    current: new.clone(),
+                    note,
+                },
+                (Some(_), Some(_)) => ItemDiff::Message {
+                    detail: note.unwrap_or_else(|| BINARY_OR_LARGE_CHANGED.to_owned()),
+                },
+                _ => {
+                    let bytes_changed = g_text.is_some() != c_text.is_some()
+                        || match (
+                            granted_digest.and_then(definition_bytes_hash),
+                            current_digest.and_then(definition_bytes_hash),
+                        ) {
+                            (Some(old_hash), Some(new_hash)) => old_hash != new_hash,
+                            _ => true,
+                        };
+                    if bytes_changed {
+                        notes.insert(0, BINARY_OR_LARGE_CHANGED.to_owned());
+                    }
+                    ItemDiff::Message {
+                        detail: if notes.is_empty() {
+                            BINARY_OR_LARGE_CHANGED.to_owned()
+                        } else {
+                            notes.join("; ")
+                        },
+                    }
+                }
             }
         }
         (

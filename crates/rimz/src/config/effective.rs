@@ -403,7 +403,7 @@ fn load_with_snapshot(
             old_toml_subagents: &old_toml_subagents,
             old_toml_teams: &old_toml_teams,
             repo_items: &snapshot.items,
-            unreadable_granted_texts: &snapshot.unreadable_granted_texts,
+            unreadable_granted_names: &snapshot.unreadable_granted_names,
         },
         |name| failed_definitions.get(name).cloned(),
     );

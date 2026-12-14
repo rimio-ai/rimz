@@ -9112,7 +9112,7 @@ fn unreadable_repo_definition_file_keeps_home_and_sibling_profiles_working() {
             old_toml_subagents: &empty_toml,
             old_toml_teams: &empty_toml,
             repo_items: &repo_items,
-            unreadable_granted_texts: &empty_unreadable_texts,
+            unreadable_granted_names: &empty_unreadable_texts,
         },
         |_| None,
     );
@@ -9627,7 +9627,7 @@ fn repo_non_utf8_trait_files_are_refused_without_inserting_empty_key() {
             old_toml_subagents: &empty_toml,
             old_toml_teams: &empty_toml,
             repo_items: &repo_items,
-            unreadable_granted_texts: &empty_unreadable_texts,
+            unreadable_granted_names: &empty_unreadable_texts,
         },
         |_| None,
     );
@@ -10785,6 +10785,273 @@ fn unreadable_harness_base_never_blocks_builtin_and_granted_file_keeps_frontmatt
                 && refusal.state() == crate::trust::ItemState::Unreadable),
         "{fallback_worker_err}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_large_and_non_utf8_granted_definitions_keep_frontmatter_name() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    struct RestoreModes(Vec<PathBuf>);
+    impl Drop for RestoreModes {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+            }
+        }
+    }
+
+    let home = tempdir().unwrap();
+    write_test_file(
+        home.path(),
+        "agents/worker.md",
+        "---\ndescription: Home worker\nharness: codex\n---\nHome worker.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/binworker.md",
+        "---\ndescription: Home binary worker\nharness: codex\n---\nHome binworker.\n",
+    );
+    write_test_file(
+        home.path(),
+        "agents/legacy.md",
+        "---\ndescription: Home legacy\nharness: codex\n---\nHome legacy.\n",
+    );
+    write_test_file(
+        home.path(),
+        "subagents/helper.md",
+        "---\ndescription: Home helper\nharness: codex\n---\nHome helper.\n",
+    );
+    write_test_file(
+        home.path(),
+        "teams/squad.md",
+        "---\ndescription: Home squad\n---\n@lead codex\n",
+    );
+    write_test_file(home.path(), "traits/style.md", "Home style trait.\n");
+    write_test_file(
+        home.path(),
+        "traits/bogus_trait_name.md",
+        "Home bogus trait.\n",
+    );
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+
+    let project = tempdir().unwrap();
+    let pad = "x".repeat(70 * 1024);
+    let big_agent = project.path().join(".rimz/agents/big_agent.md");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/big_agent.md",
+        &format!("---\nname: worker\ndescription: Big repo worker\nharness: claude\n---\n{pad}\n"),
+    );
+    let bin_agent = project.path().join(".rimz/agents/bin_agent.md");
+    std::fs::create_dir_all(bin_agent.parent().unwrap()).unwrap();
+    let mut bin_bytes =
+        b"---\nname: binworker\ndescription: Non-UTF8 repo worker\nharness: claude\n---\n".to_vec();
+    bin_bytes.extend_from_slice(&[0xff, 0xfe, 0x80, b'\n']);
+    std::fs::write(&bin_agent, &bin_bytes).unwrap();
+    let legacy_agent = project.path().join(".rimz/agents/legacy_file.md");
+    write_test_file(
+        project.path(),
+        ".rimz/agents/legacy_file.md",
+        "---\nname: legacy\ndescription: Legacy repo worker\nharness: claude\n---\nLegacy.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/styled_user.md",
+        "---\ndescription: Uses style trait\nharness: claude\ntraits: [style]\n---\nStyled.\n",
+    );
+    write_test_file(
+        project.path(),
+        ".rimz/agents/bogus_user.md",
+        "---\ndescription: Uses bogus trait\nharness: claude\ntraits: [bogus_trait_name]\n---\nBogus.\n",
+    );
+    let big_sub = project.path().join(".rimz/subagents/big_sub.md");
+    write_test_file(
+        project.path(),
+        ".rimz/subagents/big_sub.md",
+        &format!("---\nname: helper\ndescription: Big repo helper\nharness: claude\n---\n{pad}\n"),
+    );
+    let big_team = project.path().join(".rimz/teams/big_team.md");
+    write_test_file(
+        project.path(),
+        ".rimz/teams/big_team.md",
+        &format!("---\nname: squad\ndescription: Big repo squad\n---\n@lead claude\n{pad}\n"),
+    );
+    let big_trait = project.path().join(".rimz/traits/style.md");
+    write_test_file(
+        project.path(),
+        ".rimz/traits/style.md",
+        &format!("---\nname: bogus_trait_name\n---\n{pad}\n"),
+    );
+
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+
+    let ws = crate::ids::WorkspaceId::from_project_root(project.path());
+    let items_dir = home.path().join("trust").join(ws.as_str()).join("items");
+    let legacy_record = std::fs::read_dir(&items_dir)
+        .unwrap()
+        .filter_map(std::result::Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("agent-legacy_file-"))
+        })
+        .expect("legacy grant record exists");
+    let stripped_record: String = std::fs::read_to_string(&legacy_record)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("declared_name = "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(&legacy_record, stripped_record).unwrap();
+    crate::trust::testkit::clear_cache();
+
+    let assert_claims = |phase: &str, eff: &LaunchAgents, check_trait_users: bool| {
+        let mut misses = Vec::new();
+        for (scope, name, expected_id, stem_key) in [
+            (
+                ProfileScope::Agents,
+                "worker",
+                ItemId::new(ItemKind::Agent, "big_agent"),
+                "~big_agent",
+            ),
+            (
+                ProfileScope::Agents,
+                "binworker",
+                ItemId::new(ItemKind::Agent, "bin_agent"),
+                "~bin_agent",
+            ),
+            (
+                ProfileScope::Agents,
+                "legacy",
+                ItemId::new(ItemKind::Agent, "legacy_file"),
+                "~legacy_file",
+            ),
+            (
+                ProfileScope::Subagents,
+                "helper",
+                ItemId::new(ItemKind::Subagent, "big_sub"),
+                "~big_sub",
+            ),
+        ] {
+            match eff.check_target_runnable(scope, name, &machine.agents.commands, None) {
+                Err(EffectiveConfigErr::Held(refusal))
+                    if refusal.held() == &expected_id
+                        && refusal.state() == crate::trust::ItemState::Unreadable
+                        && refusal.grant_command()
+                            == format!("rimz trust grant {}", expected_id.selector()) => {}
+                other => misses.push(format!(
+                    "{phase} {name}: expected held {expected_id}, got {other:?}"
+                )),
+            }
+            let failed_stem = match scope {
+                ProfileScope::Agents => eff.profiles.failed(stem_key).is_some(),
+                ProfileScope::Subagents => eff.subagent_profiles.failed(stem_key).is_some(),
+            };
+            if failed_stem {
+                misses.push(format!("{phase} {name}: must not claim stem {stem_key}"));
+            }
+        }
+        match eff.check_team_runnable("squad", &machine.agents.commands, None) {
+            Err(EffectiveConfigErr::Held(refusal))
+                if refusal.held() == &ItemId::new(ItemKind::Team, "big_team")
+                    && refusal.state() == crate::trust::ItemState::Unreadable
+                    && refusal.grant_command() == "rimz trust grant team:big_team" => {}
+            other => misses.push(format!(
+                "{phase} squad: expected held team:big_team, got {other:?}"
+            )),
+        }
+        if !matches!(
+            eff.held_item(&ItemId::new(ItemKind::Trait, "style")),
+            Some(refusal) if refusal.state() == crate::trust::ItemState::Unreadable
+        ) {
+            misses.push(format!("{phase} trait: expected held trait:style"));
+        }
+        if eff
+            .held_item(&ItemId::new(ItemKind::Trait, "bogus_trait_name"))
+            .is_some()
+        {
+            misses.push(format!(
+                "{phase} trait: trait must claim by stem, not frontmatter name"
+            ));
+        }
+        if check_trait_users {
+            match eff.check_target_runnable(
+                ProfileScope::Agents,
+                "styled_user",
+                &machine.agents.commands,
+                None,
+            ) {
+                Err(EffectiveConfigErr::Held(refusal))
+                    if refusal.held() == &ItemId::new(ItemKind::Trait, "style")
+                        && refusal.state() == crate::trust::ItemState::Unreadable => {}
+                other => misses.push(format!(
+                    "{phase} styled_user: expected held trait:style, got {other:?}"
+                )),
+            }
+            if let Err(err) = eff.check_target_runnable(
+                ProfileScope::Agents,
+                "bogus_user",
+                &machine.agents.commands,
+                None,
+            ) {
+                misses.push(format!(
+                    "{phase} bogus_user: trait must not claim frontmatter name bogus_trait_name, got {err}"
+                ));
+            }
+        }
+        assert_eq!(misses, Vec::<String>::new(), "{phase} claim checks failed");
+    };
+
+    let all_files = vec![
+        big_agent.clone(),
+        bin_agent.clone(),
+        legacy_agent.clone(),
+        big_sub.clone(),
+        big_team.clone(),
+        big_trait.clone(),
+    ];
+    {
+        let _restore = RestoreModes(all_files.clone());
+        for path in &all_files {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        if std::fs::File::open(&big_agent).is_err() {
+            let chmod_eff = load_with_roots(&machine, project.path(), home.path()).unwrap();
+            assert_claims("chmod-000", &chmod_eff, true);
+        }
+    }
+
+    for (path, name) in [
+        (&big_agent, "big_agent.md"),
+        (&bin_agent, "bin_agent.md"),
+        (&legacy_agent, "legacy_file.md"),
+        (&big_sub, "big_sub.md"),
+        (&big_team, "big_team.md"),
+        (&big_trait, "style.md"),
+    ] {
+        std::fs::remove_file(path).unwrap();
+        symlink(name, path).unwrap();
+    }
+    let eloop_eff = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_claims("eloop", &eloop_eff, true);
+
+    let traits_dir = project.path().join(".rimz/traits");
+    std::fs::remove_dir_all(&traits_dir).unwrap();
+    std::fs::write(&traits_dir, "not a directory").unwrap();
+    let traits_scope_eff = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_claims("unreadable-traits-scope", &traits_scope_eff, true);
+
+    for ns in ["agents", "subagents", "teams"] {
+        let dir = project.path().join(".rimz").join(ns);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "not a directory").unwrap();
+    }
+    let scope_eff = load_with_roots(&machine, project.path(), home.path()).unwrap();
+    assert_claims("unreadable-scope", &scope_eff, false);
 }
 
 #[test]

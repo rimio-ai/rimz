@@ -879,7 +879,16 @@ fn format_tail_flags(flags: &rimz::trust::TaskTailFlags) -> String {
 fn render_item_diff(out: &mut impl Write, diff: &ItemDiff, width: usize) -> io::Result<()> {
     match diff {
         ItemDiff::Config { entries } => render_surface_diff_entries(out, entries, width),
-        ItemDiff::Text { granted, current } => render_text_diff(out, granted, current),
+        ItemDiff::Text {
+            granted,
+            current,
+            note,
+        } => {
+            if let Some(note) = note {
+                writeln!(out, "      {}", rimz::packs::one_line(note))?;
+            }
+            render_text_diff(out, granted, current)
+        }
         ItemDiff::Workflow { files } => render_workflow_diff(out, files),
         ItemDiff::Message { detail } => {
             writeln!(out, "      {}", rimz::packs::one_line(detail))
@@ -1582,6 +1591,10 @@ mod tests {
             diff: Some(ItemDiff::Text {
                 granted: "old\x1b[2Jline\n".to_owned(),
                 current: "new\x07line\n".to_owned(),
+                note: Some(
+                    "symlink target changed: a\x1b[31m\nb -> c; file mode changed: file -> file+x"
+                        .to_owned(),
+                ),
             }),
             reason: None,
             privilege: None,
@@ -1596,7 +1609,16 @@ mod tests {
             rendered.contains(r"agent:bad\u{1b}[31m\nname"),
             "{rendered}"
         );
-        assert!(rendered.contains(r"- old\u{1b}[2Jline"), "{rendered}");
+        let note_pos = rendered
+            .find(r"      symlink target changed: a\u{1b}[31m\nb -> c; file mode changed: file -> file+x")
+            .expect("escaped text diff note rendered");
+        let del_pos = rendered
+            .find(r"- old\u{1b}[2Jline")
+            .expect("escaped deleted line");
+        assert!(
+            note_pos < del_pos,
+            "note must precede text diff:\n{rendered}"
+        );
         assert!(rendered.contains(r"+ new\u{7}line"), "{rendered}");
     }
 

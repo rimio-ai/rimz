@@ -1206,22 +1206,27 @@ pub(super) fn materialize_item_content(
             resolved,
             symlink_target,
         } => {
-            let (cached, text) =
-                cache::read_file_with_text(resolved).map_err(|err| err.to_string())?;
+            let probe_name = matches!(
+                id.kind,
+                ItemKind::Agent | ItemKind::Subagent | ItemKind::Team
+            );
+            let read = cache::read_definition_file_with_text(resolved, probe_name)
+                .map_err(|err| err.to_string())?;
             let (digest, mode, link_text) = match symlink_target {
                 Some(link_target) => (
-                    format_symlink("symlink-file", Some(&cached.digest), link_target),
-                    symlink_file_mode(&cached.mode),
+                    format_symlink("symlink-file", Some(&read.cached.digest), link_target),
+                    symlink_file_mode(&read.cached.mode),
                     Some(link_target.display().to_string()),
                 ),
-                None => (cached.digest, cached.mode, None),
+                None => (read.cached.digest, read.cached.mode, None),
             };
             Ok((
                 digest,
                 GrantedContent::File {
                     mode,
                     symlink_target: link_text,
-                    text,
+                    declared_name: read.declared_name,
+                    text: read.text,
                 },
             ))
         }
@@ -1337,8 +1342,13 @@ pub(super) fn build_item_reports(
                     decision.granted_digest = Some(full_record.digest);
                     decision.granted_at = Some(full_record.granted_at);
                     match materialize_item_content(scanned, id, digest, content) {
-                        Ok((_, live_content)) => {
-                            diff = Some(diff_item_content(&full_record.content, &live_content));
+                        Ok((live_digest, live_content)) => {
+                            diff = Some(diff_item_content(
+                                &full_record.content,
+                                &live_content,
+                                decision.granted_digest.as_deref(),
+                                Some(live_digest.as_str()),
+                            ));
                         }
                         Err(reason) => {
                             decision.state = ItemState::Unreadable;
