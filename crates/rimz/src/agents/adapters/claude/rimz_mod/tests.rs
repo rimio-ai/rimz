@@ -787,3 +787,33 @@ fn output_only_turn_step_does_not_overwrite_explicit_clear() {
     assert_eq!(tokens.reading(), None);
     assert_eq!(tokens.explicit_clear_at(), Some(at()));
 }
+
+#[test]
+fn transcript_tail_never_attaches_to_provider_figure_occupancy() {
+    let mut context = AgentContext::new("claude", at());
+    context.tokens = Some(AgentTokenUsage::from_reading(
+        ContextReading::occupancy_only(
+            Occupancy::tokens(20_003),
+            OccupancyMeasure::ProviderFigure,
+            at(),
+        ),
+    ));
+    let usage = super::super::TranscriptUsage {
+        model: Some("claude-opus-5-5".to_owned()),
+        fresh_input_tokens: Some(3),
+        cache_write_input_tokens: Some(0),
+        cache_read_input_tokens: Some(20_000),
+        output_tokens: Some(9),
+        total_tokens: Some(20_012),
+        source: super::super::TranscriptUsageSource::Usage,
+        fast: None,
+    };
+    fall_back_to_the_tail(&mut context, usage);
+    let reading = context
+        .tokens
+        .as_ref()
+        .and_then(AgentTokenUsage::reading)
+        .expect("provider figure stays");
+    assert_eq!(reading.occupancy_tokens(), Some(20_003));
+    assert_eq!(reading.call(), None);
+}

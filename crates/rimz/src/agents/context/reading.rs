@@ -367,6 +367,15 @@ impl ContextReading {
         ) && self.basis.is_measured()
     }
 
+    pub(in crate::agents) fn join_matching_call(self, candidate: CallSplit) -> Option<Self> {
+        (self.can_join_call() && self.occupancy_tokens() == Some(candidate.input_tokens())).then(
+            || {
+                Self::provider_and_call(self.occupancy(), candidate, self.observed_at())
+                    .with_optional_companion_percent(self.companion_percent())
+            },
+        )
+    }
+
     pub(in crate::agents) const fn observed_at(self) -> Timestamp {
         self.observed_at
     }
@@ -715,11 +724,11 @@ pub(crate) struct JoinedContextReading {
 }
 
 impl JoinedContextReading {
-    fn from_reading(reading: ContextReading, call: Option<CallSplit>, rail: ReadingRail) -> Self {
+    fn from_reading(reading: ContextReading, rail: ReadingRail) -> Self {
         Self {
             occupancy: reading.occupancy(),
             companion_percent: reading.companion_percent(),
-            call,
+            call: reading.call(),
             basis: reading.basis(),
             rail,
         }
@@ -1059,41 +1068,27 @@ pub(crate) fn join_context_readings(
     let d_estimate = d_raw.filter(|reading| reading.is_estimate());
 
     if let Some(s) = s_measured {
-        let call = if s.can_join_call() {
-            let target_tokens = s.occupancy_tokens();
-            let matching = |candidate: CallSplit| target_tokens == Some(candidate.input_tokens());
-            s_decoded
-                .unpaired_call
-                .filter(|call| matching(*call))
-                .or_else(|| {
-                    d_measured
-                        .and_then(ContextReading::call)
-                        .filter(|call| matching(*call))
-                })
-        } else {
-            s.call()
-        };
+        let joined = s_decoded
+            .unpaired_call
+            .and_then(|candidate| s.join_matching_call(candidate))
+            .or_else(|| {
+                d_measured
+                    .and_then(ContextReading::call)
+                    .and_then(|candidate| s.join_matching_call(candidate))
+            })
+            .unwrap_or(s);
         return Some(JoinedContextReading::from_reading(
-            s,
-            call,
+            joined,
             ReadingRail::Sidecar,
         ));
     }
     if let Some(d) = d_measured {
-        return Some(JoinedContextReading::from_reading(
-            d,
-            d.call(),
-            ReadingRail::Durable,
-        ));
+        return Some(JoinedContextReading::from_reading(d, ReadingRail::Durable));
     }
     if let Some(d) = d_estimate {
-        return Some(JoinedContextReading::from_reading(
-            d,
-            None,
-            ReadingRail::Durable,
-        ));
+        return Some(JoinedContextReading::from_reading(d, ReadingRail::Durable));
     }
-    s_estimate.map(|s| JoinedContextReading::from_reading(s, None, ReadingRail::Sidecar))
+    s_estimate.map(|s| JoinedContextReading::from_reading(s, ReadingRail::Sidecar))
 }
 
 #[cfg(test)]
