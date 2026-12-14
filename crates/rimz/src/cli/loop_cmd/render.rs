@@ -1815,6 +1815,7 @@ fn is_refused_fire(record: &LoopRunRecord) -> bool {
             | LoopRunResult::ThrottleSkipped
             | LoopRunResult::CapacityHeld
             | LoopRunResult::SurplusSkipped
+            | LoopRunResult::LaunchRefused
     )
 }
 
@@ -2907,7 +2908,10 @@ fn write_runs_table(
         }
         if show_note {
             let mut note = ui::cell(row.note(now).as_deref().unwrap_or("-")).dash();
-            if record.result == LoopRunResult::ThrottleSkipped {
+            if matches!(
+                record.result,
+                LoopRunResult::ThrottleSkipped | LoopRunResult::LaunchRefused
+            ) {
                 note = note.fg(ui::palette::warn());
             }
             cells.push(note);
@@ -3363,7 +3367,8 @@ pub(super) fn loop_result_mark(result: LoopRunResult) -> ResultMark {
         | LoopRunResult::BudgetSkipped
         | LoopRunResult::AccountSkipped
         | LoopRunResult::ThrottleSkipped
-        | LoopRunResult::CapacityHeld => ("○", ui::palette::warn()),
+        | LoopRunResult::CapacityHeld
+        | LoopRunResult::LaunchRefused => ("○", ui::palette::warn()),
         LoopRunResult::CheckSkipped
         | LoopRunResult::Deferred
         | LoopRunResult::SignalSkipped

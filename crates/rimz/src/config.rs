@@ -371,6 +371,8 @@ struct MemoEntry<S, T> {
 
 type FileMemo<T> = MemoEntry<StampedPath, T>;
 
+pub const LAUNCH_REFUSAL_EXIT_CODE: u8 = 122;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigErr {
     #[error(

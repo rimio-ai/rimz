@@ -142,6 +142,7 @@ fn history_keeps_declines_and_refusals_and_counts_heard_since_acting() {
         BudgetSkipped,
         AccountSkipped,
         ThrottleSkipped,
+        LaunchRefused,
         SurplusSkipped,
         Overlapped,
         TakeoverBlocked,
@@ -170,7 +171,7 @@ fn history_keeps_declines_and_refusals_and_counts_heard_since_acting() {
     });
     rows.extend([sibling.clone(), sibling.clone()]);
     let history = TaskHistory::split(rows, None);
-    assert_eq!(history.fires.len(), 12);
+    assert_eq!(history.fires.len(), 13);
     let heard = history.heard.unwrap();
     assert_eq!(heard.count, 2);
     assert_eq!(heard.since, Some(Timestamp::from_second(3).unwrap()));
@@ -397,6 +398,7 @@ fn acting_polarity_preserves_show_membership() {
                 SurplusSkipped,
                 AccountSkipped,
                 ThrottleSkipped,
+                LaunchRefused,
                 Canceled,
                 TargetGone,
                 CheckSkipped,
@@ -1015,6 +1017,14 @@ fn throttle_vocabulary_is_durable_snake_case() {
         LoopRunResult::CapacityHeld
     );
     assert_eq!(LoopRunResult::CapacityHeld.spawn_exit_code(), None);
+    let refused = serde_json::to_value(LoopRunResult::LaunchRefused).unwrap();
+    assert_eq!(refused, "launch_refused");
+    assert_eq!(
+        serde_json::from_value::<LoopRunResult>(refused).unwrap(),
+        LoopRunResult::LaunchRefused
+    );
+    assert_eq!(LoopRunResult::LaunchRefused.label(), "launch refused");
+    assert_eq!(LoopRunResult::LaunchRefused.spawn_exit_code(), None);
 }
 
 #[test]
@@ -1439,6 +1449,53 @@ fn a_run_that_gave_up_on_capacity_reports_a_neutral_throttle_skip() {
         super::super::strikes::load().unwrap().get(&key),
         None,
         "a capacity give-up never strikes"
+    );
+}
+
+#[test]
+fn a_run_whose_step_failed_launch_refusal_reports_neutral_launch_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = crate::workspace::WorkspaceResolver::resolve(root.path(), None).unwrap();
+    let state = crate::StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state(&state).unwrap();
+    crate::Store::open(state.clone(), runtime)
+        .unwrap()
+        .record_workspace(&workspace)
+        .unwrap();
+    let entry = crate::config::TaskEntry {
+        args: vec!["true".to_owned()],
+        timeout: Some("1m".to_owned()),
+        cron: Some("0 * * * *".into()),
+        root: root.path().into(),
+        ..crate::config::TaskEntry::default()
+    };
+    super::super::instances::insert(&state, "nightly", &entry).unwrap();
+    let (key, nightly) = bind(root.path(), "nightly");
+    let reason = "middleware gate.js rejected worker: off hours";
+    let refused = ended_run(
+        "nightly",
+        FireId::new(&nightly),
+        root.path(),
+        Ending::Failed {
+            reason: reason.to_owned(),
+            step: Some(1),
+            failure: Some(serde_json::json!({"cause": "invalid", "reason": reason})),
+            launch_refused: true,
+        },
+        1,
+    );
+    report_run(&state, &refused, root.path(), &mut |_, _, _| {}).unwrap();
+    let rows = task_records(&crate::disk::paths::logs_dir(), &nightly, Some(root.path()));
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.result, row.error.as_deref()))
+            .collect::<Vec<_>>(),
+        [(LoopRunResult::LaunchRefused, Some(reason))]
+    );
+    assert_eq!(
+        super::super::strikes::load().unwrap().get(&key),
+        None,
+        "a launch refusal never strikes"
     );
 }
 

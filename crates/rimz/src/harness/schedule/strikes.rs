@@ -55,6 +55,7 @@ pub(super) fn classify(record: &LoopRunRecord) -> Signal {
         | LoopRunResult::AccountSkipped
         | LoopRunResult::ThrottleSkipped
         | LoopRunResult::CapacityHeld
+        | LoopRunResult::LaunchRefused
         | LoopRunResult::Overlapped
         | LoopRunResult::Deferred
         | LoopRunResult::TakeoverBlocked
@@ -236,6 +237,7 @@ mod tests {
             LoopRunResult::AccountSkipped,
             LoopRunResult::ThrottleSkipped,
             LoopRunResult::CapacityHeld,
+            LoopRunResult::LaunchRefused,
             LoopRunResult::TakeoverBlocked,
             LoopRunResult::WorkflowSkipped,
             LoopRunResult::Canceled,

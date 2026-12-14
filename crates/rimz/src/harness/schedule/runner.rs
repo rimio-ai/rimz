@@ -160,6 +160,11 @@ impl std::fmt::Display for Blocker {
     }
 }
 
+enum RowTree {
+    Ready { created: bool },
+    Refused(String),
+}
+
 /// The state every kind of fire shares: the task, the trigger it serves, and the lease.
 struct Fire<'a> {
     name: String,
@@ -520,19 +525,19 @@ impl<'a> Fire<'a> {
 
     /// Create a shell row's `worktree` from the configured base when it is missing, or reuse
     /// it, and announce a created one when the room's store exists. The creation takes the
-    /// admission an agent launch's `-w` takes (a readable core config, the name's own checks),
-    /// and a refusal fails the fire with nothing made. A directory there that RimZ does not
-    /// own fails the fire too, which never asks. Returns whether the fire created the tree.
-    fn prepare_row_tree(&mut self) -> Result<bool> {
+    /// admission an agent launch's `-w` takes (a readable core config, the name's own checks):
+    /// an unreadable core config refuses the launch neutrally with nothing made, while any other
+    /// error (including a directory there that RimZ does not own) fails the fire.
+    fn prepare_row_tree(&mut self) -> Result<RowTree> {
         let Some(name) = self.entry.worktree.as_deref() else {
-            return Ok(false);
+            return Ok(RowTree::Ready { created: false });
         };
 
         let root = self.entry.resolved_root();
         let placing = || format!("placing loop task `{}` in worktree `{name}`", self.name);
-        self.config
-            .require_readable_core("create a worktree")
-            .with_context(placing)?;
+        if let Err(err) = self.config.require_readable_core("create a worktree") {
+            return Ok(RowTree::Refused(format!("{}: {err}", placing())));
+        }
         let workspace = crate::workspace::WorkspaceResolver::resolve(&root, None)?;
         let room = fire_tree_room(&root);
         let agents = match &room {
@@ -566,7 +571,7 @@ impl<'a> Fire<'a> {
             }
         }
         self.row_tree = Some(checkout.cwd);
-        Ok(created)
+        Ok(RowTree::Ready { created })
     }
 
     /// Stamp the tree this fire created with the fire, so the task's record outlives its

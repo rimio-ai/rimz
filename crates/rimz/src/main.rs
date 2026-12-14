@@ -97,6 +97,9 @@ fn error_exit_code(error: &anyhow::Error) -> u8 {
     {
         return rimz::launcher::UnattendedRefusal::EXIT_CODE;
     }
+    if rimz::launcher::is_launch_refusal_error(error) {
+        return rimz::config::LAUNCH_REFUSAL_EXIT_CODE;
+    }
     1
 }
 
@@ -228,6 +231,58 @@ mod tests {
         );
         assert_eq!(error_exit_code(&declined), 4);
         assert_eq!(error_exit_code(&anyhow::anyhow!("ordinary failure")), 1);
+    }
+
+    #[test]
+    fn launch_refusals_exit_with_code_122() {
+        let refusals = [
+            anyhow::Error::new(rimz::launcher::MiddlewareError::Reject {
+                file: std::path::PathBuf::from("/tmp/gate.js"),
+                seat: "worker".to_owned(),
+                reason: "off hours".to_owned(),
+                fixes: vec![],
+            }),
+            anyhow::Error::new(rimz::launcher::MiddlewareError::HoldTimeout {
+                waited: std::time::Duration::from_secs(1),
+                hold: "window closed".to_owned(),
+                key: "maint".to_owned(),
+            }),
+            anyhow::Error::new(rimz::launcher::MiddlewareError::Chain(
+                rimz::harness::middleware::ChainError {
+                    stem: Some("gate".to_owned()),
+                    file: std::path::PathBuf::from("/tmp/gate.js"),
+                    location: None,
+                    message: "gate threw".to_owned(),
+                },
+            )),
+            anyhow::Error::new(rimz::launcher::MiddlewareError::refusal(
+                anyhow::anyhow!("unknown account"),
+                vec![rimz::harness::middleware::MiddlewareChange {
+                    stem: "gate".to_owned(),
+                    file: std::path::PathBuf::from("/tmp/gate.js"),
+                    fields: vec![rimz::harness::middleware::RequestField::Account],
+                }],
+            )),
+            anyhow::Error::new(rimz::config::ConfigErr::UnreadableCore {
+                path: std::path::PathBuf::from("/tmp/config.toml"),
+                action: "launch",
+                message: "bad toml".to_owned(),
+                show_strict_hint: true,
+            }),
+        ];
+        for err in refusals {
+            let wrapped = err.context("launching");
+            assert_eq!(
+                error_exit_code(&wrapped),
+                rimz::config::LAUNCH_REFUSAL_EXIT_CODE
+            );
+            assert_eq!(error_exit_code(&wrapped), 122);
+        }
+        let hold = anyhow::Error::new(rimz::launcher::MiddlewareError::Hold {
+            reason: "window closed".to_owned(),
+            key: "maint".to_owned(),
+        });
+        assert_eq!(error_exit_code(&hold), 1);
     }
 
     fn filter(args: &[&str]) -> &'static str {

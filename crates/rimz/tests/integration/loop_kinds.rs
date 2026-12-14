@@ -2881,7 +2881,7 @@ fn a_shell_fire_refuses_a_tree_rimz_does_not_own() {
 }
 
 /// A shell task's fire creates its worktree only after the admission an agent launch's `-w`
-/// gets: under an unreadable core config the fire fails with the fix and no tree exists.
+/// gets: under an unreadable core config the fire records a neutral launch refusal with no tree.
 #[test]
 fn a_shell_fire_creates_no_tree_under_an_unreadable_core_config() {
     let env = live_room();
@@ -2897,6 +2897,8 @@ fn a_shell_fire_creates_no_tree_under_an_unreadable_core_config() {
             "guarded",
             "-w",
             "guarded",
+            "--max-strikes",
+            "1",
             "--cron",
             "0 * * * *",
             "--",
@@ -2904,17 +2906,28 @@ fn a_shell_fire_creates_no_tree_under_an_unreadable_core_config() {
         ],
     );
     std::fs::write(env.rimz_home().join("config.toml"), "[agents\n").unwrap();
-    let _ = env
+    let output = env
         .rimz()
         .args(["loop", "run", "guarded"])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
+    assert!(
+        output.status.success(),
+        "unreadable core refusal on shell -w should exit 0:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let record = read_loop_run_records(&env)
         .into_iter()
         .rfind(|record| record.task == "guarded")
-        .expect("the fire records its failure");
-    assert_eq!(record.result, LoopRunResult::Errored, "{record:?}");
+        .expect("the fire records its refusal");
+    assert_eq!(record.result, LoopRunResult::LaunchRefused, "{record:?}");
+    assert_eq!(
+        read_loop_strikes(&env).get(&machine_task_key("guarded")),
+        None,
+        "unreadable core refusal must stay strike-neutral"
+    );
     assert!(
         record
             .error
@@ -2944,6 +2957,8 @@ fn an_agent_fire_refuses_under_an_unreadable_core_config() {
             "agent-guarded",
             "--agent",
             "worker",
+            "--max-strikes",
+            "1",
             "--cron",
             "0 * * * *",
             "--",
@@ -2958,6 +2973,8 @@ fn an_agent_fire_refuses_under_an_unreadable_core_config() {
             "team-guarded",
             "--team",
             "forge",
+            "--max-strikes",
+            "1",
             "--cron",
             "0 * * * *",
             "--",
@@ -2977,15 +2994,24 @@ fn an_agent_fire_refuses_under_an_unreadable_core_config() {
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            !output.status.success(),
-            "{task} fire under unreadable core must fail:\nstdout: {}\nstderr: {stderr}",
+            output.status.success(),
+            "{task} fire under unreadable core must record a neutral refusal:\nstdout: {}\nstderr: {stderr}",
             String::from_utf8_lossy(&output.stdout)
         );
         let record = read_loop_run_records(&env)
             .into_iter()
             .rfind(|record| record.task == task)
-            .expect("the fire records its failure");
-        assert_eq!(record.result, LoopRunResult::Errored, "{task}: {record:?}");
+            .expect("the fire records its refusal");
+        assert_eq!(
+            record.result,
+            LoopRunResult::LaunchRefused,
+            "{task}: {record:?}"
+        );
+        assert_eq!(
+            read_loop_strikes(&env).get(&machine_task_key(task)),
+            None,
+            "{task}: unreadable core refusal must stay strike-neutral"
+        );
         let error = record.error.as_deref().unwrap_or("");
         assert!(
             error.contains("cannot launch:")
@@ -3435,5 +3461,271 @@ fn loop_add_workflow_checks_meta_args_at_book_time() {
             "--cron",
             "0 * * * *",
         ],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn loop_launch_middleware_refusals_are_neutral_while_unchanged_resolver_refusals_strike() {
+    use crate::common::CommandTimeoutExt as _;
+    let env = live_room();
+    kinds_fixture(&env);
+    env.install_agent_hooks("claude");
+    let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 1);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(panes).unwrap(),
+    );
+    let wf_dir = env.rimz_home().join("workflows/mw-agent");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(
+        wf_dir.join("workflow.js"),
+        "export const meta = { name: 'mw-agent', description: 'middleware test' }\n\
+         export default async function () { return await agent({ profile: 'worker', prompt: 'p' }); }\n",
+    )
+    .unwrap();
+    for add in [
+        &[
+            "loop",
+            "add",
+            "agent-print",
+            "--agent",
+            "worker",
+            "--max-strikes",
+            "1",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "-p",
+            "check status",
+            "--timeout",
+            "5m",
+        ][..],
+        &[
+            "loop",
+            "add",
+            "agent-tab",
+            "--agent",
+            "worker",
+            "--max-strikes",
+            "1",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "check status",
+        ][..],
+        &[
+            "loop",
+            "add",
+            "team-run",
+            "--team",
+            "forge",
+            "--max-strikes",
+            "1",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "check status",
+        ][..],
+        &[
+            "loop",
+            "add",
+            "wf-run",
+            "--workflow",
+            "mw-agent",
+            "--max-strikes",
+            "1",
+            "--cron",
+            "0 * * * *",
+        ][..],
+    ] {
+        loop_ok(&env, add);
+    }
+
+    let mw_dir = env.rimz_home().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    let config = env.rimz_home().join("config.toml");
+    let trace = env.home_root.join("mw-zellij.log");
+    let fire = |task: &str| {
+        let before = read_loop_run_records(&env).len();
+        let output = env
+            .rimz()
+            .args(["--mux", "zellij", "loop", "run", task])
+            .env("SHELL", &shell)
+            .env("PATH", path_with_front(&agent_bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("ZELLIJ", "0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .stdin(std::process::Stdio::null())
+            .bounded_output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{task} loop run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let records = read_loop_run_records(&env);
+        assert_eq!(records.len(), before + 1, "{task}: {records:?}");
+        records.last().unwrap().clone()
+    };
+    let fire_workflow = || {
+        let before = run_mark(&env, "wf-run");
+        let output = env
+            .rimz()
+            .args(["--mux", "zellij", "loop", "run", "wf-run"])
+            .env("SHELL", &shell)
+            .env("PATH", path_with_front(&agent_bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("ZELLIJ", "0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .stdin(std::process::Stdio::null())
+            .bounded_output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "wf-run loop run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        wait_for_loop_report_after(&env, "wf-run", before)
+    };
+
+    for (label, config_body, script, expected_needle, run_wf) in [
+        (
+            "reject",
+            "[middleware]\nlaunch = [\"gate\"]\n",
+            "export default function () { return reject('off hours', ['wait for morning']); }\n",
+            "off hours",
+            true,
+        ),
+        (
+            "fault",
+            "[middleware]\nlaunch = [\"gate\"]\n",
+            "export default function () { throw new Error('gate boom'); }\n",
+            "gate boom",
+            true,
+        ),
+        (
+            "hold-timeout",
+            "[throttle]\nwait-timeout = \"1s\"\n[middleware]\nlaunch = [\"gate\"]\n",
+            "export default function () { return hold('maint window', { key: 'maint' }); }\n",
+            "maint window",
+            false,
+        ),
+        (
+            "rewrite-refusal",
+            "[middleware]\nlaunch = [\"gate\"]\n",
+            "export default function (req, _ctx, next) { return next({ ...req, account: 'no-such-account' }); }\n",
+            "no-such-account",
+            true,
+        ),
+    ] {
+        std::fs::write(&config, config_body).unwrap();
+        std::fs::write(mw_dir.join("gate.js"), script).unwrap();
+        for task in ["agent-print", "agent-tab", "team-run"] {
+            let record = fire(task);
+            assert_eq!(
+                record.result,
+                LoopRunResult::LaunchRefused,
+                "{label}/{task}: {record:?}"
+            );
+            assert!(
+                record
+                    .error
+                    .as_deref()
+                    .is_some_and(|err| err.contains(expected_needle)),
+                "{label}/{task}: expected {expected_needle:?} in {:?}",
+                record.error
+            );
+            assert_eq!(
+                read_loop_strikes(&env).get(&machine_task_key(task)),
+                None,
+                "{label}/{task}: middleware refusal must stay strike-neutral"
+            );
+        }
+        if run_wf {
+            let wf = fire_workflow();
+            assert_eq!(
+                wf.result,
+                LoopRunResult::LaunchRefused,
+                "{label}/wf-run: {wf:?}"
+            );
+            assert!(
+                wf.error
+                    .as_deref()
+                    .is_some_and(|err| err.contains(expected_needle)),
+                "{label}/wf-run: expected {expected_needle:?} in {:?}",
+                wf.error
+            );
+            assert_eq!(
+                read_loop_strikes(&env).get(&machine_task_key("wf-run")),
+                None,
+                "{label}/wf-run: workflow middleware refusal must stay strike-neutral"
+            );
+        }
+    }
+
+    std::fs::remove_file(env.rimz_home().join("agents/worker.md")).unwrap();
+    std::fs::write(&config, "[middleware]\nlaunch = [\"gate\"]\n").unwrap();
+    std::fs::write(
+        mw_dir.join("gate.js"),
+        "export default function (req, _ctx, next) { return next(req); }\n",
+    )
+    .unwrap();
+    for task in ["agent-print", "team-run"] {
+        let record = fire(task);
+        assert_eq!(
+            record.result,
+            LoopRunResult::Errored,
+            "unchanged refusal with passthrough chain must error ({task}): {record:?}"
+        );
+        assert_eq!(
+            read_loop_strikes(&env).get(&machine_task_key(task)),
+            Some(&1),
+            "unchanged refusal with passthrough chain must strike ({task})"
+        );
+    }
+    let wf = fire_workflow();
+    assert_eq!(
+        wf.result,
+        LoopRunResult::Failed,
+        "workflow unchanged resolver refusal must fail: {wf:?}"
+    );
+    assert_eq!(
+        read_loop_strikes(&env).get(&machine_task_key("wf-run")),
+        Some(&1),
+        "workflow unchanged resolver refusal must strike"
+    );
+
+    std::fs::write(&config, "").unwrap();
+    let tab_record = fire("agent-tab");
+    assert_eq!(
+        tab_record.result,
+        LoopRunResult::Errored,
+        "unchanged refusal without chain must error: {tab_record:?}"
+    );
+    assert_eq!(
+        read_loop_strikes(&env).get(&machine_task_key("agent-tab")),
+        Some(&1),
+        "unchanged refusal without chain must strike"
     );
 }
