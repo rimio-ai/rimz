@@ -3,6 +3,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use rimz::address::closed::{ClosedBlock, ClosedClock};
+use rimz::config::quick::QuickSetting;
 use rimz::config::{AnimationRole, GlyphRole};
 use rimz::store::snapshot::{
     NeedsYouAsk, ProcessState, SidebarWorktreeKind, WorktreeCi, WorktreeMarker, WorktreePrQueue,
@@ -20,6 +21,7 @@ use crate::cli::palette::actions::{
 };
 use crate::cli::palette::command_form::{CommandFormRow, CommandFormView, ParsedCommandLine};
 use crate::cli::palette::commands::{CommandRowKind, run_kind_details_then, run_kind_strip_then};
+use crate::cli::palette::keys::{KeyRowData, KeyRowKind};
 use crate::cli::palette::launch::{
     ContinuePlan, ContinueSeatOutcome, PendingLaunch, SeatOutcomeKind, root_checkout_name,
 };
@@ -32,6 +34,10 @@ use crate::cli::palette::new_draft::{
     FormRow, FormSegment, FormTone, NewDraftView, PreviewWarningsView,
 };
 use crate::cli::palette::picker::PickerView;
+use crate::cli::palette::settings::{
+    SettingPickerView, SettingsState, details_now_display, setting_by_key, setting_undo_text,
+    strip_now_display,
+};
 
 struct PaneCursor {
     x: u16,
@@ -428,8 +434,13 @@ pub(super) fn render_details_pane(
         render_prompt_history_details(buf, &mut cur, state, theme);
         return;
     }
+    if let Some(sp) = view.setting_picker {
+        render_setting_details(buf, &mut cur, sp.setting, state.settings(), Some(sp), theme);
+        return;
+    }
     if view.picker_view.is_none()
         && view.command_picker.is_none()
+        && view.setting_picker.is_none()
         && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
@@ -455,6 +466,7 @@ pub(super) fn render_details_pane(
             view.picker_view,
             theme,
         ),
+        Mode::Keys => render_keys_details(buf, &mut cur, state, view.entries, theme),
     }
 }
 
@@ -1460,6 +1472,112 @@ fn render_agent_details(
     }
 }
 
+fn render_setting_details(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    setting: &'static QuickSetting,
+    settings: &SettingsState,
+    picker: Option<&SettingPickerView>,
+    theme: &PaletteTheme,
+) {
+    cur.title(
+        buf,
+        setting.label,
+        Some((setting.key, theme.muted())),
+        theme,
+    );
+    cur.wrapped(buf, setting.summary, theme.body(), None);
+    cur.rule(buf, theme);
+    let current = settings.value_of(setting.key);
+    let now_text = details_now_display(setting, current);
+    cur.kv_wrapped(buf, false, "now", &now_text, theme.body(), theme);
+    if setting.key == "theme.scheme"
+        && let Some(sp) = picker
+        && let Some(selected) = sp.selected_row()
+    {
+        cur.kv_wrapped(
+            buf,
+            false,
+            "showing",
+            &selected.value.display,
+            theme.body(),
+            theme,
+        );
+    }
+    cur.rule(buf, theme);
+    cur.kv_wrapped(
+        buf,
+        false,
+        "then",
+        setting.takes_effect,
+        theme.body(),
+        theme,
+    );
+    let undo = setting_undo_text(setting);
+    cur.kv_wrapped(buf, false, "undo", &undo, theme.muted(), theme);
+}
+
+fn render_reload_details(buf: &mut Buffer, cur: &mut PaneCursor, theme: &PaletteTheme) {
+    cur.title(buf, "reload", None, theme);
+    cur.wrapped(
+        buf,
+        "Rebind open rooms to the saved keymap now.",
+        theme.body(),
+        None,
+    );
+    cur.rule(buf, theme);
+    cur.kv_wrapped(
+        buf,
+        false,
+        "then",
+        "rebinds every open room and closes the palette",
+        theme.body(),
+        theme,
+    );
+}
+
+fn render_keys_details(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    state: &PaletteState,
+    entries: &[Entry],
+    theme: &PaletteTheme,
+) {
+    let Some(row) = entries
+        .get(state.selected)
+        .and_then(|entry| entry.key_row.as_deref())
+    else {
+        return;
+    };
+    if matches!(row.kind, KeyRowKind::ReloadRow) {
+        render_reload_details(buf, cur, theme);
+        return;
+    }
+    if matches!(row.kind, KeyRowKind::NativeRoomStyle) {
+        if let Some(setting) = setting_by_key("room.style") {
+            render_setting_details(buf, cur, setting, state.settings(), None, theme);
+        }
+        return;
+    }
+    cur.title(buf, &row.label, None, theme);
+    let sub = format!("{} · {}", row.action_id, row.mode_label);
+    cur.text_line(buf, &sub, theme.muted());
+    cur.rule(buf, theme);
+    if !row.details_runs.is_empty() {
+        cur.kv_wrapped(buf, false, "runs", &row.details_runs, theme.body(), theme);
+    }
+    if let Some(sidebar) = row.details_sidebar.as_deref() {
+        cur.kv_wrapped(buf, false, "sidebar", sidebar, theme.body(), theme);
+    }
+    if !row.also.is_empty() {
+        let also = row.also.join(", ");
+        cur.kv_wrapped(buf, false, "also", &also, theme.muted(), theme);
+    }
+    if !row.origin.is_empty() {
+        cur.kv_wrapped(buf, false, "from", &row.origin, theme.muted(), theme);
+    }
+}
+
 fn render_command_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
@@ -1475,6 +1593,15 @@ fn render_command_details(
     let Some(row) = entry.command_row.as_deref() else {
         return;
     };
+
+    if let CommandRowKind::Setting(setting) = row.kind {
+        render_setting_details(buf, cur, setting, state.settings(), None, theme);
+        return;
+    }
+    if matches!(row.kind, CommandRowKind::Reload) {
+        render_reload_details(buf, cur, theme);
+        return;
+    }
 
     let title = row
         .entry
@@ -2149,6 +2276,7 @@ pub(super) fn render_strip(
     }
     if view.picker_view.is_none()
         && view.command_picker.is_none()
+        && view.setting_picker.is_none()
         && (view.list_message.is_some()
             || (state.mode() == Mode::New && state.launch_state().is_loading()))
     {
@@ -2327,6 +2455,19 @@ fn card_strip_text(
 }
 
 fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) -> Option<String> {
+    if let Some(sp) = view.setting_picker {
+        if sp.setting.key == "theme.scheme"
+            && let Some(selected) = sp.selected_row()
+        {
+            let current = state.settings().value_of(sp.setting.key);
+            return Some(format!(
+                "showing {} · now {}",
+                selected.value.display,
+                strip_now_display(sp.setting, current)
+            ));
+        }
+        return Some(format!("{} · {}", sp.setting.key, sp.setting.takes_effect));
+    }
     let entries = view.entries;
     match state.mode() {
         Mode::Cards => {
@@ -2355,6 +2496,12 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
             }
             let entry = entries.get(state.selected)?;
             let row = entry.command_row.as_deref()?;
+            if let CommandRowKind::Setting(setting) = row.kind {
+                return Some(format!("{} · {}", setting.key, setting.takes_effect));
+            }
+            if matches!(row.kind, CommandRowKind::Reload) {
+                return Some("rebinds open rooms now".to_owned());
+            }
             let run = view
                 .command_parsed
                 .map_or(row.run, |parsed| parsed.effective_run);
@@ -2427,5 +2574,10 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
             Some(base)
         }
         Mode::New => view.new_draft.map(|draft| draft.strip.clone()),
+        Mode::Keys => entries
+            .get(state.selected)?
+            .key_row
+            .as_deref()
+            .map(KeyRowData::strip_text),
     }
 }

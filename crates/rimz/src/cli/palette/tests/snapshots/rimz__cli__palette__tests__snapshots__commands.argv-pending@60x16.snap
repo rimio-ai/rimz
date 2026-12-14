@@ -2,7 +2,7 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                    rimz-7552
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
  > stats --window█                                        1
 ▶ stats                Spend, token activity, and agent a…
 

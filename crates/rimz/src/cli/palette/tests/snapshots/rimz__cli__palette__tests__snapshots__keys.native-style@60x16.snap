@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New   > Commands  [? Keys]           rimz-7552
+ ? █                                                     60
+ NORMAL
+▶ Alt+p    Sidebar focus            sidebar focus --toggle
+  Alt+g    Zoom pane                             pane zoom
+  room style native: RimZ binds only these two;
+  every other key is your tmux config's own.
+ IN THE SIDEBAR
+  j        down                                    sidebar
+  Down     down                                    sidebar
+  k        up                                      sidebar
+  Up       up                                      sidebar
+  J        next worktree                           sidebar
+  }        next worktree                           sidebar ↓
+ sidebar.focus · back to your pane when pressed twice
+ $ rimz sidebar focus --to…e --session-name rimz-7552  ⏎ run

@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > theme█                                                 7
+▶ Theme                Catppuccin Mocha
+  Theme style          default
+  list-themes          List the bundled sidebar theme nam…
+  Colour depth         auto · default
+  Sidebar width        auto · default
+  Card density         auto · default
+  Pets                 off · default
+
+
+
+
+
+ ✓ theme.scheme = "Catppuccin Mocha" · sidebars repaint wit…
+ $ rimz config set theme.scheme ‹scheme›           ⏎ choose

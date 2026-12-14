@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > width█                                                 2
+▶ Sidebar width        35%
+  pane bandwidth       Measure which panes write the most…
+
+
+
+
+
+
+
+
+
+
+ ✓ width 35% · new sidebars; press = in one to resize it
+ $ rimz config set theme.….width_percent ‹percent›  ⏎ choose

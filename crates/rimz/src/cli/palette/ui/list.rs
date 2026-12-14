@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use rimz::agents::ModelCatalog;
 use rimz::config::GlyphRole;
+use rimz::config::keys::KeyMode;
 use rimz::store::snapshot::{InboxTier, SidebarWorktreeKind, WorktreeMarker};
 use unicode_width::UnicodeWidthStr;
 
@@ -16,7 +17,8 @@ use super::{
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{ActionTarget, CardActionsState};
 use crate::cli::palette::command_form::{CommandPickerOption, CommandPickerView};
-use crate::cli::palette::commands::CommandRowData;
+use crate::cli::palette::commands::{CommandRowData, CommandRowKind};
+use crate::cli::palette::keys::{KeyGroup, KeyRowData, KeyRowKind, native_style_note_lines};
 use crate::cli::palette::launch::{
     ContinueHeadingTone, Profile, RecentDisplay, RecentRow, SeatOutcomeKind, Team, split_new_query,
 };
@@ -29,6 +31,7 @@ use crate::cli::palette::picker::{ModelTag, PickerDisplayRow, PickerView};
 use crate::cli::palette::score::{
     CardField, ClosedField, ProfileField, RecentField, TeamField, description_excerpt,
 };
+use crate::cli::palette::settings::{SettingPickerRow, SettingPickerView, scheme_swatch};
 
 enum ListRow<'a> {
     Header {
@@ -83,6 +86,17 @@ enum ListRow<'a> {
         live_count: usize,
         highlight: Option<&'a MatchHighlight>,
     },
+    KeyHeader {
+        label: String,
+        right: Option<String>,
+    },
+    KeyNote {
+        text: String,
+    },
+    Key {
+        entry_idx: usize,
+        entry: &'a Entry,
+    },
 }
 
 impl ListRow<'_> {
@@ -94,6 +108,8 @@ impl ListRow<'_> {
                 | Self::WorktreeHeader { .. }
                 | Self::ClosedNote { .. }
                 | Self::Blank
+                | Self::KeyHeader { .. }
+                | Self::KeyNote { .. }
         )
     }
 
@@ -105,12 +121,15 @@ impl ListRow<'_> {
             | Self::Command { entry_idx, .. }
             | Self::Recent { entry_idx, .. }
             | Self::Profile { entry_idx, .. }
-            | Self::Team { entry_idx, .. } => *entry_idx == selected,
+            | Self::Team { entry_idx, .. }
+            | Self::Key { entry_idx, .. } => *entry_idx == selected,
             Self::Header { .. }
             | Self::CommandTargetHeader(_)
             | Self::WorktreeHeader { .. }
             | Self::ClosedNote { .. }
-            | Self::Blank => false,
+            | Self::Blank
+            | Self::KeyHeader { .. }
+            | Self::KeyNote { .. } => false,
         }
     }
 }
@@ -125,6 +144,11 @@ pub(super) fn render_list(
 ) {
     let viewport_h = usize::from(area.height);
     if viewport_h == 0 || area.width < 4 {
+        return;
+    }
+
+    if let Some(setting_picker) = view.setting_picker {
+        render_setting_picker_list(buf, area, state, setting_picker, theme);
         return;
     }
 
@@ -316,7 +340,70 @@ fn build_rows<'a>(
             rows
         }
         Mode::New => build_new_rows(state, entries),
+        Mode::Keys => build_keys_rows(state, entries),
     }
+}
+
+fn build_keys_rows<'a>(state: &'a PaletteState, entries: &'a [Entry]) -> Vec<ListRow<'a>> {
+    let filtered = !state
+        .query
+        .strip_prefix('?')
+        .unwrap_or("")
+        .trim()
+        .is_empty();
+    let show_native_note = state.keys_data().is_native() && !filtered;
+    let mut rows = Vec::with_capacity(entries.len() + 10);
+    let mut current_group: Option<KeyGroup> = None;
+    let mut native_note_emitted = false;
+    for (entry_idx, entry) in entries.iter().enumerate() {
+        let Some(row) = entry.key_row.as_deref() else {
+            continue;
+        };
+        if current_group.as_ref() != Some(&row.group) {
+            if show_native_note
+                && !native_note_emitted
+                && matches!(
+                    current_group,
+                    Some(KeyGroup::Mode {
+                        mode: KeyMode::Normal,
+                        ..
+                    })
+                )
+            {
+                for line in native_style_note_lines(state.mux()) {
+                    rows.push(ListRow::KeyNote {
+                        text: line.to_owned(),
+                    });
+                }
+                native_note_emitted = true;
+            }
+            current_group = Some(row.group.clone());
+            if let Some(label) = row.group.header_label() {
+                rows.push(ListRow::KeyHeader {
+                    label: label.to_owned(),
+                    right: row.group.header_right().map(str::to_owned),
+                });
+            }
+        }
+        rows.push(ListRow::Key { entry_idx, entry });
+    }
+    if show_native_note
+        && !native_note_emitted
+        && matches!(
+            current_group,
+            Some(KeyGroup::Mode {
+                mode: KeyMode::Normal,
+                ..
+            })
+        )
+    {
+        for line in native_style_note_lines(state.mux()) {
+            rows.push(ListRow::KeyNote {
+                text: line.to_owned(),
+            });
+        }
+    }
+    rows
 }
 
 fn visible_closed_index(state: &PaletteState) -> (usize, HashMap<&str, &ClosedRow>) {
@@ -790,10 +877,21 @@ fn render_command_row(
     y: u16,
     entry: &Entry,
     row: &CommandRowData,
+    selected: bool,
     primary_style: Style,
     muted_style: Style,
     match_style: Style,
+    theme: &PaletteTheme,
 ) {
+    let is_reload = matches!(row.kind, CommandRowKind::Reload);
+    if is_reload {
+        let icon_style = if selected {
+            theme.on_selection(theme.accent())
+        } else {
+            theme.accent()
+        };
+        put_char(buf, area.x + 1, y, '↻', icon_style);
+    }
     let content_x = area.x + 2;
     let right_x = area.right().saturating_sub(2);
     let total_w = usize::from(right_x.saturating_sub(content_x));
@@ -825,6 +923,11 @@ fn render_command_row(
     } else {
         (avail_before_key, content_x, 0usize)
     };
+    let (path_x, path_draw_w) = if is_reload {
+        (content_x + 1, path_w.saturating_sub(1))
+    } else {
+        (content_x, path_w)
+    };
 
     if let Some(suffix) = entry.command_muted_suffix.as_deref() {
         let suffix_text = format!(" {suffix}");
@@ -832,19 +935,19 @@ fn render_command_row(
             StyledSeg::highlighted(&row.path_display, primary_style, match_style, path_indices),
             StyledSeg::plain(&suffix_text, muted_style),
         ];
-        put_styled_segments(buf, content_x, y, path_w, &segs, muted_style);
+        put_styled_segments(buf, path_x, y, path_draw_w, &segs, muted_style);
     } else if row.shows_ellipsis() {
         let segs = [
             StyledSeg::highlighted(&row.path_display, primary_style, match_style, path_indices),
             StyledSeg::plain(" …", muted_style),
         ];
-        put_styled_segments(buf, content_x, y, path_w, &segs, muted_style);
+        put_styled_segments(buf, path_x, y, path_draw_w, &segs, muted_style);
     } else {
         put_highlighted(
             buf,
-            content_x,
+            path_x,
             y,
-            path_w,
+            path_draw_w,
             &row.path_display,
             primary_style,
             match_style,
@@ -1103,6 +1206,344 @@ fn render_command_picker_list(
     }
 }
 
+enum SettingPickerDisplayRow<'a> {
+    Header,
+    Option(usize, &'a SettingPickerRow),
+}
+
+fn render_setting_picker_list(
+    buf: &mut Buffer,
+    area: Rect,
+    state: &mut PaletteState,
+    picker: &SettingPickerView,
+    theme: &PaletteTheme,
+) {
+    let viewport_h = usize::from(area.height);
+    if viewport_h == 0 || area.width < 4 {
+        return;
+    }
+
+    if picker.rows.is_empty() {
+        paint_header_row(
+            buf,
+            area,
+            area.y,
+            &picker.header_label,
+            picker.header_right.as_deref().map(|s| (s, theme.faint())),
+            theme,
+        );
+        if viewport_h > 1 {
+            let content_w = usize::from(area.width).saturating_sub(4);
+            put_truncated(
+                buf,
+                area.x + 3,
+                area.y + 1,
+                content_w,
+                "no matching value",
+                theme.muted(),
+            );
+        }
+        return;
+    }
+
+    let mut rows = Vec::with_capacity(picker.rows.len() + 1);
+    rows.push(SettingPickerDisplayRow::Header);
+    for (idx, opt) in picker.rows.iter().enumerate() {
+        rows.push(SettingPickerDisplayRow::Option(idx, opt));
+    }
+
+    let selected_idx = picker.selected;
+    let selected_row = Some(selected_idx + 1);
+    let prev_scroll = state.setting_picker().map_or(0, |p| p.scroll);
+    let mut scroll =
+        PaletteState::clamped_scroll(prev_scroll, rows.len(), selected_row, viewport_h);
+    if selected_idx == 0 && viewport_h > 1 && scroll == 1 {
+        scroll = 0;
+    }
+
+    let is_scheme = picker.setting.key == "theme.scheme";
+    render_viewport_rows(
+        buf,
+        area,
+        &rows,
+        scroll,
+        theme,
+        |row| matches!(row, SettingPickerDisplayRow::Option(idx, _) if *idx == selected_idx),
+        |buf, area, y, row, is_selected| match row {
+            SettingPickerDisplayRow::Header => {
+                paint_header_row(
+                    buf,
+                    area,
+                    y,
+                    &picker.header_label,
+                    picker.header_right.as_deref().map(|s| (s, theme.faint())),
+                    theme,
+                );
+            }
+            SettingPickerDisplayRow::Option(_, opt) => {
+                if is_selected {
+                    paint_selection_band(buf, area, y, theme);
+                }
+                let primary_style = if is_selected {
+                    theme.selection_primary()
+                } else {
+                    theme.body()
+                };
+                let faint_style = if is_selected {
+                    theme.on_selection(theme.faint())
+                } else {
+                    theme.faint()
+                };
+                let check_style = if is_selected {
+                    theme.on_selection(theme.accent())
+                } else {
+                    theme.accent()
+                };
+                let match_style = theme.match_style(is_selected);
+
+                if opt.is_current {
+                    put_char(buf, area.x + 1, y, '✓', check_style);
+                }
+
+                let content_x = area.x + 3;
+                let right_x = area.right().saturating_sub(2);
+                let row_w = usize::from(right_x.saturating_sub(content_x));
+                if row_w == 0 {
+                    return;
+                }
+
+                if is_scheme
+                    && let Some(swatch) = scheme_swatch(&opt.value.display)
+                    && row_w >= 10
+                {
+                    let label_w = row_w.saturating_sub(8);
+                    put_highlighted(
+                        buf,
+                        content_x,
+                        y,
+                        label_w,
+                        &opt.value.display,
+                        primary_style,
+                        match_style,
+                        &opt.match_indices,
+                    );
+                    let sx = right_x.saturating_sub(6);
+                    for (idx, style) in theme
+                        .swatch_styles(swatch, is_selected)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        put_char(buf, sx + idx as u16, y, '█', style);
+                    }
+                } else if !is_scheme
+                    && opt.value.is_default
+                    && opt.value.display != "default"
+                    && row_w >= 13
+                {
+                    let tag = "default";
+                    let tag_w = tag.len();
+                    let label_w = row_w.saturating_sub(tag_w + 2);
+                    put_highlighted(
+                        buf,
+                        content_x,
+                        y,
+                        label_w,
+                        &opt.value.display,
+                        primary_style,
+                        match_style,
+                        &opt.match_indices,
+                    );
+                    put_str(
+                        buf,
+                        right_x.saturating_sub(tag_w as u16),
+                        y,
+                        area.right() - 1,
+                        tag,
+                        faint_style,
+                    );
+                } else {
+                    put_highlighted(
+                        buf,
+                        content_x,
+                        y,
+                        row_w,
+                        &opt.value.display,
+                        primary_style,
+                        match_style,
+                        &opt.match_indices,
+                    );
+                }
+            }
+        },
+    );
+
+    if let Some(active) = state.setting_picker_mut() {
+        active.scroll = scroll;
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders one keymap row with pre-resolved styles and highlight indices"
+)]
+fn render_key_row(
+    buf: &mut Buffer,
+    area: Rect,
+    y: u16,
+    row: &KeyRowData,
+    selected: bool,
+    primary_style: Style,
+    muted_style: Style,
+    match_style: Style,
+    theme: &PaletteTheme,
+) {
+    let content_x = area.x + 2;
+    let right_x = area.right().saturating_sub(2);
+    let total_w = usize::from(right_x.saturating_sub(content_x));
+    if total_w == 0 {
+        return;
+    }
+
+    if matches!(row.kind, KeyRowKind::ReloadRow) {
+        let icon_style = if selected {
+            theme.on_selection(theme.accent())
+        } else {
+            theme.accent()
+        };
+        put_char(buf, area.x + 1, y, '↻', icon_style);
+        let (label_w, desc_x, desc_w) = if total_w > 24 {
+            (19usize, content_x + 21, total_w.saturating_sub(21))
+        } else {
+            (total_w.saturating_sub(1), content_x, 0usize)
+        };
+        put_truncated(buf, content_x + 1, y, label_w, &row.label, primary_style);
+        if desc_w > 0 && !row.runs_col.is_empty() {
+            put_truncated(buf, desc_x, y, desc_w, &row.runs_col, muted_style);
+        }
+        return;
+    }
+
+    if matches!(row.kind, KeyRowKind::NativeRoomStyle) {
+        let (label_w, desc_x, desc_w) = if total_w > 24 {
+            (20usize, content_x + 21, total_w.saturating_sub(21))
+        } else {
+            (total_w, content_x, 0usize)
+        };
+        put_highlighted(
+            buf,
+            content_x,
+            y,
+            label_w,
+            &row.label,
+            primary_style,
+            match_style,
+            &row.label_match_indices,
+        );
+        if desc_w > 0 && !row.runs_col.is_empty() {
+            put_truncated(buf, desc_x, y, desc_w, &row.runs_col, muted_style);
+        }
+        return;
+    }
+
+    let chord_style = primary_style.add_modifier(Modifier::BOLD);
+    let chord_w = UnicodeWidthStr::width(row.chord_display.as_str());
+    let label_offset = 9usize.max(chord_w + 1);
+    let chord_budget = label_offset.saturating_sub(1).min(total_w);
+    put_highlighted(
+        buf,
+        content_x,
+        y,
+        chord_budget,
+        &row.chord_display,
+        chord_style,
+        match_style,
+        &row.chord_match_indices,
+    );
+
+    if label_offset >= total_w {
+        return;
+    }
+    let label_x = content_x + label_offset as u16;
+    let rem = total_w - label_offset;
+    let runs_style = if row.runs_faint {
+        if selected {
+            theme.on_selection(theme.faint())
+        } else {
+            theme.faint()
+        }
+    } else {
+        muted_style
+    };
+    let label_full_w = UnicodeWidthStr::width(row.label.as_str());
+    let runs_full_w = UnicodeWidthStr::width(row.runs_col.as_str());
+    if row.runs_col.is_empty() || rem < 10 {
+        put_highlighted(
+            buf,
+            label_x,
+            y,
+            rem,
+            &row.label,
+            primary_style,
+            match_style,
+            &row.label_match_indices,
+        );
+        return;
+    }
+    if label_full_w + 2 + runs_full_w <= rem {
+        put_highlighted(
+            buf,
+            label_x,
+            y,
+            label_full_w,
+            &row.label,
+            primary_style,
+            match_style,
+            &row.label_match_indices,
+        );
+        let rx = right_x.saturating_sub(runs_full_w as u16);
+        put_highlighted(
+            buf,
+            rx,
+            y,
+            runs_full_w,
+            &row.runs_col,
+            runs_style,
+            match_style,
+            &row.runs_match_indices,
+        );
+    } else {
+        let min_runs = runs_full_w.min(18).min(rem / 2);
+        let label_w = label_full_w
+            .min(rem.saturating_sub(min_runs + 2))
+            .max(rem / 2);
+        let runs_w = rem.saturating_sub(label_w + 2);
+        put_highlighted(
+            buf,
+            label_x,
+            y,
+            label_w,
+            &row.label,
+            primary_style,
+            match_style,
+            &row.label_match_indices,
+        );
+        if runs_w >= 4 {
+            let draw_w = runs_w.min(runs_full_w);
+            let rx = right_x.saturating_sub(draw_w as u16);
+            put_highlighted(
+                buf,
+                rx,
+                y,
+                draw_w,
+                &row.runs_col,
+                runs_style,
+                match_style,
+                &row.runs_match_indices,
+            );
+        }
+    }
+}
+
 fn indices_for(highlight: Option<&MatchHighlight>, field: MatchField) -> &[usize] {
     match highlight {
         Some(hl) if hl.field == field => hl.indices.as_slice(),
@@ -1199,9 +1640,11 @@ fn render_row(
                     y,
                     entry,
                     row,
+                    selected,
                     primary_style,
                     muted_style,
                     match_style,
+                    theme,
                 );
             } else {
                 let indices = indices_for(entry.highlight.as_ref(), MatchField::Command);
@@ -1310,6 +1753,34 @@ fn render_row(
                 muted_style,
                 match_style,
             );
+        }
+        ListRow::KeyHeader { label, right } => {
+            paint_header_row(
+                buf,
+                area,
+                y,
+                label,
+                right.as_deref().map(|text| (text, theme.faint())),
+                theme,
+            );
+        }
+        ListRow::KeyNote { text } => {
+            put_truncated(buf, content_x, y, content_w, text, theme.muted());
+        }
+        ListRow::Key { entry, .. } => {
+            if let Some(row) = entry.key_row.as_deref() {
+                render_key_row(
+                    buf,
+                    area,
+                    y,
+                    row,
+                    selected,
+                    primary_style,
+                    muted_style,
+                    match_style,
+                    theme,
+                );
+            }
         }
     }
 }

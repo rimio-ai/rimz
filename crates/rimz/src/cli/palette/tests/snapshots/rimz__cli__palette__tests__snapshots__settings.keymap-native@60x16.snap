@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > keym█                                                  3
+▶ Keymap               vim · unused under native
+  keys                 …resolved room keymap by mode
+  Room style           native · default
+
+
+
+
+
+
+
+
+
+ ✓ keys.keymap = "vim" · used once room style is rimz
+ $ rimz config set keys.keymap ‹keymap›            ⏎ choose

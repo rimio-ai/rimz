@@ -2,21 +2,22 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                                                            rimz-7552
- > st█                                                                                          119
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > st█                                                                                          124
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
 ▶ stats --window week  Spend, token activity, and agent…  │ stats
   stats                Spend, token activity, and agent…  │ Spend, token activity, and agent and
   web status           Show whether the browser daemons…  │ subagent breakdowns
   web start            Start the writable browser daemon  │ ───────────────────────────────────────
   lsp status           Inspect a shared server and its …  │   window  week                  ← today
-  trust status         Show the trust state for the cur…  │   flags   none set               9 more
-  message steer …      Deliver a queued message now       │   limit   50
-  worktree status      Print checkout, forge, PR, and C…  │ ───────────────────────────────────────
-  loop timer status    Show whether the timer is instal…  │   then    shows its output here; esc
-  workflow run …       Start a workflow's run in the cu…  │           returns to this list
-  packs exclude …      Stop loading one item or a whole…  │   used    6 times · last 2h ago
-  notes add …          Save stdin, or --file, as a note…  │   key     none bound
+  Room style           rimz                               │   flags   none set               9 more
+  Theme style          default                            │   limit   50
+  trust status         Show the trust state for the cur…  │ ───────────────────────────────────────
+  worktree status      Print checkout, forge, PR, and C…  │   then    shows its output here; esc
+  loop timer status    Show whether the timer is instal…  │           returns to this list
+  workflow run …       Start a workflow's run in the cu…  │   used    6 times · last 2h ago
+  packs exclude …      Stop loading one item or a whole…  │   key     none bound
+  notes add …          Save stdin, or --file, as a note…  │
   teams record …       Append a stamped entry to the bo…  │
   loop timer install   Install and start the one-minute…  │
   workflow list        …the runs still going across roo…  │
@@ -26,9 +27,8 @@ expression: buffer_text(&buffer)
   teams flip …         …the next stage's owner            │
   workflow wait …      …for a step of one to wait on th…  │
   pane list            …each, its status, command, and …  │
+  Keymap               rimz · default                     │
   web url              …URL without starting the daemon   │
-  workflow try …       …by hand, starting nothing         │
-  loop fire …          …or subscription stays in place    │
-  agents stop          @level-kernel · Stop a supervise… ↓│
+  workflow try …       …by hand, starting nothing        ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
  $ rimz stats --window week                      ⏎ show output  ⇥ arguments  esc for j/k  ^x forget

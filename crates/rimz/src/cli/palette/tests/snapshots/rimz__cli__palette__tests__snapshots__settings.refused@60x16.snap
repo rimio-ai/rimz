@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > Theme › scheme: catp█                                  7
+ THEME                                            7 of 533
+   Catppuccin Frappe                                ██████
+   Catppuccin Latte                                 ██████
+   Catppuccin Macchiato                             ██████
+▶  Catppuccin Mocha                                 ██████
+   Scarlet Protocol                                 ██████
+   Liquid Carbon Transparent                        ██████
+   Cyberpunk Scarlet Protocol                       ██████
+
+
+
+
+ ✗ cannot set theme.scheme: the existing config is invalid
+ $ rimz config set theme.scheme 'Catppuccin Mocha'    ⏎ set

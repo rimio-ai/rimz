@@ -2,8 +2,8 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                                                            rimz-7552
- > █                                                                                            202
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > █                                                                                            210
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
  FOR @witty-lens · claude  ! failed 9m                    │ agents logs
 ▶ agents logs -n 40    Show the messages to and from on…  │ Show the messages to and from one agent
@@ -17,18 +17,18 @@ expression: buffer_text(&buffer)
   worktree list        List RimZ-owned worktrees          │   target  @witty-lens · claude
   stats --window week  Spend, token activity, and agent…  │           ! failed 9m ago
   doctor               Environment and backend report     │           API Error: 529 overloaded
- OPEN AND CONNECT ROOMS                                   │   then    Shows @witty-lens's last 40
-  sessions             Full-screen picker: live rooms, …  │           transcript entries here; esc
-  remote ports         Show automatic port forwards for…  │           returns to this list.
-  remote add …         Save a named remote target         │   key     none bound
-  remote update …      Change a saved remote target or …  │
-  remote setup …       Install rimz on a remote alias, …  │
-  remote rm …          Delete a saved remote alias        │
-  remote rename …      Rename a saved remote alias        │
-  remote list          List saved remote aliases          │
-  web open             Open the current workspace's web…  │
-  web url              Print the current workspace's we…  │
-  web share            Share one live room as an unauth…  │
-  web unshare          Stop sharing one room or every r… ↓│
+ SETTINGS                                                 │   then    Shows @witty-lens's last 40
+  Theme                TokyoNight Night · default         │           transcript entries here; esc
+  Theme style          default                            │           returns to this list.
+  Colour depth         auto · default                     │   key     none bound
+  Sidebar width        auto · default                     │
+  Card density         auto · default                     │
+  Pets                 off · default                      │
+  Room style           rimz                               │
+  Keymap               rimz · default                     │
+ OPEN AND CONNECT ROOMS                                   │
+  sessions             Full-screen picker: live rooms, …  │
+  remote ports         Show automatic port forwards for…  │
+  remote add …         Save a named remote target        ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
  $ rimz agents logs @witty-lens -n 40                       ⏎ show output  ⇥ arguments  esc for j/k

@@ -3,7 +3,7 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents   + New  [> Commands]
- > █                        202
+ > █                        210
   agents show          Show o… ↑
   pane capture         Print …
   agents compact       Compac…

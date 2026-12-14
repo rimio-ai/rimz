@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New   > Commands  [? Keys]           rimz-7552
+ ? zzqxy█                                                 0
+  no matching key
+
+
+
+
+
+
+
+
+
+
+
+
+ nothing to run                        ⌫ erase  esc for j/k

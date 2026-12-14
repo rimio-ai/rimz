@@ -2,16 +2,16 @@
 source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
-  Agents   + New  [> Commands]                                                            rimz-7552
- > █                                                                                            192
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > █                                                                                            200
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
-  teams wait …         Block until team cohorts' boards… ↑│ sidebar walk
-  asks list            List open asks                     │ Next card
-  asks show …          Show one open ask by id or agent…  │ ───────────────────────────────────────
-  message list         List message records for the cur…  │   direct… next
-  message show …       Show one message record with tim…  │   flags   none set               1 more
-  message edit …       Change a queued message            │ ───────────────────────────────────────
-  message steer …      Deliver a queued message now       │   then    closes the palette when it
+  teams record …       Append a stamped entry to the bo… ↑│ sidebar walk
+  teams wait …         Block until team cohorts' boards…  │ Next card
+  asks list            List open asks                     │ ───────────────────────────────────────
+  asks show …          Show one open ask by id or agent…  │   direct… next
+  message list         List message records for the cur…  │   flags   none set               1 more
+  message show …       Show one message record with tim…  │ ───────────────────────────────────────
+  message edit …       Change a queued message            │   then    closes the palette when it
   message interrupt …  Stop the agent's running turn, w…  │           succeeds; a failure stays
   message requeue …    Queue a new copy of a finished m…  │           open and shows why
   message cancel …     Cancel queued messages; the reco…  │   key     Alt+j

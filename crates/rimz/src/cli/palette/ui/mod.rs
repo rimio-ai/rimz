@@ -12,7 +12,7 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use rimz::config::{GlyphRole, ThemeConfig, ThemeProviderStyle};
+use rimz::config::{GlyphRole, SchemeSwatch, ThemeConfig, ThemeProviderStyle};
 use rimz::store::snapshot::{ProcessState, WorktreeCi, WorktreeMarker};
 use rimz::theme::{Palette, Tone, resolve_provider_brand, theme_glyphs};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -22,7 +22,8 @@ use super::command_form::{
     CommandFieldState, CommandFormView, CommandParseStatus, CommandPickerKind, CommandPickerView,
     ParsedCommandLine,
 };
-use super::commands::destructive_verb;
+use super::commands::{CommandRowKind, destructive_verb};
+use super::keys::KeyRowKind;
 use super::launch::ContinueSeatOutcome;
 use super::model::{
     Entry, InputMode, LaunchAskState, LaunchingStatus, ListMessage, NewRowRef, NoticeTone,
@@ -30,6 +31,7 @@ use super::model::{
 };
 use super::new_draft::{NewDraftView, PREVIEW_FAILED_TAIL, PreviewRequest, PreviewViewState};
 use super::picker::{FormField, PickerView};
+use super::settings::{SettingPickerView, crumb_label};
 use crate::cli::agents_cmd::draft::quote_word;
 use crate::cli::catalog::RunKind;
 use crate::cli::render::tui_color;
@@ -196,6 +198,25 @@ impl PaletteTheme {
         }
     }
 
+    pub(super) fn swatch_styles(&self, swatch: &SchemeSwatch, selected: bool) -> [Style; 6] {
+        [
+            swatch.red,
+            swatch.green,
+            swatch.yellow,
+            swatch.blue,
+            swatch.magenta,
+            swatch.cyan,
+        ]
+        .map(|rgb| {
+            let style = self.fg(self.palette.rgb_tone(rgb));
+            if selected {
+                self.on_selection(style)
+            } else {
+                style
+            }
+        })
+    }
+
     pub(super) fn warn(&self) -> Style {
         self.fg(self.palette.warn)
     }
@@ -328,6 +349,7 @@ pub(super) struct FrameView<'a> {
     pub(super) command_parsed: Option<&'a ParsedCommandLine>,
     pub(super) command_form: Option<&'a CommandFormView>,
     pub(super) command_picker: Option<&'a CommandPickerView>,
+    pub(super) setting_picker: Option<&'a SettingPickerView>,
     pub(super) list_message: Option<&'a ListMessage>,
 }
 
@@ -352,6 +374,7 @@ pub(super) fn render(
     let entries = state.entries();
     let (new_draft, picker_view) = state.resolve_new_draft_and_picker(&entries);
     let (command_parsed, command_form, command_picker) = state.resolve_command_view(&entries);
+    let setting_picker = state.resolve_setting_picker();
     state.set_last_drawn_preview(new_draft.as_ref().and_then(|d| {
         d.preview_key
             .clone()
@@ -365,6 +388,7 @@ pub(super) fn render(
         command_parsed: command_parsed.as_ref(),
         command_form: command_form.as_ref(),
         command_picker: command_picker.as_ref(),
+        setting_picker: setting_picker.as_ref(),
         list_message: list_message.as_ref(),
     };
     render_tabs(buf, area, state, theme);
@@ -460,6 +484,11 @@ pub(super) fn render(
             NoticeFit::ShortFallback(short)
         } else if notice.tone == NoticeTone::Warn && notice.text.ends_with(PREVIEW_FAILED_TAIL) {
             NoticeFit::KeepTail(PREVIEW_FAILED_TAIL)
+        } else if notice.tone == NoticeTone::Warn
+            && let Some(pos) = notice.text.rfind(" +")
+            && notice.text[pos..].ends_with(" more: rimz doctor")
+        {
+            NoticeFit::KeepTail(&notice.text[pos..])
         } else {
             NoticeFit::TruncateEnd
         };
@@ -527,8 +556,9 @@ fn render_tabs(buf: &mut Buffer, area: Rect, state: &PaletteState, theme: &Palet
         Mode::Cards => 0,
         Mode::New => 1,
         Mode::Commands => 2,
+        Mode::Keys => 3,
     };
-    let tabs = ["Agents", "+ New", "> Commands"];
+    let tabs = ["Agents", "+ New", "> Commands", "? Keys"];
     let mut x = area.x + 1;
     let y = area.y;
     for (idx, label) in tabs.iter().enumerate() {
@@ -678,6 +708,7 @@ fn render_input(
         .command_field()
         .is_some_and(CommandFieldState::is_text_editor);
     let has_cmd_field = state.command_field().is_some();
+    let has_setting_picker = state.setting_picker().is_some();
     let launching = state.is_launching() || state.is_checking() || state.has_launch_takeover();
     let cmd_loading = state.command_field().is_some_and(|field| {
         matches!(
@@ -685,7 +716,13 @@ fn render_input(
             super::command_form::CompleterLoadState::Loading { .. }
         )
     });
-    let count_text = if has_cmd_field {
+    let count_text = if has_setting_picker {
+        Some(
+            view.setting_picker
+                .map_or(0, |picker| picker.rows.len())
+                .to_string(),
+        )
+    } else if has_cmd_field {
         (!active_cmd_text && !cmd_loading).then(|| {
             view.command_picker
                 .map_or(0, |picker| picker.count)
@@ -733,6 +770,46 @@ fn render_input(
     let right_gap = u16::from(right_text_w > 0);
     let left_limit = right_x.saturating_sub(right_gap);
     let mut x = area.x + 1;
+
+    if let Some(sp) = state.setting_picker() {
+        let sigil = if sp.return_mode == Mode::Keys {
+            "?"
+        } else {
+            ">"
+        };
+        let field_label = format!("{}: ", crumb_label(sp.setting));
+        let avail = usize::from(left_limit.saturating_sub(x));
+        let min_input = if avail >= 32 { 12 } else { 6 }.min(avail);
+        x = render_query_breadcrumb(
+            buf,
+            x,
+            y,
+            left_limit,
+            sigil,
+            sp.setting.label,
+            &field_label,
+            min_input,
+            theme,
+        );
+        let field_avail = usize::from(left_limit.saturating_sub(x));
+        let typing = !launching && state.input_mode == InputMode::Typing;
+        let text_style = if navigating {
+            theme.muted()
+        } else {
+            theme.body()
+        };
+        let text_budget = if typing {
+            field_avail.saturating_sub(1)
+        } else {
+            field_avail
+        };
+        let scroll = PaletteState::clamp_scroll_for_text(&sp.filter, text_budget);
+        x = put_scrolled_text(buf, x, y, text_budget, &sp.filter, scroll, text_style);
+        if typing && x < left_limit {
+            put_char(buf, x, y, '█', theme.body());
+        }
+        return;
+    }
 
     if let Some(cmd_field) = state.command_field() {
         let cmd_name = cmd_field.entry.path.join(" ");
@@ -992,6 +1069,18 @@ fn render_notice(
         NoticeTone::Muted => ("", theme.muted()),
         NoticeTone::Warn => ("⚠ ", theme.warn()),
         NoticeTone::Alarm => ("✗ ", theme.alarm()),
+        NoticeTone::Success => {
+            let max_w = usize::from(width.saturating_sub(1));
+            if max_w < 2 {
+                return;
+            }
+            let segs = [
+                StyledSeg::plain("✓ ", theme.accent()),
+                StyledSeg::plain(&notice.text, theme.body()),
+            ];
+            put_styled_segments(buf, x + 1, y, max_w, &segs, theme.body());
+            return;
+        }
     };
     let max_w = usize::from(width.saturating_sub(1));
     let full = format!("{prefix}{}", notice.text);
@@ -1056,6 +1145,7 @@ fn render_footer(
         view.picker_view,
         view.command_parsed,
         view.command_picker,
+        view.setting_picker,
     );
     let prompt = footer
         .prompt
@@ -1206,6 +1296,7 @@ fn footer_hints(
     picker_view: Option<&PickerView>,
     command_parsed: Option<&ParsedCommandLine>,
     command_picker: Option<&CommandPickerView>,
+    setting_picker: Option<&SettingPickerView>,
 ) -> Vec<(&'static str, Cow<'static, str>)> {
     let hint = |key: &'static str, word: &'static str| (key, Cow::Borrowed(word));
     if state.launch_ask().is_some() {
@@ -1329,6 +1420,21 @@ fn footer_hints(
     }
     if state.is_direct_esc_close() {
         return vec![hint("esc", "close")];
+    }
+    if state.setting_picker().is_some() {
+        let empty = setting_picker.is_some_and(|sp| sp.rows.is_empty());
+        if state.input_mode == InputMode::Navigating {
+            return if empty {
+                vec![hint("esc", "cancel"), hint("⌫", "erase")]
+            } else {
+                vec![hint("esc", "cancel"), hint("⏎", "set"), hint("j k", "move")]
+            };
+        }
+        return if empty {
+            vec![hint("⌫", "erase"), hint("esc", "for j/k")]
+        } else {
+            vec![hint("⏎", "set"), hint("esc", "for j/k")]
+        };
     }
     if let Some(cmd_field) = state.command_field() {
         if cmd_field.is_text_editor() {
@@ -1577,20 +1683,26 @@ fn footer_hints(
             {
                 ("⏎", Cow::Owned(format!("fill {missing}")))
             } else if let Some(row) = row {
-                let run = command_parsed.map_or(row.run, |parsed| parsed.effective_run);
-                if matches!(run, RunKind::OpenNew | RunKind::OpenKeys) {
-                    hint("⏎", "open")
-                } else if row.danger {
-                    (
-                        "⏎",
-                        Cow::Owned(destructive_verb(row.entry, &row.path_display)),
-                    )
+                if matches!(row.kind, CommandRowKind::Setting(_)) {
+                    hint("⏎", "choose")
+                } else if matches!(row.kind, CommandRowKind::Reload) {
+                    hint("⏎", "run")
                 } else {
-                    match run {
-                        RunKind::Act => hint("⏎", "run"),
-                        RunKind::Output | RunKind::Stream => hint("⏎", "show output"),
-                        RunKind::Terminal { .. } => hint("⏎", "run in terminal"),
-                        RunKind::OpenNew | RunKind::OpenKeys => hint("⏎", "open"),
+                    let run = command_parsed.map_or(row.run, |parsed| parsed.effective_run);
+                    if matches!(run, RunKind::OpenNew | RunKind::OpenKeys) {
+                        hint("⏎", "open")
+                    } else if row.danger {
+                        (
+                            "⏎",
+                            Cow::Owned(destructive_verb(row.entry, &row.path_display)),
+                        )
+                    } else {
+                        match run {
+                            RunKind::Act => hint("⏎", "run"),
+                            RunKind::Output | RunKind::Stream => hint("⏎", "show output"),
+                            RunKind::Terminal { .. } => hint("⏎", "run in terminal"),
+                            RunKind::OpenNew | RunKind::OpenKeys => hint("⏎", "open"),
+                        }
                     }
                 }
             } else {
@@ -1618,6 +1730,39 @@ fn footer_hints(
         }
         return hints;
     }
+    if state.mode() == Mode::Keys {
+        let enter = entries
+            .get(state.selected)
+            .and_then(|entry| entry.key_row.as_deref())
+            .and_then(|row| match &row.kind {
+                KeyRowKind::ReloadRow
+                | KeyRowKind::RimzCommand { .. }
+                | KeyRowKind::CustomRun { .. } => Some(hint("⏎", "run")),
+                KeyRowKind::NativeRoomStyle => Some(hint("⏎", "choose")),
+                KeyRowKind::PaletteTab { .. } => Some(hint("⏎", "open")),
+                KeyRowKind::KeysHelp
+                | KeyRowKind::MuxAction
+                | KeyRowKind::ModeSwitch(_)
+                | KeyRowKind::SidebarAction
+                | KeyRowKind::Family { .. } => None,
+            });
+        return if state.input_mode == InputMode::Navigating {
+            let mut hints = vec![hint("esc", "close")];
+            if let Some(enter) = enter {
+                hints.push(enter);
+            }
+            hints.push(hint("/", "type"));
+            hints.push(hint("j k", "move"));
+            hints
+        } else {
+            let mut hints = Vec::new();
+            if let Some(enter) = enter {
+                hints.push(enter);
+            }
+            hints.push(hint("esc", "for j/k"));
+            hints
+        };
+    }
     let closed_row = (state.mode() == Mode::Cards)
         .then(|| {
             entries
@@ -1638,6 +1783,7 @@ fn footer_hints(
         Mode::Cards => hint("⏎", "go to pane"),
         Mode::Commands => hint("⏎", "run"),
         Mode::New => hint("⏎", "launch"),
+        Mode::Keys => hint("⏎", "run"),
     };
     if state.input_mode == InputMode::Navigating {
         let mut hints = vec![hint("esc", "close"), enter];

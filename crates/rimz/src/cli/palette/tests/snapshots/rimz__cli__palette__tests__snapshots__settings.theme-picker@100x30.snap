@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > Theme › scheme: catp█                                                                          7
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ THEME                                          7 of 533  │ Theme · theme.scheme
+   Catppuccin Frappe                              ██████  │ Colours for every sidebar and this
+   Catppuccin Latte                               ██████  │ palette.
+   Catppuccin Macchiato                           ██████  │ ───────────────────────────────────────
+▶  Catppuccin Mocha                               ██████  │   now     TokyoNight Night · default
+   Scarlet Protocol                               ██████  │   showing Catppuccin Mocha
+   Liquid Carbon Transparent                      ██████  │ ───────────────────────────────────────
+   Cyberpunk Scarlet Protocol                     ██████  │   then    every sidebar repaints within
+                                                          │           2 s; this palette repaints
+                                                          │           now
+                                                          │   undo    pick TokyoNight Night, or
+                                                          │           rimz config unset
+                                                          │           theme.scheme
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz config set theme.scheme 'Catppuccin Mocha'                               ⏎ set  esc for j/k
