@@ -1118,6 +1118,7 @@ struct WorkflowRunListingCache {
     homes: Vec<(WorkflowRunId, PathBuf)>,
     files: HashMap<WorkflowRunId, CachedHome>,
     listing: Option<Arc<[Record]>>,
+    stamps: Option<Arc<[FileStamp]>>,
     directory: Option<(FileStamp, SystemTime)>,
 }
 
@@ -1212,8 +1213,10 @@ fn read_home_record(id: &WorkflowRunId, record_path: &Path) -> Option<(FileStamp
     Some((read_stamp, listed))
 }
 
+pub(crate) type StampedListing = (Arc<[Record]>, Arc<[FileStamp]>);
+
 impl WorkflowRunListingCache {
-    fn refresh(&mut self, dir: &Path) -> Result<Arc<[Record]>> {
+    fn refresh(&mut self, dir: &Path) -> Result<StampedListing> {
         let scan_started = SystemTime::now();
         let directory = directory_stamp(dir)?;
         if directory.is_none() {
@@ -1296,9 +1299,9 @@ impl WorkflowRunListingCache {
         }
         if found.is_none()
             && matched_files == self.files.len()
-            && let Some(listing) = &self.listing
+            && let (Some(listing), Some(stamps)) = (&self.listing, &self.stamps)
         {
-            return Ok(listing.clone());
+            return Ok((listing.clone(), stamps.clone()));
         }
         let found = found.unwrap_or_else(|| {
             materialize_cached_homes(&self.homes, &self.files, self.homes.len())
@@ -1316,28 +1319,33 @@ impl WorkflowRunListingCache {
             }
         }
         rows.sort_by_key(|(_, _, record)| std::cmp::Reverse(record.created_at));
-        let records: Vec<_> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, (id, stamp, record))| {
-                files.insert(
-                    id,
-                    CachedHome {
-                        stamp,
-                        index: Some(index),
-                    },
-                );
-                record
-            })
-            .collect();
+        let mut records = Vec::with_capacity(rows.len());
+        let mut stamps = Vec::with_capacity(rows.len());
+        for (index, (id, stamp, record)) in rows.into_iter().enumerate() {
+            files.insert(
+                id,
+                CachedHome {
+                    stamp,
+                    index: Some(index),
+                },
+            );
+            records.push(record);
+            stamps.push(stamp);
+        }
         let listing: Arc<[Record]> = records.into();
+        let stamps: Arc<[FileStamp]> = stamps.into();
         self.files = files;
         self.listing = Some(listing.clone());
-        Ok(listing)
+        self.stamps = Some(stamps.clone());
+        Ok((listing, stamps))
     }
 }
 
 pub(crate) fn listing(state: &crate::StatePaths) -> Result<Arc<[Record]>> {
+    Ok(listing_stamped(state)?.0)
+}
+
+pub(crate) fn listing_stamped(state: &crate::StatePaths) -> Result<StampedListing> {
     let dir = state.workflow_runs_dir();
     WORKFLOW_RUN_LISTINGS.with(|caches| {
         let mut caches = caches.borrow_mut();

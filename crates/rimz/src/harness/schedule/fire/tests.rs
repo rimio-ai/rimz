@@ -67,8 +67,7 @@ fn workflow_ticks_pace_rechecked_work_wake_on_passed_instants_and_retire_ended_r
         }
         std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
         tick_workflows(&runtime, root.path(), at(now), LoopRunHost::Detached);
-        let stamps: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
-            crate::disk::atomic::read_json_cache(&cache);
+        let stamps = read_workflow_tick_stamps(&cache);
         actual.push((now, stamps.get(&id).copied()));
         expected_stamps.push((now, expected.map(at)));
     }
@@ -141,13 +140,669 @@ fn workflow_ticks_skip_paused_instants_and_wake_when_a_moved_instant_passes() {
         });
         std::fs::write(&paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
         tick_workflows(&runtime, root.path(), at(now), LoopRunHost::Detached);
-        let stamps: BTreeMap<crate::ids::WorkflowRunId, Timestamp> =
-            crate::disk::atomic::read_json_cache(&cache);
+        let stamps = read_workflow_tick_stamps(&cache);
         actual.push((now, stamps.get(&id).copied()));
         expected_stamps.push((now, Some(at(expected))));
     }
     assert_eq!(actual, expected_stamps);
 }
+
+fn read_workflow_tick_stamps(cache: &Path) -> BTreeMap<crate::ids::WorkflowRunId, Timestamp> {
+    let raw: BTreeMap<crate::ids::WorkflowRunId, serde_json::Value> =
+        crate::disk::atomic::read_json_cache(cache);
+    raw.into_iter()
+        .filter_map(|(id, value)| {
+            let at = value
+                .as_str()
+                .or_else(|| value.get("at").and_then(serde_json::Value::as_str))?;
+            Some((id, at.parse::<Timestamp>().ok()?))
+        })
+        .collect()
+}
+
+fn seed_workflow_record(
+    state: &StatePaths,
+    id: &crate::ids::WorkflowRunId,
+    checkout: &Path,
+    block: &str,
+    work: serde_json::Value,
+) {
+    seed_workflow_record_raw(
+        state,
+        id,
+        checkout,
+        Some((block, work)),
+        false,
+        false,
+        serde_json::json!([]),
+    );
+}
+
+fn seed_ended_workflow_record(
+    state: &StatePaths,
+    id: &crate::ids::WorkflowRunId,
+    checkout: &Path,
+    report: bool,
+    owed: serde_json::Value,
+) {
+    seed_workflow_record_raw(state, id, checkout, None, true, report, owed);
+}
+
+fn seed_workflow_record_raw(
+    state: &StatePaths,
+    id: &crate::ids::WorkflowRunId,
+    checkout: &Path,
+    open_step: Option<(&str, serde_json::Value)>,
+    ended: bool,
+    report: bool,
+    owed: serde_json::Value,
+) {
+    let paths = state.workflow_run(id);
+    std::fs::create_dir_all(&paths.home).unwrap();
+    let zero = Timestamp::from_second(0).unwrap();
+    let open = match open_step {
+        Some((block, work)) if !ended => serde_json::json!({
+            "1": {
+                "number": 1,
+                "block": block,
+                "object": {},
+                "digest": "d",
+                "summary": "step",
+                "opened": zero,
+                "attempt": 1,
+                "work": work,
+            }
+        }),
+        _ => serde_json::json!({}),
+    };
+    let mut record = serde_json::json!({
+        "version": crate::store::workflow_run::VERSION,
+        "id": id,
+        "origin": {"name": "review"},
+        "checkout": checkout,
+        "engine": 1,
+        "bounds": {"launches": 50, "steps": 10000, "parallel": 8},
+        "launches": 1,
+        "files": 1,
+        "log": {"generation": 1, "length": 0, "lines": 0},
+        "covered": 0,
+        "journal": 0,
+        "open": open,
+        "owed": owed,
+        "created_at": zero,
+        "report": report,
+    });
+    if ended {
+        record["ended"] = serde_json::json!({"ending": {"state": "canceled"}, "at": zero});
+    }
+    crate::disk::atomic::write_temp_then_rename(&paths.record, &record).unwrap();
+}
+
+fn seed_pinned_run(
+    state: &StatePaths,
+    workflow_id: &crate::ids::WorkflowRunId,
+    worktree: &Path,
+    status: crate::store::run::RunStatus,
+) -> crate::store::run::RunRecord {
+    seed_pinned_run_at_step(state, workflow_id, 1, worktree, status)
+}
+
+fn seed_pinned_run_at_step(
+    state: &StatePaths,
+    workflow_id: &crate::ids::WorkflowRunId,
+    step: u64,
+    worktree: &Path,
+    status: crate::store::run::RunStatus,
+) -> crate::store::run::RunRecord {
+    std::fs::create_dir_all(&state.runs_dir).unwrap();
+    let mut run = crate::store::run::RunRecord::new(
+        state.workspace_id.clone(),
+        crate::ids::AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
+        "task".to_owned(),
+        worktree.to_path_buf(),
+    );
+    run.status = status;
+    run.workflow_step = Some(crate::store::workflow_run::Pin {
+        run: workflow_id.clone(),
+        step,
+        attempt: 1,
+    });
+    crate::store::run::write(&state.runs_dir, &run).unwrap();
+    run
+}
+
+struct LiveChild(Option<std::process::Child>);
+
+impl LiveChild {
+    fn spawn() -> Self {
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self(Some(child))
+    }
+
+    fn process(&self) -> serde_json::Value {
+        let pid = self.0.as_ref().unwrap().id();
+        let start = crate::proc::process_start_token(pid);
+        serde_json::json!({"pid": pid, "start": start})
+    }
+
+    fn kill_and_wait(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for LiveChild {
+    fn drop(&mut self) {
+        self.kill_and_wait();
+    }
+}
+
+#[test]
+fn workflow_ticks_skip_idle_launch_until_backstop_and_wake_on_terminal_pin() {
+    let root = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let cache = runtime.lane_path("workflow-tick.json");
+    let id = crate::ids::WorkflowRunId::new();
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let mut pinned = seed_pinned_run(
+        &state,
+        &id,
+        root.path(),
+        crate::store::run::RunStatus::Pending,
+    );
+    seed_workflow_record(
+        &state,
+        &id,
+        root.path(),
+        "agent",
+        serde_json::json!({"kind": "launch", "launches": [pinned.run_id.to_string()]}),
+    );
+
+    tick_workflows(&runtime, root.path(), at(1000), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1000)));
+
+    pinned.status = crate::store::run::RunStatus::Running;
+    crate::store::run::write(&state.runs_dir, &pinned).unwrap();
+    tick_workflows(&runtime, root.path(), at(1060), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1000)));
+
+    tick_workflows(&runtime, root.path(), at(1299), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1000)));
+
+    tick_workflows(&runtime, root.path(), at(1300), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1300)));
+
+    tick_workflows(&runtime, root.path(), at(1360), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1300)));
+
+    pinned.status = crate::store::run::RunStatus::Completed;
+    crate::store::run::write(&state.runs_dir, &pinned).unwrap();
+    tick_workflows(&runtime, root.path(), at(1361), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1361)));
+
+    tick_workflows(&runtime, root.path(), at(1421), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1361)));
+
+    seed_workflow_record(
+        &state,
+        &id,
+        root.path(),
+        "agent",
+        serde_json::json!({"kind": "launch", "launches": [pinned.run_id.to_string()], "handle": "@worker"}),
+    );
+    tick_workflows(&runtime, root.path(), at(1422), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1422)));
+}
+
+#[test]
+fn workflow_ticks_wake_team_launch_on_board_stage_change() {
+    let root = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let cache = runtime.lane_path("workflow-tick.json");
+    let id = crate::ids::WorkflowRunId::new();
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let worktree = root.path().join("team-wt");
+    let board = crate::harness::scratch::board_path(&worktree);
+    std::fs::create_dir_all(board.parent().unwrap()).unwrap();
+    std::fs::write(&board, "Stage: Implement (@leader)\n").unwrap();
+    let leader = seed_pinned_run(
+        &state,
+        &id,
+        &worktree,
+        crate::store::run::RunStatus::Running,
+    );
+    seed_workflow_record(
+        &state,
+        &id,
+        root.path(),
+        "team",
+        serde_json::json!({"kind": "launch", "launches": [leader.run_id.to_string()]}),
+    );
+
+    tick_workflows(&runtime, root.path(), at(1000), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1000)));
+
+    tick_workflows(&runtime, root.path(), at(1060), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1000)));
+
+    std::fs::write(&board, "Stage: Done\n").unwrap();
+    tick_workflows(&runtime, root.path(), at(1061), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1061)));
+
+    tick_workflows(&runtime, root.path(), at(1121), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1061)));
+
+    tick_workflows(&runtime, root.path(), at(1361), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1361)));
+}
+
+#[test]
+fn workflow_ticks_wake_command_and_starting_steps_when_process_dies() {
+    let root = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let cache = runtime.lane_path("workflow-tick.json");
+    let command_id = crate::ids::WorkflowRunId::new();
+    let starting_id = crate::ids::WorkflowRunId::new();
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let mut command_host = LiveChild::spawn();
+    let mut starter_proc = LiveChild::spawn();
+
+    seed_workflow_record(
+        &state,
+        &command_id,
+        root.path(),
+        "shell",
+        serde_json::json!({
+            "kind": "command",
+            "host": command_host.process(),
+            "dir": root.path(),
+            "files": root.path(),
+        }),
+    );
+    seed_workflow_record(
+        &state,
+        &starting_id,
+        root.path(),
+        "agent",
+        serde_json::json!({
+            "kind": "starting",
+            "starter": starter_proc.process(),
+        }),
+    );
+
+    tick_workflows(&runtime, root.path(), at(1000), LoopRunHost::Detached);
+    let stamps = read_workflow_tick_stamps(&cache);
+    assert_eq!(stamps.get(&command_id), Some(&at(1000)));
+    assert_eq!(stamps.get(&starting_id), Some(&at(1000)));
+
+    tick_workflows(&runtime, root.path(), at(1060), LoopRunHost::Detached);
+    let stamps = read_workflow_tick_stamps(&cache);
+    assert_eq!(stamps.get(&command_id), Some(&at(1000)));
+    assert_eq!(stamps.get(&starting_id), Some(&at(1000)));
+
+    command_host.kill_and_wait();
+    tick_workflows(&runtime, root.path(), at(1061), LoopRunHost::Detached);
+    let stamps = read_workflow_tick_stamps(&cache);
+    assert_eq!(stamps.get(&command_id), Some(&at(1061)));
+    assert_eq!(stamps.get(&starting_id), Some(&at(1000)));
+
+    starter_proc.kill_and_wait();
+    tick_workflows(&runtime, root.path(), at(1062), LoopRunHost::Detached);
+    let stamps = read_workflow_tick_stamps(&cache);
+    assert_eq!(stamps.get(&command_id), Some(&at(1061)));
+    assert_eq!(stamps.get(&starting_id), Some(&at(1062)));
+}
+
+#[test]
+fn workflow_ticks_keep_minute_pace_for_held_watch_due_and_owed_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let cache = runtime.lane_path("workflow-tick.json");
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let held_id = crate::ids::WorkflowRunId::new();
+    let watch_id = crate::ids::WorkflowRunId::new();
+    let due_id = crate::ids::WorkflowRunId::new();
+    let report_id = crate::ids::WorkflowRunId::new();
+    let owed_id = crate::ids::WorkflowRunId::new();
+
+    seed_workflow_record(
+        &state,
+        &held_id,
+        root.path(),
+        "agent",
+        serde_json::json!({
+            "kind": "held",
+            "since": at(0),
+            "hold": {"by": "room", "reason": "capacity"},
+        }),
+    );
+    seed_workflow_record(
+        &state,
+        &watch_id,
+        root.path(),
+        "watch",
+        serde_json::json!({"kind": "watch"}),
+    );
+    seed_workflow_record(
+        &state,
+        &due_id,
+        root.path(),
+        "agent",
+        serde_json::json!({"kind": "due"}),
+    );
+    seed_ended_workflow_record(&state, &report_id, root.path(), true, serde_json::json!([]));
+    seed_ended_workflow_record(
+        &state,
+        &owed_id,
+        root.path(),
+        false,
+        serde_json::json!([{"kind": "launches", "launches": ["l1"]}]),
+    );
+    let ids = [&held_id, &watch_id, &due_id, &report_id, &owed_id];
+
+    for (now, expected) in [(1000, 1000), (1059, 1000), (1060, 1060), (1120, 1120)] {
+        tick_workflows(&runtime, root.path(), at(now), LoopRunHost::Detached);
+        let stamps = read_workflow_tick_stamps(&cache);
+        for id in ids {
+            assert_eq!(stamps.get(id), Some(&at(expected)), "run {id} at {now}");
+        }
+    }
+}
+
+#[test]
+fn workflow_ticks_honor_legacy_timestamp_cache_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let cache = runtime.lane_path("workflow-tick.json");
+    let id = crate::ids::WorkflowRunId::new();
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let pinned = seed_pinned_run(
+        &state,
+        &id,
+        root.path(),
+        crate::store::run::RunStatus::Running,
+    );
+    seed_workflow_record(
+        &state,
+        &id,
+        root.path(),
+        "agent",
+        serde_json::json!({"kind": "launch", "launches": [pinned.run_id.to_string()]}),
+    );
+    let mut legacy = BTreeMap::new();
+    legacy.insert(id.clone(), at(1000));
+    write_temp_then_rename_cache(&cache, &legacy).unwrap();
+    let before_bytes = std::fs::read(&cache).unwrap();
+
+    tick_workflows(&runtime, root.path(), at(1059), LoopRunHost::Detached);
+    assert_eq!(std::fs::read(&cache).unwrap(), before_bytes);
+
+    tick_workflows(&runtime, root.path(), at(1060), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1060)));
+
+    tick_workflows(&runtime, root.path(), at(1120), LoopRunHost::Detached);
+    assert_eq!(read_workflow_tick_stamps(&cache).get(&id), Some(&at(1060)));
+}
+
+#[test]
+fn workflow_ticks_hourly_advances_for_idle_launch_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let cache = runtime.lane_path("workflow-tick.json");
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let run_count = 13usize;
+    let mut ids = Vec::with_capacity(run_count);
+    for _ in 0..run_count {
+        let id = crate::ids::WorkflowRunId::new();
+        let pinned = seed_pinned_run(
+            &state,
+            &id,
+            root.path(),
+            crate::store::run::RunStatus::Running,
+        );
+        seed_workflow_record(
+            &state,
+            &id,
+            root.path(),
+            "agent",
+            serde_json::json!({"kind": "launch", "launches": [pinned.run_id.to_string()]}),
+        );
+        ids.push(id);
+    }
+
+    let mut total_advances = 0usize;
+    for minute in 0..60i64 {
+        let now = at(1000 + minute * WORKFLOW_TICK_SECS);
+        let due = collect_due_workflows(&runtime, root.path(), now);
+        let stamps = read_workflow_tick_stamps(&cache);
+        let stamped = ids
+            .iter()
+            .filter(|id| stamps.get(*id) == Some(&now))
+            .count();
+        assert_eq!(due.len(), stamped);
+        total_advances += due.len();
+    }
+    assert_eq!(total_advances, run_count * 12);
+}
+
+#[test]
+fn workflow_ticks_keep_minute_pace_for_timer_covered_team_launches() {
+    let root = tempfile::tempdir().unwrap();
+    let state = StatePaths::for_project_root(root.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let cache = runtime.lane_path("workflow-tick.json");
+    let at = |second: i64| Timestamp::from_second(second).unwrap();
+    let zero = at(0);
+    let write_record =
+        |id: &crate::ids::WorkflowRunId, bounds: serde_json::Value, open: serde_json::Value| {
+            let paths = state.workflow_run(id);
+            std::fs::create_dir_all(&paths.home).unwrap();
+            let record = serde_json::json!({
+                "version": crate::store::workflow_run::VERSION,
+                "id": id,
+                "origin": {"name": "review"},
+                "checkout": root.path(),
+                "engine": 1,
+                "bounds": bounds,
+                "launches": 1,
+                "files": 1,
+                "log": {"generation": 1, "length": 0, "lines": 0},
+                "covered": 0,
+                "journal": 0,
+                "open": open,
+                "owed": [],
+                "created_at": zero,
+                "report": false,
+            });
+            crate::disk::atomic::write_temp_then_rename(&paths.record, &record).unwrap();
+        };
+    let plain_bounds = |expires: Option<i64>| {
+        let mut bounds = serde_json::json!({"launches": 50, "steps": 10000, "parallel": 8});
+        if let Some(secs) = expires {
+            bounds["expires"] = serde_json::json!(at(secs));
+        }
+        bounds
+    };
+    let launch_step = |number: u64,
+                       parent: Option<u64>,
+                       block: &str,
+                       run_id: &crate::ids::RunId,
+                       expires: Option<i64>,
+                       paused: Option<i64>| {
+        let mut step = serde_json::json!({
+            "number": number,
+            "block": block,
+            "object": {},
+            "digest": "d",
+            "summary": "step",
+            "opened": zero,
+            "attempt": 1,
+            "work": {"kind": "launch", "launches": [run_id.to_string()]},
+        });
+        if let Some(parent) = parent {
+            step["parent"] = serde_json::json!(parent);
+        }
+        if let Some(secs) = expires {
+            step["expires"] = serde_json::json!(at(secs));
+        }
+        if let Some(since) = paused {
+            step["paused"] = serde_json::json!({"since": at(since), "step": number});
+        }
+        step
+    };
+    let workflow_step = |number: u64, expires: Option<i64>| {
+        let mut step = serde_json::json!({
+            "number": number,
+            "block": "workflow",
+            "object": {},
+            "digest": "w",
+            "summary": "nested",
+            "opened": zero,
+            "attempt": 1,
+            "work": {"kind": "workflow"},
+        });
+        if let Some(secs) = expires {
+            step["expires"] = serde_json::json!(at(secs));
+        }
+        step
+    };
+
+    let team_step_timer = crate::ids::WorkflowRunId::new();
+    let pin = seed_pinned_run(
+        &state,
+        &team_step_timer,
+        root.path(),
+        crate::store::run::RunStatus::Running,
+    );
+    write_record(
+        &team_step_timer,
+        plain_bounds(None),
+        serde_json::json!({"1": launch_step(1, None, "team", &pin.run_id, Some(2000), None)}),
+    );
+
+    let team_paused_timer = crate::ids::WorkflowRunId::new();
+    let pin = seed_pinned_run(
+        &state,
+        &team_paused_timer,
+        root.path(),
+        crate::store::run::RunStatus::Running,
+    );
+    write_record(
+        &team_paused_timer,
+        plain_bounds(None),
+        serde_json::json!({"1": launch_step(1, None, "team", &pin.run_id, Some(2000), Some(1005))}),
+    );
+
+    let team_enclosing_timer = crate::ids::WorkflowRunId::new();
+    let pin = seed_pinned_run_at_step(
+        &state,
+        &team_enclosing_timer,
+        2,
+        root.path(),
+        crate::store::run::RunStatus::Running,
+    );
+    write_record(
+        &team_enclosing_timer,
+        plain_bounds(None),
+        serde_json::json!({
+            "1": workflow_step(1, Some(2000)),
+            "2": launch_step(2, Some(1), "team", &pin.run_id, None, None),
+        }),
+    );
+
+    let team_run_timer = crate::ids::WorkflowRunId::new();
+    let pin = seed_pinned_run(
+        &state,
+        &team_run_timer,
+        root.path(),
+        crate::store::run::RunStatus::Running,
+    );
+    write_record(
+        &team_run_timer,
+        plain_bounds(Some(2000)),
+        serde_json::json!({"1": launch_step(1, None, "team", &pin.run_id, None, None)}),
+    );
+
+    let agent_timed = crate::ids::WorkflowRunId::new();
+    let pin = seed_pinned_run(
+        &state,
+        &agent_timed,
+        root.path(),
+        crate::store::run::RunStatus::Running,
+    );
+    write_record(
+        &agent_timed,
+        plain_bounds(Some(2000)),
+        serde_json::json!({"1": launch_step(1, None, "agent", &pin.run_id, Some(2000), None)}),
+    );
+
+    let team_sibling_timer = crate::ids::WorkflowRunId::new();
+    let pin = seed_pinned_run_at_step(
+        &state,
+        &team_sibling_timer,
+        2,
+        root.path(),
+        crate::store::run::RunStatus::Running,
+    );
+    write_record(
+        &team_sibling_timer,
+        plain_bounds(None),
+        serde_json::json!({
+            "1": workflow_step(1, Some(2000)),
+            "2": launch_step(2, None, "team", &pin.run_id, None, None),
+        }),
+    );
+
+    let minute_ids = [
+        &team_step_timer,
+        &team_paused_timer,
+        &team_enclosing_timer,
+        &team_run_timer,
+    ];
+    let backstop_ids = [&agent_timed, &team_sibling_timer];
+
+    for (now, minute_expected, backstop_expected) in [
+        (1000, 1000, 1000),
+        (1059, 1000, 1000),
+        (1060, 1060, 1000),
+        (1120, 1120, 1000),
+        (1299, 1299, 1000),
+        (1300, 1299, 1300),
+    ] {
+        tick_workflows(&runtime, root.path(), at(now), LoopRunHost::Detached);
+        let stamps = read_workflow_tick_stamps(&cache);
+        for id in minute_ids {
+            assert_eq!(
+                stamps.get(id),
+                Some(&at(minute_expected)),
+                "timed team {id} at {now}"
+            );
+        }
+        for id in backstop_ids {
+            assert_eq!(
+                stamps.get(id),
+                Some(&at(backstop_expected)),
+                "backstop run {id} at {now}"
+            );
+        }
+    }
+}
+
 fn worktree_tasks(
     hold: Option<&str>,
 ) -> (
