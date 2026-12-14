@@ -23,7 +23,7 @@ pub(super) struct ResolveFacts {
     room_accounts:
         std::result::Result<crate::agents::RoomAccounts, Arc<crate::agents::RoomLoginErr>>,
     accounts_cache: std::result::Result<AccountsCache, AccountUnknownReason>,
-    availability: Arc<LaunchAvailability>,
+    pub(super) availability: Arc<LaunchAvailability>,
 }
 
 impl ResolveFacts {
@@ -65,7 +65,7 @@ impl ResolveFacts {
         }
     }
 
-    fn resolve_account(
+    pub(super) fn resolve_account(
         &self,
         kind: &AgentKind,
         request_account: Option<&LoginName>,
@@ -106,7 +106,7 @@ impl ResolveFacts {
         }
     }
 
-    fn readiness(
+    pub(super) fn readiness(
         &self,
         kind: &AgentKind,
         login: &ProviderLogin,
@@ -204,6 +204,37 @@ pub(super) struct ResolvedSeat {
     pub(super) warnings: Vec<LaunchFinalizeWarning>,
 }
 
+impl ResolvedSeat {
+    pub(super) fn plain(
+        cell: AgentCell,
+        login: ProviderLogin,
+        team_name: Option<String>,
+        warnings: Vec<LaunchFinalizeWarning>,
+        machine: &MachineConfig,
+        facts: &ResolveFacts,
+    ) -> Self {
+        let isolation = Isolation::resolve(
+            cell.launch.isolation,
+            cell.isolation_default,
+            machine.agents.isolation,
+        );
+        let readiness = facts.readiness(&cell.kind, &login, cell.launch.model.as_deref());
+        Self {
+            cell,
+            login,
+            isolation,
+            readiness,
+            team_name,
+            inferred_lane: None,
+            qualified_spec: None,
+            isolation_clamp: None,
+            permission_clamp: None,
+            yolo_sandbox: false,
+            warnings,
+        }
+    }
+}
+
 pub(super) struct SupervisedSeatContext<'a> {
     pub(super) prompt: &'a str,
     pub(super) subagent: bool,
@@ -244,11 +275,18 @@ pub(super) struct LayoutSeatSlot {
     pub(super) profile_fixed: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LayoutSeatBase {
+    Unfinalized,
+    FinalizedRefill { after_wait: bool },
+}
+
 pub(super) struct LayoutSeatContext<'a> {
     pub(super) layout: &'a LayoutSpec,
     pub(super) slot_index: usize,
     pub(super) slot: &'a LayoutSeatSlot,
     pub(super) base_request: &'a SeatRequest,
+    pub(super) base_state: LayoutSeatBase,
     pub(super) cohort_cells: &'a [(Option<String>, Option<String>)],
     pub(super) team_name: Option<&'a str>,
     pub(super) scope: ProfileScope,
@@ -585,6 +623,135 @@ fn take_single_agent_cell(layout: LayoutSpec) -> std::result::Result<AgentCell, 
     Ok(cell)
 }
 
+pub(super) struct SingleCellParams<'a> {
+    pub(super) scope: ProfileScope,
+    pub(super) embedded: EmbeddedAdmission<'a>,
+    pub(super) selection_harness: Option<crate::agents::Runtime>,
+    pub(super) default_mode: Option<PermissionMode>,
+    pub(super) check_subagent_spec: bool,
+    pub(super) availability: Option<(&'a Arc<LaunchAvailability>, Option<&'a LoginName>)>,
+    pub(super) machine: &'a MachineConfig,
+    pub(super) effective: &'a LaunchAgents,
+}
+
+pub(super) struct FinalizedSingleCell {
+    pub(super) cell: AgentCell,
+    pub(super) team_name: Option<String>,
+    pub(super) warnings: Vec<LaunchFinalizeWarning>,
+}
+
+pub(super) fn source_profile_admission<'a>(
+    source: &'a AgentState,
+    peers: &[AgentState],
+    effective: &LaunchAgents,
+) -> EmbeddedAdmission<'a> {
+    if source.team.is_some()
+        && std::ptr::eq(
+            effective.teams_for_agent(source, peers),
+            &effective.machine_teams,
+        )
+    {
+        return EmbeddedAdmission::Machine;
+    }
+    match source
+        .profile
+        .as_deref()
+        .map(crate::config::split_profile_key)
+    {
+        Some(crate::config::ProfileKey::Workflow { workflow, .. }) => {
+            EmbeddedAdmission::Workflow(workflow)
+        }
+        _ => EmbeddedAdmission::None,
+    }
+}
+
+pub(super) fn resolve_single_cell(
+    request: &SeatRequest,
+    params: SingleCellParams<'_>,
+    before_finalize: impl FnOnce(&mut AgentCell) -> std::result::Result<(), ResolveSeatError>,
+) -> std::result::Result<FinalizedSingleCell, ResolveSeatError> {
+    let inputs = request.to_seat_inputs();
+    let raw_spec = inputs
+        .spec
+        .as_deref()
+        .map(str::trim)
+        .filter(|spec| !spec.is_empty())
+        .ok_or_else(|| ResolveSeatError::plain(crate::harness::spec::LayoutErr::Empty.into()))?;
+    if params.check_subagent_spec && params.scope == ProfileScope::Subagents {
+        crate::harness::plan::check_subagent_profile_spec(
+            params.effective,
+            &params.machine.agents.commands,
+            Some(raw_spec),
+            params.embedded,
+        )
+        .map_err(ResolveSeatError::plain)?;
+    }
+    let mut selection = crate::config::Selection::new(&params.machine.tiers)
+        .harness(params.selection_harness)
+        .model(inputs.overrides.preset.model.as_deref())
+        .tier(inputs.overrides.tier);
+    if let Some((availability, pinned_login)) = params.availability {
+        let availability = Arc::clone(availability);
+        let pinned_login = pinned_login.cloned();
+        selection = selection.availability(move |kind, model| {
+            availability.unavailable_for(kind, pinned_login.as_ref(), model)
+        });
+    }
+    let resolved = crate::harness::plan::resolve_launch(
+        params.effective,
+        params.scope,
+        &params.machine.agents.commands,
+        Some(raw_spec),
+        &selection,
+        params.embedded,
+    )
+    .map_err(|source| ResolveSeatError::plain(source.into()))?;
+    super::require_one_seat(raw_spec, &resolved.layout, resolved.team_name.as_deref())
+        .map_err(ResolveSeatError::plain)?;
+    let mut cell = take_single_agent_cell(resolved.layout)?;
+    before_finalize(&mut cell)?;
+    let cohort_cells = [(cell.launch.team.clone(), cell.launch.profile.clone())];
+    let mut warnings = Vec::new();
+    if let Err(err) = crate::harness::plan::finalize_launch_cell(
+        &mut cell,
+        LaunchFinalizeOptions {
+            smart_compact: Some(LaunchCompactPolicy::new(
+                params.effective,
+                &params.machine.harness,
+                params.scope,
+                resolved.team_name.as_deref(),
+            )),
+            harness: params.selection_harness,
+            permission_mode: request
+                .mode
+                .map(PermissionModeChoice::Explicit)
+                .or_else(|| params.default_mode.map(PermissionModeChoice::Default)),
+            isolation: request.isolation,
+            preset: &inputs.overrides.preset,
+            passthrough: &[],
+            budget: None,
+            max_turns: request.max_turns,
+            machine_config: Some(params.machine),
+        },
+        &cohort_cells,
+        &mut warnings,
+    ) {
+        warnings.extend_from_slice(err.warnings());
+        return Err(ResolveSeatError {
+            source: err.into(),
+            warnings,
+        });
+    }
+    if params.scope == ProfileScope::Subagents {
+        cell.launch.profile_scope = Some(ProfileScope::Subagents);
+    }
+    Ok(FinalizedSingleCell {
+        cell,
+        team_name: resolved.team_name,
+        warnings,
+    })
+}
+
 pub(super) const RUN_BEARING_TEAM_REFUSAL: &str =
     "a run-bearing layout cannot launch a team; use an agent layout instead";
 
@@ -725,51 +892,111 @@ fn route_layout_seat_alone(
     }
 }
 
+pub(super) fn fixed_field_error(field: &str, entry_point: &str) -> ResolveSeatError {
+    ResolveSeatError::plain(anyhow::anyhow!(
+        "`{field}` is fixed on {entry_point} and cannot be changed"
+    ))
+}
+
+pub(super) fn launch_context_error(field: &str, entry_point: &str) -> ResolveSeatError {
+    ResolveSeatError::plain(anyhow::anyhow!(
+        "`{field}` is launch context on {entry_point} and cannot be changed"
+    ))
+}
+
+pub(super) fn check_fixed_fields(
+    base: &SeatRequest,
+    request: &SeatRequest,
+    profile_fixed_on: Option<&str>,
+    launch_context_on: Option<&str>,
+) -> std::result::Result<(), ResolveSeatError> {
+    if let Some(where_fixed) = profile_fixed_on
+        && request.profile != base.profile
+    {
+        return Err(fixed_field_error("profile", where_fixed));
+    }
+    if let Some(entry_point) = launch_context_on {
+        if request.budget != base.budget {
+            return Err(launch_context_error("budget", entry_point));
+        }
+        if request.timeout != base.timeout {
+            return Err(launch_context_error("timeout", entry_point));
+        }
+    }
+    Ok(())
+}
+
 fn resolve_layout_seat(
     request: &SeatRequest,
     ctx: LayoutSeatContext<'_>,
     facts: &ResolveFacts,
 ) -> std::result::Result<ResolvedSeat, ResolveSeatError> {
+    let base_cell = ctx
+        .layout
+        .agent_cells()
+        .nth(ctx.slot_index)
+        .ok_or_else(|| {
+            ResolveSeatError::plain(anyhow::anyhow!(
+                "layout slot {} out of bounds",
+                ctx.slot_index
+            ))
+        })?;
+    if matches!(
+        ctx.base_state,
+        LayoutSeatBase::FinalizedRefill { after_wait }
+            if !(after_wait && base_cell.launch.tier.is_some())
+    ) && crate::harness::middleware::changed_fields(ctx.base_request, request).is_empty()
+    {
+        let cell = base_cell.clone();
+        let login = facts
+            .resolve_account(
+                &cell.kind,
+                request.account.as_ref(),
+                None,
+                &ctx.machine.accounts,
+            )
+            .map_err(ResolveSeatError::plain)?;
+        return Ok(ResolvedSeat::plain(
+            cell,
+            login,
+            ctx.team_name.map(str::to_owned),
+            Vec::new(),
+            ctx.machine,
+            facts,
+        ));
+    }
     if let Some(harness) = request.harness {
         crate::config::HarnessRefusal::check_pin(harness)
             .map_err(|source| ResolveSeatError::plain(source.into()))?;
     }
-    if ctx.slot.profile_fixed && request.profile != ctx.base_request.profile {
-        return Err(ResolveSeatError::plain(anyhow::anyhow!(
-            "`profile` is fixed on a seat of a multi-seat or team launch and cannot be changed"
-        )));
-    }
-    if request.budget != ctx.base_request.budget {
-        return Err(ResolveSeatError::plain(anyhow::anyhow!(
-            "`budget` is launch context on a layout seat and cannot be changed"
-        )));
-    }
-    if request.timeout != ctx.base_request.timeout {
-        return Err(ResolveSeatError::plain(anyhow::anyhow!(
-            "`timeout` is launch context on a layout seat and cannot be changed"
-        )));
-    }
-    let seat_inputs = request.to_seat_inputs_with_knobs(Some(ctx.knobs));
+    check_fixed_fields(
+        ctx.base_request,
+        request,
+        ctx.slot
+            .profile_fixed
+            .then_some("a seat of a multi-seat or team launch"),
+        Some("a layout seat"),
+    )?;
+    let mut seat_inputs = request.to_seat_inputs_with_knobs(Some(ctx.knobs));
+    let preserved_harness = (matches!(ctx.base_state, LayoutSeatBase::FinalizedRefill { .. })
+        && request.harness == ctx.base_request.harness
+        && request.model.is_none()
+        && request
+            .harness
+            .is_some_and(|harness| harness.kind() == base_cell.kind.as_str()))
+    .then(|| seat_inputs.overrides.harness.take())
+    .flatten();
     let profile_changed = request.profile != ctx.base_request.profile;
     let RoutedLayoutSeat {
         mut cell,
         team_name,
         inferred_lane,
         qualified_spec,
-    } = if routing_fields_equal(ctx.base_request, request) {
-        let cell = ctx
-            .layout
-            .agent_cells()
-            .nth(ctx.slot_index)
-            .cloned()
-            .ok_or_else(|| {
-                ResolveSeatError::plain(anyhow::anyhow!(
-                    "layout slot {} out of bounds",
-                    ctx.slot_index
-                ))
-            })?;
+    } = if ctx.base_state == LayoutSeatBase::Unfinalized
+        && routing_fields_equal(ctx.base_request, request)
+    {
         RoutedLayoutSeat {
-            cell,
+            cell: base_cell.clone(),
             team_name: ctx.team_name.map(str::to_owned),
             inferred_lane: None,
             qualified_spec: None,
@@ -777,6 +1004,15 @@ fn resolve_layout_seat(
     } else {
         route_layout_seat_alone(request, &seat_inputs, &ctx, facts)?
     };
+    if let Some(harness) = preserved_harness {
+        if cell.kind != harness.kind() {
+            return Err(ResolveSeatError::plain(
+                crate::config::HarnessRefusal::NeedsModelPlain { harness }.into(),
+            ));
+        }
+        harness.apply_variant_args(&mut cell.args);
+        cell.variant = harness.variant;
+    }
     let mut seat_preset = ctx.preset.clone();
     seat_preset.model = seat_inputs.overrides.preset.model.clone();
     seat_preset.effort = seat_inputs.overrides.preset.effort.clone();
@@ -819,14 +1055,17 @@ fn resolve_layout_seat(
         });
     }
     cell.launch.login = request.account.clone();
+    if matches!(ctx.base_state, LayoutSeatBase::FinalizedRefill { .. }) {
+        cell.launch
+            .automation
+            .clone_from(&base_cell.launch.automation);
+        if cell.launch.team.is_none() {
+            cell.launch.team.clone_from(&base_cell.launch.team);
+        }
+    }
     if ctx.scope == ProfileScope::Subagents {
         cell.launch.profile_scope = Some(ProfileScope::Subagents);
     }
-    let isolation = Isolation::resolve(
-        cell.launch.isolation,
-        cell.isolation_default,
-        ctx.machine.agents.isolation,
-    );
     let login = facts
         .resolve_account(
             &cell.kind,
@@ -838,20 +1077,10 @@ fn resolve_layout_seat(
             source,
             warnings: warnings.clone(),
         })?;
-    let readiness = facts.readiness(&cell.kind, &login, cell.launch.model.as_deref());
-    Ok(ResolvedSeat {
-        cell,
-        login,
-        isolation,
-        readiness,
-        team_name,
-        inferred_lane,
-        qualified_spec,
-        isolation_clamp: None,
-        permission_clamp: None,
-        yolo_sandbox: false,
-        warnings,
-    })
+    let mut seat = ResolvedSeat::plain(cell, login, team_name, warnings, ctx.machine, facts);
+    seat.inferred_lane = inferred_lane;
+    seat.qualified_spec = qualified_spec;
+    Ok(seat)
 }
 
 pub(super) struct LayoutPassRequest<'a> {
@@ -888,24 +1117,33 @@ pub(super) enum LayoutPassOutcome {
     Hold { reason: String, key: String },
 }
 
-fn extract_layout_seat_slots(
-    resolved: &crate::harness::plan::ResolvedLaunch,
-    effective_spec: Option<&str>,
+pub(super) struct LayoutSlotSource<'a> {
+    pub(super) layout: &'a LayoutSpec,
+    pub(super) teams: &'a crate::config::TeamsConfig,
+    pub(super) team_name: Option<&'a str>,
+    pub(super) effective_spec: Option<&'a str>,
+    pub(super) scope: ProfileScope,
+    pub(super) teams_scene: bool,
+}
+
+pub(super) fn extract_layout_seat_slots(
+    source: &LayoutSlotSource<'_>,
     effective: &LaunchAgents,
-    scope: ProfileScope,
     commands: &crate::config::CommandsConfig,
-    teams_scene: bool,
 ) -> (Vec<LayoutSeatSlot>, bool) {
-    let agent_cells: Vec<&AgentCell> = resolved.layout.agent_cells().collect();
+    let LayoutSlotSource {
+        layout,
+        teams,
+        team_name,
+        effective_spec,
+        scope,
+        teams_scene,
+    } = *source;
+    let agent_cells: Vec<&AgentCell> = layout.agent_cells().collect();
     let agent_count = agent_cells.len();
-    let total_cells: usize = resolved
-        .layout
-        .columns
-        .iter()
-        .map(|column| column.rows.len())
-        .sum();
+    let total_cells: usize = layout.columns.iter().map(|column| column.rows.len()).sum();
     let trimmed_spec = effective_spec.map(str::trim).filter(|raw| !raw.is_empty());
-    let whole_team = resolved.team_name.as_deref().filter(|team_name| {
+    let whole_team = team_name.filter(|team_name| {
         teams_scene
             || trimmed_spec.is_some_and(|raw| {
                 raw == *team_name
@@ -916,17 +1154,13 @@ fn extract_layout_seat_slots(
             })
     });
     if let Some(team_name) = whole_team
-        && let Some(team) = resolved.teams.0.get(team_name)
+        && let Some(team) = teams.0.get(team_name)
     {
         let mut slots = Vec::with_capacity(agent_count);
         if let Some(raw_layout) = team.layout.as_deref()
             && let Ok(structure) = crate::harness::spec::parse_layout_structure(raw_layout)
         {
-            let flat_cells = resolved
-                .layout
-                .columns
-                .iter()
-                .flat_map(|column| &column.rows);
+            let flat_cells = layout.columns.iter().flat_map(|column| &column.rows);
             for (word, cell) in structure.cells().zip(flat_cells) {
                 let Cell::Agent(agent_cell) = cell else {
                     continue;
@@ -952,8 +1186,7 @@ fn extract_layout_seat_slots(
                                         crate::config::split_profile_key(key),
                                         crate::config::ProfileKey::Repo(bare)
                                             if bare.split_once('.').is_some_and(|(team, _)| {
-                                                resolved
-                                                    .teams
+                                                teams
                                                     .0
                                                     .get(team)
                                                     .is_some_and(crate::config::Team::is_repo)
@@ -1015,11 +1248,7 @@ fn extract_layout_seat_slots(
         && let Ok(structure) = crate::harness::spec::parse_layout_structure(raw)
     {
         let profiles = effective.profiles_for(scope);
-        let flat_cells = resolved
-            .layout
-            .columns
-            .iter()
-            .flat_map(|column| &column.rows);
+        let flat_cells = layout.columns.iter().flat_map(|column| &column.rows);
         let mut slots = Vec::with_capacity(agent_count);
         for (word, cell) in structure.cells().zip(flat_cells) {
             let Cell::Agent(_) = cell else {
@@ -1149,12 +1378,16 @@ pub(super) fn resolve_layout_pass_with_chain(
         .map(|cell| (cell.launch.team.clone(), cell.launch.profile.clone()))
         .collect();
     let (slots, whole_team) = extract_layout_seat_slots(
-        &resolved,
-        effective_spec,
+        &LayoutSlotSource {
+            layout: &resolved.layout,
+            teams: &resolved.teams,
+            team_name: resolved.team_name.as_deref(),
+            effective_spec,
+            scope: pass.scope,
+            teams_scene: pass.teams_scene,
+        },
         effective,
-        pass.scope,
         &machine.agents.commands,
-        pass.teams_scene,
     );
     let base_budget = pass.budget.or(pass.seat.budget);
     let base_timeout = pass
@@ -1219,6 +1452,7 @@ pub(super) fn resolve_layout_pass_with_chain(
                     slot_index,
                     role,
                     non_empty_prompt.filter(|_| Some(slot_index) == prompt_seat_index),
+                    None,
                 )
             });
         let default_mode = pass
@@ -1233,6 +1467,7 @@ pub(super) fn resolve_layout_pass_with_chain(
                         slot_index,
                         slot,
                         base_request,
+                        base_state: LayoutSeatBase::Unfinalized,
                         cohort_cells: &cohort_cells,
                         team_name: resolved.team_name.as_deref(),
                         scope: pass.scope,

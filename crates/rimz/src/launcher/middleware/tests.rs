@@ -358,7 +358,7 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
         SeatRequest::for_profile("duo.worker"),
     ];
     let mut builder = SeatCtxBuilder::new(&input, Some("duo"), &base).unwrap();
-    let ctx0 = builder.seat_ctx(0, Some("lead"), Some("do work"));
+    let ctx0 = builder.seat_ctx(0, Some("lead"), Some("do work"), None);
     assert_eq!(ctx0["origin"], "workflow");
     assert_eq!(ctx0["loop"]["task"], "nightly");
     assert_eq!(ctx0["workflow"]["run"], "wf_1");
@@ -370,15 +370,27 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
     assert_eq!(ctx0["seat"]["index"], 0);
     assert_eq!(ctx0["seat"]["role"], "lead");
     assert_eq!(ctx0["seat"]["prompt"], "do work");
+    assert!(ctx0["seat"]["source"].is_null());
     assert_eq!(ctx0["now"], "2023-11-14T22:13:20Z");
 
     builder.record_plan(0, serde_json::json!({ "kind": "claude" }));
-    let ctx1 = builder.seat_ctx(1, Some("worker"), None);
+    let mut source_agent =
+        crate::testkit::agent_state("claude", "sess-1", jiff::Timestamp::UNIX_EPOCH);
+    source_agent.name = Some("bright-otter".to_owned());
+    source_agent.name_explicit = true;
+    source_agent.login = Some("work".parse().unwrap());
+    source_agent.profile = Some("~worker".to_owned());
+    let source_ctx = seat_source_context(&source_agent, std::slice::from_ref(&source_agent));
+    let ctx1 = builder.seat_ctx(1, Some("worker"), None, Some(&source_ctx));
     assert_eq!(ctx1["launch"]["seats"][0]["plan"]["kind"], "claude");
     assert!(ctx1["launch"]["seats"][1]["plan"].is_null());
     assert_eq!(ctx1["seat"]["index"], 1);
     assert_eq!(ctx1["seat"]["role"], "worker");
     assert!(ctx1["seat"]["prompt"].is_null());
+    assert_eq!(ctx1["seat"]["source"]["address"], "@bright-otter");
+    assert_eq!(ctx1["seat"]["source"]["kind"], "claude");
+    assert_eq!(ctx1["seat"]["source"]["account"], "work");
+    assert_eq!(ctx1["seat"]["source"]["profile"], "worker");
 }
 
 #[test]
@@ -403,10 +415,12 @@ fn build_launch_ctx_input_skips_launch_paths_on_empty_chain() {
         fire_env: None,
         has_loop_fire: false,
         caller: None,
-        cwd: None,
-        workspace: &workspace,
-        worktree_config: &worktree_config,
-        worktree_name,
+        paths: LaunchCtxPaths::Pending {
+            cwd: None,
+            workspace: &workspace,
+            worktree_config: &worktree_config,
+            worktree_name,
+        },
         now,
     };
 

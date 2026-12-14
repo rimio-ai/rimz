@@ -228,6 +228,31 @@ fn caller_context(agent: &AgentState) -> CallerContext {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SeatSourceContext {
+    address: String,
+    kind: String,
+    account: String,
+    profile: Option<String>,
+}
+
+pub(super) fn seat_source_context(agent: &AgentState, peers: &[AgentState]) -> SeatSourceContext {
+    let peer_refs: Vec<&AgentState> = peers
+        .iter()
+        .filter(|peer| !peer.is_provider_subagent())
+        .collect();
+    SeatSourceContext {
+        address: crate::address::agent_handle(agent, &peer_refs, true),
+        kind: agent.kind.to_string(),
+        account: agent.login.clone().unwrap_or_default().to_string(),
+        profile: agent
+            .profile
+            .as_deref()
+            .map(crate::config::public_profile_name)
+            .map(str::to_owned),
+    }
+}
+
 fn launch_paths(
     cwd: Option<&Path>,
     workspace: &crate::ResolvedWorkspace,
@@ -251,6 +276,19 @@ fn launch_paths(
     Ok((launch_cwd, checkout, worktree_name.map(str::to_owned)))
 }
 
+pub(super) enum LaunchCtxPaths<'a> {
+    Pending {
+        cwd: Option<&'a Path>,
+        workspace: &'a crate::ResolvedWorkspace,
+        worktree_config: &'a WorktreeConfig,
+        worktree_name: Option<&'a str>,
+    },
+    Settled {
+        checkout: &'a Path,
+        worktree_name: Option<&'a str>,
+    },
+}
+
 pub(super) struct LaunchCtxParams<'a> {
     pub(super) starter: Starter,
     pub(super) workflow_pin: Option<&'a crate::store::workflow_run::Pin>,
@@ -258,10 +296,7 @@ pub(super) struct LaunchCtxParams<'a> {
     pub(super) fire_env: Option<&'a crate::harness::loop_task::FireEnv>,
     pub(super) has_loop_fire: bool,
     pub(super) caller: Option<&'a AgentState>,
-    pub(super) cwd: Option<&'a Path>,
-    pub(super) workspace: &'a crate::ResolvedWorkspace,
-    pub(super) worktree_config: &'a WorktreeConfig,
-    pub(super) worktree_name: Option<&'a str>,
+    pub(super) paths: LaunchCtxPaths<'a>,
     pub(super) now: jiff::Timestamp,
 }
 
@@ -283,6 +318,28 @@ pub(super) fn build_launch_ctx_input(
     if chain.is_empty() {
         return Ok(None);
     }
+    let (cwd, checkout, worktree) = match params.paths {
+        LaunchCtxPaths::Pending {
+            cwd,
+            workspace,
+            worktree_config,
+            worktree_name,
+        } => launch_paths(cwd, workspace, worktree_config, worktree_name)?,
+        LaunchCtxPaths::Settled {
+            checkout,
+            worktree_name,
+        } => {
+            let checkout =
+                std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
+            let worktree = worktree_name.map(str::to_owned).or_else(|| {
+                crate::worktree::read_marker_for_worktree(&checkout)
+                    .ok()
+                    .flatten()
+                    .map(|marker| marker.name)
+            });
+            (checkout.clone(), checkout, worktree)
+        }
+    };
     let workflow = resolve_workflow_context(params.workflow_pin);
     let loop_task = params
         .loop_task
@@ -295,12 +352,6 @@ pub(super) fn build_launch_ctx_input(
         params.caller.is_some(),
     );
     let caller = params.caller.map(caller_context);
-    let (cwd, checkout, worktree) = launch_paths(
-        params.cwd,
-        params.workspace,
-        params.worktree_config,
-        params.worktree_name,
-    )?;
     Ok(Some(LaunchCtxInput {
         origin,
         loop_task,
@@ -342,7 +393,13 @@ impl<'a> SeatCtxBuilder<'a> {
         }
     }
 
-    pub(super) fn seat_ctx(&self, index: usize, role: Option<&str>, prompt: Option<&str>) -> Value {
+    pub(super) fn seat_ctx(
+        &self,
+        index: usize,
+        role: Option<&str>,
+        prompt: Option<&str>,
+        source: Option<&SeatSourceContext>,
+    ) -> Value {
         let seats: Vec<Value> = self
             .seats
             .iter()
@@ -373,6 +430,12 @@ impl<'a> SeatCtxBuilder<'a> {
                 "index": index,
                 "role": role,
                 "prompt": prompt,
+                "source": source.map(|source| json!({
+                    "address": source.address,
+                    "kind": source.kind,
+                    "account": source.account,
+                    "profile": source.profile,
+                })),
             },
             "now": self.input.now.to_string(),
         })

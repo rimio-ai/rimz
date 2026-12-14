@@ -2280,7 +2280,17 @@ pub(crate) fn finalize_launch_cell(
     cohort_cells: &[(Option<String>, Option<String>)],
     warnings: &mut Vec<LaunchFinalizeWarning>,
 ) -> std::result::Result<(), LaunchFinalizeError> {
-    finalize_agent_cell(cell, options, false, warnings)?;
+    let max_turns_err = match finalize_agent_cell(cell, options, false, warnings) {
+        Ok(()) => None,
+        Err(LaunchFinalizeError::UnsupportedMaxTurns {
+            agent,
+            warnings: carried,
+        }) => {
+            *warnings = carried;
+            Some(agent)
+        }
+        Err(err) => return Err(err),
+    };
     if let Some(policy) = options.smart_compact {
         policy.append_warnings(cell, cohort_cells, warnings);
     }
@@ -2300,19 +2310,11 @@ pub(crate) fn finalize_launch_cell(
             stamp: stamp.as_ref().clone(),
         });
     }
-    if let Some(limit) = options.max_turns {
-        let adapter = crate::agents::find_definition(&cell.kind).ok_or_else(|| {
-            LaunchFinalizeError::UnknownAdapter {
-                kind: cell.kind.to_string(),
-            }
-        })?;
-        let Some(turn_args) = adapter.spec().launch.max_turns_args(limit) else {
-            return Err(LaunchFinalizeError::UnsupportedMaxTurns {
-                agent: adapter.spec().kind,
-                warnings: std::mem::take(warnings),
-            });
-        };
-        cell.args.extend(turn_args);
+    if let Some(agent) = max_turns_err {
+        return Err(LaunchFinalizeError::UnsupportedMaxTurns {
+            agent,
+            warnings: std::mem::take(warnings),
+        });
     }
     Ok(())
 }
@@ -2352,7 +2354,7 @@ pub fn finalize_launch_layout(
     Ok(warnings)
 }
 
-pub(super) fn finalize_agent_cell(
+pub(crate) fn finalize_agent_cell(
     cell: &mut AgentCell,
     options: LaunchFinalizeOptions<'_>,
     is_resume: bool,
@@ -2548,6 +2550,18 @@ pub(super) fn finalize_agent_cell(
             .as_ref()
             .and_then(|record| record.loop_section.clone()),
     }));
+    if let Some(limit) = options.max_turns {
+        let adapter = adapter.ok_or_else(|| LaunchFinalizeError::UnknownAdapter {
+            kind: cell.kind.to_string(),
+        })?;
+        let Some(turn_args) = adapter.spec().launch.max_turns_args(limit) else {
+            return Err(LaunchFinalizeError::UnsupportedMaxTurns {
+                agent: adapter.spec().kind,
+                warnings: std::mem::take(warnings),
+            });
+        };
+        cell.args.extend(turn_args);
+    }
     Ok(())
 }
 

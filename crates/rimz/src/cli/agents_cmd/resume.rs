@@ -803,58 +803,62 @@ pub(super) fn resume_lane(
     });
     let selector = lane_selector(scope, workspace.worktree_root == workspace.project_root);
     let scoped = matches!(selector, LaneResumeSelector::Scope(_));
-    let mut action = match plan_lane_resume(
-        LaneResumeRequest {
-            selector,
-            fresh,
-            agents: &projection.agents,
-            worktrees: &worktrees,
-            current_root: &workspace.worktree_root,
-            project_root: &workspace.project_root,
-            workspace_id: &workspace.workspace_id,
-            max: machine_config.resume.max,
-            rimz_bin: &rimz::proc::rimz_exe(),
-            runtime: store.runtime_paths(),
-            accounts: &machine_config.accounts,
-        },
-        Path::is_dir,
-        resume_session_present,
-        rimz::store::runtime::agent_liveness,
-        |path| match &room_accounts {
-            Ok(logins) => discover_lane_sessions(path, &machine_config.accounts, logins),
-            Err(error) => {
-                if !warned_room_accounts {
-                    warned_room_accounts = true;
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "rimz: skipping local session discovery: {error}"
+    let rimz_bin = rimz::proc::rimz_exe();
+    let mut plan_action =
+        |agents: &[rimz::agents::AgentState], worktrees: &[rimz::harness::resume::LaneWorktree]| {
+            plan_lane_resume(
+                LaneResumeRequest {
+                    selector: selector.clone(),
+                    fresh,
+                    agents,
+                    worktrees,
+                    current_root: &workspace.worktree_root,
+                    project_root: &workspace.project_root,
+                    workspace_id: &workspace.workspace_id,
+                    max: machine_config.resume.max,
+                    rimz_bin: &rimz_bin,
+                    runtime: store.runtime_paths(),
+                    accounts: &machine_config.accounts,
+                },
+                Path::is_dir,
+                resume_session_present,
+                rimz::store::runtime::agent_liveness,
+                |path| match &room_accounts {
+                    Ok(logins) => discover_lane_sessions(path, &machine_config.accounts, logins),
+                    Err(error) => {
+                        if !warned_room_accounts {
+                            warned_room_accounts = true;
+                            let _ = writeln!(
+                                std::io::stderr(),
+                                "rimz: skipping local session discovery: {error}"
+                            );
+                        }
+                        Vec::new()
+                    }
+                },
+                || {
+                    let availability = rimz::harness::plan::LaunchAvailability::read_for(
+                        store.runtime_paths(),
+                        store.paths(),
+                        &machine_config,
+                        jiff::Timestamp::now(),
+                        agents
+                            .iter()
+                            .filter(|agent| agent.parent_agent_id.is_none())
+                            .map(rimz::agents::AgentState::login_key),
                     );
-                }
-                Vec::new()
-            }
-        },
-        || {
-            let availability = rimz::harness::plan::LaunchAvailability::read_for(
-                store.runtime_paths(),
-                store.paths(),
-                &machine_config,
-                jiff::Timestamp::now(),
-                projection
-                    .agents
-                    .iter()
-                    .filter(|agent| agent.parent_agent_id.is_none())
-                    .map(rimz::agents::AgentState::login_key),
-            );
-            LaneRestoreConfig::load(
-                &machine_config,
-                &workspace.project_root,
-                move |kind, login, model| availability.unavailable_for(kind, login, model),
+                    LaneRestoreConfig::load(
+                        &machine_config,
+                        &workspace.project_root,
+                        move |kind, login, model| availability.unavailable_for(kind, login, model),
+                    )
+                    .map_err(|error| LaneResumeError::RestoreConfig {
+                        message: error.to_string(),
+                    })
+                },
             )
-            .map_err(|error| LaneResumeError::RestoreConfig {
-                message: error.to_string(),
-            })
-        },
-    ) {
+        };
+    let mut action = match plan_action(&projection.agents, &worktrees) {
         Ok(action) => action,
         Err(LaneResumeError::Unknown { scope }) if scoped => {
             let lanes =
@@ -883,10 +887,42 @@ pub(super) fn resume_lane(
         Err(error) => return Err(error.into()),
     };
 
-    if let LaneResumeAction::RestoreClosed { plan, .. } = &action
+    let mut fresh_seats = Vec::new();
+    let mut waited = false;
+    if let LaneResumeAction::RestoreClosed { plan, .. } = &mut action
         && plan.has_fresh_seats()
     {
         machine_config.require_readable_core_for_launch()?;
+        let launch_caller = caller
+            .as_ref()
+            .map(|caller| {
+                rimz::harness::ancestry::resolve_launch_caller(&projection.agents, caller)
+            })
+            .transpose()?;
+        let (seats, did_wait) = rimz::launcher::resolve_lane_fresh_seats(
+            &workspace,
+            &store,
+            &machine_config,
+            launch_caller,
+            plan,
+            &mut crate::cli::launch_interaction::CliInteraction,
+        )?;
+        fresh_seats = seats;
+        waited = did_wait;
+    }
+    if waited {
+        let refreshed_projection = store
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .context("reading audit agent rollup")?;
+        let refreshed_worktrees = local_worktrees(&workspace)?;
+        let refreshed = plan_action(&refreshed_projection.agents, &refreshed_worktrees)?;
+        if !matches!(
+            &refreshed,
+            LaneResumeAction::RestoreClosed { plan, .. } if plan.has_fresh_seats()
+        ) {
+            action = refreshed;
+            fresh_seats.clear();
+        }
     }
 
     let cwd = match &action {
@@ -984,14 +1020,24 @@ pub(super) fn resume_lane(
                 rimz::agents::session_login(kind, login_name.as_ref(), &machine_config.accounts)?;
             preflight_target(&cwd, repo_root.as_deref(), &login, None)?;
         }
-        plan.pin_fresh_logins(|kind| {
-            let logins = room_accounts
-                .as_ref()
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            let login = logins.login(kind, &machine_config.accounts)?;
-            preflight_target(&cwd, repo_root.as_deref(), &login, None)?;
-            Ok(login.name().clone())
-        })?;
+        for seat in &fresh_seats {
+            let adapter = rimz::agents::find_definition(seat.cell.kind.as_str())
+                .with_context(|| format!("unknown agent kind `{}`", seat.cell.kind))?;
+            rimz::sandbox::preflight_launch(
+                seat.isolation,
+                &seat.cell.kind,
+                seat.cell.skills.is_some(),
+                adapter.manual_skill(),
+            )?;
+            rimz::harness::plan::ResumeLaunchPosture::from(&seat.cell)
+                .validate_fresh_agent_file_lists(&seat.cell.kind)?;
+            let seat_repo_root = if seat.cwd == cwd {
+                repo_root.clone()
+            } else {
+                workspace.at_launch_dir(&seat.cwd)?.cwd_project_root
+            };
+            preflight_target(&seat.cwd, seat_repo_root.as_deref(), &seat.login, None)?;
+        }
     }
 
     match action {

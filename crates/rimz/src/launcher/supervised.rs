@@ -477,10 +477,12 @@ pub(super) fn prepare(
                         fire_env: fire_env.as_ref(),
                         has_loop_fire,
                         caller: caller.as_ref(),
-                        cwd: cwd.as_deref().or(args.workflow_base.as_deref()),
-                        workspace: &workspace,
-                        worktree_config: &machine_config.agents.worktree,
-                        worktree_name: worktree_name.as_deref(),
+                        paths: middleware::LaunchCtxPaths::Pending {
+                            cwd: cwd.as_deref().or(args.workflow_base.as_deref()),
+                            workspace: &workspace,
+                            worktree_config: &machine_config.agents.worktree,
+                            worktree_name: worktree_name.as_deref(),
+                        },
                         now: attempt_now,
                     },
                 )?;
@@ -642,10 +644,12 @@ pub(super) fn prepare(
                         fire_env: fire_env.as_ref(),
                         has_loop_fire,
                         caller: plan_caller,
-                        cwd: cwd.as_deref(),
-                        workspace: &workspace,
-                        worktree_config: &machine_config.agents.worktree,
-                        worktree_name: worktree_name.as_deref(),
+                        paths: middleware::LaunchCtxPaths::Pending {
+                            cwd: cwd.as_deref(),
+                            workspace: &workspace,
+                            worktree_config: &machine_config.agents.worktree,
+                            worktree_name: worktree_name.as_deref(),
+                        },
                         now: attempt_now,
                     },
                 )?;
@@ -656,7 +660,7 @@ pub(super) fn prepare(
                             seat_team.as_deref(),
                             std::slice::from_ref(&base_request),
                         )?;
-                        builder.seat_ctx(0, seat_role.as_deref(), non_empty_prompt)
+                        builder.seat_ctx(0, seat_role.as_deref(), non_empty_prompt, None)
                     }
                     None => serde_json::Value::Null,
                 };
@@ -667,86 +671,85 @@ pub(super) fn prepare(
                     base_request.profile.as_deref(),
                 );
                 let outcome = middleware::evaluate_seat(
-                        &chain,
-                        &label,
-                        &base_request,
-                        &seat_ctx,
-                        |seat_req| {
-                            if !request.subagent && seat_req.timeout != base_request.timeout {
-                                return Err(seat_resolver::ResolveSeatError::plain(
-                                    anyhow::anyhow!(
-                                        "`timeout` is launch context on a non-subagent supervised run and cannot be changed"
-                                    ),
-                                ));
+                    &chain,
+                    &label,
+                    &base_request,
+                    &seat_ctx,
+                    |seat_req| {
+                        if !request.subagent && seat_req.timeout != base_request.timeout {
+                            return Err(seat_resolver::launch_context_error(
+                                "timeout",
+                                "a non-subagent supervised run",
+                            ));
+                        }
+                        let (effective_req, next_embedded) = if request.subagent {
+                            let raw = seat_req.profile.as_deref().unwrap_or_default();
+                            let sub = resolve_subagent_request(
+                                raw,
+                                plan_caller,
+                                &effective,
+                                &machine_config.agents.commands,
+                            )
+                            .map_err(|msg| {
+                                seat_resolver::ResolveSeatError::plain(anyhow::Error::msg(msg))
+                            })?;
+                            let mut next_req = seat_req.clone();
+                            if sub.spec.as_ref() != raw {
+                                next_req.profile = Some(sub.spec.into_owned());
                             }
-                            let (effective_req, next_embedded) = if request.subagent {
-                                let raw = seat_req.profile.as_deref().unwrap_or_default();
-                                let sub = resolve_subagent_request(
-                                    raw,
-                                    plan_caller,
-                                    &effective,
-                                    &machine_config.agents.commands,
-                                )
-                                .map_err(|msg| {
-                                    seat_resolver::ResolveSeatError::plain(anyhow::Error::msg(msg))
-                                })?;
-                                let mut next_req = seat_req.clone();
-                                if sub.spec.as_ref() != raw {
-                                    next_req.profile = Some(sub.spec.into_owned());
+                            (std::borrow::Cow::Owned(next_req), sub.embedded)
+                        } else {
+                            (
+                                std::borrow::Cow::Borrowed(seat_req),
+                                crate::harness::plan::EmbeddedAdmission::None,
+                            )
+                        };
+                        let seat = seat_resolver::resolve_seat(
+                            &effective_req,
+                            seat_resolver::SeatContext::Supervised(
+                                seat_resolver::SupervisedSeatContext {
+                                    prompt: &request.prompt,
+                                    subagent: request.subagent,
+                                    subagent_profile: request.subagent_profile,
+                                    background: request.background,
+                                    team_seat_alone: request.team_seat_alone,
+                                    call: request.call.as_ref(),
+                                    knobs: &knobs,
+                                    caller: plan_caller,
+                                    lane: team_lane,
+                                    parent_isolation,
+                                    machine: &machine_config,
+                                    effective: &effective,
+                                    embedded: next_embedded,
+                                },
+                            ),
+                            &facts,
+                        )?;
+                        let deadline_ladder = if request.subagent {
+                            match resolve_deadline_ladder(
+                                seat_req.timeout,
+                                request.warn.as_deref(),
+                                request.grace,
+                                seat.cell.timeout,
+                                &machine_config.agents.subagents,
+                                attempt_now,
+                            ) {
+                                Ok(ladder) => Some(ladder),
+                                Err(source) => {
+                                    return Err(seat_resolver::ResolveSeatError {
+                                        source,
+                                        warnings: seat.warnings,
+                                    });
                                 }
-                                (std::borrow::Cow::Owned(next_req), sub.embedded)
-                            } else {
-                                (
-                                    std::borrow::Cow::Borrowed(seat_req),
-                                    crate::harness::plan::EmbeddedAdmission::None,
-                                )
-                            };
-                            let seat = seat_resolver::resolve_seat(
-                                &effective_req,
-                                seat_resolver::SeatContext::Supervised(
-                                    seat_resolver::SupervisedSeatContext {
-                                        prompt: &request.prompt,
-                                        subagent: request.subagent,
-                                        subagent_profile: request.subagent_profile,
-                                        background: request.background,
-                                        team_seat_alone: request.team_seat_alone,
-                                        call: request.call.as_ref(),
-                                        knobs: &knobs,
-                                        caller: plan_caller,
-                                        lane: team_lane,
-                                        parent_isolation,
-                                        machine: &machine_config,
-                                        effective: &effective,
-                                        embedded: next_embedded,
-                                    },
-                                ),
-                                &facts,
-                            )?;
-                            let deadline_ladder = if request.subagent {
-                                match resolve_deadline_ladder(
-                                    seat_req.timeout,
-                                    request.warn.as_deref(),
-                                    request.grace,
-                                    seat.cell.timeout,
-                                    &machine_config.agents.subagents,
-                                    attempt_now,
-                                ) {
-                                    Ok(ladder) => Some(ladder),
-                                    Err(source) => {
-                                        return Err(seat_resolver::ResolveSeatError {
-                                            source,
-                                            warnings: seat.warnings,
-                                        });
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            let fields = middleware::build_plan_fields(&seat);
-                            Ok(((seat, deadline_ladder), fields))
-                        },
-                    )
-                    .map_err(|err| emit_resolve_error(err, interaction))?;
+                            }
+                        } else {
+                            None
+                        };
+                        let fields = middleware::build_plan_fields(&seat);
+                        Ok(((seat, deadline_ladder), fields))
+                    },
+                )
+                .map_err(|err| emit_resolve_error(err, interaction))?;
                 let ((resolved, deadline_ladder), accepted_seat, change_notice) = match outcome {
                     middleware::SeatEvalOutcome::Hold { reason, key } => {
                         return Ok(start_gate::AttemptStep::Hold { reason, key });
