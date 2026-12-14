@@ -5,12 +5,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+
 use super::spend::{ClaudeSpendState, claude_config_dirs_from, parse_claude_spend_with_retention};
 use super::statusline::{self, RestingTurnOutcome};
 use super::{
     TranscriptUsageScope, TranscriptUsageSource, managed_pricing, read_transcript_tail_with_status,
     usage_from_tail_or_retry,
 };
+use crate::agents::context::reading::{ContextReading, Occupancy};
 use crate::agents::pricing;
 use crate::agents::spending::SpendUpdate;
 use crate::agents::{
@@ -84,10 +87,15 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     Some(LocalContextRefresh {
         context: LocalContextPatch {
             fast: usage.fast.map_or(FieldPatch::Keep, FieldPatch::Set),
-            post_compaction_tokens: match usage.source {
-                TranscriptUsageSource::Boundary => usage
-                    .total_tokens
-                    .map_or(FieldPatch::Clear, FieldPatch::Set),
+            post_compaction_estimate: match usage.source {
+                TranscriptUsageSource::Boundary => {
+                    usage.total_tokens.map_or(FieldPatch::Clear, |tokens| {
+                        FieldPatch::Set(ContextReading::post_compaction_estimate(
+                            Occupancy::tokens(tokens),
+                            Timestamp::UNIX_EPOCH,
+                        ))
+                    })
+                }
                 TranscriptUsageSource::Usage | TranscriptUsageSource::Fresh => FieldPatch::Clear,
                 TranscriptUsageSource::Unknown => FieldPatch::Keep,
             },

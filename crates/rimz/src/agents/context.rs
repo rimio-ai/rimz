@@ -228,9 +228,13 @@ pub struct AgentContext {
     /// [`latest_unstopped_rest`](Self::latest_unstopped_rest).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unstopped_rest_at: Option<Timestamp>,
-    /// Provider-reported occupancy after compaction, before a measured call.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub post_compaction_tokens: Option<u64>,
+    #[serde(
+        default,
+        alias = "post_compaction_tokens",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_post_compaction_estimate"
+    )]
+    pub post_compaction_estimate: Option<AgentTokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<AgentTokenUsage>,
     /// Local catalog facts; retained across rich refreshes and ignored after a model switch.
@@ -365,6 +369,29 @@ impl TurnSettle {
     }
 }
 
+fn deserialize_post_compaction_estimate<'de, D>(
+    deserializer: D,
+) -> Result<Option<AgentTokenUsage>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Usage(Box<AgentTokenUsage>),
+        LegacyTokens(u64),
+    }
+
+    Ok(
+        Option::<Wire>::deserialize(deserializer)?.map(|wire| match wire {
+            Wire::Usage(usage) => *usage,
+            Wire::LegacyTokens(tokens) => {
+                AgentTokenUsage::from_legacy_post_compaction_tokens(tokens)
+            }
+        }),
+    )
+}
+
 impl Default for AgentContext {
     fn default() -> Self {
         Self {
@@ -386,7 +413,7 @@ impl Default for AgentContext {
             last_cache_write: None,
             recorded_request_at: None,
             unstopped_rest_at: None,
-            post_compaction_tokens: None,
+            post_compaction_estimate: None,
             tokens: None,
             model_context_limits: None,
             rate_limits: None,
@@ -464,12 +491,10 @@ impl AgentContext {
             .and_then(AgentTokenUsage::reading)
             .filter(|reading| reading.is_estimate())
             .or_else(|| {
-                self.post_compaction_tokens.map(|tokens| {
-                    reading::ContextReading::post_compaction_estimate(
-                        reading::Occupancy::tokens(tokens),
-                        self.observed_at,
-                    )
-                })
+                self.post_compaction_estimate
+                    .as_ref()
+                    .and_then(|usage| usage.decode_reading(self.observed_at).reading)
+                    .filter(|reading| reading.is_estimate())
             })
     }
 
@@ -590,7 +615,7 @@ pub struct LocalContextPatch {
     pub cost: FieldPatch<AgentCost>,
     pub last_cache_write: FieldPatch<CacheWriteRetention>,
     pub recorded_request_at: FieldPatch<Timestamp>,
-    pub post_compaction_tokens: FieldPatch<u64>,
+    pub post_compaction_estimate: FieldPatch<reading::ContextReading>,
     pub turn_error: FieldPatch<AgentTurnError>,
     pub settle: FieldPatch<TurnSettle>,
     pub permission_settle: FieldPatch<PermissionSettle>,
@@ -675,8 +700,17 @@ impl LocalContextPatch {
         self.last_cache_write.apply(&mut context.last_cache_write);
         self.recorded_request_at
             .apply(&mut context.recorded_request_at);
-        self.post_compaction_tokens
-            .apply(&mut context.post_compaction_tokens);
+        match self.post_compaction_estimate {
+            FieldPatch::Keep => {}
+            FieldPatch::Set(reading) => {
+                let mut usage = AgentTokenUsage::from_reading(reading);
+                if reading.observed_at() == Timestamp::UNIX_EPOCH {
+                    usage.set_reading_observed_at(observed_at);
+                }
+                context.post_compaction_estimate = Some(usage);
+            }
+            FieldPatch::Clear => context.post_compaction_estimate = None,
+        }
         let prior_turn_error = context.turn_error.clone();
         let sets_turn_error = !self.turn_error.is_keep();
         self.turn_error.apply(&mut context.turn_error);

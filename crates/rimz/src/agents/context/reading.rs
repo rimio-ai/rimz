@@ -274,7 +274,7 @@ impl ContextReading {
         }
     }
 
-    pub(in crate::agents) const fn post_compaction_estimate(
+    pub(crate) const fn post_compaction_estimate(
         occupancy: Occupancy,
         observed_at: Timestamp,
     ) -> Self {

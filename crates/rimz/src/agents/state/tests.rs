@@ -983,7 +983,12 @@ fn post_compaction_sidecar_estimate_feeds_thresholds_only_during_the_fold_gap() 
     let mut agent = test_agent(AgentStatus::Idle, 1_000);
     agent.usage.context_window = Some(200_000);
     let mut context = AgentContext::new("claude", Timestamp::UNIX_EPOCH);
-    context.post_compaction_tokens = Some(14_786);
+    context.post_compaction_estimate = Some(crate::agents::AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::post_compaction_estimate(
+            crate::agents::context::reading::Occupancy::tokens(14_786),
+            Timestamp::UNIX_EPOCH,
+        ),
+    ));
     context.tokens =
         Some(crate::agents::AgentTokenUsage::default().with_context_window(Some(1_000_000)));
     agent.compacted_unmeasured = true;

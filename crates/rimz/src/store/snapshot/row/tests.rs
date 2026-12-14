@@ -1099,7 +1099,7 @@ fn context_with_cost(total_cost_usd: f64) -> AgentContext {
         last_cache_write: None,
         recorded_request_at: None,
         unstopped_rest_at: None,
-        post_compaction_tokens: None,
+        post_compaction_estimate: None,
         source: "claude".to_owned(),
         session_name: None,
         session_preview: None,
@@ -1156,7 +1156,12 @@ fn post_compaction_sidecar_estimate_projects_only_into_an_unmeasured_card_withou
     let mut agent = AgentState::stub("claude", "s1", AgentStatus::Idle);
     let mut context =
         context_with_tokens(AgentTokenUsage::default().with_context_window(Some(1_000_000)));
-    context.post_compaction_tokens = Some(14_786);
+    context.post_compaction_estimate = Some(AgentTokenUsage::from_reading(
+        crate::agents::context::reading::ContextReading::post_compaction_estimate(
+            crate::agents::context::reading::Occupancy::tokens(14_786),
+            row_time(),
+        ),
+    ));
     agent.compacted_unmeasured = true;
     agent.usage.run_total_tokens = Some(900_000);
     agent.attach_context(Some(context));

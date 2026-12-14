@@ -33,6 +33,15 @@ impl AgentTokenUsage {
         usage
     }
 
+    pub(super) fn from_legacy_post_compaction_tokens(tokens: u64) -> Self {
+        Self {
+            current_context_tokens: Some(tokens),
+            reading_shape: Some(reading::ReadingShapeMarker::OccupancyProviderFigure),
+            reading_is_estimate: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn cleared(observed_at: Timestamp) -> Self {
         let mut usage = Self::default();
         usage.clear_reading_at(observed_at);

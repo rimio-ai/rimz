@@ -1906,7 +1906,9 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
     );
 
     let mut ctx_with_est = AgentContext::new("claude", t(35));
-    ctx_with_est.post_compaction_tokens = Some(14_786);
+    ctx_with_est.post_compaction_estimate = Some(AgentTokenUsage::from_reading(
+        ContextReading::post_compaction_estimate(Occupancy::tokens(14_786), t(35)),
+    ));
     assert_eq!(
         ctx_with_est.post_compaction_estimate_reading(),
         Some(ContextReading::post_compaction_estimate(

@@ -2524,12 +2524,17 @@ fn post_compaction_sidecar_estimate_renders_the_same_frame_as_a_fold_estimate() 
     claude.compacted_unmeasured = true;
     for (tokens, window) in [(45_786, 200_000), (45_786, 1_000_000), (6_092, 1_000_000)] {
         let mut context = claude_context(fixed_now());
-        context.post_compaction_tokens = Some(tokens);
+        context.post_compaction_estimate = Some(AgentTokenUsage::from_reading(
+            crate::agents::context::reading::ContextReading::post_compaction_estimate(
+                crate::agents::context::reading::Occupancy::tokens(tokens),
+                fixed_now(),
+            ),
+        ));
         context.tokens = Some(AgentTokenUsage::default().with_context_window(Some(window)));
         claude.attach_context(Some(context));
         let sidecar = snapshot_with(vec![claude.clone()]);
         let mut fold = claude.clone();
-        fold.context.as_mut().unwrap().post_compaction_tokens = None;
+        fold.context.as_mut().unwrap().post_compaction_estimate = None;
         fold.usage = crate::agents::AgentUsageSummary::from_tokens(tokens)
             .with_context_window(Some(window))
             .merge(None, None);
