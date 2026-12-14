@@ -107,7 +107,7 @@ impl Candidate {
 pub(crate) enum CompletionErr {
     #[error("no active room context")]
     NoRoom,
-    #[error("{0}")]
+    #[error(transparent)]
     Failed(#[from] anyhow::Error),
 }
 
@@ -315,14 +315,14 @@ pub(crate) fn candidates(
             ))
         }
         CompleterId::QueuedMessageIds => queued_message_ids_from(require_room(ctx)?),
-        CompleterId::AllMessageIds => all_message_ids_from(require_room(ctx)?),
+        CompleterId::AllMessageIds => all_message_ids_from(require_room(ctx)?, false),
         CompleterId::LoopTasks => loop_tasks_from(ctx),
         CompleterId::AgentSpecs => Ok(agent_specs_from(resolve_machine_config(ctx)?.as_ref())),
         CompleterId::SubagentProfiles => Ok(subagent_profiles_from(
             resolve_machine_config(ctx)?.as_ref(),
         )),
         CompleterId::TeamNames => Ok(team_names_from(resolve_machine_config(ctx)?.as_ref())),
-        CompleterId::AgentRefs => agent_refs_from(require_room(ctx)?),
+        CompleterId::AgentRefs => agent_refs_from(require_room(ctx)?, false),
         CompleterId::PaneTargets => Ok(pane_targets_from(require_room(ctx)?)),
         CompleterId::Worktrees => {
             let root = ctx
@@ -336,14 +336,12 @@ pub(crate) fn candidates(
         }
         CompleterId::Channels => {
             let room = require_room(ctx)?;
-            let worktrees = rimz::worktree::discover_owned(&room.workspace.project_root)
-                .map_err(anyhow::Error::from)?;
+            let worktrees = discover_owned_lenient_not_repo(&room.workspace.project_root)?;
             Ok(launch_channels(&room.snapshot.agents, &worktrees))
         }
         CompleterId::ScopeNames => {
             let room = require_room(ctx)?;
-            let worktrees = rimz::worktree::discover_owned(&room.workspace.project_root)
-                .map_err(anyhow::Error::from)?;
+            let worktrees = discover_owned_lenient_not_repo(&room.workspace.project_root)?;
             Ok(scope_candidates(&room.snapshot.agents, &worktrees))
         }
         CompleterId::TranscriptTargets => Ok(transcript_targets_from(require_room(ctx)?)),
@@ -506,14 +504,21 @@ pub(crate) fn queued_message_ids() -> Vec<CompletionCandidate> {
     to_clap(queued_message_ids_from(&context).unwrap_or_default())
 }
 
-fn all_message_ids_from(context: &RoomContext) -> Result<Vec<Candidate>, CompletionErr> {
-    let mut messages = context.store.list_messages().map_err(anyhow::Error::from)?;
-    messages.extend(
-        context
-            .store
-            .list_message_history()
-            .map_err(anyhow::Error::from)?,
-    );
+fn all_message_ids_from(
+    context: &RoomContext,
+    lenient: bool,
+) -> Result<Vec<Candidate>, CompletionErr> {
+    let mut messages = match context.store.list_messages() {
+        Ok(messages) => messages,
+        Err(_) if lenient => Vec::new(),
+        Err(err) => return Err(anyhow::Error::from(err).into()),
+    };
+    let history = match context.store.list_message_history() {
+        Ok(history) => history,
+        Err(_) if lenient => Vec::new(),
+        Err(err) => return Err(anyhow::Error::from(err).into()),
+    };
+    messages.extend(history);
     messages.sort_by_key(|message| message.message_id.to_string());
     messages.dedup_by(|left, right| left.message_id == right.message_id);
     Ok(messages
@@ -527,11 +532,15 @@ fn all_message_ids_from(context: &RoomContext) -> Result<Vec<Candidate>, Complet
         .collect())
 }
 
+fn all_message_ids_shell(context: &RoomContext) -> Vec<Candidate> {
+    all_message_ids_from(context, true).unwrap_or_default()
+}
+
 pub(crate) fn all_message_ids() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    to_clap(all_message_ids_from(&context).unwrap_or_default())
+    to_clap(all_message_ids_shell(&context))
 }
 
 fn message_target(message: &rimz::store::message::MessageRecord) -> String {
@@ -669,9 +678,13 @@ fn launch_specs_from(
     candidates
 }
 
-fn agent_refs_from(context: &RoomContext) -> Result<Vec<Candidate>, CompletionErr> {
+fn agent_refs_from(context: &RoomContext, lenient: bool) -> Result<Vec<Candidate>, CompletionErr> {
     let mut candidates = handles_from_agents(&context.snapshot.agents, context.snapshot.now);
-    let runs = rimz::harness::run::list(context.store.paths()).map_err(anyhow::Error::from)?;
+    let runs = match rimz::harness::run::list(context.store.paths()) {
+        Ok(runs) => runs,
+        Err(_) if lenient => Vec::new(),
+        Err(err) => return Err(anyhow::Error::from(err).into()),
+    };
     candidates.extend(runs.into_iter().filter_map(|run| {
         let name = run.agent_name?;
         Some(Candidate::with_help(
@@ -682,24 +695,15 @@ fn agent_refs_from(context: &RoomContext) -> Result<Vec<Candidate>, CompletionEr
     Ok(candidates)
 }
 
+fn agent_refs_shell(context: &RoomContext) -> Vec<Candidate> {
+    agent_refs_from(context, true).unwrap_or_default()
+}
+
 pub(crate) fn agent_refs() -> Vec<CompletionCandidate> {
     let Some(context) = room_context() else {
         return Vec::new();
     };
-    let mut candidates = handles_from_agents(&context.snapshot.agents, context.snapshot.now);
-    candidates.extend(
-        rimz::harness::run::list(context.store.paths())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|run| {
-                let name = run.agent_name?;
-                Some(Candidate::with_help(
-                    name,
-                    format!("run · {:?}", run.status).to_lowercase(),
-                ))
-            }),
-    );
-    to_clap(candidates)
+    to_clap(agent_refs_shell(&context))
 }
 
 fn pane_targets_from(context: &RoomContext) -> Vec<Candidate> {
@@ -734,6 +738,16 @@ pub(crate) fn worktrees() -> Vec<CompletionCandidate> {
         return Vec::new();
     };
     to_clap(worktree_candidates(&owned_worktrees(&context)))
+}
+
+fn discover_owned_lenient_not_repo(
+    root: &std::path::Path,
+) -> Result<Vec<rimz::worktree::ManagedWorktree>, CompletionErr> {
+    match rimz::worktree::discover_owned(root) {
+        Ok(worktrees) => Ok(worktrees),
+        Err(rimz::worktree::WorktreeErr::NotRepo) => Ok(Vec::new()),
+        Err(err) => Err(anyhow::Error::from(err).into()),
+    }
 }
 
 fn owned_worktrees(context: &RoomContext) -> Vec<rimz::worktree::ManagedWorktree> {

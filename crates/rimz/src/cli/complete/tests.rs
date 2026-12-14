@@ -555,3 +555,151 @@ fn candidates_cover_machine_config_filters_mux_and_marks() {
     let marks = values(&candidates(CompleterId::Marks, &ctx).expect("marks"));
     assert_eq!(marks, ["read", "unread", "alert"]);
 }
+
+#[test]
+fn channels_and_scope_names_succeed_in_non_git_directory_room() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace = test_workspace(dir.path());
+    let paths = StatePaths::under(workspace.workspace_id.clone(), dir.path()).expect("state paths");
+    let runtime =
+        RuntimePaths::under(workspace.workspace_id.clone(), dir.path()).expect("runtime paths");
+    let store = Store::open(paths.clone(), runtime.clone()).expect("open store");
+    write_test_workspace_record(&paths, &workspace);
+
+    let mut observation =
+        AgentLifecycleObservation::new(Some("sess-design".into()), LifecycleSignal::Registered);
+    observation.launch.role = Some("coder".to_owned());
+    observation.launch.channel = Some("design".to_owned());
+    observation.launch.lane =
+        Some(rimz::worktree::own_lane(dir.path(), dir.path()).adopt(Some("design")));
+    observation.worktree_path = Some(dir.path().display().to_string());
+    store
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            "rimz-test",
+            "codex",
+            "SessionStart",
+            &observation,
+        ))
+        .expect("append lifecycle");
+
+    let ctx = CompletionCtx::for_room(workspace, paths, runtime).expect("for_room");
+
+    let channels = values(&candidates(CompleterId::Channels, &ctx).expect("channels in non-repo"));
+    assert_eq!(channels, ["design"]);
+
+    let scopes = values(&candidates(CompleterId::ScopeNames, &ctx).expect("scopes in non-repo"));
+    assert_eq!(scopes, ["design", "#design"]);
+
+    let wt_err = candidates(CompleterId::Worktrees, &ctx).expect_err("worktrees needs git repo");
+    assert!(matches!(wt_err, CompletionErr::Failed(_)), "{wt_err:?}");
+
+    let broken_repo = tempfile::tempdir().expect("broken repo tempdir");
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(broken_repo.path())
+        .status()
+        .expect("git init");
+    assert!(init.success());
+    std::fs::write(
+        broken_repo.path().join(".git/rimz-worktree.json"),
+        "{corrupt",
+    )
+    .expect("corrupt marker");
+    let mut broken_ctx = ctx;
+    broken_ctx
+        .room
+        .as_mut()
+        .expect("room")
+        .workspace
+        .project_root = broken_repo.path().to_path_buf();
+    assert!(matches!(
+        candidates(CompleterId::Channels, &broken_ctx),
+        Err(CompletionErr::Failed(_))
+    ));
+    assert!(matches!(
+        candidates(CompleterId::ScopeNames, &broken_ctx),
+        Err(CompletionErr::Failed(_))
+    ));
+}
+
+#[test]
+fn completion_err_failed_formats_transparently_without_doubling() {
+    let simple = CompletionErr::Failed(anyhow::anyhow!("boom"));
+    assert_eq!(format!("{simple}"), "boom");
+    assert_eq!(format!("{simple:#}"), "boom");
+
+    let chained = CompletionErr::Failed(anyhow::anyhow!("disk full").context("reading history"));
+    assert_eq!(format!("{chained}"), "reading history");
+    assert_eq!(format!("{chained:#}"), "reading history: disk full");
+}
+
+#[test]
+fn shell_all_message_ids_and_agent_refs_tolerate_one_unreadable_source() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace = test_workspace(dir.path());
+    let paths = StatePaths::under(workspace.workspace_id.clone(), dir.path()).expect("state paths");
+    let runtime =
+        RuntimePaths::under(workspace.workspace_id.clone(), dir.path()).expect("runtime paths");
+    let store = Store::open(paths.clone(), runtime.clone()).expect("open store");
+    write_test_workspace_record(&paths, &workspace);
+
+    let mut observation =
+        AgentLifecycleObservation::new(Some("sess-coder".into()), LifecycleSignal::Registered);
+    observation.launch.role = Some("coder".to_owned());
+    observation.worktree_path = Some(dir.path().display().to_string());
+    store
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            "rimz-test",
+            "codex",
+            "SessionStart",
+            &observation,
+        ))
+        .expect("append lifecycle");
+
+    let snapshot = store.snapshot_cached().expect("snapshot");
+    let agent = snapshot.agents.first().expect("seeded agent");
+    let message = MessageRecord::new(
+        workspace.workspace_id.clone(),
+        agent,
+        "keep live message when history fails".to_owned(),
+        DeliveryGate::Done,
+    );
+    let message_id = message.message_id.to_string();
+    store
+        .queue_message(&message, "rimz-test")
+        .expect("queue message");
+
+    if paths.message_history_dir.exists() {
+        std::fs::remove_dir_all(&paths.message_history_dir).expect("remove history dir");
+    }
+    if let Some(parent) = paths.message_history_dir.parent() {
+        std::fs::create_dir_all(parent).expect("create history parent");
+    }
+    std::fs::write(&paths.message_history_dir, "not a directory").expect("block history dir");
+
+    if paths.runs_dir.exists() {
+        std::fs::remove_dir_all(&paths.runs_dir).expect("remove runs dir");
+    }
+    if let Some(parent) = paths.runs_dir.parent() {
+        std::fs::create_dir_all(parent).expect("create runs parent");
+    }
+    std::fs::write(&paths.runs_dir, "not a directory").expect("block runs dir");
+
+    let ctx = CompletionCtx::for_room(workspace, paths, runtime).expect("for_room");
+    let room = ctx.room.as_ref().expect("room context");
+
+    assert!(matches!(
+        candidates(CompleterId::AllMessageIds, &ctx),
+        Err(CompletionErr::Failed(_))
+    ));
+    assert_eq!(values(&all_message_ids_shell(room)), [message_id.as_str()]);
+
+    assert!(matches!(
+        candidates(CompleterId::AgentRefs, &ctx),
+        Err(CompletionErr::Failed(_))
+    ));
+    let shell_refs = values(&agent_refs_shell(room));
+    assert!(shell_refs.contains(&"@coder".to_owned()), "{shell_refs:?}");
+}
