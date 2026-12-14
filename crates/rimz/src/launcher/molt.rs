@@ -19,7 +19,7 @@ use crate::store::idle_stop::{self, IdleStopRequest};
 use crate::store::writer::{AgentLaunchRequest, AgentLaunchScope};
 use crate::{ResolvedWorkspace, RuntimeScope, Store};
 
-use super::{agent_pane, resolve, swap, trust};
+use super::{agent_pane, middleware, refill, seat_resolver, swap, trust};
 
 /// Why a molt did not bind a replacement.
 #[derive(Debug, thiserror::Error)]
@@ -34,8 +34,6 @@ pub enum MoltErr {
     Subagent,
     #[error("unknown agent kind `{0}`")]
     UnknownKind(AgentKind),
-    #[error("molt produced no agent cell")]
-    MissingCell,
     #[error("molt needs the caller's own pane; nothing was changed")]
     NoPane,
     #[error("{0}; nothing was changed")]
@@ -114,6 +112,13 @@ impl<'a> MoltSource<'a> {
             source: source.clone(),
             agents: snapshot.agents,
         })
+    }
+
+    fn cwd(&self, workspace: &ResolvedWorkspace) -> PathBuf {
+        self.source
+            .worktree_path
+            .as_deref()
+            .map_or_else(|| workspace.worktree_root.clone(), PathBuf::from)
     }
 
     /// Launch from a resolved caller, retaining notices and also handing them to `present`
@@ -363,44 +368,59 @@ fn launch_replacement(
     }
     let store = caller.store;
     let source = &caller.source;
-    let cwd = source
-        .worktree_path
-        .as_deref()
-        .map_or_else(|| workspace.worktree_root.clone(), PathBuf::from);
+    let cwd = caller.cwd(workspace);
     let fresh_overrides = !overrides.is_empty();
-    let (kind, posture, loaded_effective) = if fresh_overrides {
+    let mut agent = source.clone();
+    let (kind, posture, isolation, provider_login, loaded_effective) = if fresh_overrides {
         machine
             .require_readable_core_for_launch()
             .map_err(MoltErr::other)?;
         let effective = crate::config::effective::load(machine, &workspace.project_root)
             .map_err(MoltErr::other)?;
         effective.block_set_failure().map_err(MoltErr::other)?;
-        let (kind, posture) = replacement_posture(
-            source,
-            &caller.agents,
-            machine,
-            &effective,
-            &overrides,
-            Some((store.runtime_paths(), store.paths())),
-            report,
+        let evaluated = evaluate_override_molt(
+            workspace, &caller, &note, machine, &effective, &overrides, report,
         )?;
-        (kind, posture, Some(effective))
+        agent.kind = evaluated.kind.clone();
+        agent.isolation = evaluated.requested_isolation;
+        if evaluated.profile_changed {
+            agent.profile = evaluated.profile;
+            agent.profile_scope = evaluated.profile_scope;
+        }
+        (
+            evaluated.kind,
+            evaluated.posture,
+            evaluated.isolation,
+            evaluated.login,
+            Some(effective),
+        )
     } else {
         let (posture, warning) = plain_molt_posture(source, &caller.agents, workspace, machine)?;
         if let Some(warning) = warning {
             report(warning)?;
         }
-        (source.kind.clone(), posture, None)
+        let kind = source.kind.clone();
+        let isolation = crate::config::Isolation::resolve(
+            source.isolation,
+            posture.launch.isolation_default,
+            machine.agents.isolation,
+        );
+        let provider_login = molt_login(
+            source,
+            &kind,
+            || {
+                agents::room_accounts(
+                    &store.paths().workspace_record,
+                    Some(&workspace.project_root),
+                    machine,
+                )
+            },
+            &machine.accounts,
+        )?;
+        (kind, posture, isolation, provider_login, None)
     };
-    let mut agent = source.clone();
-    agent.kind = kind.clone();
     let adapter =
         agents::find_definition(kind.as_str()).ok_or_else(|| MoltErr::UnknownKind(kind.clone()))?;
-    let isolation = crate::config::Isolation::resolve(
-        source.isolation,
-        posture.launch.isolation_default,
-        machine.agents.isolation,
-    );
     crate::sandbox::preflight_launch(
         isolation,
         &kind,
@@ -414,24 +434,12 @@ fn launch_replacement(
         .map_err(MoltErr::other)?;
     crate::harness::launch::preflight_agent_kind(&workspace.project_root, kind.as_str(), &cwd)
         .map_err(MoltErr::other)?;
-    let provider_login = molt_login(
-        source,
-        &kind,
-        || {
-            agents::room_accounts(
-                &store.paths().workspace_record,
-                Some(&workspace.project_root),
-                machine,
-            )
-        },
-        &machine.accounts,
-    )?;
     let login = (!provider_login.is_default()).then(|| provider_login.name().clone());
     if let Some(notice) = trust::preflight_hooks(
         provider_login.health(&agents::ambient_env()),
         || Some(trust::Unattended::Agent),
         || {
-            let profile = source.profile.as_deref();
+            let profile = agent.profile.as_deref();
             let fallback_effective = if loaded_effective.is_none() && profile.is_some() {
                 crate::config::effective::load(machine, &workspace.project_root).ok()
             } else {
@@ -441,18 +449,12 @@ fn launch_replacement(
                 .as_ref()
                 .or(fallback_effective.as_ref())
                 .map(|effective| &effective.profiles);
-            // Cross-kind molt selects the room's account for `kind`; same-kind molt stays on the
-            // source agent's recorded account, which can differ from the room default.
-            let account = (kind == source.kind)
-                .then(|| {
-                    trust::non_room_account(
-                        &store.paths().workspace_record,
-                        &workspace.project_root,
-                        machine,
-                        &provider_login,
-                    )
-                })
-                .flatten();
+            let account = trust::non_room_account(
+                &store.paths().workspace_record,
+                &workspace.project_root,
+                machine,
+                &provider_login,
+            );
             crate::config::definitions::hook_trust_fix(
                 &kind,
                 profile,
@@ -635,82 +637,231 @@ fn plain_molt_posture(
     Ok((posture, warning))
 }
 
-fn replacement_posture(
-    agent: &AgentState,
+struct ReplacementSpec<'a> {
+    scope: ProfileScope,
+    spec: String,
+    embedded: crate::harness::plan::EmbeddedAdmission<'a>,
+    profile_fixed: bool,
+}
+
+struct ResolvedMoltReplacement {
+    kind: AgentKind,
+    posture: ResumePosture,
+    login: agents::ProviderLogin,
+    isolation: crate::config::Isolation,
+    requested_isolation: Option<crate::config::Isolation>,
+    profile: Option<String>,
+    profile_scope: Option<ProfileScope>,
+    profile_changed: bool,
+    warnings: Vec<crate::harness::plan::LaunchFinalizeWarning>,
+}
+
+fn replacement_spec<'a>(
+    agent: &'a AgentState,
     peers: &[AgentState],
     machine: &crate::config::MachineConfig,
     effective: &crate::config::effective::LaunchAgents,
-    overrides: &MoltOverrides,
-    room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
-    report: &mut impl FnMut(String) -> std::io::Result<()>,
-) -> Result<(AgentKind, ResumePosture)> {
+) -> Result<ReplacementSpec<'a>> {
     let (scope, _) = ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child())
         .resolve_launch(
             agent.profile.as_deref(),
             &effective.profiles,
             &effective.subagent_profiles,
         );
-    let (spec, embedded) = match (agent.team.as_deref(), agent.role.as_deref()) {
+    let admission = seat_resolver::source_profile_admission(agent, peers, effective);
+    let (spec, embedded, profile_fixed) = match (agent.team.as_deref(), agent.role.as_deref()) {
         (Some(team), Some(role)) => {
-            let teams = effective.teams_for_agent(agent, peers);
-            let admission = if std::ptr::eq(teams, &effective.machine_teams) {
-                crate::harness::plan::EmbeddedAdmission::Machine
-            } else {
+            if admission != crate::harness::plan::EmbeddedAdmission::Machine {
+                let teams = effective.teams_for_agent(agent, peers);
                 effective
                     .cohort_team(team, teams, &machine.agents.commands)
                     .map_err(MoltErr::other)?;
-                crate::harness::plan::EmbeddedAdmission::None
-            };
-            (format!("{team}.{role}"), admission)
+            }
+            (format!("{team}.{role}"), admission, true)
         }
         _ => (
             agent
                 .profile
-                .clone()
+                .as_deref()
+                .map(crate::config::public_profile_name)
+                .map(str::to_owned)
                 .unwrap_or_else(|| agent.kind.to_string()),
-            crate::harness::plan::EmbeddedAdmission::Any,
+            admission,
+            false,
         ),
     };
-    let seat = replacement_seat_request(spec, agent, overrides)?;
-    let inputs = seat.to_seat_inputs();
-    let finalized = resolve::resolve_finalized_layout(
-        None,
-        machine,
-        effective,
+    Ok(ReplacementSpec {
         scope,
-        inputs.spec.as_deref(),
-        None,
-        &inputs.overrides,
-        None,
-        None,
-        None,
-        true,
-        room,
+        spec,
         embedded,
-        jiff::Timestamp::now(),
-    )?;
-    for warning in &finalized.warnings {
+        profile_fixed,
+    })
+}
+
+fn evaluate_override_molt(
+    workspace: &ResolvedWorkspace,
+    caller: &MoltSource<'_>,
+    note: &str,
+    machine: &MachineConfig,
+    effective: &crate::config::effective::LaunchAgents,
+    overrides: &MoltOverrides,
+    report: &mut impl FnMut(String) -> std::io::Result<()>,
+) -> Result<ResolvedMoltReplacement> {
+    let source = &caller.source;
+    let peers = &caller.agents;
+    let cwd = caller.cwd(workspace);
+    let spec = replacement_spec(source, peers, machine, effective)?;
+    let base_request = replacement_seat_request(spec.spec.clone(), source, overrides)?;
+    let source_ctx = middleware::seat_source_context(source, peers);
+    let start = refill::OffKernelStart {
+        automation_stamped: source.automation.is_some(),
+        ..refill::OffKernelStart::human(workspace, caller.store, machine, Some(source))
+    };
+    let meta = refill::SingleSeatMeta {
+        checkout: &cwd,
+        team: source.team.as_deref(),
+        role: source.role.as_deref(),
+        prompt: Some(note),
+        source: &source_ctx,
+    };
+    let ((replacement, change_notice), _waited) =
+        refill::run_off_kernel_chain(&start, &mut Reported(report), |attempt| {
+            attempt.evaluate_single_seat(&base_request, &meta, |request, facts| {
+                resolve_molt_seat(
+                    request,
+                    &base_request,
+                    source,
+                    &spec,
+                    machine,
+                    effective,
+                    facts,
+                )
+            })
+        })
+        .map_err(MoltErr::other)?;
+    if let Some(notice) = change_notice {
+        report(notice)?;
+    }
+    for warning in &replacement.warnings {
         report(warning.to_string())?;
     }
-    let mut cell = finalized
-        .resolved
-        .layout
-        .agent_cells()
-        .next()
-        .ok_or(MoltErr::MissingCell)?
-        .clone();
-    cell.launch.isolation = agent.isolation;
-    let record = cell.launch.record.get_or_insert_with(Default::default);
-    record.loop_section = agent
+    Ok(replacement)
+}
+
+fn resolve_molt_seat_cell(
+    request: &crate::harness::seat::SeatRequest,
+    base_request: &crate::harness::seat::SeatRequest,
+    source: &AgentState,
+    spec: &ReplacementSpec<'_>,
+    machine: &MachineConfig,
+    effective: &crate::config::effective::LaunchAgents,
+    availability: Option<&std::sync::Arc<crate::harness::plan::LaunchAvailability>>,
+) -> std::result::Result<seat_resolver::FinalizedSingleCell, seat_resolver::ResolveSeatError> {
+    if let Some(harness) = request.harness {
+        crate::config::HarnessRefusal::check_pin(harness)
+            .map_err(|source| seat_resolver::ResolveSeatError::plain(source.into()))?;
+    }
+    seat_resolver::check_fixed_fields(
+        base_request,
+        request,
+        spec.profile_fixed.then_some("a team role"),
+        Some("a molt"),
+    )?;
+    let mut finalized = seat_resolver::resolve_single_cell(
+        request,
+        seat_resolver::SingleCellParams {
+            scope: spec.scope,
+            embedded: spec.embedded,
+            selection_harness: request.harness,
+            default_mode: None,
+            check_subagent_spec: false,
+            availability: request
+                .account
+                .is_none()
+                .then_some(availability)
+                .flatten()
+                .map(|availability| (availability, None)),
+            machine,
+            effective,
+        },
+        |_| Ok(()),
+    )?;
+    finalized.cell.launch.isolation = request.isolation;
+    let record = finalized
+        .cell
+        .launch
+        .record
+        .get_or_insert_with(Default::default);
+    record.loop_section = source
         .record
         .as_ref()
         .and_then(|record| record.loop_section.clone());
+    Ok(finalized)
+}
+
+fn resolve_molt_seat(
+    request: &crate::harness::seat::SeatRequest,
+    base_request: &crate::harness::seat::SeatRequest,
+    source: &AgentState,
+    spec: &ReplacementSpec<'_>,
+    machine: &MachineConfig,
+    effective: &crate::config::effective::LaunchAgents,
+    facts: &seat_resolver::ResolveFacts,
+) -> std::result::Result<
+    (
+        ResolvedMoltReplacement,
+        crate::harness::middleware::PlanFields,
+    ),
+    seat_resolver::ResolveSeatError,
+> {
+    let finalized = resolve_molt_seat_cell(
+        request,
+        base_request,
+        source,
+        spec,
+        machine,
+        effective,
+        Some(&facts.availability),
+    )?;
+    let login = if let Some(account) = request.account.as_ref() {
+        agents::session_login(&finalized.cell.kind, Some(account), &machine.accounts)
+            .map_err(anyhow::Error::from)
+    } else if finalized.cell.kind == source.kind {
+        crate::harness::resume::relaunch_login(source, None, false, &machine.accounts)
+            .map_err(anyhow::Error::from)
+    } else {
+        facts.resolve_account(&finalized.cell.kind, None, None, &machine.accounts)
+    }
+    .map_err(|source| seat_resolver::ResolveSeatError {
+        source,
+        warnings: finalized.warnings.clone(),
+    })?;
+    let posture = ResumePosture {
+        launch: crate::harness::plan::ResumeLaunchPosture::from(&finalized.cell),
+        degraded: None,
+    };
+    let seat = seat_resolver::ResolvedSeat::plain(
+        finalized.cell,
+        login,
+        finalized.team_name,
+        finalized.warnings,
+        machine,
+        facts,
+    );
+    let fields = middleware::build_plan_fields(&seat);
     Ok((
-        cell.kind.clone(),
-        ResumePosture {
-            launch: crate::harness::plan::ResumeLaunchPosture::from(&cell),
-            degraded: None,
+        ResolvedMoltReplacement {
+            kind: seat.cell.kind,
+            posture,
+            login: seat.login,
+            isolation: seat.isolation,
+            requested_isolation: seat.cell.launch.isolation,
+            profile: seat.cell.launch.profile,
+            profile_scope: seat.cell.launch.profile_scope,
+            profile_changed: request.profile != base_request.profile,
+            warnings: seat.warnings,
         },
+        fields,
     ))
 }
 

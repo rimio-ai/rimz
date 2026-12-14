@@ -136,7 +136,11 @@ pub(super) fn molt(tools: &Tools, args: &SelfMoltArgs) -> Result<Answer, Failure
         },
     )
     .map_err(|failure| {
-        let mut refused = Failure::new(failure.error.to_string());
+        let message = match &failure.error {
+            crate::launcher::molt::MoltErr::Other(err) => format!("{err:#}"),
+            other => other.to_string(),
+        };
+        let mut refused = Failure::new(message);
         if !failure.notices.is_empty() {
             refused
                 .extra

@@ -87,13 +87,30 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
     let effective = rimz::config::effective::load(&config, &workspace.project_root)?;
     effective.block_set_failure()?;
     let posture = fork_posture(&seed, &effective)?;
-    let seat = fork_seat_request(&seed, args.isolation);
-    seed.launch.isolation = seat.isolation;
-    let isolation = rimz::config::Isolation::resolve(
-        seed.launch.isolation,
-        posture.launch.isolation_default,
-        config.agents.isolation,
-    );
+    let seat = fork_seat_request(&seed, &posture, args.isolation);
+    let launch_context = rimz::launcher::LaunchContext {
+        workspace: workspace.clone(),
+        store: store.clone(),
+        machine: std::sync::Arc::clone(&config),
+        mux: globals.mux,
+        root: globals.root.clone(),
+        channel: None,
+    };
+    let evaluated = rimz::launcher::evaluate_fork_seat(
+        &launch_context,
+        &source,
+        &snapshot.agents,
+        launch_caller,
+        &seat,
+        &posture,
+        &mut crate::cli::launch_interaction::CliInteraction,
+    )?;
+    let posture = evaluated.posture;
+    let resume_model_override = evaluated.resume_model_override;
+    let rerouted = evaluated.rerouted;
+    seed.launch.isolation = evaluated.requested_isolation;
+    seed.launch.profile = evaluated.profile;
+    let isolation = evaluated.isolation;
     rimz::sandbox::preflight_launch(
         isolation,
         &seed.kind,
@@ -115,6 +132,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
             extra_args: Vec::new(),
         },
     );
+    preflight.identity.resume_model_override = resume_model_override;
     preflight.identity.params.clone_from(&seed.launch);
     rimz::harness::launch::preflight_agent_process(
         &workspace.project_root,
@@ -133,7 +151,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
         || {
             rimz::config::definitions::hook_trust_fix(
                 &source.kind,
-                source.profile.as_deref(),
+                seed.launch.profile.as_deref(),
                 None,
                 None,
                 false,
@@ -197,7 +215,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
             close_pane_on_exit: placement != Placement::SamePane,
             identity: rimz::harness::launch::ExecIdentity {
                 row_key: None,
-                resume_model_override: false,
+                resume_model_override,
                 name: Some(launch.name.clone()),
                 name_explicit: launch.name_explicit,
                 launch_id: Some(launch.agent_id.to_string()),
@@ -254,25 +272,45 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
                 same_pane: "running the agent fork in the current pane",
             },
         },
-        // A fork carries its source's tier stamp (any fallback was recorded at
-        // that launch), so this callback only prints the receipt.
-        || report_fork(&seed, &source_name, &launch.name),
+        || {
+            if rerouted {
+                rimz::harness::assist_log::record_tier_fallbacks(launch_batch.identities());
+            }
+            report_fork(&seed, &source_name, &launch.name)
+        },
     )
 }
 
 fn fork_seat_request(
     seed: &ForkSeed,
+    posture: &ResumePosture,
     isolation: Option<rimz::config::Isolation>,
 ) -> rimz::harness::seat::SeatRequest {
+    let harness = posture
+        .launch
+        .record
+        .as_deref()
+        .or(seed.launch.record.as_deref())
+        .and_then(|record| record.harness.as_deref())
+        .and_then(rimz::agents::find_runtime)
+        .filter(|rt| rt.kind() == seed.kind.as_str())
+        .or_else(|| rimz::agents::find_runtime(seed.kind.as_str()));
     rimz::harness::seat::SeatRequest {
         profile: Some(
             seed.launch
                 .profile
-                .clone()
+                .as_deref()
+                .map(rimz::config::public_profile_name)
+                .map(str::to_owned)
                 .unwrap_or_else(|| seed.kind.to_string()),
         ),
+        harness,
+        model: rimz::harness::seat::normalized_preset_value(posture.launch.model.as_deref()),
+        effort: rimz::harness::seat::normalized_preset_value(posture.launch.effort.as_deref()),
         account: Some(seed.login.name().clone()),
+        mode: posture.launch.mode,
         isolation: isolation.or(seed.launch.isolation),
+        fast: posture.launch.fast,
         ..Default::default()
     }
 }
