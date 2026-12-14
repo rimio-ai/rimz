@@ -23,7 +23,7 @@ use super::background_shell::BackgroundShellReport;
 use super::context::reading::{
     CallSplit, ContextFill, ContextReading, DecodedReading, Occupancy, OccupancyMeasure,
     ReadingBasis, ReadingBody, ReadingShapeMarker, RetiredReading, decode_marked_reading,
-    positive_window, round_percent, strip_r8_zero_call,
+    positive_window, round_percent,
 };
 use super::lifecycle::LifecycleSignal;
 use super::optional_payload_string;
@@ -726,13 +726,16 @@ impl AgentUsageSummary {
                 unpaired_call: None,
             };
         }
-        let (call, basis) =
-            strip_r8_zero_call(self.total_tokens, raw_call, self.reading_is_estimate);
+        let basis = if self.reading_is_estimate {
+            ReadingBasis::PostCompactionEstimate
+        } else {
+            ReadingBasis::Measured
+        };
         let companion_percent = positive_window(self.context_window)
             .is_none()
             .then(|| pct.and_then(Occupancy::as_percent))
             .flatten();
-        match (call, self.total_tokens, pct) {
+        match (raw_call, self.total_tokens, pct) {
             (Some(call), _, _) => DecodedReading {
                 reading: Some(
                     ContextReading::from_call(call, observed_at)

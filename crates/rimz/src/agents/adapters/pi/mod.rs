@@ -1155,7 +1155,6 @@ fn pi_reading(parsed: &payloads::PiHookPayload, observed_at: Timestamp) -> Optio
         parsed.cache_read_input_tokens,
         parsed.output_tokens,
     )
-    .filter(|call| !call.is_zero_input())
     .map(|call| ContextReading::from_call(call, observed_at))
 }
 

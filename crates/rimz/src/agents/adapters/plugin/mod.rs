@@ -796,11 +796,23 @@ impl PluginTokenWire {
                 observed_at,
             )),
             (None, Some(call), _) => Some(ContextReading::from_call(call, observed_at)),
-            (Some(tokens), None, _) => Some(ContextReading::occupancy_only(
-                Occupancy::tokens(tokens),
-                OccupancyMeasure::CallInput,
-                observed_at,
-            )),
+            (Some(tokens), None, _) => {
+                let had_zero_call = tokens > 0
+                    && self.current_usage.as_ref().is_some_and(|usage| {
+                        usage.input_tokens.is_some()
+                            || usage.cache_creation_input_tokens.is_some()
+                            || usage.cache_read_input_tokens.is_some()
+                    });
+                Some(ContextReading::occupancy_only(
+                    Occupancy::tokens(tokens),
+                    if had_zero_call {
+                        OccupancyMeasure::ProviderFigure
+                    } else {
+                        OccupancyMeasure::CallInput
+                    },
+                    observed_at,
+                ))
+            }
             (None, None, Some(pct)) => Some(ContextReading::occupancy_only(
                 pct,
                 OccupancyMeasure::ProviderFigure,

@@ -1680,20 +1680,10 @@ fn context_reading_constructors_enforce_r1_checked_sum_and_exact_percent() {
 
     assert_eq!(CallSplit::new(None, None, None, None), None);
     assert_eq!(CallSplit::new(None, None, None, Some(42)), None);
+    assert_eq!(CallSplit::new(Some(0), Some(0), Some(0), Some(0)), None);
+    assert_eq!(CallSplit::new(Some(0), Some(0), Some(0), Some(42)), None);
     assert_eq!(CallSplit::new(Some(u64::MAX), Some(1), None, None), None);
     assert_eq!(CallSplit::new(Some(u64::MAX), None, Some(1), None), None);
-
-    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(0)).unwrap();
-    assert_eq!(zero_call.input_tokens(), 0);
-    assert!(zero_call.is_zero_input());
-    let zero_reading = ContextReading::from_call(zero_call, t(1));
-    assert_eq!(zero_reading.occupancy_tokens(), Some(0));
-    assert_eq!(zero_reading.call(), Some(zero_call));
-    assert_eq!(zero_reading.measure(), OccupancyMeasure::CallInput);
-    assert!(zero_reading.is_measured());
-    assert!(!zero_reading.can_join_call());
-    assert!(!zero_reading.is_nonzero());
-    assert_eq!(zero_reading.shape_marker(), ReadingShapeMarker::Call);
 
     let call = CallSplit::new(Some(2_052), Some(0), Some(8_075), Some(14)).unwrap();
     assert_eq!(call.input_tokens(), 10_127);
@@ -1771,8 +1761,13 @@ fn context_reading_constructors_enforce_r1_checked_sum_and_exact_percent() {
         reading::ReadingUpdateOutcome::Applied
     );
     assert_eq!(slot, Some(agy));
+    let stale_reading = ContextReading::occupancy_only(
+        Occupancy::tokens(0),
+        OccupancyMeasure::ProviderFigure,
+        t(5),
+    );
     assert_eq!(
-        ReadingUpdate::Replace(zero_reading).apply(&mut slot, &mut fence),
+        ReadingUpdate::Replace(stale_reading).apply(&mut slot, &mut fence),
         reading::ReadingUpdateOutcome::Rejected
     );
     assert_eq!(slot, Some(agy));
@@ -2062,50 +2057,10 @@ fn agent_token_usage_reading_round_trip_and_older_binary_compat() {
 fn provider_and_call_drops_all_zero_call_beside_positive_occupancy_for_antigravity_http_400_samples()
  {
     use reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingShapeMarker};
+    let t = |secs: i64| Timestamp::from_second(secs).unwrap();
 
-    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
-    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(0)).unwrap();
-
-    let standalone_zero = ContextReading::from_call(zero_call, t(1));
-    assert_eq!(standalone_zero.occupancy_tokens(), Some(0));
-    assert_eq!(standalone_zero.call(), Some(zero_call));
-    assert_eq!(standalone_zero.shape_marker(), ReadingShapeMarker::Call);
-
-    let zero_beside_zero = ContextReading::provider_and_call(Occupancy::tokens(0), zero_call, t(2));
-    assert_eq!(zero_beside_zero.occupancy_tokens(), Some(0));
-    assert_eq!(zero_beside_zero.call(), Some(zero_call));
-    assert_eq!(
-        zero_beside_zero.shape_marker(),
-        ReadingShapeMarker::ProviderAndCall
-    );
-
-    let downgraded_tokens =
-        ContextReading::provider_and_call(Occupancy::tokens(16_999), zero_call, t(3));
-    assert_eq!(
-        downgraded_tokens,
-        ContextReading::occupancy_only(
-            Occupancy::tokens(16_999),
-            OccupancyMeasure::ProviderFigure,
-            t(3),
-        )
-    );
-    assert_eq!(downgraded_tokens.call(), None);
-    assert!(!downgraded_tokens.can_join_call());
-
-    let downgraded_pct = ContextReading::provider_and_call(
-        Occupancy::percent(1.6211509704589844).unwrap(),
-        zero_call,
-        t(4),
-    );
-    assert_eq!(
-        downgraded_pct,
-        ContextReading::occupancy_only(
-            Occupancy::percent(1.6211509704589844).unwrap(),
-            OccupancyMeasure::ProviderFigure,
-            t(4),
-        )
-    );
-    assert_eq!(downgraded_pct.call(), None);
+    assert_eq!(CallSplit::new(Some(0), Some(0), Some(0), Some(0)), None);
+    assert_eq!(CallSplit::new(Some(0), Some(0), Some(0), Some(15)), None);
 
     let agy = crate::agents::definition_by_kind("antigravity").unwrap();
     let cases = [
@@ -2547,21 +2502,14 @@ fn equal_timestamp_marked_push_over_unmarked_record_keeps_marked_reading() {
 #[test]
 fn all_zero_split_with_positive_total_is_measured_outside_compaction_on_both_rails() {
     use reading::{
-        CallSplit, ContextReading, Occupancy, OccupancyMeasure, RetiredReadings,
-        join_context_readings,
+        ContextReading, Occupancy, OccupancyMeasure, RetiredReadings, join_context_readings,
     };
 
     let t = Timestamp::UNIX_EPOCH;
-    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(0)).unwrap();
-    let sidecar_reading =
-        ContextReading::provider_and_call(Occupancy::tokens(19_359), zero_call, t);
-    assert_eq!(
-        sidecar_reading,
-        ContextReading::occupancy_only(
-            Occupancy::tokens(19_359),
-            OccupancyMeasure::ProviderFigure,
-            t
-        )
+    let sidecar_reading = ContextReading::occupancy_only(
+        Occupancy::tokens(19_359),
+        OccupancyMeasure::ProviderFigure,
+        t,
     );
     assert!(sidecar_reading.is_measured());
 
@@ -2695,14 +2643,17 @@ fn explicit_clear_advances_fence_and_rejects_stale_across_sidecar_ingress() {
 }
 
 #[test]
-fn marked_measured_zero_call_survives_preserve_established_local_refresh() {
-    use reading::{CallSplit, ContextReading};
+fn marked_measured_zero_occupancy_survives_preserve_established_local_refresh() {
+    use reading::{CallSplit, ContextReading, Occupancy, OccupancyMeasure};
     use record::AgentContextRecord;
 
     let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
     let prior_call = CallSplit::new(Some(8_000), Some(0), Some(12_000), Some(150)).unwrap();
-    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(0)).unwrap();
-    let zero_reading = ContextReading::from_call(zero_call, t(20));
+    let zero_reading = ContextReading::occupancy_only(
+        Occupancy::tokens(0),
+        OccupancyMeasure::ProviderFigure,
+        t(20),
+    );
 
     let mut rec =
         AgentContextRecord::new("claude", "sess-zero", AgentContext::new("claude", t(10)));

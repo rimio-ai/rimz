@@ -832,3 +832,57 @@ fn transcript_usage_filters_sidechains_saturates_sums_and_reads_child_sidechain(
         (Some(7), Some("claude-haiku-4-5"))
     );
 }
+
+#[test]
+fn output_only_statusline_and_transcript_rows_do_not_become_measured_calls() {
+    let statusline = ClaudeAdapter
+        .observe_context(
+            "claude",
+            &json!({
+                "session_id": "s-out-only",
+                "version": "2.1.335",
+                "context_window": {
+                    "context_window_size": 200_000,
+                    "used_percentage": 35.0,
+                    "current_usage": {
+                        "input_tokens": 0,
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 0,
+                        "output_tokens": 25
+                    }
+                }
+            }),
+        )
+        .unwrap();
+    let reading = statusline
+        .context
+        .tokens
+        .as_ref()
+        .and_then(|tokens| tokens.reading())
+        .expect("used_percentage fallback reading");
+    assert_eq!(reading.occupancy_percent(), Some(35.0));
+    assert_eq!(reading.call(), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("out-only-tail.jsonl");
+    std::fs::write(
+        &transcript,
+        concat!(
+            r#"{"type":"assistant","message":{"model":"claude-opus-4-8","usage":{"input_tokens":100,"cache_read_input_tokens":200,"output_tokens":10}}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"model":"claude-opus-4-8","usage":{"input_tokens":0,"output_tokens":25}}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let obs = hook_lifecycle(
+        &ClaudeAdapter,
+        "Stop",
+        &json!({
+            "session_id": "s-tail",
+            "transcript_path": transcript.to_str().unwrap()
+        }),
+    );
+    let call = obs.usage.reading_call().expect("earlier valid call");
+    assert_eq!(call.input_tokens(), 300);
+}

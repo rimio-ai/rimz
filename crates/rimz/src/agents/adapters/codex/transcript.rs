@@ -534,9 +534,7 @@ fn codex_usage_reading(
             .saturating_sub(cached.unwrap_or(0))
             .saturating_sub(cache_write.unwrap_or(0))
     });
-    if let Some(call) = CallSplit::new(fresh, cache_write, cached, output)
-        && !call.is_zero_input()
-    {
+    if let Some(call) = CallSplit::new(fresh, cache_write, cached, output) {
         return Some(ContextReading::from_call(call, observed_at));
     }
     let slices_zero = input == Some(0)

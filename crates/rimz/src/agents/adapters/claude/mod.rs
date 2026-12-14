@@ -2390,7 +2390,7 @@ fn usage_from_tail(
             .saturating_add(cache_read)
             .saturating_add(cache_write);
         let output = field("output_tokens");
-        if context_tokens == 0 && output == 0 {
+        if context_tokens == 0 {
             continue;
         }
         let model = message

@@ -1284,12 +1284,11 @@ fn compacted_since_prompt_uses_the_native_marker_not_the_unmeasured_gap() {
         agent.compacted_awaiting_prompt = marker;
         for used in [None, Some(0), Some(6_000)] {
             agent.context = used.map(|input| {
-                context_with_tokens(AgentTokenUsage::from_call_split(
-                    Some(input),
-                    None,
-                    None,
-                    None,
-                ))
+                context_with_tokens(if input == 0 {
+                    AgentTokenUsage::from_tokens(0)
+                } else {
+                    AgentTokenUsage::from_call_split(Some(input), None, None, None)
+                })
             });
             let card = AgentCard::from_agent(&agent, row_time());
             assert_eq!(card.compacted_unmeasured, used != Some(6_000));
@@ -1308,12 +1307,11 @@ fn compacted_since_prompt_falls_back_to_the_resolved_unmeasured_gap() {
             agent.compacted_unmeasured = unmeasured;
             for used in [None, Some(0), Some(6_000)] {
                 agent.context = used.map(|input| {
-                    context_with_tokens(AgentTokenUsage::from_call_split(
-                        Some(input),
-                        None,
-                        None,
-                        None,
-                    ))
+                    context_with_tokens(if input == 0 {
+                        AgentTokenUsage::from_tokens(0)
+                    } else {
+                        AgentTokenUsage::from_call_split(Some(input), None, None, None)
+                    })
                 });
                 let card = AgentCard::from_agent(&agent, row_time());
                 let gap = unmeasured && used != Some(6_000);
@@ -1431,7 +1429,8 @@ fn zero_split_with_a_nonzero_total_has_no_call_composition() {
             "total_tokens": total,
         }))
         .unwrap();
-        assert_eq!(card.call_split().map(|split| split.filled()), Some(0));
+        assert_eq!(card.call_split(), None);
+        assert_eq!(card.context_fill().and_then(ContextFill::tokens), total);
     }
     for (fresh, read, write) in [(1u64, 0u64, 0u64), (0, 1, 0), (0, 0, 1)] {
         card.usage = serde_json::from_value(serde_json::json!({
@@ -1546,17 +1545,8 @@ fn call_split_prefers_the_correlated_rich_call_over_the_lifecycle_split() {
     .unwrap();
     assert_eq!(card.call_split(), None, "neither source matches the scalar");
 
-    tokens(&mut card).set_call_split(Some(0), None, None, None);
-    assert_eq!(
-        card.call_split(),
-        Some(RowCallSplit {
-            cache_read: 0,
-            cache_write: 0,
-            fresh_input: 0,
-            output: 0,
-        }),
-        "a correlated zero call stands; absent fields read 0"
-    );
+    tokens(&mut card).set_tokens(0);
+    assert_eq!(card.call_split(), None);
     assert_eq!(card.context_fill().and_then(ContextFill::tokens), Some(0));
 }
 

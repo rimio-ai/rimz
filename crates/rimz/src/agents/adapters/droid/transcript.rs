@@ -311,7 +311,6 @@ pub(super) fn settings_snapshot(
             usage.cache_read_tokens,
             usage.output_tokens,
         )
-        .filter(|call| !call.is_zero_input())
     });
     Ok(Some(TelemetryRefresh {
         transcript_path,

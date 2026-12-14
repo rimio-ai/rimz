@@ -1406,3 +1406,56 @@ fn plugin_nested_tokens_strips_smuggled_internal_reading_keys() {
         .expect("forged-only context event still parses envelope");
     assert_eq!(forged_obs.context.tokens, None);
 }
+
+#[test]
+fn plugin_zero_input_call_falls_back_to_used_percentage() {
+    let adapter = adapter();
+    let payload = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "tokens": {
+            "used_percentage": 70.0,
+            "current_usage": {
+                "input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 50,
+            }
+        }
+    });
+    let obs = adapter
+        .observe_context("testbot", &payload)
+        .expect("context event");
+    let reading = obs
+        .context
+        .tokens
+        .as_ref()
+        .and_then(|tokens| tokens.reading())
+        .expect("percentage fallback reading");
+    assert_eq!(reading.occupancy_percent(), Some(70.0));
+    assert_eq!(reading.call(), None);
+
+    let zero_only = json!({
+        "protocol": 1,
+        "hook_event_name": "context",
+        "session_id": "root",
+        "tokens": {
+            "current_usage": {
+                "input_tokens": 0,
+                "output_tokens": 50,
+            }
+        }
+    });
+    let zero_obs = adapter
+        .observe_context("testbot", &zero_only)
+        .expect("zero-only event");
+    assert_eq!(
+        zero_obs
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading()),
+        None
+    );
+}

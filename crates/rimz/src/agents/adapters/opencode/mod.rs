@@ -1144,8 +1144,7 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
             parsed.cache_write_input_tokens,
             parsed.cache_read_input_tokens,
             parsed.output_tokens,
-        )
-        .filter(|call| !call.is_zero_input());
+        );
         if let Some(call) = call {
             observation.usage = AgentUsageSummary::from_reading(ContextReading::from_call(
                 call,

@@ -668,4 +668,43 @@ mod tests {
         assert_eq!(concrete.model_display_name.as_deref(), Some("GPT 5 Mini"));
         assert_eq!(concrete.effort.as_deref(), Some("high"));
     }
+
+    #[test]
+    fn zero_input_current_usage_does_not_become_a_measured_call() {
+        let zero_only = context(json!({
+            "context_window": {
+                "current_usage": {
+                    "input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0,
+                    "output_tokens": 50
+                }
+            }
+        }));
+        assert_eq!(
+            zero_only
+                .as_ref()
+                .and_then(|ctx| ctx.tokens.as_ref())
+                .and_then(|tokens| tokens.reading()),
+            None
+        );
+
+        let with_pct = context(json!({
+            "context_window": {
+                "used_percentage": 42.5,
+                "current_usage": {
+                    "input_tokens": 0,
+                    "output_tokens": 50
+                }
+            }
+        }))
+        .unwrap();
+        let reading = with_pct
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading())
+            .expect("percentage fallback");
+        assert_eq!(reading.occupancy_percent(), Some(42.5));
+        assert_eq!(reading.call(), None);
+    }
 }

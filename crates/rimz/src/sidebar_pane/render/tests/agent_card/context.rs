@@ -3169,12 +3169,7 @@ fn a_correlated_zero_rich_call_stops_the_lifecycle_split_in_bar_and_legend() {
         .usage
         .set_call_split(Some(9_200), None, Some(120_000), Some(800));
     let mut context = codex_context(fixed_now());
-    context.tokens = Some(AgentTokenUsage::from_call_split(
-        Some(0),
-        Some(0),
-        Some(0),
-        Some(0),
-    ));
+    context.tokens = Some(AgentTokenUsage::from_tokens(0));
     codex.context = Some(context);
     let render = |agent: crate::agents::AgentState| {
         let snapshot = snapshot_with(vec![agent]);
@@ -3205,8 +3200,6 @@ fn a_correlated_zero_rich_call_stops_the_lifecycle_split_in_bar_and_legend() {
     let rendered = text(&lines);
     assert!(rendered.contains("▤ 0"), "{rendered}");
     assert!(!rendered.contains("◌ 120k"), "{rendered}");
-    // The zero call is also the meter's numerator, so the bar is an empty
-    // track whichever composition would segment it.
     assert!(rendered.contains("0.0%"), "{rendered}");
     assert!(fills(&lines).is_empty(), "{rendered}");
 

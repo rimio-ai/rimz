@@ -384,7 +384,7 @@ pub(super) fn gauge_segments(
     health: Color,
 ) -> Option<[(u64, Color); 3]> {
     let split = row.context_fill().and_then(ContextFill::call)?;
-    (!split.is_zero_input()).then_some([
+    Some([
         (split.cache_read(), health),
         (split.cache_write(), theme.component(Component::CacheWrite)),
         (split.fresh_input(), theme.component(Component::Input)),
