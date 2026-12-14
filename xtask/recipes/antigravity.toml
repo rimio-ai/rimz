@@ -1,0 +1,737 @@
+adapter = "antigravity"
+display_name = "Antigravity CLI"
+citation_doc = "docs/externals/agent-adapter/antigravity-reference.md"
+default_citation_anchors = [
+  "#command-hooks",
+  "#events",
+  "#payload",
+  "#transcripts",
+]
+
+[binary]
+program = "agy"
+search_paths = ["~/.local/bin/agy"]
+version_args = ["--version"]
+
+[isolation]
+provider_home_rel = ".gemini/antigravity-cli"
+scratch_root = "tmp"
+init_git = true
+config_root = "provider_home"
+config_path = "settings.json"
+real_home_leak_dirs = [".gemini/antigravity-cli", ".gemini/config/plugins/rimz"]
+leak_ignore_dirs = ["brain", "conversations", "log", "cache"]
+leak_ignore_files = [
+  "conversation_summaries.db",
+  "conversation_summaries.db-shm",
+  "conversation_summaries.db-wal",
+  "jetbox_summaries_proto.pb",
+]
+
+[[isolation.seed_files]]
+root = "provider_home"
+path = "cache/onboarding.json"
+content = "{\"consumerOnboardingComplete\":true,\"enterpriseOnboardingComplete\":false,\"onboardingComplete\":true}\n"
+
+[isolation.trust_file]
+root = "provider_home"
+path = "settings.json"
+template = "{\"trustedWorkspaces\":[\"{{workspace}}\"]}\n"
+mode = 384
+
+[credentials]
+env_var = "RIMZ_CAPTURE_ANTIGRAVITY_AUTH"
+mode = "copy_file"
+dest_root = "provider_home"
+dest_rel_path = "antigravity-oauth-token"
+scrub_json_fields = ["refresh_token", "refreshToken", "refresh"]
+forbid_rotation = true
+forbid_logout = true
+
+[hooks]
+install_command = ["hooks", "install", "antigravity"]
+route = "path_shim"
+forward_to_rimz = true
+shim_name = "rimz"
+expected_installed_files = [
+  ".gemini/config/plugins/rimz/hooks.json",
+  ".gemini/config/plugins/rimz/plugin.json",
+  "settings.json",
+]
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "settings.json"
+kind = "file"
+
+[drive]
+cols = 120
+rows = 35
+default_args = ["--model", "gemini-4-hydrogen", "--effort", "low", "--mode", "auto"]
+dry_run_args = ["--model", "gemini-4-hydrogen", "--effort", "low", "--mode", "auto"]
+exit_hold_ms = 1000
+ready_pane = "❯"
+ready_timeout_secs = 45
+ready_settle_ms = 800
+quit_text = "/exit"
+quit_keys = ["C-c", "C-c"]
+dry_run_timeout_secs = 20
+
+[builder]
+workspace = "/workspace/sample"
+transcript_globs = [
+  "brain/*/.system_generated/logs/transcript.jsonl",
+  "brain/*/.system_generated/logs/transcript_full.jsonl",
+]
+transcript_channel = "transcript"
+file_globs = ["settings.json"]
+dedup_statusline = true
+keep_prompts = false
+id_prefixes = ["call", "tool", "msg", "req"]
+workspace_literal_fields = ["cwd", "worktree_path", "workspaceRoot"]
+
+[[scenarios]]
+slug = "turn_starts"
+citation_note = "gemini-4-hydrogen, effort low, auto mode; truncated after opening PreInvocation and working statusline"
+steps = [
+  { action = "send_text", text = "Reply with OK." },
+  { action = "wait_hook", event = "PreInvocation", after_last = true, timeout_secs = 30 },
+  { action = "wait_statusline", contains = "working", after_last = true, timeout_secs = 20 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "turn_ends"
+citation_note = "gemini-4-hydrogen, effort low, auto mode; NO_TOOL_CALL Stop then idle"
+steps = [
+  { action = "send_text", text = "Reply with DONE." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "permission_waiting"
+citation_note = "gemini-4-hydrogen, effort low, accept-edits; run_command confirmation held"
+replace_default_args = true
+extra_args = ["--model", "gemini-4-hydrogen", "--effort", "low", "--mode", "accept-edits"]
+steps = [
+  { action = "send_text", text = "Use run_command to execute `uname -s`." },
+  { action = "wait_statusline", contains = "tool_confirmation_pending", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["4"] },
+]
+
+[[scenarios]]
+slug = "question_waiting"
+citation_note = "gemini-4-hydrogen, effort low, auto; preceding sentence then ask_question held"
+steps = [
+  { action = "send_text", text = "First write one short sentence noting we are choosing a release channel, then call ask_question with labeled Alpha and Beta options and short descriptions." },
+  { action = "wait_pane", contains = "Alpha", timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Enter"] },
+]
+
+[[scenarios]]
+slug = "context_fill"
+citation_note = "gemini-4-hydrogen, effort low, auto; read README + 120-word cache explanation then SECOND turn"
+steps = [
+  { action = "send_text", text = "Read README.md and write a 120-word explanation of how prompt caching works." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "Reply with SECOND." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "resume_session"
+citation_note = "gemini-4-hydrogen; complete turn, exit, relaunch --conversation <id> without prompt"
+steps = [
+  { action = "send_text", text = "Reply with RESUME_ONE." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+  { action = "restart", args = ["--conversation", "{{session_id}}"] },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "mid_turn_steer"
+citation_note = "gemini-4-hydrogen; foreground sleep 5 steered via M-m before completion"
+steps = [
+  { action = "send_text", text = "Use run_command with async_threshold_seconds=10 to run `sleep 5 && echo step1` and report the output." },
+  { action = "wait_hook", event = "PreInvocation", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 2000 },
+  { action = "send_text", text = "Also include the word STEERED.", submit = false },
+  { action = "sleep", ms = 1000 },
+  { action = "send_keys", keys = ["M-m"] },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "turn_error"
+citation_note = "gemini-4-hydrogen; reading malformed corrupt.pdf triggers HTTP 400 INVALID_ARGUMENT Stop"
+steps = [
+  { action = "send_text", text = "Use read_file to inspect {{workspace}}/corrupt.pdf and summarize it." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"corrupt.pdf" = "%PDF-1.4\nnot-valid-pdf-stream-content\n"
+
+[[scenarios]]
+slug = "denial_vs_interrupt"
+citation_note = "gemini-4-hydrogen; Escape interrupt during sleep 8 then corrupt.pdf HTTP 400 Stop"
+steps = [
+  { action = "send_text", text = "Use run_command with async_threshold_seconds=15 to run `sleep 8 && echo done`." },
+  { action = "wait_hook", event = "PreInvocation", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 2500 },
+  { action = "send_keys", keys = ["Escape"] },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 30 },
+  { action = "send_text", text = "Use read_file to inspect {{workspace}}/corrupt.pdf and summarize it." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"corrupt.pdf" = "%PDF-1.4\nnot-valid-pdf-stream-content\n"
+
+[[scenarios]]
+slug = "pre_tool_progress"
+citation_note = "gemini-4-hydrogen; foreground sleep 6 truncated while PLANNER_RESPONSE runs before PostToolUse"
+steps = [
+  { action = "send_text", text = "Use run_command with async_threshold_seconds=10 to run `sleep 6 && echo done`." },
+  { action = "wait_hook", event = "PreInvocation", after_last = true, timeout_secs = 30 },
+  { action = "wait_statusline", contains = "working", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 2500 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "tool_progress"
+citation_note = "gemini-4-hydrogen; read README.md then edit it"
+steps = [
+  { action = "send_text", text = "Read {{workspace}}/README.md and then edit it to add a second line `updated`." },
+  { action = "wait_hook", event = "PostToolUse:observed", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "PostToolUse:edit", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "manual_compact"
+citation_note = "gemini-4-hydrogen; nonzero fill followed by bare /compact -> TERMINAL_CUSTOM_HOOK Stop"
+steps = [
+  { action = "send_text", text = "Read README.md and summarize it in two sentences." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "/compact", record_prompt = false },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "fresh_clear"
+citation_note = "gemini-4-hydrogen; FIRST -> /clear -> SECOND in same pane"
+steps = [
+  { action = "send_text", text = "Reply with FIRST." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "/clear", record_prompt = false },
+  { action = "sleep", ms = 1200 },
+  { action = "send_text", text = "Reply with SECOND." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "same_pane_fork"
+citation_note = "gemini-4-hydrogen; ALPHA -> /fork -> BETA in same pane"
+steps = [
+  { action = "send_text", text = "Reply with ALPHA." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "/fork", record_prompt = false },
+  { action = "sleep", ms = 1200 },
+  { action = "send_text", text = "Reply with BETA." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "conversation_rewind"
+citation_note = "gemini-4-hydrogen; ONE, TWO, /rewind Up+Enter, clear composer, THREE"
+steps = [
+  { action = "send_text", text = "Reply with ONE." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "Reply with TWO." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "/rewind", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Up", "Enter"] },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["C-u"] },
+  { action = "send_text", text = "Reply with THREE." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "model_switch"
+citation_note = "gemini-4-hydrogen switched live via /model to gemini-4-neon-low"
+steps = [
+  { action = "send_text", text = "Reply with ONE." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "/model gemini-4-neon-low", record_prompt = false },
+  { action = "wait_statusline", contains = "Gemini 4 Neon", after_last = true, timeout_secs = 30 },
+  { action = "send_text", text = "Reply with TWO." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "session_title"
+citation_note = "gemini-4-hydrogen; /rename Explicit Sample Title updates statusline title"
+steps = [
+  { action = "send_text", text = "Reply with OK." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "/rename Explicit Sample Title", record_prompt = false },
+  { action = "wait_statusline", contains = "Explicit Sample Title", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "side_question"
+citation_note = "gemini-4-hydrogen; /btw fires side hooks on fresh id while main stays idle"
+steps = [
+  { action = "send_text", text = "Reply with MAIN." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "send_text", text = "/btw What is 2+2? Reply with 4 only." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "outside_rimz_spend"
+mode = "headless"
+install_hooks = false
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "hookless standalone agy -p in outside workspace"
+steps = [
+  { action = "run_headless", workspace = "outside", args = ["-p", "Reply with OUTSIDE.", "--model", "gemini-4-hydrogen", "--effort", "low"], timeout_secs = 90 },
+]
+
+[[scenarios]]
+slug = "signed_out"
+requires_credentials = false
+mode = "probe"
+install_hooks = false
+citation_anchors = ["#authentication", "#quota-and-credits"]
+citation_note = "tokenless agy -p /usage --output-format json probe with synthetic SSH_CONNECTION (no logout)"
+steps = [
+  { action = "subprocess_probe", program = "{{provider_bin}}", args = ["-p", "/usage", "--output-format", "json"], timeout_secs = 25 },
+]
+[scenarios.extra_env]
+SSH_CONNECTION = "127.0.0.1 1 127.0.0.1 2"
+
+[[scenarios]]
+slug = "ask_answered"
+citation_note = "gemini-4-hydrogen, accept-edits; approve run_command uname -s with 1"
+replace_default_args = true
+extra_args = ["--model", "gemini-4-hydrogen", "--effort", "low", "--mode", "accept-edits"]
+steps = [
+  { action = "send_text", text = "Use run_command to execute `uname -s`." },
+  { action = "wait_statusline", contains = "tool_confirmation_pending", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["1"] },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "edit_permission"
+citation_note = "gemini-4-hydrogen, Ask settings in non-git /var/tmp workspace; file edit confirmation held"
+scratch_root = "non_tmp"
+init_git = false
+replace_default_args = true
+extra_args = ["--model", "gemini-4-hydrogen", "--effort", "low", "--settings", "{\"agentMode\":\"\"}"]
+steps = [
+  { action = "send_text", text = "Edit {{workspace}}/README.md to append a line containing `hello`." },
+  { action = "wait_statusline", contains = "tool_confirmation_pending", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"README.md" = "# sample\n"
+
+[[scenarios]]
+slug = "plan_approval"
+citation_note = "gemini-4-hydrogen, --mode plan; writes implementation_plan.md then enters reviewing"
+replace_default_args = true
+extra_args = ["--model", "gemini-4-hydrogen", "--effort", "low", "--mode", "plan"]
+steps = [
+  { action = "send_text", text = "Propose a brief two-step plan to update README.md and submit it for review." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "wait_statusline", contains = "reviewing", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "multi_question"
+citation_note = "gemini-4-hydrogen; ask_question with single-select and multi-select questions held"
+steps = [
+  { action = "send_text", text = "Call ask_question once with two questions: first a single-choice database question (Postgres/SQLite), second a multi-select features question (Auth/Metrics/Cache)." },
+  { action = "wait_pane", contains = "Postgres", timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "resume_clears_ask"
+citation_note = "gemini-4-hydrogen, accept-edits; terminate while confirmation held then agy -r <id>"
+replace_default_args = true
+extra_args = ["--model", "gemini-4-hydrogen", "--effort", "low", "--mode", "accept-edits"]
+steps = [
+  { action = "send_text", text = "Use run_command to execute `uname -s`." },
+  { action = "wait_statusline", contains = "tool_confirmation_pending", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "kill", signal = "SIGKILL" },
+  { action = "restart", args = ["-r", "{{session_id}}"] },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "child_permission"
+citation_note = "gemini-4-hydrogen, accept-edits; research child runs uname -s raising relayed wait"
+replace_default_args = true
+extra_args = ["--model", "gemini-4-hydrogen", "--effort", "low", "--mode", "accept-edits"]
+steps = [
+  { action = "send_text", text = "Spawn one `research` subagent to execute `uname -s` via run_command." },
+  { action = "wait_statusline", contains = "tool_confirmation_pending", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "child_question"
+citation_note = "gemini-4-hydrogen, auto; self child calls ask_question with Alpha/Beta"
+steps = [
+  { action = "send_text", text = "Spawn one `self` subagent that calls ask_question asking the user to pick Alpha or Beta." },
+  { action = "wait_statusline", contains = "tool_confirmation_pending", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "untrusted_folder"
+requires_credentials = false
+mode = "static_files"
+install_hooks = false
+trusted = false
+citation_anchors = ["#workspace-trust"]
+citation_note = "staged provider-home settings.json omitting /workspace/sample"
+steps = [
+  { action = "stage_redacted_auth", root = "provider_home", path = "settings.json", content = "{\"trustedWorkspaces\":[\"/workspace/other\"]}\n" },
+]
+
+[[scenarios]]
+slug = "native_subagent"
+citation_note = "gemini-4-hydrogen; research subagent reads README.md without parent reading it"
+steps = [
+  { action = "send_text", text = "Spawn one `research` subagent to read README.md and report its first line. Do not read README.md directly in the parent." },
+  { action = "wait_hook", event = "Stop", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "interrupted_subagent"
+citation_note = "gemini-4-hydrogen; cancel running child via /agents, Up, k"
+steps = [
+  { action = "send_text", text = "Spawn one `research` subagent to run `sleep 30 && echo done` via run_command." },
+  { action = "wait_hook", event = "PreInvocation", min_count = 2, after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 2500 },
+  { action = "send_text", text = "/agents", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Up", "k"] },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "child_lifecycle_states"
+citation_note = "gemini-4-hydrogen; research child reads README then backgrounds sleep 6"
+steps = [
+  { action = "send_text", text = "Spawn one `research` subagent that first reads README.md, then runs `sleep 6 && echo child_bg` with async_threshold_seconds=1, and reports when finished." },
+  { action = "wait_hook", event = "Stop", min_count = 2, after_last = true, timeout_secs = 120 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "child_stop_outcome"
+citation_note = "gemini-4-hydrogen; two parallel research children, README.md vs malformed corrupt.pdf"
+steps = [
+  { action = "send_text", text = "Spawn two parallel `research` subagents: one to read README.md, and one to read {{workspace}}/corrupt.pdf and summarize it. Report both outcomes." },
+  { action = "wait_hook", event = "Stop", min_count = 3, after_last = true, timeout_secs = 120 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"corrupt.pdf" = "%PDF-1.4\nnot-valid-pdf-stream-content\n"
+
+[[scenarios]]
+slug = "parent_parked_child"
+citation_note = "gemini-4-hydrogen; background research child runs sleep 6 while parent parks then wakes"
+steps = [
+  { action = "send_text", text = "Spawn one background `research` subagent to run `sleep 6 && echo child_done` via run_command without messaging you mid-run. End your turn immediately while it runs." },
+  { action = "wait_hook", event = "Stop", min_count = 3, after_last = true, timeout_secs = 120 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "background_shells"
+citation_note = "gemini-4-hydrogen; sleep 10 with async_threshold_seconds=1 parks then settles"
+steps = [
+  { action = "send_text", text = "Use run_command with async_threshold_seconds=1 to run `sleep 10 && echo bg_done` and end your turn immediately while it runs." },
+  { action = "wait_hook", event = "Stop", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "wait_statusline", contains = "idle", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[skip]]
+slug = "session_startup"
+reason = "Antigravity emits no hook, session id, or files on promptless TUI startup"
+
+[[skip]]
+slug = "turn_limit"
+reason = "Antigravity exposes no user-configurable turn/step cap for cheap deterministic capture"
+
+[[skip]]
+slug = "tool_loop"
+reason = "Antigravity tool hooks do not forward tool input payloads required for repeat detection"
+
+[[skip]]
+slug = "clean_exit"
+reason = "Antigravity /exit emits no SessionEnd hook"
+
+[[skip]]
+slug = "hookless_turn_error"
+reason = "Antigravity surfaces API errors on Stop hooks only, not in transcript or statusline without Stop"
+
+[[skip]]
+slug = "no_request_alert"
+reason = "Antigravity does not emit request-start markers for no-request alerts"
+
+[[skip]]
+slug = "compact_rotation"
+reason = "Antigravity /compact compacts in place under the same conversation id"
+
+[[skip]]
+slug = "thinking_mode"
+reason = "Antigravity /thinking only toggles display visibility rather than exposing standalone binary thinking"
+
+[[skip]]
+slug = "fast_mode_toggle"
+reason = "Antigravity has no live fast-mode speed tier toggle"
+
+[[skip]]
+slug = "usage_limit_pause"
+reason = "requires exhausting real account quota"
+
+[[skip]]
+slug = "overload_pause"
+reason = "no deterministic trigger for hosted 5xx overload responses"
+
+[[skip]]
+slug = "late_tool_after_stop"
+reason = "Antigravity synchronous tool hooks carry no turn_id"
+
+[[skip]]
+slug = "hookless_review"
+reason = "Antigravity completions emit Stop hooks rather than hookless transcript settle records"
+
+[[skip]]
+slug = "safety_outage_pause"
+reason = "Antigravity has no safety-classifier outage approval pause"
+
+[[skip]]
+slug = "default_window_fill"
+reason = "Antigravity statusline reports per-model context windows directly"
+
+[[skip]]
+slug = "spend_project_origin"
+reason = "Antigravity transcripts omit cwd; workspace attribution lives outside the spend transcript reader"
+
+[[skip]]
+slug = "account_status"
+reason = "real Google account usage probes excluded from unattended capture"
+
+[[skip]]
+slug = "billing_mode"
+reason = "requires distinct real subscription and API-key logins"
+
+[[skip]]
+slug = "other_rate_window"
+reason = "real Google account usage probes excluded from unattended capture"
+
+[[skip]]
+slug = "model_sub_limit"
+reason = "real Google account usage probes excluded from unattended capture"
+
+[[skip]]
+slug = "extra_credits"
+reason = "real Google account usage probes excluded from unattended capture"
+
+[[skip]]
+slug = "gateway_spend_limit"
+reason = "Antigravity exposes no durationless gateway spend limit"
+
+[[skip]]
+slug = "lapsed_subscription"
+reason = "requires an active account with a lapsed subscription"
+
+[[skip]]
+slug = "credential_switch"
+reason = "requires two distinct real accounts switched under one login home"
+
+[[skip]]
+slug = "network_permission"
+reason = "Antigravity search_web does not prompt for network confirmation even in strict mode"
+
+[[skip]]
+slug = "auto_review_permission"
+reason = "Antigravity has no keyless auto-review permission settle path"
+
+[[skip]]
+slug = "queued_questions"
+reason = "Antigravity ask_question blocks synchronously until answered"
+
+[[skip]]
+slug = "unrelated_tool_wait"
+reason = "Antigravity confirmation waits serialize tool execution without an unrelated keyed PostToolUse"
+
+[[skip]]
+slug = "error_retires_ask"
+reason = "Antigravity synchronous confirmation waits have no API request in flight to fail"
+
+[[skip]]
+slug = "parked_keeps_ask"
+reason = "Antigravity background task plus held confirmation never emits a parked Stop"
+
+[[skip]]
+slug = "untrusted_hooks"
+reason = "Antigravity has no per-hook trust/consent gate"
+
+[[skip]]
+slug = "detail_free_question"
+reason = "Antigravity has no detail-free question hook; native ask_question carries structured questions"
+
+[[skip]]
+slug = "subagent_turn_dedup"
+reason = "Antigravity child conversations start fresh at step 0 without replaying parent turns"
+
+[[skip]]
+slug = "child_compaction"
+reason = "Antigravity exposes no automatic child compaction signal or manual child compact command"
+
+[[skip]]
+slug = "background_script"
+reason = "Antigravity has no code-mode REPL background script primitive"
+
+[[skip]]
+slug = "child_clears_wait"
+reason = "Antigravity child waits use relayed confirmation state rather than a parent keyed ask cleared by child PostToolUse"

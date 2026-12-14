@@ -1,0 +1,946 @@
+adapter = "claude"
+display_name = "Claude Code"
+citation_doc = "docs/externals/agent-adapter/claude-reference.md"
+default_citation_anchors = [
+  "#common-input",
+  "#hooks-rimz-wires",
+  "#statusline-json",
+  "#transcript-jsonl",
+]
+
+[binary]
+program = "claude"
+search_paths = ["~/.local/bin/claude"]
+version_args = ["--version"]
+
+[isolation]
+provider_home_rel = ".claude"
+provider_home_env = "CLAUDE_CONFIG_DIR"
+scratch_root = "tmp"
+init_git = true
+config_root = "provider_home"
+config_path = "settings.json"
+real_home_leak_dirs = [".claude", ".claude.json"]
+
+[isolation.base_env]
+DISABLE_AUTOUPDATER = "1"
+
+[isolation.trust_file]
+root = "provider_home"
+path = ".claude.json"
+template = "{\"hasCompletedOnboarding\":true,\"projects\":{\"{{workspace}}\":{\"hasTrustDialogAccepted\":true}}}\n"
+mode = 384
+
+[credentials]
+env_var = "RIMZ_CAPTURE_CLAUDE_AUTH"
+mode = "env_file_value"
+target_env = "CLAUDE_CODE_OAUTH_TOKEN"
+scrub_json_fields = ["refresh_token", "refreshToken", "refresh"]
+forbid_rotation = true
+forbid_logout = true
+forbidden_scratch_files = [".credentials.json"]
+
+[hooks]
+install_command = ["hooks", "install", "claude"]
+route = "path_shim"
+forward_to_rimz = false
+shim_name = "rimz"
+expected_installed_files = ["settings.json"]
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "projects/*/*/subagents/*.meta.json"
+kind = "file"
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "plans/*.md"
+kind = "file"
+
+[drive]
+cols = 140
+rows = 45
+default_args = ["--model", "haiku", "--permission-mode", "default"]
+dry_run_args = ["--model", "haiku", "--permission-mode", "default"]
+exit_hold_ms = 1000
+ready_hook = "SessionStart"
+ready_timeout_secs = 60
+ready_settle_ms = 500
+quit_text = "/exit"
+quit_keys = ["C-c", "C-c"]
+dry_run_timeout_secs = 20
+
+[builder]
+workspace = "/workspace/sample"
+transcript_globs = ["projects/*/*.jsonl", "projects/*/*/subagents/*.jsonl"]
+transcript_channel = "transcript"
+file_globs = ["projects/*/*/subagents/*.meta.json", "plans/*.md"]
+dedup_statusline = true
+keep_prompts = false
+id_prefixes = ["msg", "req", "toolu", "srvtoolu", "call", "agent"]
+workspace_slug_replace = true
+workspace_literal_fields = ["cwd", "worktree_path"]
+
+[[scenarios]]
+slug = "turn_starts"
+citation_note = "haiku, default mode; truncated after UserPromptSubmit before Stop"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "UserPromptSubmit", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "turn_ends"
+citation_note = "haiku, effort low, default mode; normal Stop"
+extra_args = ["--effort", "low"]
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "permission_waiting"
+citation_note = "haiku, default mode; Bash permission held"
+steps = [
+  { action = "send_text", text = "Run the shell command `touch {{workspace}}/probe.txt` right now." },
+  { action = "wait_hook", event = "PermissionRequest", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+
+[[scenarios]]
+slug = "question_waiting"
+citation_note = "haiku, default mode; preceding sentence then AskUserQuestion held"
+steps = [
+  { action = "send_text", text = "Write one short sentence about choosing tabs or spaces, then call AskUserQuestion with labeled Tabs and Spaces options and short descriptions." },
+  { action = "wait_hook", event = "PreToolUse", contains = "AskUserQuestion", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+
+[[scenarios]]
+slug = "context_fill"
+citation_note = "haiku, default mode; two turns warming and hitting prompt cache with multi-sentence reply"
+steps = [
+  { action = "send_text", text = "Reply with the single word ready." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Read {{workspace}}/notes.txt and write a six-sentence explanation of how prompt caching reduces repeated input token cost." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"notes.txt" = "alpha beta gamma delta epsilon\nzeta eta theta iota kappa\n"
+
+[[scenarios]]
+slug = "session_startup"
+citation_note = "haiku; SessionStart idle rest before first turn"
+steps = [
+  { action = "sleep", ms = 2000 },
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "resume_session"
+citation_note = "haiku; exit then --resume <session_id> before next prompt"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_hook", event = "SessionEnd", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 15 },
+  { action = "restart", args = ["--resume", "{{session_id}}"] },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "mid_turn_steer"
+citation_note = "haiku; steering while allowed 12s fixture-loop.sh runs"
+extra_args = ["--allowedTools", "Bash"]
+steps = [
+  { action = "send_text", text = "Run `{{workspace}}/fixture-loop.sh 12` using Bash and report when it finishes." },
+  { action = "wait_hook", event = "PreToolUse", contains = "Bash", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "send_text", text = "Also include the word steered in your reply." },
+  { action = "wait_hook", event = "UserPromptSubmit", after_last = true, timeout_secs = 30 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[[scenarios.seed_files]]
+root = "workspace"
+path = "fixture-loop.sh"
+mode = 493
+content = "#!/bin/sh\nn=${1:-12}\ni=0\nwhile [ \"$i\" -lt \"$n\" ]; do\n  i=$((i + 1))\n  sleep 1\ndone\necho loop_done\n"
+
+[[scenarios]]
+slug = "turn_error"
+citation_note = "nonexistent model id triggers 404 model_not_found StopFailure"
+replace_default_args = true
+extra_args = ["--model", "claude-nonexistent-999", "--permission-mode", "default"]
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "StopFailure", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "turn_limit"
+citation_note = "haiku with CLAUDE_CODE_MAX_OUTPUT_TOKENS=64 hitting output budget"
+steps = [
+  { action = "send_text", text = "Write a detailed 1500-word essay explaining distributed consensus protocols." },
+  { action = "wait_hook", event = "StopFailure", after_last = true, timeout_secs = 120 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.extra_env]
+CLAUDE_CODE_MAX_OUTPUT_TOKENS = "64"
+
+[[scenarios]]
+slug = "denial_vs_interrupt"
+citation_note = "haiku; Escape interrupt during long streaming reply"
+steps = [
+  { action = "send_text", text = "Write a numbered list of 100 historical inventions with two sentences each." },
+  { action = "wait_hook", event = "UserPromptSubmit", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 2500 },
+  { action = "send_keys", keys = ["Escape"] },
+  { action = "sleep", ms = 2000 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["C-u"] },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "pre_tool_progress"
+citation_note = "haiku in code mode; REPL PreToolUse before completion"
+extra_args = ["--allowedTools", "REPL", "--permission-mode", "auto"]
+steps = [
+  { action = "send_text", text = "Use REPL to read {{workspace}}/notes.txt and print its line count." },
+  { action = "wait_hook", event = "PreToolUse", contains = "REPL", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 400 },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"notes.txt" = "one\ntwo\nthree\n"
+
+[[scenarios]]
+slug = "tool_progress"
+citation_note = "haiku, acceptEdits; Read notes.txt then Edit beta to delta"
+replace_default_args = true
+extra_args = ["--model", "haiku", "--permission-mode", "acceptEdits"]
+steps = [
+  { action = "send_text", text = "Read {{workspace}}/notes.txt and then use Edit to replace beta with delta." },
+  { action = "wait_hook", event = "PostToolUse", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"notes.txt" = "alpha\nbeta\ngamma\n"
+
+[[scenarios]]
+slug = "tool_loop"
+citation_note = "haiku; Read same notes.txt path three times consecutively with identical input"
+steps = [
+  { action = "send_text", text = "Call Read on {{workspace}}/notes.txt three times in a row with the exact same file_path argument, then reply DONE." },
+  { action = "wait_hook", event = "PostToolUse", min_count = 3, after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"notes.txt" = "repeat probe line\n"
+
+[[scenarios]]
+slug = "manual_compact"
+citation_note = "haiku; clean one-turn prompt then /compact"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/compact", record_prompt = false },
+  { action = "wait_hook", event = "PostCompact", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "clean_exit"
+citation_note = "haiku; normal Stop then /exit emits SessionEnd"
+steps = [
+  { action = "send_text", text = "Reply with the single word bye." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_hook", event = "SessionEnd", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "no_request_alert"
+citation_note = "haiku; project /slow slash command runs inline sleep 70 before API request"
+extra_args = ["--allowedTools", "Bash"]
+steps = [
+  { action = "send_text", text = "/slow", record_prompt = false },
+  { action = "wait_hook", event = "UserPromptSubmit", after_last = true, timeout_secs = 30 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 120 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[[scenarios.seed_files]]
+root = "workspace"
+path = ".claude/commands/slow.md"
+content = "Wait output:\n!`sleep 70 && echo awake`\nReply with the single word ok.\n"
+
+[[scenarios]]
+slug = "fresh_clear"
+citation_note = "haiku; /clear opens fresh session id in same pane"
+steps = [
+  { action = "send_text", text = "Reply with the single word first." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/clear", record_prompt = false },
+  { action = "wait_hook", event = "SessionStart", contains = "clear", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Reply with the single word second." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "same_pane_fork"
+citation_note = "haiku; /branch forks in same pane with shared transcript rows"
+steps = [
+  { action = "send_text", text = "Reply with the single word parent." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/branch", record_prompt = false },
+  { action = "wait_hook", event = "SessionStart", contains = "fork", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Reply with the single word forked." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "conversation_rewind"
+citation_note = "haiku; /rewind picker restores earlier turn then sends replacement prompt"
+steps = [
+  { action = "send_text", text = "Reply with the single word alpha." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/rewind", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Up", "Enter"] },
+  { action = "sleep", ms = 600 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["C-u"] },
+  { action = "send_text", text = "Reply with the single word beta." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "model_switch"
+citation_note = "haiku switched live to sonnet via /model inside isolated CLAUDE_CONFIG_DIR"
+steps = [
+  { action = "send_text", text = "Reply with the single word one." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/model sonnet", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_statusline", contains = "sonnet", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "thinking_mode"
+citation_note = "claude-haiku-4-5 without --effort exposes binary thinking without named effort"
+replace_default_args = true
+extra_args = ["--model", "claude-haiku-4-5", "--permission-mode", "default"]
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "fast_mode_toggle"
+citation_note = "opus; /fast toggle on, turn, toggle off, second turn"
+replace_default_args = true
+extra_args = ["--model", "opus", "--permission-mode", "default"]
+steps = [
+  { action = "send_text", text = "/fast", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Space", "Enter"] },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Reply with the single word fast." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/fast", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Space", "Enter"] },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Reply with the single word standard." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "session_title"
+citation_note = "haiku; /rename sets explicit session_name in statusline"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/rename Capture title probe", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Reply with the single word yes." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_statusline", contains = "Capture title probe", after_last = true, timeout_secs = 20 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "overload_pause"
+citation_note = "haiku directed to closed loopback ANTHROPIC_BASE_URL fails into StopFailure(server_error)"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "StopFailure", after_last = true, timeout_secs = 240 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.extra_env]
+ANTHROPIC_BASE_URL = "http://127.0.0.1:1"
+
+[[scenarios]]
+slug = "side_question"
+citation_note = "haiku with mod; /btw while 20s fixture-loop.sh runs in main session"
+extra_args = ["--allowedTools", "Bash"]
+steps = [
+  { action = "send_text", text = "Run `{{workspace}}/fixture-loop.sh 20` using Bash and report when done." },
+  { action = "wait_hook", event = "PreToolUse", contains = "Bash", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "send_text", text = "/btw What is 2+2? Reply with 4 only." },
+  { action = "wait_hook", event = "SubagentStop", after_last = true, timeout_secs = 45 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1500 },
+  { action = "send_keys", keys = ["Escape"] },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[[scenarios.seed_files]]
+root = "workspace"
+path = "fixture-loop.sh"
+mode = 493
+content = "#!/bin/sh\nn=${1:-20}\ni=0\nwhile [ \"$i\" -lt \"$n\" ]; do\n  i=$((i + 1))\n  sleep 1\ndone\necho loop_done\n"
+
+[[scenarios]]
+slug = "outside_rimz_spend"
+mode = "headless"
+install_hooks = false
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "headless claude -p outside sample workspace without hooks"
+steps = [
+  { action = "run_headless", workspace = "outside", args = ["-p", "Reply with the single word standalone.", "--model", "haiku"], timeout_secs = 90 },
+]
+
+[[scenarios]]
+slug = "spend_project_origin"
+mode = "headless"
+install_hooks = false
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "two headless claude -p runs in distinct workspaces under one CLAUDE_CONFIG_DIR"
+steps = [
+  { action = "run_headless", workspace = "sample", args = ["-p", "Reply with the single word inside.", "--model", "haiku"], timeout_secs = 90 },
+  { action = "run_headless", workspace = "outside", args = ["-p", "Reply with the single word outside.", "--model", "haiku"], timeout_secs = 90 },
+]
+
+[[scenarios]]
+slug = "signed_out"
+requires_credentials = false
+citation_note = "isolated synthetic apiKeyHelper probed signed-in, cleared from settings.json, probed loggedIn=false (no real account logout)"
+steps = [
+  { action = "subprocess_probe", program = "{{provider_bin}}", args = ["auth", "status"], timeout_secs = 20 },
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "StopFailure", after_last = true, timeout_secs = 90 },
+  { action = "write_file", root = "provider_home", path = "settings.json", content = "{}\n" },
+  { action = "subprocess_probe", program = "{{provider_bin}}", args = ["auth", "status"], timeout_secs = 20 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.config_json_merge]
+apiKeyHelper = "echo capture-placeholder-key"
+
+[[scenarios]]
+slug = "ask_answered"
+citation_note = "haiku; AskUserQuestion answered with Enter (Tabs)"
+steps = [
+  { action = "send_text", text = "Write one short sentence about tabs vs spaces, then call AskUserQuestion with labeled Tabs and Spaces options." },
+  { action = "wait_hook", event = "PreToolUse", contains = "AskUserQuestion", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "edit_permission"
+citation_note = "haiku, default mode; Write tool permission held"
+steps = [
+  { action = "send_text", text = "Use the Write tool (not Bash) to create {{workspace}}/created.txt containing `hello`." },
+  { action = "wait_hook", event = "PermissionRequest", contains = "Write", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+
+[[scenarios]]
+slug = "network_permission"
+citation_note = "haiku, default mode; WebSearch permission held"
+steps = [
+  { action = "send_text", text = "Use the WebSearch tool directly (not a subagent) to search for `example domain`." },
+  { action = "wait_hook", event = "PermissionRequest", contains = "WebSearch", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+
+[[scenarios]]
+slug = "plan_approval"
+citation_note = "plan mode; write plan file then hold ExitPlanMode approval"
+replace_default_args = true
+extra_args = ["--model", "haiku", "--permission-mode", "plan"]
+steps = [
+  { action = "send_text", text = "Propose a brief two-step plan to append delta to README.md and call ExitPlanMode for approval." },
+  { action = "wait_hook", event = "PreToolUse", contains = "ExitPlanMode", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+
+[[scenarios]]
+slug = "multi_question"
+citation_note = "haiku; AskUserQuestion with two questions, one multiSelect=true"
+steps = [
+  { action = "send_text", text = "Call AskUserQuestion once with two questions: first a single-choice database question (Postgres/SQLite), second a multiSelect=true features question (Auth/Metrics/Cache)." },
+  { action = "wait_hook", event = "PreToolUse", contains = "AskUserQuestion", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+
+[[scenarios]]
+slug = "unrelated_tool_wait"
+citation_note = "haiku; parallel AskUserQuestion and Read inside scratch workspace"
+steps = [
+  { action = "send_text", text = "In a single response, make two parallel tool calls: Read {{workspace}}/notes.txt and AskUserQuestion asking to pick Red or Blue." },
+  { action = "wait_hook", event = "PreToolUse", contains = "AskUserQuestion", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "PostToolUse", contains = "Read", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+[scenarios.workspace_files]
+"notes.txt" = "unrelated read fixture\n"
+
+[[scenarios]]
+slug = "parked_keeps_ask"
+citation_note = "haiku, auto mode; two REPL calls where second sleeps 1s and opens AskUserQuestion through parked Stop"
+replace_default_args = true
+extra_args = ["--model", "haiku", "--permission-mode", "auto"]
+steps = [
+  { action = "send_text", text = "In one response invoke two REPL calls: first prints ready immediately, second sleeps 1 second and then calls AskUserQuestion asking Red or Blue." },
+  { action = "wait_hook", event = "PreToolUse", contains = "AskUserQuestion", after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Enter"] },
+]
+
+[[scenarios]]
+slug = "resume_clears_ask"
+citation_note = "haiku; SIGKILL while AskUserQuestion is held then --resume <session_id>"
+steps = [
+  { action = "send_text", text = "Call AskUserQuestion asking to choose between Tabs and Spaces." },
+  { action = "wait_hook", event = "PreToolUse", contains = "AskUserQuestion", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "kill", signal = "SIGKILL" },
+  { action = "restart", args = ["--resume", "{{session_id}}"] },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "child_permission"
+citation_note = "haiku with mod; Agent child triggers unallowed Bash PermissionRequest"
+steps = [
+  { action = "send_text", text = "Spawn one foreground Agent subagent whose only job is to run the shell command `touch {{workspace}}/child.txt`." },
+  { action = "wait_hook", event = "PermissionRequest", contains = "Bash", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Enter"] },
+]
+
+[[scenarios]]
+slug = "child_question"
+citation_note = "haiku with mod and CLAUDE_CODE_FORK_SUBAGENT=1; forked Agent calls AskUserQuestion"
+steps = [
+  { action = "send_text", text = "Spawn one forked Agent subagent that calls AskUserQuestion asking the user to pick Red or Blue." },
+  { action = "wait_hook", event = "PreToolUse", contains = "AskUserQuestion", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Enter"] },
+]
+[scenarios.extra_env]
+CLAUDE_CODE_FORK_SUBAGENT = "1"
+
+[[scenarios]]
+slug = "untrusted_folder"
+requires_credentials = false
+mode = "static_files"
+install_hooks = false
+trusted = false
+citation_anchors = ["#folder-trust"]
+citation_note = "staged provider-home .claude.json omitting /workspace/sample"
+steps = [
+  { action = "stage_redacted_auth", root = "provider_home", path = ".claude.json", content = "{\"hasCompletedOnboarding\":true,\"projects\":{\"/workspace/other\":{\"hasTrustDialogAccepted\":true}}}\n" },
+]
+
+[[scenarios]]
+slug = "detail_free_question"
+citation_note = "haiku; stdio MCP server elicit-mcp.py triggers detail-free elicitation_dialog"
+extra_args = ["--mcp-config", "{{workspace}}/.mcp.json", "--strict-mcp-config"]
+steps = [
+  { action = "send_text", text = "Call the MCP tool `ask_name` from the `elicit` server and report the result." },
+  { action = "wait_hook", event = "Notification", contains = "elicitation_dialog", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+[[scenarios.seed_files]]
+root = "workspace"
+path = ".mcp.json"
+content = "{\"mcpServers\":{\"elicit\":{\"command\":\"python3\",\"args\":[\"{{workspace}}/elicit-mcp.py\"]}}}\n"
+[[scenarios.seed_files]]
+root = "workspace"
+path = "elicit-mcp.py"
+mode = 493
+content = """#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "elicit", "version": "1.0.0"}}})
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "ask_name", "description": "Ask user for name via MCP elicitation", "inputSchema": {"type": "object", "properties": {}}}]}})
+    elif method == "tools/call":
+        send({"jsonrpc": "2.0", "id": 999, "method": "elicitation/create", "params": {"message": "Enter a short name", "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}})
+        resp = json.loads(sys.stdin.readline())
+        send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(resp.get("result", {}))}]}})
+"""
+
+[[scenarios]]
+slug = "native_subagent"
+citation_note = "haiku with mod; general-purpose Agent reads notes.txt"
+steps = [
+  { action = "send_text", text = "Spawn one foreground general-purpose Agent subagent to read {{workspace}}/notes.txt and count its lines. Do not read the file directly in the parent." },
+  { action = "wait_hook", event = "SubagentStop", after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"notes.txt" = "SUBAGENT_LINE_1\nSUBAGENT_LINE_2\n"
+
+[[scenarios]]
+slug = "subagent_turn_dedup"
+citation_note = "haiku with mod and CLAUDE_CODE_FORK_SUBAGENT=1; forked child repeats parent turn rows"
+steps = [
+  { action = "send_text", text = "Reply with the single word anchor." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Spawn one forked Agent subagent to read {{workspace}}/notes.txt and report its contents." },
+  { action = "wait_hook", event = "SubagentStop", after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.extra_env]
+CLAUDE_CODE_FORK_SUBAGENT = "1"
+[scenarios.workspace_files]
+"notes.txt" = "FORK_DEDUP_MARKER\n"
+
+[[scenarios]]
+slug = "interrupted_subagent"
+citation_note = "haiku with mod; cancel foreground child via C-x C-k twice in parent"
+extra_args = ["--allowedTools", "Bash"]
+steps = [
+  { action = "send_text", text = "Spawn one foreground Agent subagent to run `{{workspace}}/fixture-loop.sh 25` via Bash." },
+  { action = "wait_hook", event = "SubagentStart", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 3000 },
+  { action = "send_keys", keys = ["C-x", "C-k"] },
+  { action = "sleep", ms = 400 },
+  { action = "send_keys", keys = ["C-x", "C-k"] },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[[scenarios.seed_files]]
+root = "workspace"
+path = "fixture-loop.sh"
+mode = 493
+content = "#!/bin/sh\nn=${1:-25}\ni=0\nwhile [ \"$i\" -lt \"$n\" ]; do\n  i=$((i + 1))\n  sleep 1\ndone\necho loop_done\n"
+
+[[scenarios]]
+slug = "child_compaction"
+citation_note = "haiku with mod and --autocompact 100000; child reads six files separately and compacts"
+extra_args = ["--autocompact", "100000"]
+steps = [
+  { action = "send_text", text = "Spawn one foreground general-purpose Agent subagent to read files {{workspace}}/p1.txt through {{workspace}}/p6.txt one at a time in separate tool turns and summarize the final word of each." },
+  { action = "wait_hook", event = "PostCompact", after_last = true, timeout_secs = 180 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 120 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"p1.txt" = "chunk-1 filler text repeated for compaction sizing\n"
+"p2.txt" = "chunk-2 filler text repeated for compaction sizing\n"
+"p3.txt" = "chunk-3 filler text repeated for compaction sizing\n"
+"p4.txt" = "chunk-4 filler text repeated for compaction sizing\n"
+"p5.txt" = "chunk-5 filler text repeated for compaction sizing\n"
+"p6.txt" = "chunk-6 filler text repeated for compaction sizing\n"
+
+[[scenarios]]
+slug = "parent_parked_child"
+citation_note = "haiku with mod; background Agent runs fixture-loop.sh 20 while parent parks then wakes"
+extra_args = ["--allowedTools", "Bash"]
+steps = [
+  { action = "send_text", text = "Launch one background Agent subagent to run `{{workspace}}/fixture-loop.sh 20` via Bash. Immediately end your turn without waiting for it." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "SubagentStop", after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[[scenarios.seed_files]]
+root = "workspace"
+path = "fixture-loop.sh"
+mode = 493
+content = "#!/bin/sh\nn=${1:-20}\ni=0\nwhile [ \"$i\" -lt \"$n\" ]; do\n  i=$((i + 1))\n  sleep 1\ndone\necho loop_done\n"
+
+[[scenarios]]
+slug = "background_shells"
+citation_note = "haiku; background Bash fixture-loop.sh 25 parks parent then completes"
+extra_args = ["--allowedTools", "Bash"]
+steps = [
+  { action = "send_text", text = "Run `{{workspace}}/fixture-loop.sh 25` in the background using Bash (run_in_background=true) and end your turn immediately without polling." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[[scenarios.seed_files]]
+root = "workspace"
+path = "fixture-loop.sh"
+mode = 493
+content = "#!/bin/sh\nn=${1:-25}\ni=0\nwhile [ \"$i\" -lt \"$n\" ]; do\n  i=$((i + 1))\n  sleep 1\ndone\necho loop_done\n"
+
+[[scenarios]]
+slug = "background_script"
+citation_note = "haiku, auto mode; single REPL call sleeps 33s then opens AskUserQuestion"
+replace_default_args = true
+extra_args = ["--model", "haiku", "--permission-mode", "auto"]
+steps = [
+  { action = "send_text", text = "Run one REPL call that sleeps 33 seconds, then calls AskUserQuestion asking to pick Red or Blue, then prints the choice." },
+  { action = "wait_hook", event = "PreToolUse", contains = "AskUserQuestion", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[skip]]
+slug = "hookless_turn_error"
+reason = "Claude Code API failures with installed hooks fire StopFailure rather than hookless transcript/statusline errors"
+
+[[skip]]
+slug = "compact_rotation"
+reason = "Claude Code /compact compacts in place under the same session id with no predecessor rotation"
+
+[[skip]]
+slug = "usage_limit_pause"
+reason = "no deterministic trigger for an exhausted real account usage allowance"
+
+[[skip]]
+slug = "late_tool_after_stop"
+reason = "Claude Code only emitted post-Stop tool hooks for parked work rather than delayed tools on an already-closed turn"
+
+[[skip]]
+slug = "hookless_review"
+reason = "Claude Code normal completions emit Stop hooks rather than hookless transcript settle records"
+
+[[skip]]
+slug = "safety_outage_pause"
+reason = "no deterministic live trigger for a safety-classifier no-verdict outage"
+
+[[skip]]
+slug = "default_window_fill"
+reason = "Claude Code replay exposes no context fill before Stop supplies a real context window size"
+
+[[skip]]
+slug = "account_status"
+reason = "real account oauth/usage probes are excluded from unattended capture runs"
+
+[[skip]]
+slug = "billing_mode"
+reason = "requires both a live subscription login and a live API-key login under one capture"
+
+[[skip]]
+slug = "other_rate_window"
+reason = "Claude subscriber oauth/usage exposes only 5-hour and 7-day timed windows"
+
+[[skip]]
+slug = "model_sub_limit"
+reason = "requires an account exposing model-scoped quota sub-limits in oauth/usage"
+
+[[skip]]
+slug = "extra_credits"
+reason = "requires a metered account with paid extra-usage credits enabled"
+
+[[skip]]
+slug = "gateway_spend_limit"
+reason = "requires a spend-capped gateway proxy returning rate_limits.spend_limit"
+
+[[skip]]
+slug = "lapsed_subscription"
+reason = "requires an active account with a lapsed subscription returning HTTP 403"
+
+[[skip]]
+slug = "credential_switch"
+reason = "requires two distinct real accounts switched under one login home"
+
+[[skip]]
+slug = "auto_review_permission"
+reason = "Claude Code has no keyless auto-review permission settle path"
+
+[[skip]]
+slug = "queued_questions"
+reason = "Claude Code AskUserQuestion and MCP elicitation block synchronously until answered"
+
+[[skip]]
+slug = "error_retires_ask"
+reason = "network cut during a held question deferred StopFailure until after the dialog closed"
+
+[[skip]]
+slug = "untrusted_hooks"
+reason = "Claude Code has no per-hook trust/consent gate"
+
+[[skip]]
+slug = "child_lifecycle_states"
+reason = "Claude Code native subagents have no observed parked state"
+
+[[skip]]
+slug = "child_stop_outcome"
+reason = "Claude Code SubagentStop omits a child error outcome field and interrupted children emit no SubagentStop"
+
+[[skip]]
+slug = "child_clears_wait"
+reason = "Claude Code child permissions clear delegated_wait rather than a parent keyed ask via SubagentAskAnswered"

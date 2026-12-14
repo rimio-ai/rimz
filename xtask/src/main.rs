@@ -515,7 +515,7 @@ fn print_xtask_help() {
     println!(
         "Test tasks (gate, test, stress, coverage, ci, loop-tests, support-report, sample-trim,"
     );
-    println!("support-diff) run in a session of their own with no controlling terminal;");
+    println!("support-diff, capture) run in a session of their own with no controlling terminal;");
     println!("SIGINT, SIGTERM, and SIGHUP are forwarded to the session's process group.");
     println!();
     println!("Tasks:");

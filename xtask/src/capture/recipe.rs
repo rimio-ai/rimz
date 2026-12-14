@@ -34,10 +34,6 @@ pub(crate) struct BinarySpec {
     pub(crate) search_paths: Vec<String>,
     #[serde(default = "default_version_args")]
     pub(crate) version_args: Vec<String>,
-    #[serde(default)]
-    pub(crate) engine_program: Option<String>,
-    #[serde(default)]
-    pub(crate) engine_version_args: Vec<String>,
 }
 
 fn default_version_args() -> Vec<String> {
@@ -84,8 +80,6 @@ pub(crate) struct IsolationSpec {
     #[serde(default)]
     pub(crate) base_env: BTreeMap<String, String>,
     #[serde(default)]
-    pub(crate) unset_env: Vec<String>,
-    #[serde(default)]
     pub(crate) init_git: bool,
     #[serde(default)]
     pub(crate) seed_files: Vec<SeedFileSpec>,
@@ -120,6 +114,7 @@ pub(crate) enum CredentialMode {
     #[default]
     None,
     EnvPathInPlace,
+    EnvFileValue,
     SqliteCredentialScrubRefresh,
     CopyFile,
 }
@@ -166,7 +161,6 @@ pub(crate) enum HookRouteKind {
     None,
     PathShim,
     RimzBinEnv,
-    IngressTail,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -174,8 +168,6 @@ pub(crate) enum HookRouteKind {
 pub(crate) enum SnapshotFileKind {
     #[default]
     File,
-    Transcript,
-    SessionFile,
     Sqlite,
 }
 
@@ -200,8 +192,6 @@ pub(crate) struct HooksSpec {
     pub(crate) route: HookRouteKind,
     #[serde(default)]
     pub(crate) forward_to_rimz: bool,
-    #[serde(default)]
-    pub(crate) extra_env: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) shim_name: Option<String>,
     #[serde(default)]
@@ -311,7 +301,7 @@ pub(crate) struct BuilderSpec {
     #[serde(default)]
     pub(crate) workspace_literal_fields: Vec<String>,
     #[serde(default)]
-    pub(crate) provider_home_path_fields: Vec<String>,
+    pub(crate) chunk_list_fields: Vec<String>,
 }
 
 fn default_sample_workspace() -> String {
@@ -347,8 +337,6 @@ pub(crate) struct ScenarioRecipe {
     #[serde(default)]
     pub(crate) trusted: Option<bool>,
     #[serde(default)]
-    pub(crate) permission_mode: Option<String>,
-    #[serde(default)]
     pub(crate) scratch_root: Option<ScratchRootKind>,
     #[serde(default)]
     pub(crate) init_git: Option<bool>,
@@ -359,8 +347,6 @@ pub(crate) struct ScenarioRecipe {
     #[serde(default)]
     pub(crate) extra_env: BTreeMap<String, String>,
     #[serde(default)]
-    pub(crate) config_append: Option<String>,
-    #[serde(default)]
     pub(crate) config_json_merge: Option<toml::Value>,
     #[serde(default)]
     pub(crate) workspace_files: BTreeMap<String, String>,
@@ -368,8 +354,6 @@ pub(crate) struct ScenarioRecipe {
     pub(crate) seed_files: Vec<SeedFileSpec>,
     #[serde(default)]
     pub(crate) extra_workspaces: Vec<String>,
-    #[serde(default)]
-    pub(crate) include_sqlite: bool,
     #[serde(default)]
     pub(crate) keep_credential: bool,
     #[serde(default)]
@@ -392,26 +376,14 @@ pub(crate) struct SkipRecipe {
 pub(crate) enum StepAction {
     Start {
         #[serde(default)]
-        args: Vec<String>,
-        #[serde(default)]
-        env: BTreeMap<String, String>,
-        #[serde(default)]
         workspace: Option<String>,
-        #[serde(default)]
-        replace_default_args: bool,
     },
     Restart {
         #[serde(default)]
         args: Vec<String>,
-        #[serde(default)]
-        env: BTreeMap<String, String>,
-        #[serde(default)]
-        replace_default_args: bool,
     },
     RunHeadless {
         args: Vec<String>,
-        #[serde(default)]
-        env: BTreeMap<String, String>,
         #[serde(default)]
         workspace: Option<String>,
         #[serde(default = "default_step_timeout_secs")]
@@ -478,9 +450,6 @@ pub(crate) enum StepAction {
     Snapshot {
         label: String,
     },
-    CapturePane {
-        label: String,
-    },
     WriteFile {
         #[serde(default)]
         root: PathRoot,
@@ -488,11 +457,6 @@ pub(crate) enum StepAction {
         content: String,
         #[serde(default)]
         mode: Option<u32>,
-    },
-    RemoveFile {
-        #[serde(default)]
-        root: PathRoot,
-        path: String,
     },
     Kill {
         #[serde(default = "default_kill_signal")]
@@ -672,7 +636,7 @@ impl Recipe {
             let mut line_guard = LogoutLineGuard::new(self.credentials.forbid_logout);
             for step in &scenario.steps {
                 match step {
-                    StepAction::Kill { .. } => {
+                    StepAction::Start { .. } | StepAction::Kill { .. } => {
                         line_guard.reset();
                     }
                     StepAction::SendText { text, submit, .. } => {
@@ -686,16 +650,7 @@ impl Recipe {
                         line_guard
                             .push_keys(&format!("scenario `{}` send_keys", scenario.slug), keys)?;
                     }
-                    StepAction::Start { args, .. } => {
-                        line_guard.reset();
-                        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                        ensure_no_logout(
-                            self.credentials.forbid_logout,
-                            &format!("scenario `{}` start", scenario.slug),
-                            &refs,
-                        )?;
-                    }
-                    StepAction::Restart { args, .. } => {
+                    StepAction::Restart { args } => {
                         line_guard.reset();
                         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
                         ensure_no_logout(
@@ -863,9 +818,10 @@ mod tests {
             .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
             .collect();
         files.sort();
-        assert!(
-            files.len() >= 2,
-            "expected at least grok.toml and opencode.toml in {}",
+        assert_eq!(
+            files.len(),
+            7,
+            "expected all 7 adapter recipes in {}",
             dir.display()
         );
         for path in files {
@@ -880,6 +836,27 @@ mod tests {
                 "{} must define scenarios",
                 path.display()
             );
+            let expect_dry_run_only = matches!(recipe.adapter.as_str(), "codex" | "pi");
+            assert_eq!(
+                recipe.dry_run_only,
+                expect_dry_run_only,
+                "{} dry_run_only flag mismatch",
+                path.display()
+            );
+            if recipe.adapter == "deepseek" {
+                assert_eq!(
+                    recipe.builder.chunk_list_fields,
+                    vec!["texts".to_owned(), "args".to_owned()],
+                    "{} must declare chunk_list_fields",
+                    path.display()
+                );
+            } else {
+                assert!(
+                    recipe.builder.chunk_list_fields.is_empty(),
+                    "{} should not declare chunk_list_fields",
+                    path.display()
+                );
+            }
         }
     }
 

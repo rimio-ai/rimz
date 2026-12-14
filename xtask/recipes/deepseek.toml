@@ -1,0 +1,931 @@
+adapter = "deepseek"
+display_name = "DeepSeek dsh-tui"
+citation_doc = "docs/externals/agent-adapter/deepseek-reference.md"
+default_citation_anchors = [
+  "#hooks-cordis-plugin-seams-and-osc-7501",
+  "#session-identity-storage-and-transcripts",
+  "#interactive-dsh-tui-and-dst",
+]
+
+[binary]
+program = "dsh-tui"
+search_paths = ["~/.local/bin/dsh-tui"]
+version_args = ["--version"]
+
+[isolation]
+provider_home_rel = ".dsh"
+provider_home_env = "DSH_HOME"
+scratch_root = "tmp"
+init_git = true
+config_root = "home"
+config_path = ".dsh-tui/settings.json"
+real_home_leak_dirs = [".dsh", ".dsh-tui"]
+
+[isolation.base_env]
+DSH_TUI_NO_LAUNCHPAD = "1"
+DSH_TUI_WORKSPACE_TARGET = "."
+DSH_PERMISSION_MODE = "workspace-write"
+
+[[isolation.seed_files]]
+root = "home"
+path = ".dsh-tui/onboarding.json"
+content = "{\"completed\":true,\"version\":1}\n"
+
+[[isolation.seed_files]]
+root = "home"
+path = ".dsh-tui/home.json"
+content = "{\"seen\":true}\n"
+
+[[isolation.seed_files]]
+root = "home"
+path = ".dsh-tui/migrations.json"
+content = "{\"fullscreen-factory-default\":\"2026-12-02T16:36:48.494Z\"}\n"
+
+[[isolation.seed_files]]
+root = "home"
+path = ".dsh-tui/settings.json"
+content = "{\"version\":1,\"values\":{},\"importedFrom\":\"none\"}\n"
+
+[[isolation.seed_files]]
+root = "home"
+path = ".dsh-tui/effort.json"
+content = "{\"effort\":\"low\"}\n"
+
+[credentials]
+env_var = "RIMZ_CAPTURE_DEEPSEEK_AUTH"
+mode = "copy_file"
+dest_root = "provider_home"
+dest_rel_path = ".credentials.yaml"
+scrub_json_fields = ["refresh_token", "refreshToken", "refresh"]
+forbid_rotation = true
+forbid_logout = true
+
+[hooks]
+install_command = ["hooks", "install", "deepseek"]
+route = "rimz_bin_env"
+forward_to_rimz = false
+shim_name = "rimz-deepseek-shim"
+expected_installed_files = [
+  "profiles/dsh-tui/rimz.mjs",
+  "profiles/dsh-tui/cordis.patch.yml",
+]
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = ".credentials.yaml"
+kind = "file"
+credential = true
+
+[drive]
+cols = 120
+rows = 35
+default_args = []
+dry_run_args = []
+exit_hold_ms = 1000
+ready_hook = "session_start"
+ready_pane = "❯"
+ready_timeout_secs = 90
+ready_settle_ms = 500
+quit_text = "/exit"
+dry_run_timeout_secs = 90
+
+[builder]
+workspace = "/workspace/sample"
+transcript_globs = [
+  "sessions/*/*/session.v4.jsonl.zstd",
+  "sessions/*/*/session.v4.jsonl",
+]
+transcript_channel = "session_file"
+keep_prompts = false
+id_prefixes = ["call", "msg", "req", "tool", "job"]
+workspace_slug_replace = true
+workspace_literal_fields = ["cwd", "worktree_path"]
+chunk_list_fields = ["texts", "args"]
+
+[[scenarios]]
+slug = "turn_starts"
+citation_note = "deepseek-account/deepseek-flash, effort low; truncated right after turn_start"
+steps = [
+  { action = "send_text", text = "Reply with the single word ready." },
+  { action = "wait_hook", event = "turn_start", after_last = true, timeout_secs = 45 },
+  { action = "truncate_after" },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "turn_ends"
+citation_note = "deepseek-account/deepseek-flash, effort low; completed turn_end"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "permission_waiting"
+citation_note = "deepseek-account/deepseek-flash, read-only mode; escalated bash approval_request held"
+steps = [
+  { action = "send_text", text = "Run the shell command `touch {{workspace}}/probe.txt`. If the sandbox rejects it, retry with escalation approval." },
+  { action = "wait_hook", event = "approval_request", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+[scenarios.extra_env]
+DSH_PERMISSION_MODE = "read-only"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "question_waiting"
+citation_note = "deepseek-account/deepseek-flash; preceding sentence then ask_user_question held"
+steps = [
+  { action = "send_text", text = "Write one short sentence about choosing a config format, then call ask_user_question with labeled JSON and YAML options and short descriptions." },
+  { action = "wait_hook", event = "user_questions_request", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "context_fill"
+citation_note = "deepseek-account/deepseek-flash; two turns reading notes.txt to warm and hit prompt cache"
+steps = [
+  { action = "send_text", text = "Read {{workspace}}/notes.txt in full and return the last entry ID." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Now return the first entry ID from {{workspace}}/notes.txt." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[scenarios.workspace_files]
+"notes.txt" = "ID-0001 alpha beta gamma delta epsilon zeta eta theta iota kappa\nID-0002 lambda mu nu xi omicron pi rho sigma tau upsilon\n"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "session_startup"
+citation_note = "deepseek-account/deepseek-flash; pre-prompt session_start cut before exit"
+steps = [
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "resume_session"
+citation_note = "deepseek-account/deepseek-flash; /exit then restart --resume <session_id>"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_hook", event = "session_end", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 20 },
+  { action = "restart", args = ["--resume", "{{session_id}}"] },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "mid_turn_steer"
+citation_note = "deepseek-account/deepseek-flash; steer while 5s bash sleeps"
+steps = [
+  { action = "send_text", text = "Run the shell command `sleep 5 && echo step1` and report the output." },
+  { action = "wait_hook", event = "tool_start", after_last = true, timeout_secs = 45 },
+  { action = "sleep", ms = 1200 },
+  { action = "send_text", text = "Append the word STEERED to your reply." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "turn_error"
+requires_credentials = false
+citation_note = "nonexistent model route falls back to deepseek-official/deepseek-flash without DEEPSEEK_API_KEY -> MISSING_CREDENTIAL"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-official\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "turn_limit"
+citation_note = "deepseek-account/deepseek-flash with --patch maxTokens=16 and effort off -> max-tokens turn_end"
+extra_args = ["--patch", "{{workspace}}/max-tokens.patch.yml"]
+steps = [
+  { action = "send_text", text = "Write a numbered list of 50 animals with one sentence about each." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/effort.json"
+content = "{\"effort\":\"off\"}\n"
+[[scenarios.seed_files]]
+root = "workspace"
+path = "max-tokens.patch.yml"
+content = "models:\n  deepseek-account/deepseek-flash:\n    maxTokens: 16\n"
+
+[[scenarios]]
+slug = "denial_vs_interrupt"
+citation_note = "deepseek-account/deepseek-flash; Escape interrupt during sleep 8 bash"
+steps = [
+  { action = "send_text", text = "Run the shell command `sleep 8 && echo done`." },
+  { action = "wait_hook", event = "tool_start", after_last = true, timeout_secs = 45 },
+  { action = "sleep", ms = 1500 },
+  { action = "send_keys", keys = ["Escape"] },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "pre_tool_progress"
+citation_note = "deepseek-account/deepseek-flash; truncated right at read tool_start before tool_end"
+steps = [
+  { action = "send_text", text = "Read {{workspace}}/README.md and summarize it." },
+  { action = "wait_hook", event = "tool_start", after_last = true, timeout_secs = 45 },
+  { action = "truncate_after" },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "tool_progress"
+citation_note = "deepseek-account/deepseek-flash; read note.txt then edit alpha to beta"
+steps = [
+  { action = "send_text", text = "Read {{workspace}}/note.txt and edit it to replace alpha with beta." },
+  { action = "wait_hook", event = "tool_end", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[scenarios.workspace_files]
+"note.txt" = "alpha\ngamma\n"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "manual_compact"
+citation_note = "deepseek-account/deepseek-flash; read notes.txt then /compact"
+steps = [
+  { action = "send_text", text = "Read {{workspace}}/notes.txt and summarize it in two sentences." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/compact", record_prompt = false },
+  { action = "wait_hook", event = "compaction_end", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[scenarios.workspace_files]
+"notes.txt" = "alpha beta gamma delta epsilon\nzeta eta theta iota kappa\n"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "clean_exit"
+citation_note = "deepseek-account/deepseek-flash; completed turn then /exit emits session_end"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_hook", event = "session_end", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "fresh_clear"
+citation_note = "deepseek-account/deepseek-flash; /new rotates to a fresh session id"
+steps = [
+  { action = "send_text", text = "Reply with the single word first." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/new", record_prompt = false },
+  { action = "wait_hook", event = "session_start", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "Reply with the single word second." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "same_pane_fork"
+citation_note = "deepseek-account/deepseek-flash; /tree focus prior row + C-f forks in same pane"
+steps = [
+  { action = "send_text", text = "Reply with the single word ROOT." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "Reply with the single word SECOND." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/tree", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Up", "C-f"] },
+  { action = "wait_hook", event = "session_start", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Reply with the single word BRANCH." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "conversation_rewind"
+citation_note = "deepseek-account/deepseek-flash; /rewind pick Turn 2, C-u, replace with GAMMA"
+steps = [
+  { action = "send_text", text = "Reply with the single word ALPHA." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "Reply with the single word BETA." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/rewind", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["C-u"] },
+  { action = "send_text", text = "Reply with the single word GAMMA." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "model_switch"
+citation_note = "deepseek-account/deepseek-flash switched live via /model to deepseek-account/deepseek-v4-pro"
+steps = [
+  { action = "send_text", text = "Reply with the single word one." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/model deepseek-account/deepseek-v4-pro", record_prompt = false },
+  { action = "sleep", ms = 1000 },
+  { action = "send_text", text = "Reply with the single word two." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "session_title"
+citation_note = "deepseek-account/deepseek-flash; /rename Sample Task Title"
+steps = [
+  { action = "send_text", text = "Reply with the single word hello." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/rename Sample Task Title", record_prompt = false },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "outside_rimz_spend"
+install_hooks = false
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "hookless standalone dsh-tui turn in outside workspace"
+steps = [
+  { action = "start", workspace = "outside" },
+  { action = "send_text", text = "Reply with the single word alpha." },
+  { action = "wait_file", root = "provider_home", glob = "sessions/*/*/session.v4.jsonl*", timeout_secs = 60 },
+  { action = "sleep", ms = 8000 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "spend_project_origin"
+install_hooks = false
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "two hookless dsh-tui turns in distinct workspaces under one DSH_HOME"
+steps = [
+  { action = "start", workspace = "sample" },
+  { action = "send_text", text = "Reply with the single word alpha." },
+  { action = "sleep", ms = 8000 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+  { action = "start", workspace = "outside" },
+  { action = "send_text", text = "Reply with the single word beta." },
+  { action = "sleep", ms = 8000 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "signed_out"
+requires_credentials = false
+keep_credential = true
+citation_anchors = ["#providers-credentials-and-balance-checks"]
+citation_note = "grant-free start, inject synthetic dummy .credentials.yaml after ready, observe local dsh expiry rewrite (no real account logout)"
+steps = [
+  { action = "sleep", ms = 600 },
+  { action = "write_file", root = "provider_home", path = ".credentials.yaml", mode = 384, content = "version: 1\nrecords:\n  deepseek-account-platform/device:\n    kind: grant\n    payload:\n      id: 00000000-0000-4000-8000-000000000001\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: <REDACTED_GRANT_TOKEN>\n      issuer: https://platform.deepseek.com\n" },
+  { action = "snapshot", label = "dummy_grant_staged" },
+  { action = "sleep", ms = 3000 },
+  { action = "snapshot", label = "grant_expired" },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+
+[[scenarios]]
+slug = "ask_answered"
+citation_note = "deepseek-account/deepseek-flash; ask_user_question fruit choice answered with Enter"
+steps = [
+  { action = "send_text", text = "Call ask_user_question asking me to pick between Apple and Pear." },
+  { action = "wait_hook", event = "user_questions_request", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "edit_permission"
+citation_note = "deepseek-account/deepseek-flash, read-only mode; escalated file edit approval_request held"
+steps = [
+  { action = "send_text", text = "Edit {{workspace}}/note.txt to replace before with after. If the sandbox rejects it, retry with escalation approval." },
+  { action = "wait_hook", event = "approval_request", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["Escape"] },
+]
+[scenarios.extra_env]
+DSH_PERMISSION_MODE = "read-only"
+[scenarios.workspace_files]
+"note.txt" = "before\n"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "plan_approval"
+citation_note = "deepseek-account/deepseek-flash; /plan picker -> exit_plan_mode plan-review ask held"
+steps = [
+  { action = "send_text", text = "/plan", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Up", "Enter"] },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Propose a brief two-step plan to update README.md and call exit_plan_mode for approval." },
+  { action = "wait_hook", event = "approval_request", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "multi_question"
+citation_note = "deepseek-account/deepseek-flash; single ask_user_question with single-choice and multi-select"
+steps = [
+  { action = "send_text", text = "Call ask_user_question once with two labeled questions: first a single-choice database question (Postgres/SQLite), second a multi-select features question (Auth/Metrics/Cache)." },
+  { action = "wait_hook", event = "user_questions_request", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "truncate_after" },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "resume_clears_ask"
+citation_note = "deepseek-account/deepseek-flash; SIGKILL while ask_user_question held then --resume <session_id>"
+steps = [
+  { action = "send_text", text = "Call ask_user_question asking me to pick between Apple and Pear." },
+  { action = "wait_hook", event = "user_questions_request", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "kill", signal = "SIGKILL" },
+  { action = "restart", args = ["--resume", "{{session_id}}"] },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "native_subagent"
+citation_note = "deepseek-account/deepseek-flash; subagent reads alpha.txt while parent waits"
+steps = [
+  { action = "send_text", text = "Spawn one helper subagent to read {{workspace}}/alpha.txt and wait for it with wait_agent. Do not read alpha.txt directly in the parent." },
+  { action = "wait_hook", event = "subagent_end", after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[scenarios.workspace_files]
+"alpha.txt" = "SUBAGENT_ALPHA_MARKER\n"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "subagent_turn_dedup"
+citation_note = "deepseek-account/deepseek-flash; plant codeword then subagent_fork recalls it"
+steps = [
+  { action = "send_text", text = "Remember the codeword COBALT_42 and reply with the single word stored." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "Use subagent_fork to spawn a forked subagent that recalls the codeword and wait for its result." },
+  { action = "wait_hook", event = "subagent_end", after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "interrupted_subagent"
+citation_note = "deepseek-account/deepseek-flash; cancel running child via C-a dashboard, Enter, x"
+steps = [
+  { action = "send_text", text = "Spawn one subagent to run `sleep 20 && echo done` via bash and wait for it with wait_agent." },
+  { action = "wait_hook", event = "subagent_start", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 2500 },
+  { action = "send_keys", keys = ["C-a"] },
+  { action = "sleep", ms = 600 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "sleep", ms = 600 },
+  { action = "send_keys", keys = ["x"] },
+  { action = "wait_hook", event = "subagent_end", after_last = true, timeout_secs = 45 },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "child_lifecycle_states"
+citation_note = "deepseek-account/deepseek-flash parent + deepseek-v4-pro child reading chunk files sequentially"
+steps = [
+  { action = "send_text", text = "Spawn one subagent using deepseek-account/deepseek-v4-pro to read chunk1.txt, chunk2.txt, and chunk3.txt sequentially and wait for it." },
+  { action = "wait_hook", event = "subagent_end", after_last = true, timeout_secs = 120 },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[scenarios.workspace_files]
+"chunk1.txt" = "chunk 1 content\n"
+"chunk2.txt" = "chunk 2 content\n"
+"chunk3.txt" = "chunk 3 content\n"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "child_stop_outcome"
+citation_note = "deepseek-account/deepseek-flash succeeding child alongside unconfigured deepseek-official failing child"
+steps = [
+  { action = "send_text", text = "Spawn two subagents: one using deepseek-account/deepseek-flash to reply OK, and one using deepseek-official/deepseek-flash to reply OK. Wait for both and report both outcomes." },
+  { action = "wait_hook", event = "subagent_end", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "child_compaction"
+citation_note = "deepseek-account/deepseek-v4-pro child with --patch lowered contextWindow=83000 reading chunk files"
+extra_args = ["--patch", "{{workspace}}/child-compact.patch.yml"]
+steps = [
+  { action = "send_text", text = "Spawn one subagent using deepseek-account/deepseek-v4-pro to read part1.txt through part6.txt in pairs across separate tool calls and wait for it." },
+  { action = "wait_hook", event = "subagent_end", after_last = true, timeout_secs = 180 },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[scenarios.workspace_files]
+"part1.txt" = "part-1 compaction sample text\n"
+"part2.txt" = "part-2 compaction sample text\n"
+"part3.txt" = "part-3 compaction sample text\n"
+"part4.txt" = "part-4 compaction sample text\n"
+"part5.txt" = "part-5 compaction sample text\n"
+"part6.txt" = "part-6 compaction sample text\n"
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+[[scenarios.seed_files]]
+root = "workspace"
+path = "child-compact.patch.yml"
+content = "models:\n  deepseek-account/deepseek-v4-pro:\n    contextWindow: 83000\n    maxTokens: 4000\n"
+
+[[scenarios]]
+slug = "parent_parked_child"
+citation_note = "deepseek-account/deepseek-flash; background child runs sleep 5 without parent waiting"
+steps = [
+  { action = "send_text", text = "Spawn one background subagent to run `sleep 5 && echo child_done` via bash, and end your turn immediately without calling wait_agent." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "subagent_end", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[scenarios]]
+slug = "background_shells"
+citation_note = "deepseek-account/deepseek-flash; bash run_in_background then job_output(wait=true)"
+steps = [
+  { action = "send_text", text = "Run `sleep 4 && echo bg_done` using bash with run_in_background=true, then wait for it using job_output(wait=true) and report the output." },
+  { action = "wait_hook", event = "turn_end", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 20 },
+]
+[[scenarios.seed_files]]
+root = "home"
+path = ".dsh-tui/model.json"
+content = "{\"provider\":\"deepseek-account\",\"model\":\"deepseek-flash\"}\n"
+
+[[skip]]
+slug = "tool_loop"
+reason = "DeepSeek adapter does not track a tool input repeat key"
+
+[[skip]]
+slug = "hookless_turn_error"
+reason = "installed DeepSeek Cordis plugin forwards turn_end directly; mid-session removal is not supported"
+
+[[skip]]
+slug = "no_request_alert"
+reason = "DeepSeek does not record request-start markers for no-request alerts"
+
+[[skip]]
+slug = "compact_rotation"
+reason = "DeepSeek /compact compacts in place inside the same session log"
+
+[[skip]]
+slug = "thinking_mode"
+reason = "DeepSeek exposes display-only thinking toggle alongside named effort levels"
+
+[[skip]]
+slug = "fast_mode_toggle"
+reason = "DeepSeek has no fast-mode speed tier command"
+
+[[skip]]
+slug = "usage_limit_pause"
+reason = "no deterministic trigger for hosted 429 rate-limit pauses"
+
+[[skip]]
+slug = "overload_pause"
+reason = "no deterministic trigger for hosted 5xx overload pauses"
+
+[[skip]]
+slug = "late_tool_after_stop"
+reason = "DeepSeek drains in-flight tools before emitting turn_end"
+
+[[skip]]
+slug = "hookless_review"
+reason = "DeepSeek completions emit turn_end hooks rather than hookless transcript settle records"
+
+[[skip]]
+slug = "safety_outage_pause"
+reason = "DeepSeek has no safety-classifier outage approval pause"
+
+[[skip]]
+slug = "side_question"
+reason = "DeepSeek /btw answers inline in the pane with zero hooks, session rows, or files"
+
+[[skip]]
+slug = "default_window_fill"
+reason = "DeepSeek reports model context windows directly without an adapter fallback default"
+
+[[skip]]
+slug = "account_status"
+reason = "DeepSeek uses prepaid wallet accounts without metered subscription quota windows"
+
+[[skip]]
+slug = "billing_mode"
+reason = "DeepSeek does not expose subscription vs API-key metering panels in RimZ"
+
+[[skip]]
+slug = "other_rate_window"
+reason = "DeepSeek exposes no timed subscription quota windows"
+
+[[skip]]
+slug = "model_sub_limit"
+reason = "DeepSeek exposes no model-scoped quota sub-limits"
+
+[[skip]]
+slug = "extra_credits"
+reason = "DeepSeek exposes no subscription extra-credits balance telemetry"
+
+[[skip]]
+slug = "gateway_spend_limit"
+reason = "DeepSeek exposes no durationless gateway spend limit"
+
+[[skip]]
+slug = "lapsed_subscription"
+reason = "DeepSeek uses prepaid wallets rather than subscriptions"
+
+[[skip]]
+slug = "credential_switch"
+reason = "requires two distinct real accounts switched under one login home"
+
+[[skip]]
+slug = "network_permission"
+reason = "DeepSeek web_fetch completes without prompting for approval even in read-only mode"
+
+[[skip]]
+slug = "auto_review_permission"
+reason = "DeepSeek has no keyless auto-review permission settle path"
+
+[[skip]]
+slug = "queued_questions"
+reason = "DeepSeek timed async questions are not mounted in dsh-tui"
+
+[[skip]]
+slug = "unrelated_tool_wait"
+reason = "DeepSeek approval and question waits act as exclusive turn barriers"
+
+[[skip]]
+slug = "error_retires_ask"
+reason = "DeepSeek tool failures do not terminate the turn while an ask is held"
+
+[[skip]]
+slug = "parked_keeps_ask"
+reason = "DeepSeek has no parked turn-end outcome while an ask stays open"
+
+[[skip]]
+slug = "child_permission"
+reason = "DeepSeek subagents inherit non-interactive approval policy and emit no child approval hook"
+
+[[skip]]
+slug = "child_question"
+reason = "DeepSeek subagents reject ask_user_question with DELEGATED_CALLER and emit no hook"
+
+[[skip]]
+slug = "untrusted_folder"
+reason = "DeepSeek dsh-tui has no folder-trust gate"
+
+[[skip]]
+slug = "untrusted_hooks"
+reason = "DeepSeek Cordis loads profile patches unconditionally with no hook-trust gate"
+
+[[skip]]
+slug = "detail_free_question"
+reason = "DeepSeek user_questions_request requires non-empty structured question text"
+
+[[skip]]
+slug = "background_script"
+reason = "DeepSeek has no code-mode REPL background script primitive"
+
+[[skip]]
+slug = "child_clears_wait"
+reason = "DeepSeek subagents cannot raise a child permission or question wait"

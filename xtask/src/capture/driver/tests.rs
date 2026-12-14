@@ -1354,3 +1354,140 @@ mode = "static_files"
         "early setup error must still run teardown_and_verify and surface IsolationLeakError, got: {err:#}"
     );
 }
+
+#[test]
+fn checked_in_recipes_render_all_args_and_steps_without_leftover_templates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask crate has workspace root parent");
+    let recipes_dir = Recipe::recipes_dir(root);
+    let mut files: Vec<PathBuf> = fs::read_dir(&recipes_dir)
+        .expect("xtask/recipes directory must exist")
+        .map(|entry| entry.expect("read dir entry").path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 7);
+
+    let fake_home_dir = tempfile::TempDir::new().unwrap();
+    let minimal = Recipe::parse(
+        r#"
+adapter = "demo"
+display_name = "Demo"
+citation_doc = "docs/externals/agent-adapter/demo-reference.md"
+
+[binary]
+program = "demo"
+
+[isolation]
+
+[credentials]
+mode = "none"
+
+[hooks]
+route = "none"
+
+[drive]
+
+[builder]
+
+[[scenarios]]
+slug = "turn_ends"
+requires_credentials = false
+mode = "static_files"
+"#,
+    )
+    .unwrap();
+    let isolated =
+        IsolatedHome::create(&minimal, Some(&minimal.scenarios[0]), fake_home_dir.path()).unwrap();
+    let extra = BTreeMap::from([
+        (
+            "session_id".to_owned(),
+            "00000000-0000-4000-8000-000000000001".to_owned(),
+        ),
+        ("provider_bin".to_owned(), "/usr/bin/provider".to_owned()),
+        ("rimz_bin".to_owned(), "/usr/bin/rimz".to_owned()),
+        ("captured_date".to_owned(), "2026-12-14".to_owned()),
+    ]);
+
+    for path in files {
+        let raw = fs::read_to_string(&path).expect("read recipe");
+        let recipe = Recipe::parse(&raw)
+            .unwrap_or_else(|err| panic!("failed to parse {}: {err:#}", path.display()));
+        let check = |ctx: &str, tpl: &str| {
+            let rendered = isolated.render_template(tpl, &extra);
+            assert!(
+                !rendered.contains("{{"),
+                "{} {ctx}: unrendered template in `{tpl}` -> `{rendered}`",
+                path.display()
+            );
+        };
+        for arg in &recipe.drive.default_args {
+            check("drive.default_args", arg);
+        }
+        if let Some(dry_args) = &recipe.drive.dry_run_args {
+            for arg in dry_args {
+                check("drive.dry_run_args", arg);
+            }
+        }
+        if let Some(trust) = &recipe.isolation.trust_file {
+            check("isolation.trust_file", &trust.template);
+        }
+        for seed in &recipe.isolation.seed_files {
+            check("isolation.seed_files", &seed.content);
+        }
+        for scenario in &recipe.scenarios {
+            for arg in &scenario.extra_args {
+                check(&format!("scenario `{}` extra_args", scenario.slug), arg);
+            }
+            for seed in &scenario.seed_files {
+                check(
+                    &format!("scenario `{}` seed_files", scenario.slug),
+                    &seed.content,
+                );
+            }
+            for step in &scenario.steps {
+                match step {
+                    StepAction::SendText { text, .. } => {
+                        check(&format!("scenario `{}` send_text", scenario.slug), text);
+                    }
+                    StepAction::Restart { args } => {
+                        for arg in args {
+                            check(&format!("scenario `{}` restart", scenario.slug), arg);
+                        }
+                    }
+                    StepAction::RunHeadless { args, .. } => {
+                        for arg in args {
+                            check(&format!("scenario `{}` run_headless", scenario.slug), arg);
+                        }
+                    }
+                    StepAction::SubprocessProbe { program, args, .. } => {
+                        check(
+                            &format!("scenario `{}` subprocess_probe.program", scenario.slug),
+                            program,
+                        );
+                        for arg in args {
+                            check(
+                                &format!("scenario `{}` subprocess_probe.args", scenario.slug),
+                                arg,
+                            );
+                        }
+                    }
+                    StepAction::WriteFile {
+                        path: p, content, ..
+                    }
+                    | StepAction::StageRedactedAuth {
+                        path: p, content, ..
+                    } => {
+                        check(&format!("scenario `{}` file.path", scenario.slug), p);
+                        check(
+                            &format!("scenario `{}` file.content", scenario.slug),
+                            content,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}

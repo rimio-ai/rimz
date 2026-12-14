@@ -19,18 +19,15 @@ fn test_recipe() -> (Recipe, ScenarioRecipe) {
         citation_note: Some("fixture".to_owned()),
         install_hooks: Some(true),
         trusted: Some(true),
-        permission_mode: None,
         scratch_root: None,
         init_git: None,
         extra_args: Vec::new(),
         replace_default_args: false,
         extra_env: BTreeMap::new(),
-        config_append: None,
         config_json_merge: None,
         workspace_files: BTreeMap::new(),
         seed_files: Vec::new(),
         extra_workspaces: Vec::new(),
-        include_sqlite: true,
         keep_credential: false,
         db_workspace: None,
         other_workspace: None,
@@ -46,15 +43,12 @@ fn test_recipe() -> (Recipe, ScenarioRecipe) {
             program: "opencode".to_owned(),
             search_paths: Vec::new(),
             version_args: vec!["--version".to_owned()],
-            engine_program: None,
-            engine_version_args: Vec::new(),
         },
         isolation: IsolationSpec {
             provider_home_rel: Some(".provider".to_owned()),
             provider_home_env: None,
             scratch_root: ScratchRootKind::Tmp,
             base_env: BTreeMap::new(),
-            unset_env: Vec::new(),
             init_git: false,
             seed_files: Vec::new(),
             trust_file: None,
@@ -83,7 +77,6 @@ fn test_recipe() -> (Recipe, ScenarioRecipe) {
             install_command: Vec::new(),
             route: HookRouteKind::RimzBinEnv,
             forward_to_rimz: true,
-            extra_env: BTreeMap::new(),
             shim_name: None,
             expected_installed_files: Vec::new(),
             snapshot_files: Vec::new(),
@@ -120,7 +113,7 @@ fn test_recipe() -> (Recipe, ScenarioRecipe) {
             id_prefixes: vec!["ses".to_owned(), "msg".to_owned()],
             workspace_slug_replace: true,
             workspace_literal_fields: vec!["cwd".to_owned(), "worktree_path".to_owned()],
-            provider_home_path_fields: vec!["transcript_path".to_owned()],
+            chunk_list_fields: Vec::new(),
         },
         scenarios: vec![scenario.clone()],
         skip: Vec::new(),
@@ -325,6 +318,59 @@ fn builder_tokenizes_paths_maps_jsonl_and_builds_sqlite_steps() {
     assert_eq!(
         sqlite_step["channel"]["tables"]["session_v2"]["rows"][0]["directory"],
         "/workspace/sample"
+    );
+}
+
+#[test]
+fn sanitizer_scrubs_scratch_path_split_across_string_chunks() {
+    let (mut recipe, scenario) = test_recipe();
+    recipe.builder.chunk_list_fields = vec!["texts".to_owned(), "args".to_owned()];
+    let meta = RawMeta {
+        scenario: "turn_ends".to_owned(),
+        adapter: "deepseek".to_owned(),
+        version: "0.21.1".to_owned(),
+        captured_date: "2026-12-13".to_owned(),
+        scratch_home: "/tmp/cap-xyz/home".to_owned(),
+        scratch_provider_home: "/tmp/cap-xyz/home/.dsh".to_owned(),
+        scratch_workspace: "/tmp/cap-xyz/ws".to_owned(),
+        scratch_other_workspaces: BTreeMap::new(),
+        preserve_seq: None,
+        preserve_probes: None,
+        files_snapshotted_at_truncate: false,
+        prompts: Vec::new(),
+        session_ids: Vec::new(),
+    };
+    let mut sanitizer = Sanitizer::new(&recipe, &scenario, &meta, &[]);
+    let input = json!({
+        "type": "assistant/message",
+        "data": {
+            "stream": [
+                {
+                    "type": "text-chunks",
+                    "texts": ["Look at /tmp/cap-", "xyz/ws/note.txt done"],
+                    "dt": [0, 12]
+                },
+                {
+                    "type": "text-chunks",
+                    "texts": ["hello ", "world"],
+                    "dt": [0, 5]
+                }
+            ]
+        }
+    });
+    let cleaned = sanitizer.sanitize_value(&input, None);
+    let rendered = serde_json::to_string(&cleaned).unwrap();
+    assert!(
+        !rendered.contains("/tmp/cap-"),
+        "split scratch path leaked across chunks: {rendered}"
+    );
+    assert_eq!(
+        cleaned["data"]["stream"][0]["texts"],
+        json!(["Look at {{workspace}}", "/note.txt done"])
+    );
+    assert_eq!(
+        cleaned["data"]["stream"][1]["texts"],
+        json!(["hello ", "world"])
     );
 }
 
@@ -745,5 +791,251 @@ fn truncate_after_cuts_post_truncate_transcript_rows_and_static_files() {
     assert!(
         !rendered.contains("probe_after_cut"),
         "post-truncate probe leaked:\n{rendered}"
+    );
+}
+
+#[test]
+fn sanitizer_redacts_adjacent_string_array_elements_and_split_secrets() {
+    let (mut recipe, scenario) = test_recipe();
+    recipe.builder.chunk_list_fields = vec!["texts".to_owned(), "args".to_owned()];
+    let meta = RawMeta {
+        scenario: "turn_ends".to_owned(),
+        adapter: "deepseek".to_owned(),
+        version: "0.21.1".to_owned(),
+        captured_date: "2026-12-13".to_owned(),
+        scratch_home: "/tmp/cap-xyz/home".to_owned(),
+        scratch_provider_home: "/tmp/cap-xyz/home/.dsh".to_owned(),
+        scratch_workspace: "/tmp/cap-xyz/ws".to_owned(),
+        scratch_other_workspaces: BTreeMap::new(),
+        preserve_seq: None,
+        preserve_probes: None,
+        files_snapshotted_at_truncate: false,
+        prompts: Vec::new(),
+        session_ids: Vec::new(),
+    };
+    let mut sanitizer = Sanitizer::new(&recipe, &scenario, &meta, &["sec-val-999".to_owned()]);
+    let input = json!({
+        "adjacent_key": ["prefix", "sk-secret12345"],
+        "adjacent_uuid": ["a", "12345678-1234-4123-8123-123456789abc"],
+        "adjacent_prefixed": ["foo", "ses_real12345678"],
+        "split_extra_secret": ["keep", "sec-", "val-999", "tail"],
+        "split_known_ws": ["Look at /tmp/cap-", "xyz/ws/file.txt"],
+        "chunk_key": { "texts": ["prefix ", "sk-sec", "ret12345"] },
+        "chunk_uuid": { "texts": ["id=", "12345678-1234-", "4123-8123-123456789abc"] },
+        "chunk_prefixed": { "texts": ["sid=", "ses_re", "al12345678"] },
+        "chunk_args": { "args": ["/t", "mp/scratch/run"] }
+    });
+    let cleaned = sanitizer.sanitize_value(&input, None);
+    let rendered = serde_json::to_string(&cleaned).unwrap();
+    for leaked in [
+        "sk-secret12345",
+        "ret12345",
+        "12345678-1234-4123-8123-123456789abc",
+        "4123-8123-123456789abc",
+        "ses_real12345678",
+        "al12345678",
+        "sec-val-999",
+        "/tmp/cap-",
+        "mp/scratch/run",
+    ] {
+        assert!(
+            !rendered.contains(leaked),
+            "sensitive value `{leaked}` leaked in string array output: {rendered}"
+        );
+    }
+    assert_eq!(cleaned["adjacent_key"], json!(["prefix", "<REDACTED_KEY>"]));
+    assert_eq!(
+        cleaned["adjacent_uuid"],
+        json!(["a", "00000000-0000-4000-8000-000000000001"])
+    );
+    assert_eq!(
+        cleaned["adjacent_prefixed"],
+        json!(["foo", "ses_sample_0001"])
+    );
+    assert_eq!(
+        cleaned["split_extra_secret"],
+        json!(["keep", "<REDACTED_SECRET>", "", "tail"])
+    );
+    assert_eq!(
+        cleaned["split_known_ws"],
+        json!(["Look at {{workspace}}", "/file.txt"])
+    );
+    assert_eq!(
+        cleaned["chunk_key"]["texts"],
+        json!(["prefix ", "<REDACTED_KEY>", ""])
+    );
+    assert_eq!(
+        cleaned["chunk_uuid"]["texts"],
+        json!(["id=", "00000000-0000-4000-8000-000000000001", ""])
+    );
+    assert_eq!(
+        cleaned["chunk_prefixed"]["texts"],
+        json!(["sid=", "ses_sample_0001", ""])
+    );
+    assert_eq!(
+        cleaned["chunk_args"]["args"],
+        json!(["{{workspace}}/tmp", ""])
+    );
+}
+
+#[test]
+fn sanitizer_keeps_non_crossing_string_arrays_and_scrubs_chunk_lists() {
+    let (mut recipe, scenario) = test_recipe();
+    recipe.builder.id_prefixes.push("tool".to_owned());
+    recipe.builder.chunk_list_fields = vec!["texts".to_owned(), "args".to_owned()];
+    let meta = RawMeta {
+        scenario: "turn_ends".to_owned(),
+        adapter: "deepseek".to_owned(),
+        version: "0.21.1".to_owned(),
+        captured_date: "2026-12-13".to_owned(),
+        scratch_home: "/tmp/cap-xyz/home".to_owned(),
+        scratch_provider_home: "/tmp/cap-xyz/home/.dsh".to_owned(),
+        scratch_workspace: "/tmp/cap-xyz/ws".to_owned(),
+        scratch_other_workspaces: BTreeMap::new(),
+        preserve_seq: None,
+        preserve_probes: None,
+        files_snapshotted_at_truncate: false,
+        prompts: Vec::new(),
+        session_ids: Vec::new(),
+    };
+    let mut sanitizer = Sanitizer::new(&recipe, &scenario, &meta, &[]);
+    let input = json!({
+        "bearer_adjacent": ["Bearer tok", "Bearer secret12345678"],
+        "bearer_bare_prefix": ["Bearer ", "Bearer secret12345678"],
+        "sk_short_then_bearer": ["sk-abc", "Bearer secret12345678"],
+        "github_tok_then_bearer": ["ghp_abc", "Bearer secret12345678"],
+        "ses_short_then_bearer": ["ses_1234", "Bearer secret12345678"],
+        "ws_path_then_sk": ["/tmp/cap-xyz/ws/ghp_token", "sk-secret12345"],
+        "argv_ls_tmp": ["ls", "/tmp/", "--all"],
+        "argv_find_tmp": ["find", "/tmp/", "-name", "foo"],
+        "argv_sk_flag": ["sk-1234", "-v"],
+        "argv_user_email": ["--user-", "alice@corp.com"],
+        "opencode_tool_types": ["tool_use", "tool_result"],
+        "path_and_key": ["/tmp/cap-xyz/ws/src", "sk-secret12345"],
+        "path_and_uuid": ["/tmp/cap-xyz/ws/src", "12345678-1234-4123-8123-123456789abc"],
+        "path_and_id": ["/tmp/cap-xyz/ws/src", "ses_real12345678"],
+        "path_list": ["/tmp/cap-xyz/ws", "/tmp/cap-xyz/ws-outside"],
+        "adjacent_tmp_roots": ["/tmp/", "/tmp/other"],
+        "ls_and_arg": ["-rw-r--r-- 1 alice staff 17 Dec 11 note.txt", "next_arg"],
+        "chunk_ls_prefixed": { "texts": ["stdout", "-rw-r--r-- 1 ", "alice staff 17 Dec 11 note.txt"] },
+        "chunk_ls_split": { "texts": ["-rw-r--r-- 1 ", "alice ", "staff 4.0K"] },
+        "chunk_email_local": { "texts": ["alice.", "smith@corp.com"] },
+        "chunk_email_three": { "texts": ["alice", ".", "smith@corp.com"] },
+        "chunk_email_domain": { "texts": ["alice@corp", ".com"] },
+        "chunk_host_prefix": { "texts": ["run in ", "/ho", "me/alice/project"] },
+        "chunk_utf8": { "texts": ["café ", "/ho", "me/alice/p", " — ok"] }
+    });
+    let cleaned = sanitizer.sanitize_value(&input, None);
+    let rendered = serde_json::to_string(&cleaned).unwrap();
+    for leaked in [
+        "secret12345678",
+        "sk-secret12345",
+        "-secret12345",
+        "12345678-1234-4123-8123-123456789abc",
+        "ses_real12345678",
+        "alice.",
+        "alice@corp",
+        "smith@corp.com",
+        "alice staff",
+        "alice",
+        "staff",
+    ] {
+        assert!(
+            !rendered.contains(leaked),
+            "sensitive value `{leaked}` leaked in string array output: {rendered}"
+        );
+    }
+    assert_eq!(
+        cleaned["bearer_adjacent"],
+        json!(["<REDACTED_BEARER>", "<REDACTED_BEARER>"])
+    );
+    assert_eq!(
+        cleaned["bearer_bare_prefix"],
+        json!(["<REDACTED_BEARER>", "<REDACTED_BEARER>"])
+    );
+    assert_eq!(
+        cleaned["sk_short_then_bearer"],
+        json!(["<REDACTED_KEY>", "<REDACTED_BEARER>"])
+    );
+    assert_eq!(
+        cleaned["github_tok_then_bearer"],
+        json!(["<REDACTED_GHP>", "<REDACTED_BEARER>"])
+    );
+    assert_eq!(
+        cleaned["ses_short_then_bearer"],
+        json!(["ses_1234", "<REDACTED_BEARER>"])
+    );
+    assert_eq!(
+        cleaned["ws_path_then_sk"],
+        json!(["{{workspace}}/<REDACTED_GHP>", "<REDACTED_KEY>"])
+    );
+    assert_eq!(
+        cleaned["argv_ls_tmp"],
+        json!(["ls", "{{workspace}}/tmp", "--all"])
+    );
+    assert_eq!(
+        cleaned["argv_find_tmp"],
+        json!(["find", "{{workspace}}/tmp", "-name", "foo"])
+    );
+    assert_eq!(cleaned["argv_sk_flag"], json!(["<REDACTED_KEY>", "-v"]));
+    assert_eq!(
+        cleaned["argv_user_email"],
+        json!(["--user-", "<REDACTED_EMAIL>"])
+    );
+    assert_eq!(
+        cleaned["opencode_tool_types"],
+        json!(["tool_use", "tool_result"])
+    );
+    assert_eq!(
+        cleaned["path_and_key"],
+        json!(["{{workspace}}/src", "<REDACTED_KEY>"])
+    );
+    assert_eq!(
+        cleaned["path_and_uuid"],
+        json!(["{{workspace}}/src", "00000000-0000-4000-8000-000000000001"])
+    );
+    assert_eq!(
+        cleaned["path_and_id"],
+        json!(["{{workspace}}/src", "ses_sample_0001"])
+    );
+    assert_eq!(
+        cleaned["path_list"],
+        json!(["{{workspace}}", "{{workspace}}-outside"])
+    );
+    assert_eq!(
+        cleaned["adjacent_tmp_roots"],
+        json!(["{{workspace}}/tmp", "{{workspace}}/tmp"])
+    );
+    assert_eq!(
+        cleaned["ls_and_arg"],
+        json!(["-rw-r--r-- 1 user user 17 Dec 11 note.txt", "next_arg"])
+    );
+    assert_eq!(
+        cleaned["chunk_ls_prefixed"]["texts"],
+        json!(["stdout", "-rw-r--r-- 1 ", "user user 17 Dec 11 note.txt"])
+    );
+    assert_eq!(
+        cleaned["chunk_ls_split"]["texts"],
+        json!(["-rw-r--r-- 1 ", "user user", " 4.0K"])
+    );
+    assert_eq!(
+        cleaned["chunk_email_local"]["texts"],
+        json!(["<REDACTED_EMAIL>", ""])
+    );
+    assert_eq!(
+        cleaned["chunk_email_three"]["texts"],
+        json!(["<REDACTED_EMAIL>", "", ""])
+    );
+    assert_eq!(
+        cleaned["chunk_email_domain"]["texts"],
+        json!(["<REDACTED_EMAIL>", ""])
+    );
+    assert_eq!(
+        cleaned["chunk_host_prefix"]["texts"],
+        json!(["run in ", "{{home}}/redacted", ""])
+    );
+    assert_eq!(
+        cleaned["chunk_utf8"]["texts"],
+        json!(["café ", "{{home}}/redacted", "", " — ok"])
     );
 }

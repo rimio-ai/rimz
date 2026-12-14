@@ -1,0 +1,437 @@
+adapter = "pi"
+display_name = "Pi"
+citation_doc = "docs/externals/agent-adapter/pi-reference.md"
+default_citation_anchors = [
+  "#extension-events",
+  "#session-jsonl",
+]
+dry_run_only = true
+
+[binary]
+program = "pi"
+search_paths = ["~/.local/bin/pi"]
+version_args = ["--version"]
+
+[isolation]
+provider_home_rel = ".pi/agent"
+provider_home_env = "PI_CODING_AGENT_DIR"
+scratch_root = "tmp"
+init_git = true
+config_root = "provider_home"
+config_path = "settings.json"
+real_home_leak_dirs = [".pi"]
+
+[isolation.base_env]
+PI_SKIP_VERSION_CHECK = "1"
+PI_OFFLINE = "1"
+
+[[isolation.seed_files]]
+root = "provider_home"
+path = "settings.json"
+content = "{\"lastChangelogVersion\":\"9.9.9\",\"radiusIntroShown\":true,\"quietStartup\":true,\"defaultThinkingLevel\":\"off\"}\n"
+
+[credentials]
+env_var = "RIMZ_CAPTURE_PI_AUTH"
+mode = "copy_file"
+dest_root = "provider_home"
+dest_rel_path = "auth.json"
+scrub_json_fields = ["refresh_token", "refreshToken", "refresh"]
+forbid_rotation = true
+forbid_logout = true
+
+[hooks]
+install_command = ["hooks", "install", "pi"]
+route = "rimz_bin_env"
+forward_to_rimz = false
+shim_name = "rimz-pi-shim"
+expected_installed_files = ["extensions/rimz.ts"]
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "auth.json"
+kind = "file"
+credential = true
+
+[drive]
+cols = 120
+rows = 35
+default_args = ["--provider", "anthropic", "--model", "claude-haiku-4-5", "--thinking", "off"]
+dry_run_args = []
+exit_hold_ms = 1000
+ready_hook = "session_start"
+ready_timeout_secs = 30
+ready_settle_ms = 400
+quit_text = "/quit"
+dry_run_timeout_secs = 15
+
+[builder]
+workspace = "/workspace/sample"
+transcript_globs = ["sessions/*/*.jsonl"]
+transcript_channel = "session_file"
+file_globs = ["auth.json"]
+keep_prompts = false
+id_prefixes = ["msg", "req", "toolu", "call"]
+workspace_slug_replace = true
+workspace_literal_fields = ["cwd", "worktree_path"]
+
+[[scenarios]]
+slug = "turn_starts"
+citation_note = "anthropic/claude-haiku-4-5, thinking off; truncated right after before_agent_start"
+steps = [
+  { action = "send_text", text = "Reply with ok." },
+  { action = "wait_hook", event = "before_agent_start", after_last = true, timeout_secs = 30 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "session_startup"
+citation_note = "anthropic/claude-haiku-4-5; pre-prompt session_start cut before quit"
+steps = [
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "resume_session"
+citation_note = "anthropic/claude-haiku-4-5; persist session, /quit, relaunch --session <session_id>"
+steps = [
+  { action = "send_text", text = "Reply with ok." },
+  { action = "wait_hook", event = "agent_settled", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_hook", event = "session_shutdown", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 15 },
+  { action = "restart", args = ["--session", "{{session_id}}"] },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "turn_error"
+citation_note = "anthropic/claude-haiku-4-5; provider error ends turn in agent_settled(error)"
+steps = [
+  { action = "send_text", text = "Reply with ok." },
+  { action = "wait_hook", event = "agent_settled", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "clean_exit"
+citation_note = "anthropic/claude-haiku-4-5; /quit emits session_shutdown(quit)"
+steps = [
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_hook", event = "session_shutdown", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "fresh_clear"
+citation_note = "anthropic/claude-haiku-4-5; /new rotates to a fresh session id"
+steps = [
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/new", record_prompt = false },
+  { action = "wait_hook", event = "session_start", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "model_switch"
+citation_note = "anthropic/claude-haiku-4-5 switched live via /model to anthropic/claude-sonnet-4-6"
+steps = [
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/model anthropic/claude-sonnet-4-6", record_prompt = false },
+  { action = "wait_hook", event = "model_select", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "session_title"
+citation_note = "anthropic/claude-haiku-4-5; /name sets explicit session title"
+steps = [
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "/name Explicit Sample Title", record_prompt = false },
+  { action = "wait_hook", event = "session_info_changed", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "signed_out"
+requires_credentials = false
+keep_credential = true
+citation_anchors = ["#auth-file"]
+citation_note = "synthetic placeholder API key in scratch auth.json cleared to {} while TUI stays live (no real account logout)"
+steps = [
+  { action = "sleep", ms = 600 },
+  { action = "snapshot", label = "signed_in_placeholder" },
+  { action = "write_file", root = "provider_home", path = "auth.json", content = "{}\n" },
+  { action = "snapshot", label = "signed_out_empty" },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[[scenarios.seed_files]]
+root = "provider_home"
+path = "auth.json"
+mode = 384
+content = "{\"anthropic\":{\"type\":\"api_key\",\"key\":\"<REDACTED_API_KEY>\"}}\n"
+
+[[skip]]
+slug = "turn_ends"
+reason = "requires a funded provider API key or OAuth login (deferred in m6)"
+
+[[skip]]
+slug = "permission_waiting"
+reason = "native Pi has no built-in tool permission approval gate"
+
+[[skip]]
+slug = "question_waiting"
+reason = "requires funded model turn plus optional rpiv extension (deferred in m6)"
+
+[[skip]]
+slug = "context_fill"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "mid_turn_steer"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "turn_limit"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "denial_vs_interrupt"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "pre_tool_progress"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "tool_progress"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "tool_loop"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "manual_compact"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "hookless_turn_error"
+reason = "RimZ Pi adapter has no hookless JSONL turn-error reader"
+
+[[skip]]
+slug = "no_request_alert"
+reason = "Pi does not record request-start markers for no-request alerts"
+
+[[skip]]
+slug = "same_pane_fork"
+reason = "requires a completed turn and a follow-up turn in the fork (deferred in m6)"
+
+[[skip]]
+slug = "compact_rotation"
+reason = "Pi /compact compacts within the same session file without rotating session ids"
+
+[[skip]]
+slug = "conversation_rewind"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "thinking_mode"
+reason = "Pi exposes named thinking levels rather than binary thinking without effort"
+
+[[skip]]
+slug = "fast_mode_toggle"
+reason = "Pi has no live fast-mode toggle"
+
+[[skip]]
+slug = "usage_limit_pause"
+reason = "requires hitting an active provider rate limit (deferred in m6)"
+
+[[skip]]
+slug = "overload_pause"
+reason = "no deterministic hosted 5xx overload trigger (deferred in m6)"
+
+[[skip]]
+slug = "late_tool_after_stop"
+reason = "Pi tool hooks do not carry turn_id"
+
+[[skip]]
+slug = "hookless_review"
+reason = "Pi completions emit agent_settled hooks rather than hookless transcript settle records"
+
+[[skip]]
+slug = "safety_outage_pause"
+reason = "Pi has no safety-classifier outage approval pause"
+
+[[skip]]
+slug = "side_question"
+reason = "Pi has no native ephemeral side-conversation command"
+
+[[skip]]
+slug = "default_window_fill"
+reason = "Pi model metadata reports explicit context window sizes"
+
+[[skip]]
+slug = "outside_rimz_spend"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "spend_project_origin"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "account_status"
+reason = "OAuth account probes deferred pending real OAuth login"
+
+[[skip]]
+slug = "billing_mode"
+reason = "requires both real OAuth and funded API-key logins"
+
+[[skip]]
+slug = "other_rate_window"
+reason = "OAuth account probes deferred pending real OAuth login"
+
+[[skip]]
+slug = "model_sub_limit"
+reason = "OAuth account probes deferred pending real OAuth login"
+
+[[skip]]
+slug = "extra_credits"
+reason = "OAuth account probes deferred pending real OAuth login"
+
+[[skip]]
+slug = "gateway_spend_limit"
+reason = "Pi exposes no durationless gateway spend limit"
+
+[[skip]]
+slug = "lapsed_subscription"
+reason = "requires an active OAuth account with a lapsed subscription"
+
+[[skip]]
+slug = "credential_switch"
+reason = "requires two distinct real accounts switched under one login home"
+
+[[skip]]
+slug = "ask_answered"
+reason = "requires funded model turn plus question extension (deferred in m6)"
+
+[[skip]]
+slug = "edit_permission"
+reason = "native Pi has no built-in file-edit permission gate"
+
+[[skip]]
+slug = "network_permission"
+reason = "native Pi has no built-in network permission gate"
+
+[[skip]]
+slug = "auto_review_permission"
+reason = "Pi has no auto-review permission settle path"
+
+[[skip]]
+slug = "plan_approval"
+reason = "requires funded model turn plus plan extension (deferred in m6)"
+
+[[skip]]
+slug = "multi_question"
+reason = "requires funded model turn plus question extension (deferred in m6)"
+
+[[skip]]
+slug = "queued_questions"
+reason = "Pi question prompts block synchronously until answered"
+
+[[skip]]
+slug = "unrelated_tool_wait"
+reason = "Pi has no parallel keyed ask wait surface"
+
+[[skip]]
+slug = "error_retires_ask"
+reason = "no deterministic mid-ask API error trigger"
+
+[[skip]]
+slug = "parked_keeps_ask"
+reason = "Pi has no parked background turn-end surface"
+
+[[skip]]
+slug = "resume_clears_ask"
+reason = "requires funded model turn plus blocking ask extension (deferred in m6)"
+
+[[skip]]
+slug = "child_permission"
+reason = "native Pi has no child permission approval gate"
+
+[[skip]]
+slug = "child_question"
+reason = "headless Pi subagents lack UI so rpiv strips the question tool"
+
+[[skip]]
+slug = "untrusted_folder"
+reason = "RimZ Pi adapter has no folder-trust reader"
+
+[[skip]]
+slug = "untrusted_hooks"
+reason = "Pi has no per-hook trust/consent gate"
+
+[[skip]]
+slug = "detail_free_question"
+reason = "Pi has no detail-free question wait surface"
+
+[[skip]]
+slug = "native_subagent"
+reason = "requires funded model turn plus pi-subagents extension (deferred in m6)"
+
+[[skip]]
+slug = "subagent_turn_dedup"
+reason = "requires funded model turn plus subagents extension (deferred in m6)"
+
+[[skip]]
+slug = "interrupted_subagent"
+reason = "requires funded model turn plus subagents extension (deferred in m6)"
+
+[[skip]]
+slug = "child_lifecycle_states"
+reason = "requires funded model turn plus subagents extension (deferred in m6)"
+
+[[skip]]
+slug = "child_stop_outcome"
+reason = "requires funded model turn plus subagents extension (deferred in m6)"
+
+[[skip]]
+slug = "child_compaction"
+reason = "requires funded model turn plus subagents extension (deferred in m6)"
+
+[[skip]]
+slug = "parent_parked_child"
+reason = "requires funded model turn plus subagents extension (deferred in m6)"
+
+[[skip]]
+slug = "background_shells"
+reason = "requires funded model turns (deferred in m6)"
+
+[[skip]]
+slug = "background_script"
+reason = "Pi has no code-mode REPL background script primitive"
+
+[[skip]]
+slug = "child_clears_wait"
+reason = "native Pi has no child permission/question wait clearing a parent ask"

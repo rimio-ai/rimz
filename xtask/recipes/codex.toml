@@ -1,0 +1,400 @@
+adapter = "codex"
+display_name = "Codex CLI"
+citation_doc = "docs/externals/agent-adapter/codex-reference.md"
+default_citation_anchors = [
+  "#hooks",
+  "#events",
+  "#rollout-records",
+  "#project-directory-trust",
+]
+dry_run_only = true
+
+[binary]
+program = "codex"
+search_paths = ["~/.local/bin/codex"]
+version_args = ["--version"]
+
+[isolation]
+provider_home_rel = ".codex"
+provider_home_env = "CODEX_HOME"
+scratch_root = "non_tmp"
+init_git = true
+config_root = "provider_home"
+config_path = "config.toml"
+real_home_leak_dirs = [".codex"]
+
+[isolation.trust_file]
+root = "provider_home"
+path = "config.toml"
+template = "[projects.\"{{workspace}}\"]\ntrust_level = \"trusted\"\n"
+mode = 384
+
+[credentials]
+env_var = "RIMZ_CAPTURE_CODEX_AUTH"
+mode = "copy_file"
+dest_root = "provider_home"
+dest_rel_path = "auth.json"
+scrub_json_fields = ["refresh_token", "refreshToken", "refresh"]
+forbid_rotation = true
+forbid_logout = true
+
+[hooks]
+install_command = ["hooks", "install", "codex"]
+route = "path_shim"
+forward_to_rimz = false
+shim_name = "rimz"
+expected_installed_files = ["config.toml", "rules/rimz.rules"]
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "config.toml"
+kind = "file"
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "session_index.jsonl"
+kind = "file"
+
+[drive]
+cols = 120
+rows = 36
+default_args = ["--no-daemon", "-c", "tui.question_esc_back=false"]
+dry_run_args = ["--no-daemon", "-c", "tui.question_esc_back=false"]
+exit_hold_ms = 1000
+ready_pane = "Codex"
+ready_timeout_secs = 30
+ready_settle_ms = 500
+quit_keys = ["C-c", "C-c"]
+dry_run_timeout_secs = 15
+
+[builder]
+workspace = "/workspace/sample"
+transcript_globs = ["sessions/*/*/*/rollout-*.jsonl", "archived_sessions/rollout-*.jsonl"]
+transcript_channel = "session_file"
+file_globs = ["config.toml", "session_index.jsonl"]
+keep_prompts = false
+id_prefixes = ["call", "fc", "rs", "msg"]
+workspace_literal_fields = ["cwd", "worktree_path"]
+
+[[scenarios]]
+slug = "hookless_turn_error"
+requires_credentials = false
+citation_note = "synthetic invalid API key triggers HTTP 401 rollout task_complete.error with no Stop hook"
+steps = [
+  { action = "wait_pane", contains = "Hooks need review", timeout_secs = 30 },
+  { action = "send_keys", keys = ["Down"] },
+  { action = "sleep", ms = 250 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "sleep", ms = 1200 },
+  { action = "send_text", text = "Reply with the single word ok.", delay_ms = 250 },
+  { action = "wait_hook", event = "UserPromptSubmit", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 30000 },
+  { action = "snapshot", label = "hookless_error" },
+  { action = "truncate_after" },
+]
+[[scenarios.seed_files]]
+root = "provider_home"
+path = "auth.json"
+mode = 384
+content = "{\"auth_mode\":\"apikey\",\"OPENAI_API_KEY\":\"sk-capture-placeholder-invalid\"}\n"
+
+[[scenarios]]
+slug = "signed_out"
+requires_credentials = false
+mode = "probe"
+install_hooks = false
+citation_anchors = ["#login-status", "#auth-and-usage-endpoints"]
+citation_note = "isolated credential-free codex login status probe (no real account logout)"
+steps = [
+  { action = "stage_redacted_auth", root = "provider_home", path = "auth.json", content = "{}\n" },
+  { action = "subprocess_probe", program = "{{provider_bin}}", args = ["login", "status"], timeout_secs = 20 },
+]
+
+[[scenarios]]
+slug = "untrusted_folder"
+requires_credentials = false
+mode = "static_files"
+install_hooks = false
+trusted = false
+citation_anchors = ["#project-directory-trust"]
+citation_note = "staged provider-home config.toml omitting /workspace/sample alongside workspace .git/HEAD"
+steps = [
+  { action = "stage_redacted_auth", root = "provider_home", path = "config.toml", content = "[projects.\"/workspace/other\"]\ntrust_level = \"trusted\"\n" },
+  { action = "stage_redacted_auth", root = "workspace", path = ".git/HEAD", content = "ref: refs/heads/main\n" },
+]
+
+[[scenarios]]
+slug = "untrusted_hooks"
+requires_credentials = false
+mode = "static_files"
+install_hooks = true
+trusted = true
+citation_anchors = ["#trust-state"]
+citation_note = "installed RimZ hooks in CODEX_HOME/config.toml without [hooks.state] trusted_hash"
+steps = [
+  { action = "snapshot", label = "untrusted_hooks" },
+]
+
+[[skip]]
+slug = "turn_starts"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+
+[[skip]]
+slug = "turn_ends"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+
+[[skip]]
+slug = "permission_waiting"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+
+[[skip]]
+slug = "question_waiting"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+
+[[skip]]
+slug = "context_fill"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe (deferred pending login ruling)"
+
+[[skip]]
+slug = "session_startup"
+reason = "Codex emits SessionStart at first prompt rather than bare TUI startup"
+
+[[skip]]
+slug = "resume_session"
+reason = "Codex emits no pre-prompt SessionStart hook on resume; authenticated live capture not built in m6"
+
+[[skip]]
+slug = "mid_turn_steer"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "turn_error"
+reason = "m6 Codex rig observed hookless 401 rollout error rather than a Stop hook turn_error"
+
+[[skip]]
+slug = "turn_limit"
+reason = "no deterministic trigger built in m6 Codex rig"
+
+[[skip]]
+slug = "denial_vs_interrupt"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "pre_tool_progress"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "tool_progress"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "tool_loop"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "manual_compact"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "clean_exit"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "no_request_alert"
+reason = "not driven by m6 Codex rig"
+
+[[skip]]
+slug = "fresh_clear"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "same_pane_fork"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "compact_rotation"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "conversation_rewind"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "model_switch"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "thinking_mode"
+reason = "Codex exposes named reasoning effort levels rather than standalone binary thinking"
+
+[[skip]]
+slug = "fast_mode_toggle"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "session_title"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "usage_limit_pause"
+reason = "no deterministic rate-limit trigger built in m6 Codex rig"
+
+[[skip]]
+slug = "overload_pause"
+reason = "no deterministic 5xx overload trigger built in m6 Codex rig"
+
+[[skip]]
+slug = "late_tool_after_stop"
+reason = "no deterministic delayed-tool trigger built in m6 Codex rig"
+
+[[skip]]
+slug = "hookless_review"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "safety_outage_pause"
+reason = "not applicable to Codex"
+
+[[skip]]
+slug = "side_question"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "default_window_fill"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "outside_rimz_spend"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "spend_project_origin"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "account_status"
+reason = "real subscription account probes deferred pending login ruling"
+
+[[skip]]
+slug = "billing_mode"
+reason = "requires both real API-key and real ChatGPT subscription logins"
+
+[[skip]]
+slug = "other_rate_window"
+reason = "real subscription account probes deferred pending login ruling"
+
+[[skip]]
+slug = "model_sub_limit"
+reason = "real subscription account probes deferred pending login ruling"
+
+[[skip]]
+slug = "extra_credits"
+reason = "real subscription account probes deferred pending login ruling"
+
+[[skip]]
+slug = "gateway_spend_limit"
+reason = "not applicable to Codex"
+
+[[skip]]
+slug = "lapsed_subscription"
+reason = "requires an active account with a lapsed subscription"
+
+[[skip]]
+slug = "credential_switch"
+reason = "requires two distinct real accounts switched under one login home"
+
+[[skip]]
+slug = "ask_answered"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "edit_permission"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "network_permission"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "auto_review_permission"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "plan_approval"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "multi_question"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "queued_questions"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "unrelated_tool_wait"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "error_retires_ask"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "parked_keeps_ask"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "resume_clears_ask"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "child_permission"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "child_question"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "detail_free_question"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "native_subagent"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "subagent_turn_dedup"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "interrupted_subagent"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "child_lifecycle_states"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "child_stop_outcome"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "child_compaction"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "parent_parked_child"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "background_shells"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "background_script"
+reason = "not applicable to Codex"
+
+[[skip]]
+slug = "child_clears_wait"
+reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"

@@ -108,12 +108,12 @@ pub(crate) fn run_recorder_mode(args: &[String]) -> Result<bool> {
         .with_context(|| format!("reading recorder config `{}`", config_path.display()))?;
     let config: RecorderConfig = serde_json::from_str(&raw_cfg)?;
 
-    let mut stdin_bytes = Vec::new();
-    std::io::stdin().read_to_end(&mut stdin_bytes)?;
-
-    if forwarded.first().map(String::as_str) == Some("mcp") && !config.forward_to_rimz {
+    if should_skip_mcp_invocation(&forwarded) {
         return Ok(true);
     }
+
+    let mut stdin_bytes = Vec::new();
+    std::io::stdin().read_to_end(&mut stdin_bytes)?;
 
     let payload: Value = if stdin_bytes.is_empty() {
         json!({})
@@ -415,16 +415,62 @@ pub(crate) fn read_jsonl_text(path: &Path) -> Result<String> {
         .and_then(|n| n.to_str())
         .unwrap_or_default();
     if name.ends_with(".zst") || name.ends_with(".zstd") {
-        let mut decoder = ruzstd::decoding::StreamingDecoder::new(bytes.as_slice())
-            .map_err(|err| anyhow::anyhow!("zstd decode init for `{}`: {err}", path.display()))?;
-        let mut out = Vec::new();
-        decoder
-            .read_to_end(&mut out)
-            .with_context(|| format!("zstd decompress `{}`", path.display()))?;
-        Ok(String::from_utf8_lossy(&out).into_owned())
+        Ok(decode_zstd_frames(&bytes))
     } else {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
+}
+
+fn decode_zstd_frames(mut cursor: &[u8]) -> String {
+    let mut decoder = ruzstd::decoding::FrameDecoder::new();
+    let mut out = Vec::new();
+    while !cursor.is_empty() {
+        match decoder.reset(&mut cursor) {
+            Ok(()) => {}
+            Err(ruzstd::decoding::errors::FrameDecoderError::ReadFrameHeaderError(
+                ruzstd::decoding::errors::ReadFrameHeaderError::SkipFrame { length, .. },
+            )) => {
+                let skip = usize::try_from(length).unwrap_or(usize::MAX);
+                if cursor.len() < skip {
+                    break;
+                }
+                cursor = &cursor[skip..];
+                continue;
+            }
+            Err(_) => break,
+        }
+        let mut frame_buf = Vec::new();
+        let mut ok = true;
+        while !decoder.is_finished() {
+            if decoder
+                .decode_blocks(
+                    &mut cursor,
+                    ruzstd::decoding::BlockDecodingStrategy::UptoBytes(1024 * 1024),
+                )
+                .is_err()
+                || decoder.collect_to_writer(&mut frame_buf).is_err()
+            {
+                ok = false;
+                break;
+            }
+        }
+        while ok && decoder.can_collect() > 0 {
+            if decoder.collect_to_writer(&mut frame_buf).is_err() {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            break;
+        }
+        if let Some(expected) = decoder.get_checksum_from_data()
+            && decoder.get_calculated_checksum() != Some(expected)
+        {
+            break;
+        }
+        out.extend_from_slice(&frame_buf);
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn count_jsonl_lines(path: &Path) -> Result<usize> {
@@ -477,9 +523,7 @@ fn snapshot_watched_files(
                         }
                     }
                 }
-                SnapshotFileKind::File
-                | SnapshotFileKind::Transcript
-                | SnapshotFileKind::SessionFile => {
+                SnapshotFileKind::File => {
                     let Ok(bytes) = fs::read(&entry) else {
                         continue;
                     };
@@ -518,14 +562,63 @@ pub(crate) fn backup_sqlite_file(src_path: &Path, dst_path: &Path) -> Result<()>
     Ok(())
 }
 
+fn should_skip_mcp_invocation(forwarded: &[String]) -> bool {
+    forwarded.first().map(String::as_str) == Some("mcp")
+}
+
 fn sha256_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     hex::encode(hasher.finalize())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raw_zstd_frame(payload: &[u8]) -> Vec<u8> {
+        let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20, payload.len() as u8];
+        let block_hdr = ((payload.len() as u32) << 3) | 1;
+        frame.extend_from_slice(&block_hdr.to_le_bytes()[..3]);
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    #[test]
+    fn read_jsonl_text_decodes_concatenated_zstd_frames_and_tolerates_torn_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.v4.jsonl.zstd");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&raw_zstd_frame(b"{\"seq\":1,\"type\":\"header\"}\n"));
+        bytes.extend_from_slice(&raw_zstd_frame(b"{\"seq\":2,\"type\":\"turn/end\"}\n"));
+        bytes.extend_from_slice(&[0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x20, 0x01]);
+        fs::write(&path, &bytes).unwrap();
+
+        let decoded = read_jsonl_text(&path).unwrap();
+        let lines: Vec<&str> = decoded.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "{\"seq\":1,\"type\":\"header\"}",
+                "{\"seq\":2,\"type\":\"turn/end\"}",
+            ]
+        );
+    }
+
+    #[test]
+    fn mcp_invocations_bypass_recording_even_when_forwarding() {
+        assert!(should_skip_mcp_invocation(&[
+            "mcp".to_owned(),
+            "serve".to_owned(),
+            "--launch-env".to_owned(),
+        ]));
+        assert!(!should_skip_mcp_invocation(&[
+            "hooks".to_owned(),
+            "feed".to_owned(),
+            "--source".to_owned(),
+            "antigravity".to_owned(),
+        ]));
+    }
 
     #[test]
     fn current_seq_under_concurrent_next_seq_never_reads_zero_or_regresses() {

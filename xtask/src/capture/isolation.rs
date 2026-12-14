@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
+use serde_saphyr::{DuplicateKeyPolicy, NonFiniteFloatPolicy, Options};
 use sha2::{Digest, Sha256};
 use signal_hook::SigId;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -297,6 +298,7 @@ pub(crate) struct IsolatedHome {
     real_home_snapshot: BTreeMap<PathBuf, FileFingerprint>,
     created_at: SystemTime,
     cred_source_digest: Option<(PathBuf, String)>,
+    cred_copy_digest: Option<(PathBuf, String)>,
 }
 
 impl IsolatedHome {
@@ -425,6 +427,7 @@ impl IsolatedHome {
             real_home_snapshot,
             created_at,
             cred_source_digest: None,
+            cred_copy_digest: None,
         };
 
         isolated.populate_workspace_and_seeds(recipe, scenario)?;
@@ -569,10 +572,6 @@ impl IsolatedHome {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "isolated environment builder combines recipe, scenario, binaries, shim, and overrides"
-    )]
     pub(crate) fn build_env(
         &self,
         recipe: &Recipe,
@@ -581,7 +580,6 @@ impl IsolatedHome {
         rimz_bin: &Path,
         recorder_shim: Option<&Path>,
         include_credentials: bool,
-        extra_env: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
         let mut env = BTreeMap::new();
         env.insert("HOME".to_owned(), self.home.to_string_lossy().into_owned());
@@ -683,9 +681,6 @@ impl IsolatedHome {
         for (k, v) in &recipe.isolation.base_env {
             env.insert(k.clone(), self.render_template(v, &tpl_vars));
         }
-        for (k, v) in &recipe.hooks.extra_env {
-            env.insert(k.clone(), self.render_template(v, &tpl_vars));
-        }
         if let Some(sc) = scenario {
             for (k, v) in &sc.extra_env {
                 env.insert(k.clone(), self.render_template(v, &tpl_vars));
@@ -695,12 +690,6 @@ impl IsolatedHome {
             for (k, v) in &self.cred_env {
                 env.insert(k.clone(), v.clone());
             }
-        }
-        for (k, v) in extra_env {
-            env.insert(k.clone(), self.render_template(v, &tpl_vars));
-        }
-        for unset in &recipe.isolation.unset_env {
-            env.remove(unset);
         }
         env
     }
@@ -749,7 +738,6 @@ impl IsolatedHome {
             rimz_bin,
             recorder_shim,
             false,
-            &BTreeMap::new(),
         );
 
         let output = Command::new(rimz_bin)
@@ -797,6 +785,39 @@ impl IsolatedHome {
         }
         match recipe.credentials.mode {
             CredentialMode::None => Ok(()),
+            CredentialMode::EnvFileValue => {
+                let target_env = recipe.credentials.target_env.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("credentials.target_env missing for env_file_value")
+                })?;
+                let bytes = fs::read(cred_source).with_context(|| {
+                    format!("reading credential token file `{}`", cred_source.display())
+                })?;
+                let raw = std::str::from_utf8(&bytes).with_context(|| {
+                    format!(
+                        "decoding credential token file `{}` as UTF-8",
+                        cred_source.display()
+                    )
+                })?;
+                reject_forbidden_credential_fields(
+                    cred_source,
+                    &bytes,
+                    &recipe.credentials.scrub_json_fields,
+                )?;
+                let token = raw.trim();
+                if token.is_empty() {
+                    bail!("credential token file `{}` is empty", cred_source.display());
+                }
+                if recipe.credentials.forbid_rotation {
+                    let digest = sha256_bytes(&bytes);
+                    self.cred_source_digest = Some((cred_source.to_path_buf(), digest));
+                }
+                if !self.extra_secrets.iter().any(|s| s == token) {
+                    self.extra_secrets.push(token.to_owned());
+                }
+                self.cred_env
+                    .insert(target_env.to_owned(), token.to_owned());
+                Ok(())
+            }
             CredentialMode::EnvPathInPlace => {
                 let target_env = recipe.credentials.target_env.as_deref().ok_or_else(|| {
                     anyhow::anyhow!("credentials.target_env missing for env_path_in_place")
@@ -828,15 +849,8 @@ impl IsolatedHome {
                     .as_deref()
                     .unwrap_or("revoked-capture-placeholder");
 
-                let env = self.build_env(
-                    recipe,
-                    Some(scenario),
-                    provider_bin,
-                    rimz_bin,
-                    None,
-                    false,
-                    &BTreeMap::new(),
-                );
+                let env =
+                    self.build_env(recipe, Some(scenario), provider_bin, rimz_bin, None, false);
                 let mut tpl_vars = BTreeMap::new();
                 tpl_vars.insert(
                     "provider_bin".to_owned(),
@@ -888,15 +902,23 @@ impl IsolatedHome {
                 let rel = recipe.credentials.dest_rel_path.as_deref().ok_or_else(|| {
                     anyhow::anyhow!("credentials.dest_rel_path missing for copy_file")
                 })?;
-                if recipe.credentials.forbid_rotation {
-                    let digest = sha256_file(cred_source)?;
-                    self.cred_source_digest = Some((cred_source.to_path_buf(), digest));
-                }
-                collect_json_secrets_from_file(cred_source, &mut self.extra_secrets);
-                let dest = self.root_path(recipe.credentials.dest_root).join(rel);
                 let bytes = fs::read(cred_source).with_context(|| {
                     format!("reading credential file `{}`", cred_source.display())
                 })?;
+                reject_forbidden_credential_fields(
+                    cred_source,
+                    &bytes,
+                    &recipe.credentials.scrub_json_fields,
+                )?;
+                let source_digest = if recipe.credentials.forbid_rotation {
+                    let digest = sha256_bytes(&bytes);
+                    self.cred_source_digest = Some((cred_source.to_path_buf(), digest.clone()));
+                    Some(digest)
+                } else {
+                    None
+                };
+                collect_secrets_from_bytes(&bytes, &mut self.extra_secrets);
+                let dest = self.root_path(recipe.credentials.dest_root).join(rel);
                 write_file_with_mode(&dest, &bytes, 0o600).with_context(|| {
                     format!(
                         "copying credential file `{}` to `{}`",
@@ -904,6 +926,9 @@ impl IsolatedHome {
                         dest.display()
                     )
                 })?;
+                if let Some(digest) = source_digest {
+                    self.cred_copy_digest = Some((dest, digest));
+                }
                 Ok(())
             }
         }
@@ -935,6 +960,23 @@ impl IsolatedHome {
                 return Err(IsolationLeakError::new(format!(
                     "credential source `{}` was modified during capture",
                     source_path.display()
+                ))
+                .into());
+            }
+        }
+        if let Some((copy_path, before_digest)) = &self.cred_copy_digest {
+            if !copy_path.exists() {
+                return Err(IsolationLeakError::new(format!(
+                    "staged scratch credential `{}` was removed during capture",
+                    copy_path.display()
+                ))
+                .into());
+            }
+            let after_digest = sha256_file(copy_path)?;
+            if after_digest != *before_digest {
+                return Err(IsolationLeakError::new(format!(
+                    "staged scratch credential `{}` was rotated or modified during capture",
+                    copy_path.display()
                 ))
                 .into());
             }
@@ -1313,21 +1355,124 @@ fn scrub_json_value(value: &mut Value, scrub_fields: &[String], placeholder: &st
     }
 }
 
-fn collect_json_secrets_from_file(path: &Path, out: &mut Vec<String>) {
-    let Ok(bytes) = fs::read(path) else {
-        return;
+fn credential_yaml_options() -> Options {
+    let mut opts = Options::default();
+    opts.duplicate_keys = DuplicateKeyPolicy::Error;
+    opts.non_finite_float_policy = NonFiniteFloatPolicy::AsString;
+    opts.with_snippet = false;
+    opts
+}
+
+fn summarize_credential_parse_error(err: &serde_saphyr::Error) -> String {
+    let inner = match err.without_snippet() {
+        serde_saphyr::Error::AliasError { error, .. } => error.without_snippet(),
+        other => other,
     };
-    collect_secrets_from_bytes(&bytes, out);
+    let kind = match inner {
+        serde_saphyr::Error::DuplicateMappingKey { .. } => "duplicate key",
+        serde_saphyr::Error::Eof { .. } => "unexpected end of input",
+        serde_saphyr::Error::Budget { .. } => "budget limit exceeded",
+        _ => "syntax or structure error",
+    };
+    match err.location() {
+        Some(loc) if loc.line() > 0 && loc.column() > 0 => {
+            format!("{kind} at line {}, column {}", loc.line(), loc.column())
+        }
+        Some(loc) if loc.line() > 0 => format!("{kind} at line {}", loc.line()),
+        _ => kind.to_owned(),
+    }
+}
+
+fn parse_credential_documents(raw: &str) -> Result<Vec<Value>> {
+    serde_saphyr::from_multiple_with_options::<Value>(raw, credential_yaml_options())
+        .map_err(|err| anyhow::anyhow!("{}", summarize_credential_parse_error(&err)))
+}
+
+fn has_structured_credential_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("json")
+                || ext.eq_ignore_ascii_case("yaml")
+                || ext.eq_ignore_ascii_case("yml")
+        })
+}
+
+fn reject_forbidden_credential_fields(
+    path: &Path,
+    bytes: &[u8],
+    forbidden_fields: &[String],
+) -> Result<()> {
+    if forbidden_fields.is_empty() {
+        return Ok(());
+    }
+    let raw = std::str::from_utf8(bytes).map_err(|_| {
+        anyhow::anyhow!(
+            "refusing non-UTF-8 credential source `{}` while checking forbidden fields",
+            path.display()
+        )
+    })?;
+    match parse_credential_documents(raw) {
+        Ok(docs) => {
+            for doc in &docs {
+                if let Some(field) = find_forbidden_json_field(doc, forbidden_fields) {
+                    bail!(
+                        "refusing credential source `{}` containing forbidden field `{field}`",
+                        path.display()
+                    );
+                }
+            }
+            Ok(())
+        }
+        Err(err) => {
+            let trimmed = raw.trim_start();
+            let looks_structured =
+                has_structured_credential_extension(path) || trimmed.starts_with(['{', '[']);
+            let mentions_forbidden = forbidden_fields
+                .iter()
+                .any(|field| !field.is_empty() && raw.contains(field.as_str()));
+            if looks_structured || mentions_forbidden {
+                bail!(
+                    "refusing unparseable credential source `{}` while checking forbidden fields: {err}",
+                    path.display()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn find_forbidden_json_field(value: &Value, forbidden_fields: &[String]) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for (key, val) in map {
+                let non_empty =
+                    !val.is_null() && val.as_str().is_none_or(|text| !text.trim().is_empty());
+                if non_empty && forbidden_fields.iter().any(|field| field == key) {
+                    return Some(key.clone());
+                }
+                if let Some(found) = find_forbidden_json_field(val, forbidden_fields) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|item| find_forbidden_json_field(item, forbidden_fields)),
+        _ => None,
+    }
 }
 
 fn collect_secrets_from_bytes(bytes: &[u8], out: &mut Vec<String>) {
     let Ok(raw) = std::str::from_utf8(bytes) else {
         return;
     };
-    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
-        return;
-    };
-    collect_json_secrets(&parsed, out);
+    if let Ok(docs) = parse_credential_documents(raw) {
+        for doc in &docs {
+            collect_json_secrets(doc, out);
+        }
+    }
 }
 
 fn collect_json_secrets(value: &Value, out: &mut Vec<String>) {
@@ -1358,5 +1503,6 @@ fn collect_json_secrets(value: &Value, out: &mut Vec<String>) {
         _ => {}
     }
 }
+
 #[cfg(test)]
 mod tests;

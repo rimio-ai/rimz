@@ -599,15 +599,7 @@ fn probe_provider_version(
     real_home: &Path,
 ) -> Result<String> {
     let isolated = isolation::IsolatedHome::create(recipe, None, real_home)?;
-    let env = isolated.build_env(
-        recipe,
-        None,
-        provider_bin,
-        rimz_bin,
-        None,
-        false,
-        &BTreeMap::new(),
-    );
+    let env = isolated.build_env(recipe, None, provider_bin, rimz_bin, None, false);
     let output_result = Command::new(provider_bin)
         .args(&recipe.binary.version_args)
         .current_dir(&isolated.workspace)
