@@ -61,6 +61,10 @@ pub(super) fn advance_cursor(
         return Some(cursor);
     }
     for line in read.content.split(|byte| *byte == b'\n') {
+        if is_child_compact_boundary(line, child_id) {
+            cursor.last_call = None;
+            continue;
+        }
         let Some(entry) = priced_entry(line) else {
             continue;
         };
@@ -82,6 +86,30 @@ pub(super) fn advance_cursor(
     cursor.anchor = read.anchor;
     cursor.book_fingerprint = book_fingerprint.map(str::to_owned);
     Some(cursor)
+}
+
+fn is_child_compact_boundary(line: &[u8], child_id: &str) -> bool {
+    if !line
+        .windows(b"compact_boundary".len())
+        .any(|window| window == b"compact_boundary")
+    {
+        return false;
+    }
+    #[derive(serde::Deserialize)]
+    struct BoundaryEntry {
+        subtype: Option<String>,
+        #[serde(rename = "agentId")]
+        agent_id: Option<String>,
+    }
+    let Ok(entry) = serde_json::from_slice::<BoundaryEntry>(line) else {
+        return false;
+    };
+    entry.subtype.as_deref() == Some("compact_boundary")
+        && entry
+            .agent_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .is_none_or(|id| id == child_id)
 }
 
 fn fold_entry(cursor: &mut SubagentUsageCursor, entry: &ClaudeEntry, prices: &PriceBook) {
