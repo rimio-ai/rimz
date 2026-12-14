@@ -2002,7 +2002,7 @@ pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<
     build_command_entries(
         "",
         CommandEntriesInput {
-            cache: default_commands_cache(),
+            cache: Some(default_commands_cache()),
             target: wrapped.as_ref(),
             team_load: &TeamSeatLoadState::NotNeeded,
             history: &[],
@@ -2520,6 +2520,16 @@ struct BurstCapture {
     started_from_list: bool,
 }
 
+const CATALOG_SLOW_THRESHOLD: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CatalogLoadState {
+    Sync,
+    Deferred,
+    Loading { started: Instant, slow: bool },
+    Ready,
+}
+
 #[derive(Clone)]
 pub(super) struct PaletteState {
     pub(super) query: String,
@@ -2535,10 +2545,12 @@ pub(super) struct PaletteState {
     pub(super) field: Option<ActiveField>,
     pub(super) command_field: Option<CommandFieldState>,
     commands_cache: Option<Arc<CommandCatalogCache>>,
+    catalog_load: CatalogLoadState,
     command_history: CommandHistoryState,
     settings: SettingsState,
     setting_picker: Option<SettingPickerState>,
     keys_data: Option<Arc<KeysData>>,
+    keys_generation: u64,
     mux: MuxName,
     pending_setting_write: Option<PendingSettingWrite>,
     theme_reload_needed: bool,
@@ -2596,10 +2608,12 @@ impl PaletteState {
             field: None,
             command_field: None,
             commands_cache: None,
+            catalog_load: CatalogLoadState::Sync,
             command_history: CommandHistoryState::Unloaded,
             settings: SettingsState::Unloaded,
             setting_picker: None,
             keys_data: None,
+            keys_generation: 0,
             mux: MuxName::Tmux,
             pending_setting_write: None,
             theme_reload_needed: false,
@@ -2798,8 +2812,10 @@ impl PaletteState {
                         if self.commands_cache.is_some() {
                             self.commands_cache =
                                 Some(Arc::new(CommandCatalogCache::build(machine.room_keymap())));
+                            self.catalog_load = CatalogLoadState::Ready;
                         }
                         self.keys_data = Some(Arc::new(KeysData::from_machine(&machine)));
+                        self.keys_generation = self.keys_generation.wrapping_add(1);
                     }
                     let after = pending
                         .setting
@@ -4841,7 +4857,9 @@ impl PaletteState {
             self.initial_selection_pending = false;
         } else if self.initial_selection_pending && self.is_commands_empty_query() {
             self.selected = initial_command_selection(&entries);
-            self.initial_selection_pending = false;
+            if !self.is_catalog_pending() {
+                self.initial_selection_pending = false;
+            }
         } else {
             self.selected = entries
                 .iter()
@@ -7760,19 +7778,163 @@ impl PaletteState {
         });
     }
 
-    fn commands_cache(&self) -> &CommandCatalogCache {
-        self.commands_cache
-            .as_deref()
-            .unwrap_or_else(|| default_commands_cache().as_ref())
+    fn commands_cache_opt(&self) -> Option<&CommandCatalogCache> {
+        if let Some(cache) = self.commands_cache.as_deref() {
+            return Some(cache);
+        }
+        match self.catalog_load {
+            CatalogLoadState::Deferred | CatalogLoadState::Loading { .. } => None,
+            CatalogLoadState::Sync | CatalogLoadState::Ready => {
+                Some(default_commands_cache().as_ref())
+            }
+        }
+    }
+
+    pub(super) fn defer_catalog_load(&mut self) {
+        if self.commands_cache.is_none() && matches!(self.catalog_load, CatalogLoadState::Sync) {
+            self.catalog_load = CatalogLoadState::Deferred;
+        }
+    }
+
+    pub(super) fn is_catalog_deferred(&self) -> bool {
+        self.commands_cache.is_none() && matches!(self.catalog_load, CatalogLoadState::Deferred)
+    }
+
+    pub(super) fn is_catalog_pending(&self) -> bool {
+        self.commands_cache.is_none()
+            && matches!(
+                self.catalog_load,
+                CatalogLoadState::Deferred | CatalogLoadState::Loading { .. }
+            )
+    }
+
+    pub(super) fn show_catalog_loading_row(&self) -> bool {
+        self.commands_cache.is_none()
+            && matches!(
+                self.catalog_load,
+                CatalogLoadState::Loading { slow: true, .. }
+            )
+    }
+
+    pub(super) fn begin_catalog_load(&mut self, now: Instant) -> bool {
+        if self.commands_cache.is_some() || !matches!(self.catalog_load, CatalogLoadState::Deferred)
+        {
+            return false;
+        }
+        self.catalog_load = CatalogLoadState::Loading {
+            started: now,
+            slow: false,
+        };
+        false
+    }
+
+    pub(super) fn tick_catalog_loading(&mut self, now: Instant) -> bool {
+        let CatalogLoadState::Loading { started, slow } = &mut self.catalog_load else {
+            return false;
+        };
+        if *slow {
+            return false;
+        }
+        if now.saturating_duration_since(*started) >= CATALOG_SLOW_THRESHOLD {
+            *slow = true;
+            return self.mode() == Mode::Commands;
+        }
+        false
+    }
+
+    pub(super) fn catalog_loading_deadline(&self, now: Instant) -> Option<Duration> {
+        let CatalogLoadState::Loading {
+            started,
+            slow: false,
+        } = self.catalog_load
+        else {
+            return None;
+        };
+        Some(CATALOG_SLOW_THRESHOLD.saturating_sub(now.saturating_duration_since(started)))
+    }
+
+    pub(super) fn keys_generation(&self) -> u64 {
+        self.keys_generation
+    }
+
+    pub(super) fn finish_catalog_load(
+        &mut self,
+        cache: Arc<CommandCatalogCache>,
+        keys: Arc<KeysData>,
+        loaded_generation: u64,
+    ) -> bool {
+        let prev_selected_id = (self.mode() == Mode::Commands)
+            .then(|| {
+                self.entries()
+                    .get(self.selected)
+                    .map(|entry| entry.id.clone())
+            })
+            .flatten();
+        if self.commands_cache.is_none() {
+            let resolved_cache = if loaded_generation != self.keys_generation
+                && let Some(current_keys) = self.keys_data.as_deref()
+            {
+                Arc::new(CommandCatalogCache::build(current_keys.room_keymap.clone()))
+            } else {
+                cache
+            };
+            self.commands_cache = Some(resolved_cache);
+        }
+        if self.keys_data.is_none() {
+            self.keys_data = Some(keys);
+        }
+        self.catalog_load = CatalogLoadState::Ready;
+        if self.mode() != Mode::Commands {
+            return false;
+        }
+        let entries = self.entries();
+        if self.initial_selection_pending && self.is_commands_empty_query() {
+            self.selected = initial_command_selection(&entries);
+            self.initial_selection_pending = false;
+        } else if !self.is_commands_empty_query() && self.selected == 0 {
+            self.selected = 0;
+        } else if let Some(prev_id) = prev_selected_id {
+            self.selected = entries
+                .iter()
+                .position(|entry| entry.id == prev_id)
+                .unwrap_or_else(|| {
+                    if self.is_commands_empty_query() {
+                        initial_command_selection(&entries)
+                    } else {
+                        0
+                    }
+                });
+        } else {
+            self.selected = if self.is_commands_empty_query() {
+                initial_command_selection(&entries)
+            } else {
+                0
+            };
+        }
+        self.scroll = self.scroll.min(entries.len().saturating_sub(1));
+        true
+    }
+
+    pub(super) fn fallback_catalog_load_sync(&mut self) -> bool {
+        if self.commands_cache.is_some() {
+            self.catalog_load = CatalogLoadState::Ready;
+            return false;
+        }
+        let machine = MachineConfig::load_settings_lenient();
+        let cache = Arc::new(CommandCatalogCache::build(machine.room_keymap()));
+        let keys = Arc::new(KeysData::from_machine(&machine));
+        self.finish_catalog_load(cache, keys, self.keys_generation)
     }
 
     pub(super) fn ensure_commands_loaded(&mut self, now: Timestamp) -> bool {
         let mut changed = false;
-        if self.commands_cache.is_none() || self.keys_data.is_none() {
+        if !self.is_catalog_pending() && (self.commands_cache.is_none() || self.keys_data.is_none())
+        {
             let machine = MachineConfig::load_settings_lenient();
             if self.commands_cache.is_none() {
                 self.commands_cache =
                     Some(Arc::new(CommandCatalogCache::build(machine.room_keymap())));
+                self.catalog_load = CatalogLoadState::Ready;
                 changed = true;
             }
             if self.keys_data.is_none() {
@@ -7791,7 +7953,9 @@ impl PaletteState {
         if changed && self.initial_selection_pending && self.is_commands_empty_query() {
             let entries = self.entries();
             self.selected = initial_command_selection(&entries);
-            self.initial_selection_pending = false;
+            if !self.is_catalog_pending() {
+                self.initial_selection_pending = false;
+            }
         }
         changed
     }
@@ -7992,6 +8156,7 @@ impl PaletteState {
     #[cfg(test)]
     pub(super) fn with_keys_data(&mut self, data: KeysData) {
         self.keys_data = Some(Arc::new(data));
+        self.keys_generation = self.keys_generation.wrapping_add(1);
     }
 
     #[cfg(test)]
@@ -8010,6 +8175,7 @@ impl PaletteState {
     #[cfg(test)]
     pub(super) fn with_command_keymap(&mut self, keymap: RoomKeymap) {
         self.commands_cache = Some(Arc::new(CommandCatalogCache::build(keymap)));
+        self.catalog_load = CatalogLoadState::Ready;
     }
 
     #[cfg(test)]
@@ -8021,7 +8187,9 @@ impl PaletteState {
         if self.is_commands_empty_query() {
             let entries = self.entries();
             self.selected = initial_command_selection(&entries);
-            self.initial_selection_pending = false;
+            if !self.is_catalog_pending() {
+                self.initial_selection_pending = false;
+            }
         }
     }
 
@@ -9145,10 +9313,23 @@ impl PaletteState {
                     }
                 }
             },
-            Mode::Commands => entries_empty.then(|| ListMessage {
-                tone: ListMessageTone::Muted,
-                text: "no matching command".to_owned(),
-            }),
+            Mode::Commands => {
+                if !entries_empty {
+                    None
+                } else if self.show_catalog_loading_row() {
+                    Some(ListMessage {
+                        tone: ListMessageTone::Muted,
+                        text: "reading commands…".to_owned(),
+                    })
+                } else if self.is_catalog_pending() {
+                    None
+                } else {
+                    Some(ListMessage {
+                        tone: ListMessageTone::Muted,
+                        text: "no matching command".to_owned(),
+                    })
+                }
+            }
             Mode::Keys => entries_empty.then(|| ListMessage {
                 tone: ListMessageTone::Muted,
                 text: "no matching key".to_owned(),
@@ -9483,7 +9664,11 @@ impl PaletteState {
                 }
             }
             return FooterCommand {
-                text: "nothing to run".to_owned(),
+                text: if self.is_catalog_pending() {
+                    String::new()
+                } else {
+                    "nothing to run".to_owned()
+                },
                 prompt: None,
                 muted_suffix: None,
                 enabled: false,
@@ -9665,7 +9850,8 @@ impl PaletteState {
         self.command_field = None;
         self.command_completer_pending = None;
         self.setting_picker = None;
-        self.initial_selection_pending = false;
+        self.initial_selection_pending =
+            self.is_commands_empty_query() && self.is_catalog_pending();
         if !same_new_filter {
             self.selected = if self.is_commands_empty_query() {
                 initial_command_selection(&self.entries())
@@ -9955,7 +10141,8 @@ impl PaletteState {
         }
         self.cursor = query.len();
         self.query = query;
-        self.initial_selection_pending = false;
+        self.initial_selection_pending =
+            self.is_commands_empty_query() && self.is_catalog_pending();
         self.selected = if self.is_commands_empty_query() {
             initial_command_selection(&self.entries())
         } else {
@@ -10058,7 +10245,9 @@ impl PaletteState {
             self.initial_selection_pending = false;
         } else if self.initial_selection_pending && self.is_commands_empty_query() {
             self.selected = initial_command_selection(&entries);
-            self.initial_selection_pending = false;
+            if !self.is_catalog_pending() {
+                self.initial_selection_pending = false;
+            }
         } else {
             self.selected = entries
                 .iter()
@@ -10167,7 +10356,7 @@ impl PaletteState {
                 build_command_entries(
                     raw_query,
                     CommandEntriesInput {
-                        cache: self.commands_cache(),
+                        cache: self.commands_cache_opt(),
                         target: target.as_ref(),
                         team_load: team_load.unwrap_or(&TeamSeatLoadState::NotNeeded),
                         history: self.command_history.uses(),

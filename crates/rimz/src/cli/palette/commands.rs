@@ -1112,12 +1112,13 @@ struct HistoryScores<'a> {
     target_verb_scores: HashMap<Vec<String>, f64>,
 }
 
-fn history_score_map(uses: &[CommandUse]) -> HistoryScores<'_> {
+fn history_score_map(uses: &[CommandUse], with_catalog: bool) -> HistoryScores<'_> {
     let mut exact = HashMap::new();
     let mut target_verb_scores: HashMap<Vec<String>, f64> = HashMap::new();
     for item in uses {
         exact.entry(item.argv.clone()).or_insert(item);
-        if item.has_target_slot()
+        if with_catalog
+            && item.has_target_slot()
             && let Some(entry) = catalog_entry_for_argv(&item.argv)
         {
             let best = target_verb_scores.entry(entry.path.clone()).or_insert(0.0);
@@ -1133,7 +1134,7 @@ fn history_score_map(uses: &[CommandUse]) -> HistoryScores<'_> {
 }
 
 pub(super) struct CommandEntriesInput<'a> {
-    pub(super) cache: &'a CommandCatalogCache,
+    pub(super) cache: Option<&'a CommandCatalogCache>,
     pub(super) target: Option<&'a ActionTarget>,
     pub(super) team_load: &'a TeamSeatLoadState,
     pub(super) history: &'a [CommandUse],
@@ -1158,9 +1159,11 @@ pub(super) fn build_command_entries(
     let HistoryScores {
         exact: exact_history,
         target_verb_scores,
-    } = history_score_map(history);
+    } = history_score_map(history, cache.is_some());
 
-    if let Some(parsed_line) = parse_command_line(raw_query_after_prefix, session) {
+    if let Some(cache) = cache
+        && let Some(parsed_line) = parse_command_line(raw_query_after_prefix, session)
+    {
         let entry = parsed_line.entry;
         let display_args = strip_room_flags_for_entry(Some(entry), &parsed_line.canonical_args);
         let chord =
@@ -1214,8 +1217,9 @@ pub(super) fn build_command_entries(
             let Some(for_label) = item.for_label else {
                 continue;
             };
-            let cat_entry =
-                target_action_catalog_path(item.kind).and_then(|path| catalog().lookup(path));
+            let cat_entry = cache.and_then(|_| {
+                target_action_catalog_path(item.kind).and_then(|path| catalog().lookup(path))
+            });
             let resumable = action_target.card().is_some_and(|card| card.resumable);
             let danger =
                 cat_entry.is_some_and(|e| e.danger) || is_target_action_destructive(item.kind);
@@ -1227,8 +1231,10 @@ pub(super) fn build_command_entries(
                             Effect::Act => RunKind::Act,
                             Effect::Show | Effect::Launch => RunKind::Output,
                         });
-                    let base_args = strip_room_flags_owned(&action.args);
-                    let chord = CommandChord::for_argv_indexed(&cache.index, &base_args, run);
+                    let base_args = strip_room_flags_for_entry(cat_entry, &action.args);
+                    let chord = cache
+                        .map(|c| CommandChord::for_argv_indexed(&c.index, &base_args, run))
+                        .unwrap_or_default();
                     let target_addr = target_address_for_history(action_target);
                     let normalized =
                         command_history::normalize_argv(&base_args, target_addr.as_deref());
@@ -1331,72 +1337,79 @@ pub(super) fn build_command_entries(
 
     let mut recent_entries: Vec<(f64, Entry)> = Vec::new();
     let mut recent_exact_argvs: HashSet<Vec<String>> = HashSet::new();
-    for (item, cat_entry) in history
-        .iter()
-        .filter(|use_row| !use_row.has_target_slot())
-        .filter_map(|use_row| catalog_entry_for_argv(&use_row.argv).map(|entry| (use_row, entry)))
-        .take(MAX_RECENT_COMMANDS)
-    {
-        let cmd_str = command_line(&item.argv);
-        let label = cmd_str.strip_prefix("rimz ").unwrap_or(&cmd_str).to_owned();
-        let run = effective_run_for_args(cat_entry, &item.argv);
-        let chord = CommandChord::for_argv_indexed(&cache.index, &item.argv, run);
-        let full_args = command_args_with_session(Some(cat_entry), &item.argv, session);
-        let missing_required = first_missing_required_for_args(cat_entry, &item.argv);
-        let action = (missing_required.is_none() && run != RunKind::OpenNew).then(|| Action {
-            args: full_args,
-            effect: CommandExec::from_run_kind(run, Vec::new())
-                .legacy_effect()
-                .unwrap_or(Effect::Show),
-        });
-        recent_exact_argvs.insert(item.argv.clone());
-        let row = CommandRowData {
-            group: CommandGroup::Recent,
-            kind: CommandRowKind::Recent {
-                history_argv: item.argv.clone(),
-            },
-            entry: Some(cat_entry),
-            path_display: label.clone(),
-            about: cat_entry.about.clone(),
-            about_prefix: None,
-            base_args: item.argv.clone(),
-            missing_required,
-            chord,
-            run,
-            danger: cat_entry.danger,
-            history_use: Some(item.clone()),
-            catalog_order: usize::MAX,
-            help_match_indices: Vec::new(),
-            command_line_mode: false,
-        };
-        recent_entries.push((
-            item.current_score,
-            entry_from_command_row(
-                format!("recent:{label}"),
-                label,
-                row,
-                None,
-                None,
-                None,
-                action,
-            ),
-        ));
+    if let Some(cache) = cache {
+        for (item, cat_entry) in history
+            .iter()
+            .filter(|use_row| !use_row.has_target_slot())
+            .filter_map(|use_row| {
+                catalog_entry_for_argv(&use_row.argv).map(|entry| (use_row, entry))
+            })
+            .take(MAX_RECENT_COMMANDS)
+        {
+            let cmd_str = command_line(&item.argv);
+            let label = cmd_str.strip_prefix("rimz ").unwrap_or(&cmd_str).to_owned();
+            let run = effective_run_for_args(cat_entry, &item.argv);
+            let chord = CommandChord::for_argv_indexed(&cache.index, &item.argv, run);
+            let full_args = command_args_with_session(Some(cat_entry), &item.argv, session);
+            let missing_required = first_missing_required_for_args(cat_entry, &item.argv);
+            let action = (missing_required.is_none() && run != RunKind::OpenNew).then(|| Action {
+                args: full_args,
+                effect: CommandExec::from_run_kind(run, Vec::new())
+                    .legacy_effect()
+                    .unwrap_or(Effect::Show),
+            });
+            recent_exact_argvs.insert(item.argv.clone());
+            let row = CommandRowData {
+                group: CommandGroup::Recent,
+                kind: CommandRowKind::Recent {
+                    history_argv: item.argv.clone(),
+                },
+                entry: Some(cat_entry),
+                path_display: label.clone(),
+                about: cat_entry.about.clone(),
+                about_prefix: None,
+                base_args: item.argv.clone(),
+                missing_required,
+                chord,
+                run,
+                danger: cat_entry.danger,
+                history_use: Some(item.clone()),
+                catalog_order: usize::MAX,
+                help_match_indices: Vec::new(),
+                command_line_mode: false,
+            };
+            recent_entries.push((
+                item.current_score,
+                entry_from_command_row(
+                    format!("recent:{label}"),
+                    label,
+                    row,
+                    None,
+                    None,
+                    None,
+                    action,
+                ),
+            ));
+        }
     }
 
     if trimmed.is_empty() {
         let settings_entries = super::settings::settings_slot_rows(settings, reload_after_setting);
+        let catalog_len = cache.map_or(0, |c| c.rows.len());
         let mut out = Vec::with_capacity(
-            for_entries.len() + recent_entries.len() + settings_entries.len() + cache.rows.len(),
+            for_entries.len() + recent_entries.len() + settings_entries.len() + catalog_len,
         );
         out.extend(for_entries.into_iter().map(|(_, entry)| entry));
         out.extend(recent_entries.into_iter().map(|(_, entry)| entry));
         out.extend(settings_entries);
-        for tpl in &cache.rows {
-            out.push(catalog_template_entry(
-                tpl,
-                exact_history.get(&tpl.base_args).copied().cloned(),
-                session,
-            ));
+        if let Some(cache) = cache {
+            for tpl in &cache.rows {
+                out.push(catalog_template_entry(
+                    tpl,
+                    exact_history.get(&tpl.base_args).copied().cloned(),
+                    session,
+                ));
+            }
         }
         return out;
     }
@@ -1432,18 +1445,20 @@ pub(super) fn build_command_entries(
         }
     }
 
-    for tpl in &cache.rows {
-        if tpl.base_args == tpl.entry.path && for_catalog_paths.contains(&tpl.entry.path) {
-            continue;
-        }
-        if recent_exact_argvs.contains(&tpl.base_args) {
-            continue;
-        }
-        let hist = exact_history.get(&tpl.base_args).copied().cloned();
-        let recency = hist.as_ref().map_or(0.0, |h| h.current_score);
-        let entry = catalog_template_entry(tpl, hist, session);
-        if let Some(scored) = score_command_entry(trimmed, entry, short_query, None, recency) {
-            ranked.push(scored);
+    if let Some(cache) = cache {
+        for tpl in &cache.rows {
+            if tpl.base_args == tpl.entry.path && for_catalog_paths.contains(&tpl.entry.path) {
+                continue;
+            }
+            if recent_exact_argvs.contains(&tpl.base_args) {
+                continue;
+            }
+            let hist = exact_history.get(&tpl.base_args).copied().cloned();
+            let recency = hist.as_ref().map_or(0.0, |h| h.current_score);
+            let entry = catalog_template_entry(tpl, hist, session);
+            if let Some(scored) = score_command_entry(trimmed, entry, short_query, None, recency) {
+                ranked.push(scored);
+            }
         }
     }
 
