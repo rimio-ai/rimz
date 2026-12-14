@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #decisions, #payload, #agent-state-in-1515, #transcripts); Antigravity CLI 1.5.25 live capture dated 2026-12-06 (accept-edits run_command confirmation declined with No, cancel; SessionStart and PreToolUse omitted as uninstalled by RimZ; statusline minimized to working, tool_confirmation_pending, and mid-turn idle transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-06T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "ba28e3758060b7c8",
+  "trim_stamp": "b311fc0f9d65c229",
   "steps": [
     {
       "kind": "input",
@@ -59,8 +59,7 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 0,
-            "remaining_percentage": 100
+            "total_input_tokens": 0
           },
           "quota": {
             "3p-5h": {
@@ -129,14 +128,13 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 1.26495361328125,
-            "remaining_percentage": 98.73504638671875,
             "current_usage": {
               "input_tokens": 9402,
               "output_tokens": 77,
               "cache_creation_input_tokens": 0,
               "cache_read_input_tokens": 0
-            }
+            },
+            "total_input_tokens": 13264
           },
           "quota": {
             "3p-5h": {
@@ -193,14 +191,13 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 1.26495361328125,
-            "remaining_percentage": 98.73504638671875,
             "current_usage": {
               "input_tokens": 9402,
               "output_tokens": 77,
               "cache_creation_input_tokens": 0,
               "cache_read_input_tokens": 0
-            }
+            },
+            "total_input_tokens": 13264
           },
           "quota": {
             "3p-5h": {

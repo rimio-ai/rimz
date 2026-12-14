@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (two-turn session on gemini-4-hydrogen with a read_file tool call after a 674-output-token response spanning 4s for response timing, nonzero context_window pushes, and cache hits on follow-up invocations; SessionStart omitted as uninstalled by RimZ; statusline minimized to turn-state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "26fbbe58193d6aa9",
+  "trim_stamp": "368816d069e8b7d6",
   "steps": [
     {
       "kind": "input",
@@ -54,8 +54,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
           "cycle_mode": "auto",
@@ -209,8 +208,7 @@
               "input_tokens": 10741,
               "output_tokens": 674
             },
-            "remaining_percentage": 98.52781295776367,
-            "used_percentage": 1.4721870422363281
+            "total_input_tokens": 15437
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
           "cycle_mode": "auto",
@@ -314,8 +312,7 @@
               "input_tokens": 2757,
               "output_tokens": 12
             },
-            "remaining_percentage": 98.4619140625,
-            "used_percentage": 1.5380859375
+            "total_input_tokens": 16128
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
           "cycle_mode": "auto",
@@ -412,8 +409,7 @@
               "input_tokens": 2757,
               "output_tokens": 12
             },
-            "remaining_percentage": 98.4619140625,
-            "used_percentage": 1.5380859375
+            "total_input_tokens": 16128
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
           "cycle_mode": "auto",
@@ -533,8 +529,7 @@
               "input_tokens": 2137,
               "output_tokens": 9
             },
-            "remaining_percentage": 98.45542907714844,
-            "used_percentage": 1.5445709228515625
+            "total_input_tokens": 16196
           },
           "conversation_id": "00000000-0000-4000-8000-000000000005",
           "cycle_mode": "auto",

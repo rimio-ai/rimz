@@ -524,9 +524,8 @@ fn replay_applies_provider_rest_on_statusline_and_hook_channels() {
             "task_count": 0,
             "tool_confirmation_pending": false,
             "context_window": {
-                "context_window_size": 1_048_576,
-                "used_percentage": 14.0,
-                "remaining_percentage": 86.0
+                "total_input_tokens": 146_801,
+                "context_window_size": 1_048_576
             }
         })
     };

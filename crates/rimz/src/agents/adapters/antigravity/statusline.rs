@@ -24,16 +24,6 @@ fn u64_field(map: &Map<String, Value>, key: &str) -> Option<u64> {
     map.get(key).and_then(Value::as_u64)
 }
 
-fn f64_field(map: &Map<String, Value>, key: &str) -> Option<f64> {
-    map.get(key).and_then(Value::as_f64)
-}
-
-fn reported_context_tokens(used_pct: Option<f64>, window_size: Option<u64>) -> Option<u64> {
-    let pct = used_pct?;
-    let window = window_size.filter(|&size| size > 0)?;
-    Some((pct.clamp(0.0, 100.0) * window as f64 / 100.0).round() as u64)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Qualifier {
     Effort(&'static str),
@@ -179,13 +169,9 @@ impl<'a> StatuslinePayload<'a> {
             )
         });
         let window_size = cw.and_then(|c| u64_field(c, "context_window_size"));
-        let used_pct = cw
-            .and_then(|c| f64_field(c, "used_percentage"))
-            .filter(|pct| pct.is_finite())
-            .map(|pct| pct.clamp(0.0, 100.0));
-        let occupancy = reported_context_tokens(used_pct, window_size)
-            .map(Occupancy::tokens)
-            .or_else(|| used_pct.and_then(Occupancy::percent));
+        let occupancy = cw
+            .and_then(|c| u64_field(c, "total_input_tokens"))
+            .map(Occupancy::tokens);
         let reading = match (occupancy, call) {
             (Some(occ), Some(call)) => {
                 Some(ContextReading::provider_and_call(occ, call, observed_at))

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#fork-rewind-and-clear, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (Turns 1 and 2 complete, /rewind reverts to before Turn 2 dropping statusline used_percentage back to Turn 1's fill without firing hooks or truncating transcript_full.jsonl, then replacement Turn 3 appends reused step_index 2-3 rows and fires PreInvocation/PostInvocation/Stop on the same conversationId; SessionStart omitted as uninstalled by RimZ; email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "2febd5690af28659",
+  "trim_stamp": "44f3daf9209d0e75",
   "steps": [
     {
       "kind": "input",
@@ -35,8 +35,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000019",
           "cycle_mode": "auto",
@@ -157,8 +156,7 @@
               "input_tokens": 10699,
               "output_tokens": 17
             },
-            "remaining_percentage": 98.53496551513672,
-            "used_percentage": 1.4650344848632812
+            "total_input_tokens": 15362
           },
           "conversation_id": "00000000-0000-4000-8000-000000000019",
           "cycle_mode": "auto",
@@ -239,8 +237,7 @@
               "input_tokens": 10699,
               "output_tokens": 17
             },
-            "remaining_percentage": 98.53496551513672,
-            "used_percentage": 1.4650344848632812
+            "total_input_tokens": 15362
           },
           "conversation_id": "00000000-0000-4000-8000-000000000019",
           "cycle_mode": "auto",
@@ -344,8 +341,7 @@
               "input_tokens": 2141,
               "output_tokens": 17
             },
-            "remaining_percentage": 98.52819442749023,
-            "used_percentage": 1.4718055725097656
+            "total_input_tokens": 15433
           },
           "conversation_id": "00000000-0000-4000-8000-000000000019",
           "cycle_mode": "auto",
@@ -397,8 +393,7 @@
               "input_tokens": 10699,
               "output_tokens": 17
             },
-            "remaining_percentage": 98.53496551513672,
-            "used_percentage": 1.4650344848632812
+            "total_input_tokens": 15362
           },
           "conversation_id": "00000000-0000-4000-8000-000000000019",
           "cycle_mode": "auto",
@@ -479,8 +474,7 @@
               "input_tokens": 10699,
               "output_tokens": 17
             },
-            "remaining_percentage": 98.53496551513672,
-            "used_percentage": 1.4650344848632812
+            "total_input_tokens": 15362
           },
           "conversation_id": "00000000-0000-4000-8000-000000000019",
           "cycle_mode": "auto",
@@ -562,8 +556,7 @@
               "input_tokens": 2049,
               "output_tokens": 17
             },
-            "remaining_percentage": 98.52819442749023,
-            "used_percentage": 1.4718055725097656
+            "total_input_tokens": 15433
           },
           "conversation_id": "00000000-0000-4000-8000-000000000019",
           "cycle_mode": "auto",

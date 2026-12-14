@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (read_file on a malformed PDF triggers upstream HTTP 400 INVALID_ARGUMENT, ending the turn with Stop terminationReason=ERROR and error text followed by idle statusline; SessionStart omitted as uninstalled by RimZ; statusline minimized with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "613d31167b9b9182",
+  "trim_stamp": "add0ac2a88e5b7e7",
   "steps": [
     {
       "kind": "input",
@@ -54,8 +54,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000010",
           "cycle_mode": "auto",
@@ -200,8 +199,7 @@
               "input_tokens": 10695,
               "output_tokens": 106
             },
-            "remaining_percentage": 98.53391647338867,
-            "used_percentage": 1.4660835266113281
+            "total_input_tokens": 15373
           },
           "conversation_id": "00000000-0000-4000-8000-000000000010",
           "cycle_mode": "auto",
@@ -270,8 +268,7 @@
               "input_tokens": 0,
               "output_tokens": 0
             },
-            "remaining_percentage": 98.37884902954102,
-            "used_percentage": 1.6211509704589844
+            "total_input_tokens": 16999
           },
           "conversation_id": "00000000-0000-4000-8000-000000000010",
           "cycle_mode": "auto",
@@ -315,8 +312,7 @@
               "input_tokens": 0,
               "output_tokens": 0
             },
-            "remaining_percentage": 98.37884902954102,
-            "used_percentage": 1.6211509704589844
+            "total_input_tokens": 16999
           },
           "conversation_id": "00000000-0000-4000-8000-000000000010",
           "cycle_mode": "auto",

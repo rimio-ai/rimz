@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#resume, #events, #payload, #transcripts, #other-files); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (agy --conversation <id> launched with no prompt fires zero hooks even with SessionStart installed, while statusline immediately emits authenticating then idle carrying the resumed conversation_id, conversation_title, and used_percentage alongside staged transcript_full.jsonl and cache/last_conversations.json; replay projects no card before a prompt because statusline idle does not register a card and synthetic_live_pane carries no resumed_session_id; email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "58679d6cd17f2511",
+  "trim_stamp": "7303dcbffdfb0dba",
   "steps": [
     {
       "kind": "input",
@@ -23,8 +23,7 @@
               "input_tokens": 10694,
               "output_tokens": 30
             },
-            "remaining_percentage": 0,
-            "used_percentage": 0
+            "total_input_tokens": 15368
           },
           "conversation_id": "00000000-0000-4000-8000-000000000020",
           "version": "1.5.29"
@@ -46,8 +45,7 @@
               "input_tokens": 10694,
               "output_tokens": 30
             },
-            "remaining_percentage": 98.53439331054688,
-            "used_percentage": 1.465606689453125
+            "total_input_tokens": 15368
           },
           "conversation_id": "00000000-0000-4000-8000-000000000020",
           "model": {
@@ -73,8 +71,7 @@
               "input_tokens": 10694,
               "output_tokens": 30
             },
-            "remaining_percentage": 98.53439331054688,
-            "used_percentage": 1.465606689453125
+            "total_input_tokens": 15368
           },
           "conversation_id": "00000000-0000-4000-8000-000000000020",
           "cycle_mode": "auto",

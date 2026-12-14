@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.25 live capture dated 2026-12-06 (two-turn session with nonzero context_window pushes at offsets 4334 and 23005; SessionStart omitted as uninstalled by RimZ; statusline minimized to turn-state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-06T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "1c0fc1b32ab3797f",
+  "trim_stamp": "ff10bd68c22c7bb1",
   "steps": [
     {
       "kind": "input",
@@ -59,8 +59,7 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 0,
-            "remaining_percentage": 100
+            "total_input_tokens": 0
           },
           "quota": {
             "3p-5h": {
@@ -168,14 +167,13 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 1.3716697692871094,
-            "remaining_percentage": 98.62833023071289,
             "current_usage": {
               "input_tokens": 2052,
               "output_tokens": 14,
               "cache_creation_input_tokens": 0,
               "cache_read_input_tokens": 8075
-            }
+            },
+            "total_input_tokens": 14383
           },
           "quota": {
             "3p-5h": {
@@ -268,14 +266,13 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 1.3716697692871094,
-            "remaining_percentage": 98.62833023071289,
             "current_usage": {
               "input_tokens": 2052,
               "output_tokens": 14,
               "cache_creation_input_tokens": 0,
               "cache_read_input_tokens": 8075
-            }
+            },
+            "total_input_tokens": 14383
           },
           "quota": {
             "3p-5h": {
@@ -391,14 +388,13 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 1.3788223266601562,
-            "remaining_percentage": 98.62117767333984,
             "current_usage": {
               "input_tokens": 2142,
               "output_tokens": 14,
               "cache_creation_input_tokens": 0,
               "cache_read_input_tokens": 8078
-            }
+            },
+            "total_input_tokens": 14458
           },
           "quota": {
             "3p-5h": {

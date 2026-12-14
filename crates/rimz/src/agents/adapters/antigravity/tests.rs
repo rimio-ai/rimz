@@ -2665,7 +2665,7 @@ fn statusline_projects_model_account_and_context_usage() {
     let context = AntigravityAdapter
         .observe_context(
             "antigravity",
-            &json_value(r#"{"conversation_id":"11111111-1111-4111-8111-111111111111","version":"1.1.2","model":{"id":"Gemini 3.5 Flash (Medium)","display_name":"Gemini 3.5 Flash (Medium)"},"plan_tier":"ultra","email":"user@example.com","tool_confirmation_pending":true,"context_window":{"context_window_size":1048576,"used_percentage":8.4156,"remaining_percentage":91.5844,"current_usage":{"input_tokens":63382,"output_tokens":346,"cache_creation_input_tokens":0,"cache_read_input_tokens":20857}},"future_field":{"ignored":true}}"#),
+            &json_value(r#"{"conversation_id":"11111111-1111-4111-8111-111111111111","version":"1.1.2","model":{"id":"Gemini 3.5 Flash (Medium)","display_name":"Gemini 3.5 Flash (Medium)"},"plan_tier":"ultra","email":"user@example.com","tool_confirmation_pending":true,"context_window":{"total_input_tokens":88244,"context_window_size":1048576,"used_percentage":8.4156,"remaining_percentage":91.5844,"current_usage":{"input_tokens":63382,"output_tokens":346,"cache_creation_input_tokens":0,"cache_read_input_tokens":20857}},"future_field":{"ignored":true}}"#),
         )
         .unwrap()
         .context;
@@ -2695,10 +2695,11 @@ fn statusline_projects_model_account_and_context_usage() {
     assert_eq!(
         (
             tokens.context_window_size,
+            fill.tokens(),
             fill.display_percent(),
             reading.call().and_then(|c| c.raw_cache_read()),
         ),
-        (Some(1_048_576), Some(8), Some(20_857))
+        (Some(1_048_576), Some(88_244), Some(8), Some(20_857))
     );
     assert!(
         AntigravityAdapter
@@ -2726,6 +2727,7 @@ fn statusline_projects_model_account_and_context_usage() {
                 "task_count": "0",
                 "agent_state": "idle",
                 "context_window": {
+                    "total_input_tokens": 25_000,
                     "context_window_size": "big",
                     "used_percentage": 25,
                     "remaining_percentage": false,
@@ -2749,16 +2751,17 @@ fn statusline_projects_model_account_and_context_usage() {
     assert_eq!(
         (
             tokens.context_window_size,
+            tokens.reading_tokens(),
             tokens.reading_percent(),
             tokens.reading_call(),
         ),
-        (None, Some(25), None)
+        (None, Some(25_000), None, None)
     );
     assert_eq!(
         tokens.reading(),
         Some(
             crate::agents::context::reading::ContextReading::occupancy_only(
-                crate::agents::context::reading::Occupancy::percent(25.0).unwrap(),
+                crate::agents::context::reading::Occupancy::tokens(25_000),
                 crate::agents::context::reading::OccupancyMeasure::ProviderFigure,
                 partial.context.observed_at,
             )
@@ -2774,7 +2777,7 @@ fn statusline_projects_model_account_and_context_usage() {
 }
 
 #[test]
-fn statusline_derives_current_context_tokens_from_reported_percentage_and_window() {
+fn statusline_reads_current_context_tokens_from_total_input_tokens() {
     let tokens_for = |context_window: Value| {
         AntigravityAdapter
             .observe_context(
@@ -2790,7 +2793,6 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
             .unwrap()
     };
 
-    // Captured 1.5.25 idle push (offset 4334): input-only formula (14383 / 1048576 * 100).
     let idle = tokens_for(json!({
         "total_input_tokens": 14_383,
         "total_output_tokens": 14,
@@ -2809,8 +2811,6 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
         Some(14_383)
     );
 
-    // Captured 1.5.25 transient current_usage: null push (question_waiting offset 4279):
-    // (10141 + 102) / 1048576 * 100 = 0.9768486022949219.
     let transient = tokens_for(json!({
         "total_input_tokens": 10_141,
         "total_output_tokens": 102,
@@ -2821,12 +2821,12 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
     }));
     assert_eq!(
         transient.reading().and_then(|r| r.occupancy_tokens()),
-        Some(10_243)
+        Some(10_141)
     );
 
-    // Without used_percentage, provider occupancy stays absent and current_usage sum falls back.
     let fallback = tokens_for(json!({
         "context_window_size": 1_048_576,
+        "used_percentage": 2.8125_f64,
         "current_usage": {
             "input_tokens": 2_052,
             "output_tokens": 14,
@@ -2843,25 +2843,59 @@ fn statusline_derives_current_context_tokens_from_reported_percentage_and_window
         Some(10_127)
     );
 
-    // Zero or absent window leaves token occupancy None.
-    assert_eq!(
-        tokens_for(json!({"context_window_size": 0, "used_percentage": 0.0})).reading_tokens(),
-        None
+    let resume_window_zero = tokens_for(json!({
+        "total_input_tokens": 15_368,
+        "context_window_size": 0,
+        "used_percentage": 0.0
+    }));
+    let resume_reading = resume_window_zero.reading().unwrap();
+    let resume_fill = crate::agents::context::reading::ContextFill::from_reading(
+        resume_reading,
+        resume_window_zero.context_window_size,
     );
     assert_eq!(
-        tokens_for(json!({"used_percentage": 25.0})).reading_tokens(),
-        None
+        (
+            resume_fill.tokens(),
+            resume_fill.window(),
+            resume_fill.exact_percent(),
+            resume_fill.display_percent(),
+        ),
+        (Some(15_368), None, None, None)
     );
+}
 
-    // Out-of-range percentages clamp to [0, window].
-    assert_eq!(
-        tokens_for(json!({"context_window_size": 1_000, "used_percentage": -5.0})).reading_tokens(),
-        Some(0)
+#[test]
+fn statusline_agy_1_5_30_reads_total_input_tokens_not_compaction_ceiling_percentage() {
+    let observed_at: Timestamp = "2026-12-13T20:41:25Z".parse().unwrap();
+    let context = statusline_context(
+        r#"{"version":"1.5.30","model":{"id":"Gemini 4 Neon (Medium)","effort":"medium"},"context_window":{"total_input_tokens":14400,"total_output_tokens":14,"context_window_size":1048576,"used_percentage":2.8125,"remaining_percentage":97.1875,"current_usage":{"input_tokens":10144,"output_tokens":14,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"#,
+        observed_at,
+    );
+    let tokens = context.tokens.unwrap();
+    let reading = tokens.reading().unwrap();
+    let fill = crate::agents::context::reading::ContextFill::from_reading(
+        reading,
+        tokens.context_window_size,
     );
     assert_eq!(
-        tokens_for(json!({"context_window_size": 1_000, "used_percentage": 150.0}))
-            .reading_tokens(),
-        Some(1_000)
+        (
+            tokens.context_window_size,
+            reading.occupancy_tokens(),
+            fill.tokens(),
+            fill.display_percent(),
+            fill.exact_percent(),
+            reading.call().and_then(|c| c.raw_fresh_input()),
+            reading.call().and_then(|c| c.raw_output()),
+        ),
+        (
+            Some(1_048_576),
+            Some(14_400),
+            Some(14_400),
+            Some(1),
+            Some(14_400_f64 / 1_048_576_f64 * 100.0),
+            Some(10_144),
+            Some(14),
+        )
     );
 }
 #[test]
@@ -4274,17 +4308,29 @@ fn statusline_zero_input_current_usage_does_not_become_a_measured_call() {
         None
     );
 
-    let with_pct = statusline_context(
-        r#"{"context_window":{"used_percentage":14.0,"current_usage":{"input_tokens":0,"output_tokens":50}}}"#,
+    let with_total_input = statusline_context(
+        r#"{"context_window":{"total_input_tokens":14383,"current_usage":{"input_tokens":0,"output_tokens":50}}}"#,
         observed_at,
     );
-    let reading = with_pct
+    let reading = with_total_input
         .tokens
         .as_ref()
         .and_then(|tokens| tokens.reading())
-        .expect("used_percentage fallback reading");
-    assert_eq!(reading.occupancy_percent(), Some(14.0));
+        .expect("total_input_tokens occupancy reading");
+    assert_eq!(reading.occupancy_tokens(), Some(14_383));
     assert_eq!(reading.call(), None);
+
+    let with_pct_only = statusline_context(
+        r#"{"context_window":{"used_percentage":14.0,"current_usage":{"input_tokens":0,"output_tokens":50}}}"#,
+        observed_at,
+    );
+    assert_eq!(
+        with_pct_only
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading()),
+        None
+    );
 }
 
 #[test]

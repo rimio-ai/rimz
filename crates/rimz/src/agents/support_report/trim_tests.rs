@@ -434,6 +434,11 @@ const KEEP_RULES: &[KeepRule] = &[
     keep_exact(
         "antigravity",
         KeepChannel::Statusline,
+        &["context_window", "current_usage"],
+    ),
+    keep_exact(
+        "antigravity",
+        KeepChannel::Statusline,
         &["quota", "*", "remaining_fraction"],
     ),
     keep_exact(
