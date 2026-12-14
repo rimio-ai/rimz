@@ -52,7 +52,9 @@ impl CellPaint {
 pub(super) fn is_geometric(ch: char) -> bool {
     matches!(
         ch,
-        '\u{23F8}'
+        '\u{21BA}'
+            | '\u{21BB}'
+            | '\u{23F8}'
             | '\u{2442}'
             | '\u{2443}'
             | '\u{2500}'..='\u{257F}'
@@ -69,6 +71,8 @@ pub(super) fn write_geometric_glyph(out: &mut String, ch: char, cell: CellPaint)
     }
     let body_start = out.len();
     match ch {
+        '\u{21BA}' => draw_open_circle_arrow(out, cell, false),
+        '\u{21BB}' => draw_open_circle_arrow(out, cell, true),
         '\u{23F8}' => draw_pause(out, cell),
         '\u{2442}' => draw_ocr_fork(out, cell, false),
         '\u{2443}' => draw_ocr_fork(out, cell, true),
@@ -798,6 +802,50 @@ fn draw_ocr_fork(out: &mut String, cell: CellPaint, inverted: bool) {
     }
 }
 
+fn draw_open_circle_arrow(out: &mut String, cell: CellPaint, clockwise: bool) {
+    let w = f64::from(cell.w);
+    let h = f64::from(cell.h);
+    let cx = f64::from(cell.x) + w / 2.0;
+    let cy = f64::from(cell.y) + h * 0.54;
+    let r = (w * 0.36).min(h * 0.24);
+    let sign = if clockwise { 1.0 } else { -1.0 };
+
+    let start_angle = 35.0_f64.to_radians();
+    let end_angle = -55.0_f64.to_radians();
+
+    let sx = cx + sign * r * start_angle.cos();
+    let sy = cy + r * start_angle.sin();
+    let ex = cx + sign * r * end_angle.cos();
+    let ey = cy + r * end_angle.sin();
+    let sweep = if clockwise { 1 } else { 0 };
+
+    let tx = sign * -end_angle.sin();
+    let ty = end_angle.cos();
+    let nx = sign * end_angle.cos();
+    let ny = end_angle.sin();
+
+    let ahead = r * 0.56;
+    let back = r * 0.34;
+    let wing = r * 0.68;
+
+    let tip_x = ex + ahead * tx;
+    let tip_y = ey + ahead * ty;
+    let outer_x = ex - back * tx + wing * nx;
+    let outer_y = ey - back * ty + wing * ny;
+    let inner_x = ex - back * tx - wing * nx;
+    let inner_y = ey - back * ty - wing * ny;
+
+    let hex = cell.fg.hex();
+    let _ = write!(
+        out,
+        r#"<path d="M {sx:.2} {sy:.2} A {r:.2} {r:.2} 0 1 {sweep} {ex:.2} {ey:.2}" fill="none" stroke="{hex}" stroke-width="{LIGHT}" stroke-linecap="round"/>"#
+    );
+    let _ = write!(
+        out,
+        r#"<path d="M {tip_x:.2} {tip_y:.2} L {outer_x:.2} {outer_y:.2} L {inner_x:.2} {inner_y:.2} Z" fill="{hex}"/>"#
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::svg::{PADDING_PX, render_ansi_to_svg};
@@ -1040,6 +1088,8 @@ mod tests {
             ("paused-vs15", "⏸\u{FE0E}\n", '\u{23F8}'),
             ("branch-fork", "⑂\n", '\u{2442}'),
             ("pr-inverted-fork", "⑃\n", '\u{2443}'),
+            ("anticlockwise-reload", "↺\n", '\u{21BA}'),
+            ("clockwise-reload", "↻\n", '\u{21BB}'),
         ] {
             assert!(is_geometric(base), "{name} must be marked geometric");
             let svg = render_ansi_to_svg(input.as_bytes())
@@ -1060,6 +1110,8 @@ mod tests {
             ("dim-paused-vs15", "\x1b[2m⏸\u{FE0E}\x1b[0m\n"),
             ("dim-branch-fork", "\x1b[2m⑂\x1b[0m\n"),
             ("dim-pr-inverted-fork", "\x1b[2m⑃\x1b[0m\n"),
+            ("dim-anticlockwise-reload", "\x1b[2m↺\x1b[0m\n"),
+            ("dim-clockwise-reload", "\x1b[2m↻\x1b[0m\n"),
         ] {
             let svg = render_ansi_to_svg(input.as_bytes())
                 .unwrap_or_else(|err| panic!("render {name}: {err:#}"))
