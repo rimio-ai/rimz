@@ -560,14 +560,7 @@ impl Room for WorkflowRoom {
             != crate::proc::ProcessLiveness::Dead
     }
 
-    fn admit(
-        &self,
-        _block: BlockName,
-        _object: &Value,
-        _base: &Path,
-        _skip: bool,
-        _owner: Option<&str>,
-    ) -> Admit {
+    fn admit(&self) -> Admit {
         if let Err(error) =
             crate::config::MachineConfig::load_lenient().require_readable_core_for_launch()
         {

@@ -89,14 +89,7 @@ pub(crate) trait Room {
     /// This process.
     fn me(&self) -> Process;
     fn alive(&self, process: &Process) -> bool;
-    fn admit(
-        &self,
-        block: BlockName,
-        object: &Value,
-        base: &Path,
-        skip: bool,
-        owner: Option<&str>,
-    ) -> Admit;
+    fn admit(&self) -> Admit;
     /// Launch an agent or a team as the script passed it, into `base`, under `pin`, with no
     /// calling agent: the run is its owner, and a checkout whose earlier agents have closed gets
     /// a fresh start. An agent's `schema` reaches the launch's call record; its `timeout` does
