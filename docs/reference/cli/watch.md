@@ -120,7 +120,7 @@ $ rimz watch
     watch-patient-maple  waiting  when team.stage=Review
 ```
 
-The header is `<home-relative project root> · whole room · N watches · M subscriptions` (`1 watch`, `1 subscription`), omitting a zero count, or `no watches` with no body. The body is the same room body as [`loop list --all`'s WAKE-UPS](./loop.md#loop-list), without shells: self-wait cards, with children nested under their ancestors and each handle paired with a differing name, followed by team and loop owner summaries. Cards use the same current addressable handles as receipts. A target that is no longer addressable, including a session shadowed by the pane's current owner, falls back to the recorded target handle. Hand-written configuration deliveries appear in the room view too.
+The header is `<home-relative project root> · whole room · N watches · M subscriptions` (`1 watch`, `1 subscription`), omitting a zero count, or `no watches` with no body. The body is the same room body as [`loop list --all`'s WAKE-UPS](./loop.md#loop-list), without shells or `loop list`'s closed-room forge notice: self-wait cards, with children nested under their ancestors and each handle paired with a differing name, followed by team and loop owner summaries. Cards use the same current addressable handles as receipts. A target that is no longer addressable, including a session shadowed by the pane's current owner, falls back to the recorded target handle. Hand-written configuration deliveries appear in the room view too.
 
 `--json` prints every delivery but a shell that targets the caller's session, loop and team subscriptions included, or from a user shell the room view's rows. Each row's keys, in order:
 

@@ -694,6 +694,10 @@ fn wake_ups(
         .find(|(you, _)| *you)
         .and_then(|(_, wake)| wake.target_key());
     let wakes = wakes.into_iter().map(|(_, wake)| wake).collect::<Vec<_>>();
+    let notices = rows
+        .iter()
+        .filter_map(|row| Some((row.name.as_str(), closed_room_forge_hint(room, row)?)))
+        .collect::<BTreeMap<_, _>>();
     wake_view::write_room(
         out,
         &wakes,
@@ -701,6 +705,7 @@ fn wake_ups(
         caller.as_ref(),
         current_root.unwrap_or(&room.root),
         now,
+        |wake| notices.get(wake.name.as_str()).copied(),
     )
 }
 

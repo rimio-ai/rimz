@@ -194,20 +194,21 @@ pub(super) fn write_self(
     }
     writeln!(out, "{header}")?;
     let zoned_now = now.to_zoned_datetime(rimz::config::MachineConfig::load_lenient().time_zone());
-    write_waits(out, &waits, current_root, &zoned_now, 2)?;
+    write_waits(out, &waits, current_root, &zoned_now, 2, &|_| None)?;
     if !also.is_empty() {
         writeln!(out, "  also woken by {also}")?;
     }
     Ok(())
 }
 
-pub(super) fn write_room(
+pub(super) fn write_room<'a>(
     out: &mut impl Write,
     rows: &[WakeRow],
     snapshot: Option<&SidebarSnapshot>,
     caller: Option<&(AgentKind, AgentSessionId)>,
     current_root: &Path,
     now: Timestamp,
+    notice: impl Fn(&WakeRow) -> Option<&'a str>,
 ) -> Result<()> {
     let mut cards: Vec<Vec<&WakeRow>> = Vec::new();
     let mut waits = rows.iter().filter(|row| row.is_self()).collect::<Vec<_>>();
@@ -243,7 +244,7 @@ pub(super) fn write_room(
     let zoned_now = now.to_zoned_datetime(rimz::config::MachineConfig::load_lenient().time_zone());
     for (header, card) in cards {
         writeln!(out, "  {header}")?;
-        write_waits(out, &card, current_root, &zoned_now, 4)?;
+        write_waits(out, &card, current_root, &zoned_now, 4, &notice)?;
     }
     for (owner, members) in subscriptions(rows) {
         let targets = members
@@ -271,6 +272,9 @@ pub(super) fn write_room(
             trigger_names(&members, now),
             if worktrees == 1 { "" } else { "s" }
         )?;
+        if let Some(line) = members.iter().copied().find_map(&notice) {
+            writeln!(out, "    {line}")?;
+        }
     }
     Ok(())
 }
@@ -327,12 +331,13 @@ fn is_caller(
     })
 }
 
-fn write_waits(
+fn write_waits<'a>(
     out: &mut impl Write,
     rows: &[&WakeRow],
     current_root: &Path,
     now: &jiff::ZonedDateTime,
     indent: usize,
+    notice: &impl Fn(&WakeRow) -> Option<&'a str>,
 ) -> Result<()> {
     use ui::status::{StateRole, role};
 
@@ -354,6 +359,9 @@ fn write_waits(
             ui::cell(row.wait_state(now)).fg(style),
             ui::cell(row.subject(current_root)),
         ]);
+        if let Some(line) = notice(row) {
+            table.row([ui::cell(""), ui::cell(""), ui::cell(line)]);
+        }
     }
     table.render(out)?;
     Ok(())
@@ -530,6 +538,7 @@ mod tests {
             None,
             Path::new("/repo"),
             snapshot.generated_at,
+            |_| None,
         )
         .unwrap();
         String::from_utf8(out).unwrap()
@@ -681,6 +690,7 @@ mod tests {
             Some(&caller),
             Path::new("/repo"),
             now,
+            |_| None,
         )
         .unwrap();
         let rendered = String::from_utf8(out).unwrap();
@@ -734,7 +744,10 @@ mod tests {
                 now,
             ));
             let mut out = Vec::new();
-            write_room(&mut out, &rows, None, None, Path::new("/repo"), now).unwrap();
+            write_room(&mut out, &rows, None, None, Path::new("/repo"), now, |_| {
+                None
+            })
+            .unwrap();
             let rendered = String::from_utf8(out).unwrap();
             let count = (index + 1).min(2);
             let suffix = if count == 1 { "worktree" } else { "worktrees" };

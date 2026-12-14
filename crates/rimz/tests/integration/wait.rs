@@ -657,7 +657,16 @@ fn room_wait_body_matches_loop_cards_and_json_lists_the_same_rows() {
         .split_once('\n')
         .unwrap()
         .1;
-    assert_eq!(body, loop_body);
+    let notice =
+        "ci and pr readings come from the room's sidebar; the loop timer alone never sees them";
+    assert!(!body.contains(notice), "{body}");
+    assert_eq!(loop_body.matches(notice).count(), 5, "{loop_body}");
+    let stripped: String = loop_body
+        .lines()
+        .filter(|line| line.trim() != notice)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(body, stripped);
     assert!(
         body.contains("  @planner#root › @gatekeeper (@modern-notch)\n"),
         "{body}"
@@ -734,7 +743,16 @@ fn room_cards_name_the_pane_owner_like_the_arm_receipt() {
         .split_once('\n')
         .unwrap()
         .1;
-    assert_eq!(body, loop_body);
+    let notice =
+        "ci and pr readings come from the room's sidebar; the loop timer alone never sees them";
+    assert!(!body.contains(notice), "{body}");
+    assert_eq!(loop_body.matches(notice).count(), 1, "{loop_body}");
+    let stripped: String = loop_body
+        .lines()
+        .filter(|line| line.trim() != notice)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(body, stripped);
     let header = body.lines().next().unwrap().trim();
     let name = header.strip_prefix(receipt["target"].as_str().unwrap());
     assert!(
