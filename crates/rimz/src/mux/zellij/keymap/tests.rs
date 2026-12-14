@@ -507,23 +507,13 @@ fn rimz_wire_clears_every_enterable_mode_exits_prefix_and_keeps_literal_run_argu
     assert!(binds.iter().any(|bind| bind["key"] == "p"
         && bind["steps"] == json!([{"palette":"commands"},{"mode":"locked"}])));
     assert!(
-        binds
-            .iter()
-            .any(|bind| bind["key"] == "?" && bind["steps"][0].get("float").is_some())
+        binds.iter().any(|bind| bind["key"] == "?"
+            && bind["steps"] == json!([{"palette":"keys"},{"mode":"locked"}]))
     );
-    let help = binds.iter().find(|bind| bind["key"] == "?").unwrap();
-    let index = help["steps"][0]["float"].as_u64().unwrap() as usize;
-    assert_eq!(
-        wire["commands"][index],
-        json!([
-            "--mux",
-            "zellij",
-            "--root",
-            "/project,=%2C",
-            "keys",
-            "--wait"
-        ])
-    );
+    assert!(!wire["commands"].as_array().unwrap().iter().any(|cmd| {
+        cmd.as_array()
+            .is_some_and(|args| args.iter().any(|arg| arg == "--wait"))
+    }));
     let resize = modes.iter().find(|mode| mode["mode"] == "resize").unwrap();
     assert!(
         resize["binds"]
@@ -825,17 +815,8 @@ fn registry_runs_match_zellij_compile() {
                 assert!(commands.is_empty(), "{}", info.id);
             }
             ActionRuns::KeysHelp => {
-                let index = compiled
-                    .get("float")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_else(|| panic!("{} expected float step, got {compiled}", info.id))
-                    as usize;
-                assert_eq!(
-                    zellij_rimz_argv(&commands, index),
-                    ["keys", "--wait"],
-                    "{}",
-                    info.id
-                );
+                assert_eq!(compiled, json!({"palette": "keys"}), "{}", info.id);
+                assert!(commands.is_empty(), "{}", info.id);
             }
             ActionRuns::Mode(mode) => {
                 assert_eq!(compiled, json!({"mode": mode_word(*mode)}), "{}", info.id);
@@ -871,6 +852,29 @@ fn registry_runs_match_zellij_compile() {
                 );
             }
             ActionRuns::Custom(_) => panic!("static registry must not hold Custom: {}", info.id),
+        }
+    }
+}
+
+#[test]
+fn prefix_question_mark_opens_palette_keys_and_no_bundled_wire_runs_keys_wait() {
+    for keymap in ["rimz", "tmux", "zellij", "vim"] {
+        let encoded = wire(&format!(
+            "[room]\nstyle='rimz'\n[keys]\nkeymap='{keymap}'\n"
+        ));
+        assert_eq!(
+            steps(&encoded, "tmux", "?"),
+            json!([{"palette": "keys"}, {"mode": "locked"}]),
+            "{keymap}"
+        );
+        for cmd in encoded["commands"].as_array().unwrap() {
+            assert!(
+                !cmd.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|arg| arg.as_str() == Some("--wait")),
+                "{keymap} must not emit keys --wait: {cmd}"
+            );
         }
     }
 }

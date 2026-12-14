@@ -223,14 +223,6 @@
       "zellij",
       "--root",
       "/project,=%2C",
-      "keys",
-      "--wait"
-    ],
-    [
-      "--mux",
-      "zellij",
-      "--root",
-      "/project,=%2C",
       "sidebar",
       "split",
       "down",
@@ -553,7 +545,7 @@
           "key": "?",
           "steps": [
             {
-              "float": 20
+              "palette": "keys"
             },
             {
               "mode": "locked"
@@ -744,7 +736,7 @@
                   "NewPane",
                   "Down"
                 ],
-                "run": 21
+                "run": 20
               }
             },
             {
@@ -756,7 +748,7 @@
           "key": "u",
           "steps": [
             {
-              "run": 22
+              "run": 21
             },
             {
               "mode": "locked"
@@ -772,7 +764,7 @@
                   "NewPane",
                   "Right"
                 ],
-                "run": 23
+                "run": 22
               }
             },
             {
@@ -784,7 +776,7 @@
           "key": "x",
           "steps": [
             {
-              "run_focused": 24
+              "run_focused": 23
             },
             {
               "mode": "locked"
@@ -795,7 +787,7 @@
           "key": "z",
           "steps": [
             {
-              "run": 25
+              "run": 24
             },
             {
               "mode": "locked"
