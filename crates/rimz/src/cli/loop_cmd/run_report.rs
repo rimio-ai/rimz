@@ -69,12 +69,15 @@ fn write_manual_run_summary(
 
     let result_mark = render::loop_result_mark(record.result);
     let result_label = manual_result_label(action_kind, summary);
+    let (headline, detail) = result_label
+        .split_once('\n')
+        .map_or((result_label.as_str(), ""), |(head, rest)| (head, rest));
     write!(
         out,
         "{}",
         ui::paint(
             result_mark.style,
-            &format!("{} {result_label}", result_mark.glyph)
+            &format!("{} {headline}", result_mark.glyph)
         )
     )?;
     if record.watch.is_none() {
@@ -86,6 +89,9 @@ fn write_manual_run_summary(
         write!(out, " · {spend}")?;
     }
     writeln!(out)?;
+    for line in detail.lines() {
+        writeln!(out, "  {line}")?;
+    }
 
     if is_spawn_failure(record.result) {
         write_failure_forensics(out, name, summary)?;
