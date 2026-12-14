@@ -13101,3 +13101,27 @@ fn smart_compact_frontmatter_trims_case_insensitive_off() {
         );
     }
 }
+
+#[test]
+fn declared_name_containing_replacement_character_refuses_as_unsafe() {
+    let root = fixture();
+    definition(
+        root.path(),
+        "agents/worker.md",
+        "name: \"bad\u{FFFD}\"\nharness: pi",
+        "Craft.",
+    );
+    let loaded = load_checked(root.path());
+    assert!(
+        !loaded.agent_profiles.0.contains_key("worker"),
+        "unsafe declared name must not load under its file stem: {:?}",
+        loaded.agent_profiles.0.keys().collect::<Vec<_>>()
+    );
+    let path = root.path().join("agents/worker.md");
+    let err = loaded
+        .errors
+        .iter()
+        .find(|err| err.path == path)
+        .unwrap_or_else(|| panic!("expected unsafe-name refusal, got {:?}", loaded.errors));
+    assert_eq!(err.message, "has unsafe definition name \"bad\u{FFFD}\"");
+}

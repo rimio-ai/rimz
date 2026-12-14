@@ -6,7 +6,7 @@ use serde::de::IgnoredAny;
 
 use super::{
     AgentFrontmatter, EnvScalar, IdleCompact, IdleCompactParseError, TeamFrontmatter,
-    blank_as_empty, from_yaml, has_key, parse, parse_options, span_slice,
+    blank_as_empty, from_yaml, has_key, parse, parse_options, probe_name_in_bytes, span_slice,
 };
 
 #[test]
@@ -289,4 +289,42 @@ fn serde_saphyr_2_2_0_strip_hidden_expected_fields_only_filters_unknown_field_er
     let role_fields: Vec<&str> = role_list.split(", ").collect();
     assert!(role_fields.contains(&"profile"));
     assert!(!role_fields.contains(&"agent") && !role_fields.contains(&"meka"));
+}
+
+#[test]
+fn probe_name_in_bytes_preserves_utf8_replacement_char_and_filters_lossy_name() {
+    let utf8_replacement = "---\nname: \"bad\u{FFFD}\"\n---\nbody\n";
+    assert_eq!(
+        probe_name_in_bytes(utf8_replacement.as_bytes()).as_deref(),
+        Some("bad\u{FFFD}")
+    );
+
+    let mut non_utf8_body = b"---\nname: binworker\n---\n".to_vec();
+    non_utf8_body.extend_from_slice(&[0xff, 0xfe]);
+    assert_eq!(
+        probe_name_in_bytes(&non_utf8_body).as_deref(),
+        Some("binworker")
+    );
+
+    let mut replacement_with_non_utf8_body =
+        "---\nname: \"bad\u{FFFD}\"\n---\n".as_bytes().to_vec();
+    replacement_with_non_utf8_body.extend_from_slice(&[0xff, 0xfe]);
+    assert_eq!(
+        probe_name_in_bytes(&replacement_with_non_utf8_body).as_deref(),
+        Some("bad\u{FFFD}")
+    );
+
+    let mut non_utf8_name = b"---\nname: bad".to_vec();
+    non_utf8_name.extend_from_slice(&[0xff]);
+    non_utf8_name.extend_from_slice(b"\n---\nbody\n");
+    assert_eq!(probe_name_in_bytes(&non_utf8_name), None);
+
+    let mut non_utf8_desc = b"---\nname: ok\ndescription: ".to_vec();
+    non_utf8_desc.extend_from_slice(&[0xff]);
+    non_utf8_desc.extend_from_slice(b"\n---\nbody\n");
+    assert_eq!(probe_name_in_bytes(&non_utf8_desc).as_deref(), Some("ok"));
+
+    let mut corrupted_fence = b"---\nname: broken\n---".to_vec();
+    corrupted_fence.extend_from_slice(&[0xff, b'\n']);
+    assert_eq!(probe_name_in_bytes(&corrupted_fence), None);
 }
