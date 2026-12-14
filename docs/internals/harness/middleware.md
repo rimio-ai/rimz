@@ -11,12 +11,12 @@ Paths are under `crates/rimz/src/`.
 | `config/middleware.rs` | Machine-only `[middleware] launch` parsing and strict stem validation. |
 | `harness/seat.rs` | `SeatRequest`, `SeatChoices`, `LaunchKnobs`, and wire serde for requests exchanged with middleware. |
 | `harness/middleware/` | QuickJS ES-module loader (`loader.rs`), sandbox prelude (`prelude.js`), and per-seat evaluation engine (`engine.rs`, `mod.rs`), isolated from `launcher`, `store`, `mux`, and `sidebar`. |
-| `launcher/middleware.rs` | Chain loading (`load_launch_chain`), `LaunchOrigin`, `SeatCtxBuilder`, `build_plan_fields`, `evaluate_seat`, change notices, and `MiddlewareRefusal`. |
+| `launcher/middleware.rs` | Chain loading (`load_launch_chain`), `LaunchOrigin`, `SeatCtxBuilder`, `build_plan_fields`, `evaluate_seat`, change notices, `MiddlewareError`, and `is_launch_refusal_error`. |
 | `launcher/seat_resolver.rs` | `ResolveFacts`, per-seat layout and supervised resolution, `routing_fields_equal`, and `route_layout_seat_alone`. |
 | `launcher/start_gate.rs` | Unified pre-launch attempt loop (`run_attempts`) across typed, automated, and workflow-step launches. |
 | `config/tiers.rs` | `TierConfig::walk`, keeping durable `TierStamp` history separate from the non-durable `TierWalkPass` trace. |
 | `cli/doctor.rs`, `cli/doctor/render.rs` | Per-file middleware load checks via `harness::middleware::check_chain`. |
-| `cli/render/harness_refusal.rs`, `cli/render/launch_suggestions.rs`, `mcp_tools/layout.rs` | Preserving request-field wording and `MiddlewareRefusal` attribution when a `HarnessRefusal` or `LayoutErr::UnknownSpec` sits beneath `MiddlewareRefusal`. |
+| `cli/render/harness_refusal.rs`, `cli/render/launch_suggestions.rs`, `mcp_tools/layout.rs` | Preserving request-field wording and `MiddlewareError::Refusal` attribution when a `HarnessRefusal` or `LayoutErr::UnknownSpec` sits beneath `MiddlewareError::Refusal`. |
 
 ## Per-seat evaluation and the engine boundary
 
@@ -28,7 +28,9 @@ Rather than extracting a sideways shared JS framework, `crates/rimz/src/harness/
 
 Control-flow outcomes (`reject`, `hold`, and resolver `refusal`) latch in host state (`crates/rimz/src/harness/middleware/engine.rs`) rather than relying on JavaScript exceptions alone. A middleware that wraps `next` in a plain `try`/`catch` cannot silently swallow a rejection, hold, or refusal; only `attempt(fn)` calls back to the host to claim the latched outcome. Plan provenance is tracked the same way: every plan returned by `next` or `note` is registered in a prelude-private `Map` paired with host-owned invocation IDs (`WeakMap` and `WeakSet` are deleted from the prelude because of a QuickJS-NG use-after-free bug), preventing forged plain objects or cross-invocation plans from reaching the host handle table.
 
-When a resolver refusal bubbles out of middleware that edited one or more fields of the refused request, `crates/rimz/src/launcher/middleware.rs::refusal_error` wraps the cause in `crates/rimz/src/launcher/middleware.rs::MiddlewareRefusal`. `crates/rimz/src/cli/render/harness_refusal.rs::find_refusal`, `crates/rimz/src/cli/render/launch_suggestions.rs::unknown_spec`, and `crates/rimz/src/mcp_tools/layout.rs::unknown_spec` stop at `MiddlewareRefusal` so CLI and MCP error rendering do not rewrite a middleware-chosen refusal or unknown spec into misleading CLI-flag or user-typo wording, while an untouched passthrough refusal still surfaces directly and receives normal CLI or MCP rendering.
+When a resolver refusal bubbles out of middleware that edited one or more fields of the refused request, `crates/rimz/src/launcher/middleware.rs::refusal_error` wraps the cause in `crates/rimz/src/launcher/middleware.rs::MiddlewareError::Refusal`. `crates/rimz/src/cli/render/harness_refusal.rs::find_refusal`, `crates/rimz/src/cli/render/launch_suggestions.rs::unknown_spec`, and `crates/rimz/src/mcp_tools/layout.rs::unknown_spec` stop at `MiddlewareError::Refusal` so CLI and MCP error rendering do not rewrite a middleware-chosen refusal or unknown spec into misleading CLI-flag or user-typo wording, while an untouched passthrough refusal still surfaces directly and receives normal CLI or MCP rendering.
+
+`crates/rimz/src/launcher/middleware.rs::MiddlewareError` types every chain outcome (`Reject`, `Hold`, `HoldTimeout`, `Chain`, `Refusal`), and `crates/rimz/src/launcher/middleware.rs::is_launch_refusal_error` classifies the four refusal variants plus `crates/rimz/src/config.rs::ConfigErr::UnreadableCore` (excluding `MiddlewareError::Hold`, which is a retryable workflow hold). `crates/rimz/src/main.rs::error_exit_code` maps `is_launch_refusal_error` to `crates/rimz/src/config.rs::LAUNCH_REFUSAL_EXIT_CODE` (`122`), and `crates/rimz/src/cli/agents_cmd/mod.rs` lets `is_launch_refusal_error` propagate out of `-p` / `--stay false` launches instead of exiting `2`. Loop fires treat exit `122`, parent-side core-config refusals, shell `-w` core-config refusals, and workflow runs ending with `Ending::Failed { launch_refused: true, .. }` as strike-neutral `crates/rimz/src/harness/schedule/run_log.rs::LoopRunResult::LaunchRefused`.
 
 ## Seat-alone routing
 
@@ -53,13 +55,12 @@ Splitting seat resolution from a blocking throttle loop breaks under middleware 
 
 The three `crates/rimz/src/launcher/start_gate.rs::StartClass` paths share the loop while keeping their distinct contracts:
 
-- `Automated` calls single-shot `crates/rimz/src/harness/throttle.rs::try_admit` and retries holds on `POLL_INTERVAL` up to `[throttle] wait-timeout`. Hard throttle errors (`ThrottleError::Oversized`, unreadable readings, lock or I/O faults) propagate immediately rather than folding into retryable holds.
-- `Typed` takes no machine throttle turn (`crates/rimz/src/launcher/start_gate.rs::should_gate` is false), while still waiting in the loop up to `wait-timeout` when middleware returns a hold.
-- `WorkflowStep` takes one non-blocking pass through `crates/rimz/src/harness/throttle.rs::admit_once` so machine holds persist durably on the workflow run record rather than blocking the advance process.
+- `Automated` calls single-shot `crates/rimz/src/harness/throttle.rs::try_admit` and retries holds on `POLL_INTERVAL` up to `[throttle] wait-timeout`, returning `MiddlewareError::HoldTimeout` when a middleware hold outlives the budget. Hard throttle errors (`ThrottleError::Oversized`, unreadable readings, lock or I/O faults) propagate immediately rather than folding into retryable holds.
+- `Typed` takes no machine throttle turn (`crates/rimz/src/launcher/start_gate.rs::should_gate` is false), while still waiting in the loop up to `wait-timeout` when middleware returns a hold (returning `MiddlewareError::HoldTimeout` on timeout).
+- `WorkflowStep` takes one non-blocking pass through `crates/rimz/src/harness/throttle.rs::admit_once` and returns `MiddlewareError::Hold { reason, key }` on a middleware hold so both machine holds and middleware holds persist durably on the workflow run record (`crates/rimz/src/store/workflow_run.rs::Hold::Room`, keyed by `key` for middleware holds) rather than blocking the advance process; `crates/rimz/src/launcher/workflow_host.rs::WorkflowRoom::open` also maps `is_launch_refusal_error` to `Launched::PolicyRefused`, marking `AnswerLine.launch_refused` and (when uncaught) `Ending::Failed.launch_refused`.
 
 Accepted gaps:
 
-- A `WorkflowStep` held by middleware bails immediately with the hold reason (`crates/rimz/src/launcher/start_gate.rs::run_attempts`) rather than recording a durable `Hold::Room` on the workflow run record; durable workflow-origin middleware holds are deferred to workflow-origin plumbing.
 - As noted in [loops.md § One admission pass](./loops.md#one-admission-pass), the queue-lock wait inside `try_admit_in` is not clamped to the remaining `wait-timeout` budget.
 
 ## Bounds

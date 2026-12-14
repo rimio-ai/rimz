@@ -66,8 +66,8 @@ A launch task's fire starts its launch as a separate process in the fire's check
 
 | Kind | Outcome |
 | --- | --- |
-| workflow | the run's own outcome, recorded when it ends; a launch refused by a live run of the workflow in its checkout (another task's, or one started by hand) is `overlapped`, which is neutral and names that run, and the trigger is not held; any other launch that exits nonzero without starting a run is `error` |
-| agent and team | a published `-p` run or exit `0` is `launched`, which resets strikes, and the `-p` run's own ending is never recorded; exit `125` is the neutral budget skip; any other exit is `error`, a strike, with the launch's error text on the row; a launch ended by a signal is `canceled`. A `launched` fire's receipt and its `loop logs` block (`launched: …`) name what it launched that is alive then: each agent's `@<handle>#<lane>`, or the `-p` run's id |
+| workflow | the run's own outcome, recorded when it ends (a run ending failed on a launch middleware or config refusal records strike-neutral `launch refused`); a launch refused by a live run of the workflow in its checkout (another task's, or one started by hand) is `overlapped`, which is neutral and names that run, and the trigger is not held; exit `122` (launch middleware or unreadable machine `config.toml`) is neutral `launch refused`; any other launch that exits nonzero without starting a run is `error` |
+| agent and team | a published `-p` run or exit `0` is `launched`, which resets strikes, and the `-p` run's own ending is never recorded; exit `125` is the neutral budget skip; exit `122` (or a parent-side unreadable machine `config.toml`) is neutral `launch refused`, with the launch's error text on the row; any other exit is `error`, a strike, with the launch's error text on the row; a launch ended by a signal is `canceled`. A `launched` fire's receipt and its `loop logs` block (`launched: …`) name what it launched that is alive then: each agent's `@<handle>#<lane>`, or the `-p` run's id |
 
 A workflow run's outcome, recorded after the fire, is written by the settle pass the tick runs once a minute, and before every `rimz loop run`. A fire whose `rimz loop run` died before its launch was settled is recorded by the same pass, `launched` when an agent or a `-p` run carries its fire id and `error` when nothing does.
 
@@ -378,7 +378,7 @@ After `--max-strikes` consecutive strikes (default `3`), the task disables itsel
 | `completed`, `delivered`, an agent or team fire's `launched` (a `-p` launch included) | Resets the count. |
 | a workflow fire's `launched`, which carries its run id | Neutral: the run's own outcome decides once it ends. Each run counts once, however often its outcome is reported. |
 | `skipped` (a sibling signal, or a watch verdict `on` filters out) | Neutral. |
-| `overlapped`, `deferred`, `canceled`, `expired`, `target gone`, `budget skipped` | Neutral. |
+| `overlapped`, `deferred`, `canceled`, `expired`, `target gone`, `budget skipped`, `launch refused` (launch middleware refusal or unreadable machine `config.toml`, including a workflow run whose step failed on one) | Neutral. |
 | `start failed`: the fire left no run behind, either the runner was never spawned, or it exited before it could record anything. An interval or cron occurrence is spent without a run; a one-shot (`--at`) stays and is dispatched again five minutes later, as is a one-shot condition (and `rimz watch`) that still reads true | Neutral. Shown as a failure, but a fire that ran nothing never auto-disables the task. |
 
 History an older RimZ wrote can also hold `timed out`, `verify failed`, and `budget exceeded`, which strike; `surplus skipped`, `account skipped`, `throttle skipped`, `capacity held`, `takeover blocked`, and `replaced` are neutral.
