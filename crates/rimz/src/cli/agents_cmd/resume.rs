@@ -807,7 +807,7 @@ pub(super) fn resume_lane(
         RoomSizing::OrdinaryTab,
     )?;
     let backend = room.backend();
-    let projection = store
+    let mut projection = store
         .runtime_projection(rimz::RuntimeScope::Audit)
         .context("reading audit agent rollup")?;
     let caller = resolve_caller(&projection.agents);
@@ -914,41 +914,35 @@ pub(super) fn resume_lane(
     };
 
     let mut fresh_seats = Vec::new();
-    let mut waited = false;
-    if let LaneResumeAction::RestoreClosed { plan, .. } = &mut action
-        && plan.has_fresh_seats()
-    {
+    if matches!(
+        &action,
+        LaneResumeAction::RestoreClosed { plan, .. } if plan.has_fresh_seats()
+    ) {
         machine_config.require_readable_core_for_launch()?;
         let launch_caller = caller
             .as_ref()
             .map(|caller| {
                 rimz::harness::ancestry::resolve_launch_caller(&projection.agents, caller)
             })
-            .transpose()?;
-        let (seats, did_wait) = rimz::launcher::resolve_lane_fresh_seats(
+            .transpose()?
+            .cloned();
+        fresh_seats = rimz::launcher::resolve_lane_fresh_seats(
             &workspace,
             &store,
             &machine_config,
-            launch_caller,
-            plan,
+            launch_caller.as_ref(),
+            &mut action,
             &mut crate::cli::launch_interaction::CliInteraction,
+            || {
+                let refreshed_projection = store
+                    .runtime_projection(rimz::RuntimeScope::Audit)
+                    .context("reading audit agent rollup")?;
+                let refreshed_worktrees = local_worktrees(&workspace)?;
+                let refreshed = plan_action(&refreshed_projection.agents, &refreshed_worktrees)?;
+                projection = refreshed_projection;
+                Ok(refreshed)
+            },
         )?;
-        fresh_seats = seats;
-        waited = did_wait;
-    }
-    if waited {
-        let refreshed_projection = store
-            .runtime_projection(rimz::RuntimeScope::Audit)
-            .context("reading audit agent rollup")?;
-        let refreshed_worktrees = local_worktrees(&workspace)?;
-        let refreshed = plan_action(&refreshed_projection.agents, &refreshed_worktrees)?;
-        if !matches!(
-            &refreshed,
-            LaneResumeAction::RestoreClosed { plan, .. } if plan.has_fresh_seats()
-        ) {
-            action = refreshed;
-            fresh_seats.clear();
-        }
     }
 
     let cwd = match &action {

@@ -256,7 +256,7 @@ pub(crate) struct FreshTeamTab<'a> {
     pub(crate) seeds: &'a [CohortSeed],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LaneRestorePlan {
     recovery: RecoveryPlan,
     discovery_skipped: Vec<LocalSessionObservation>,
@@ -386,7 +386,7 @@ impl LaneRestorePlan {
 }
 
 /// Boundary work chosen by lane resume policy.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LaneResumeAction {
     List {
         lanes: Vec<LaneSummary>,
@@ -1318,7 +1318,7 @@ pub enum CohortRelaunchState {
 }
 
 /// One named-team tab selected for restore and awaiting launch materialization.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct PlannedTeamTab {
     pub warnings: Box<[String]>,
     pub label: String,
@@ -1408,7 +1408,7 @@ impl DetailedResumePlan {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum RecoveryEntry {
     Flat(PlannedResumeTab),
     Team(Box<PlannedTeamTab>),
@@ -1457,7 +1457,7 @@ impl RecoveryEntry {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct RecoveryPlan {
     pub(super) entries: Vec<RecoveryEntry>,
     skipped: Vec<ResumeSkip>,
