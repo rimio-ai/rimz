@@ -249,7 +249,7 @@ root = "/home/you/code/app"
 cron = "0 9 * * mon"
 ```
 
-A task holds the keys `rimz loop add` writes, plus a few you set by hand, such as `dir`. A task with a key RimZ does not know does not fire, and `rimz loop list` shows it under NEEDS YOU as `invalid` with the reason. Delete it and add it again with `rimz loop add`. The other tasks in the file keep firing.
+A task holds the keys `rimz loop add` writes, plus a few you set by hand, such as `dir`. A task with a key RimZ does not know does not fire, and `rimz loop list` shows it under NEEDS YOU as `invalid` with the reason: delete and re-add a machine or state row with `rimz loop add`, or edit `.rimz/config.toml` or rewrite a project row with `rimz loop add --project` ([where tasks are stored](../reference/cli/loop.md#where-tasks-are-stored)). The other tasks in the file keep firing.
 
 A task that fires once (`--at`, or a `--when` task without `--repeat`) belongs to the room. It lives in `~/.rimz/ws/<workspace-dir>/records/loop-instances.json`, beside the shells and watches agents arm, so start the room with `rimz start` before you add one. It removes itself after its fire. [Where tasks are stored](../reference/cli/loop.md#where-tasks-are-stored) covers name clashes between the files.
 

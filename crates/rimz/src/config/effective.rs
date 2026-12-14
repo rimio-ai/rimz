@@ -773,12 +773,8 @@ fn decode_project_task(
              `cron`, or `repeat = true` beside `when`"
         ));
     }
-    let shape = schedule::TaskShape::compile(name, &entry);
-    if let Err(err) = shape.trigger() {
-        return refuse(err.to_string());
-    }
-    if let Err(err) = shape.action() {
-        return refuse(err.to_string());
+    if let Some(detail) = schedule::TaskShape::compile(name, &entry).project_refusal_detail() {
+        return refuse(detail);
     }
     entry
 }
