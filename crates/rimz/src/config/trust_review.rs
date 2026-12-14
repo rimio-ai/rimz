@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::agents::{PermissionMode, find_runtime, known_kinds};
 use crate::config::agents::qualify_profile_spec_with_tables;
@@ -26,6 +27,27 @@ use crate::trust::{
 
 const PROJECT_CONFIG_REL: &str = ".rimz/config.toml";
 
+#[derive(Clone, Debug)]
+pub(crate) enum MaterializedEmbeddedNamespace {
+    Refused { path: PathBuf, reason: String },
+    Entries(Vec<(PathBuf, Result<(), String>)>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MaterializedWorkflowReview {
+    pub(crate) has_workflow_js: bool,
+    pub(crate) has_workflow_toml: bool,
+    pub(crate) agents: Option<MaterializedEmbeddedNamespace>,
+    pub(crate) subagents: Option<MaterializedEmbeddedNamespace>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MaterializedReview {
+    pub(crate) texts: BTreeMap<PathBuf, Result<Arc<str>, Arc<std::io::Error>>>,
+    pub(crate) definitions: BTreeMap<PathBuf, super::definitions::RepoDefinitionEntry>,
+    pub(crate) workflows: BTreeMap<String, MaterializedWorkflowReview>,
+}
+
 struct ReviewContext {
     machine: MachineConfig,
     machine_sources: AgentSpecSources,
@@ -44,6 +66,7 @@ struct ReviewContext {
     workflow_failed_agents: BTreeMap<String, Vec<(String, String)>>,
     workflow_failed_subagents: BTreeMap<String, Vec<(String, String)>>,
     workflow_folders: BTreeMap<String, PathBuf>,
+    materialized_workflows: BTreeMap<String, (bool, bool)>,
     installed_workflows: Option<InstalledWorkflows>,
     repo_env_keys: BTreeMap<String, BTreeSet<String>>,
     repo_claimed_profiles: BTreeSet<String>,
@@ -54,6 +77,7 @@ pub(crate) fn attach_item_privileges(
     config_root: &Path,
     config_doc: Option<&toml::Value>,
     workflow_folders: &BTreeMap<String, PathBuf>,
+    materialized: Option<&MaterializedReview>,
     items: &mut [ItemReport],
 ) {
     let repo_env_keys = collect_repo_env_keys(config_doc);
@@ -145,6 +169,7 @@ pub(crate) fn attach_item_privileges(
         config_root,
         config_doc,
         workflow_folders,
+        materialized,
         items,
         repo_env_keys,
     );
@@ -178,6 +203,7 @@ fn build_review_context(
     config_root: &Path,
     config_doc: Option<&toml::Value>,
     workflow_folders: &BTreeMap<String, PathBuf>,
+    materialized: Option<&MaterializedReview>,
     items: &[ItemReport],
     repo_env_keys: BTreeMap<String, BTreeSet<String>>,
 ) -> ReviewContext {
@@ -244,6 +270,7 @@ fn build_review_context(
             old_toml_teams: &old_toml_teams,
             repo_items: &provisional_items,
             unreadable_granted_names: &empty_unreadable_names,
+            materialized,
         },
         |name| failed_definitions.get(name).cloned(),
     );
@@ -311,6 +338,7 @@ fn build_review_context(
                 held_traits: &resolved.held_traits,
                 repo_first_traits: &resolved.repo_first_traits,
                 workflows: workflow_folders,
+                materialized,
             },
             |name| {
                 failed_agents
@@ -361,6 +389,16 @@ fn build_review_context(
     profiles.set_failed_rows(failed_agents);
     subagent_profiles.set_failed_rows(failed_subagents);
 
+    let materialized_workflows = materialized
+        .map(|review| {
+            review
+                .workflows
+                .iter()
+                .map(|(name, wf)| (name.clone(), (wf.has_workflow_js, wf.has_workflow_toml)))
+                .collect()
+        })
+        .unwrap_or_default();
+
     ReviewContext {
         machine,
         machine_sources,
@@ -379,6 +417,7 @@ fn build_review_context(
         workflow_failed_agents,
         workflow_failed_subagents,
         workflow_folders: workflow_folders.clone(),
+        materialized_workflows,
         installed_workflows,
         repo_env_keys,
         repo_claimed_profiles,
@@ -925,19 +964,28 @@ fn extract_layout_seats(
 
 fn extract_workflow_item(ctx: &ReviewContext, item: &ItemReport) -> ItemPrivilege {
     let workflow = &item.id.name;
-    let script = ctx
-        .workflow_folders
-        .get(workflow)
-        .map(|dir| {
-            if dir.join("workflow.js").is_file() {
-                "workflow.js".to_owned()
-            } else if dir.join("workflow.toml").is_file() {
-                "workflow.toml".to_owned()
-            } else {
-                "workflow.js".to_owned()
-            }
-        })
-        .unwrap_or_else(|| "workflow.js".to_owned());
+    let script = if let Some(&(has_js, has_toml)) = ctx.materialized_workflows.get(workflow) {
+        if has_js {
+            "workflow.js".to_owned()
+        } else if has_toml {
+            "workflow.toml".to_owned()
+        } else {
+            "workflow.js".to_owned()
+        }
+    } else {
+        ctx.workflow_folders
+            .get(workflow)
+            .map(|dir| {
+                if dir.join("workflow.js").is_file() {
+                    "workflow.js".to_owned()
+                } else if dir.join("workflow.toml").is_file() {
+                    "workflow.toml".to_owned()
+                } else {
+                    "workflow.js".to_owned()
+                }
+            })
+            .unwrap_or_else(|| "workflow.js".to_owned())
+    };
 
     let mut embedded_profiles = Vec::new();
     for (scope_name, scope, ok_map, fail_map, table) in [
@@ -1554,6 +1602,7 @@ mod tests {
             home.path(),
             None,
             &BTreeMap::new(),
+            None,
             &[],
             BTreeMap::new(),
         );
@@ -1662,6 +1711,7 @@ mod tests {
             home.path(),
             None,
             &BTreeMap::new(),
+            None,
             &mut items,
         );
 
@@ -1695,6 +1745,7 @@ mod tests {
             home.path(),
             None,
             &BTreeMap::new(),
+            None,
             &items,
             BTreeMap::new(),
         );
@@ -1778,6 +1829,7 @@ mod tests {
             home.path(),
             Some(&config_doc),
             &BTreeMap::new(),
+            None,
             &mut items,
         );
 

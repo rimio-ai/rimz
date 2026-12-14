@@ -16,8 +16,9 @@ use super::{
 struct TextCache(RefCell<BTreeMap<PathBuf, TextRead>>);
 
 impl TextCache {
-    fn new() -> Self {
-        Self(RefCell::new(BTreeMap::new()))
+    fn with_overrides(overrides: Option<&BTreeMap<PathBuf, TextRead>>) -> Self {
+        let initial = overrides.cloned().unwrap_or_default();
+        Self(RefCell::new(initial))
     }
 
     fn read(&self, path: &Path) -> TextRead {
@@ -171,6 +172,7 @@ pub(in crate::config) struct RepoDefinitionsInput<'a> {
     pub old_toml_teams: &'a BTreeSet<String>,
     pub repo_items: &'a BTreeMap<ItemId, RepoItemStatus>,
     pub unreadable_granted_names: &'a BTreeMap<ItemId, String>,
+    pub materialized: Option<&'a crate::config::trust_review::MaterializedReview>,
 }
 
 pub(in crate::config) struct RepoDefinitionsOutput {
@@ -411,15 +413,22 @@ pub(in crate::config) fn resolve_repo_definitions(
     let mut repo_trait_paths: BTreeSet<PathBuf> = BTreeSet::new();
 
     let mut errors: Vec<DefinitionErr> = Vec::new();
-    let entries = match repo_definition_files(input.project_root, input.config_root) {
+    let mut entries = match repo_definition_files(input.project_root, input.config_root) {
         Ok(entries) => entries,
         Err((path, err)) => {
             errors.push(DefinitionErr::new(&path, err.to_string()));
             Vec::new()
         }
     };
+    if let Some(materialized) = input.materialized
+        && !materialized.definitions.is_empty()
+    {
+        entries.retain(|existing| !materialized.definitions.contains_key(existing.path()));
+        entries.extend(materialized.definitions.values().cloned());
+        super::sort_repo_definition_entries(&mut entries);
+    }
 
-    let texts = TextCache::new();
+    let texts = TextCache::with_overrides(input.materialized.map(|m| &m.texts));
     let read_repo_text = |path: &Path| texts.read(path);
 
     let mut claimed_agents: BTreeSet<String> = BTreeSet::new();
@@ -1351,6 +1360,7 @@ pub(in crate::config) struct RepoWorkflowsInput<'a> {
     pub held_traits: &'a BTreeMap<String, HeldItemRefusal>,
     pub repo_first_traits: &'a BTreeMap<String, ClaimResolution>,
     pub workflows: &'a BTreeMap<String, PathBuf>,
+    pub materialized: Option<&'a crate::config::trust_review::MaterializedReview>,
 }
 
 pub(in crate::config) struct RepoWorkflowsOutput {
@@ -1378,7 +1388,7 @@ pub(in crate::config) fn resolve_repo_workflows(
     let mut subagent_pre_errors = BTreeMap::new();
     let mut key_workflow: BTreeMap<String, String> = BTreeMap::new();
     let mut extra_workflow_errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let texts = TextCache::new();
+    let texts = TextCache::with_overrides(input.materialized.map(|m| &m.texts));
     let read_text = |path: &Path| texts.read(path);
 
     {
@@ -1395,6 +1405,9 @@ pub(in crate::config) fn resolve_repo_workflows(
                 &DefinitionCause::WorkflowProblem,
                 &mut target,
                 &read_text,
+                input
+                    .materialized
+                    .and_then(|materialized| materialized.workflows.get(workflow)),
                 |err| match err {
                     EmbeddedLoadError::Tree(error) => {
                         extra_workflow_errors

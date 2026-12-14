@@ -404,6 +404,7 @@ fn load_with_snapshot(
             old_toml_teams: &old_toml_teams,
             repo_items: &snapshot.items,
             unreadable_granted_names: &snapshot.unreadable_granted_names,
+            materialized: None,
         },
         |name| failed_definitions.get(name).cloned(),
     );
@@ -470,6 +471,7 @@ fn load_with_snapshot(
                 held_traits: &resolved.held_traits,
                 repo_first_traits: &resolved.repo_first_traits,
                 workflows: &granted_workflows,
+                materialized: None,
             },
             |name| {
                 failed_agents
