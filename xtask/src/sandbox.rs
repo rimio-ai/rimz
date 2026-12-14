@@ -306,6 +306,7 @@ const PRESSURE_ROOT_ENV: &str = "RIMZ_TEST_PRESSURE_ROOT";
 pub(crate) const SUPPORT_REPORT_ENV: &str = "RIMZ_SUPPORT_REPORT";
 pub(crate) const SAMPLE_TRIM_ENV: &str = "RIMZ_SAMPLE_TRIM";
 pub(crate) const SUPPORT_DIFF_ENV: &str = "RIMZ_SUPPORT_DIFF";
+pub(crate) const CAPTURE_FINALIZE_ENV: &str = "RIMZ_CAPTURE_FINALIZE";
 
 const SKIP_NAMES_SHOWN: usize = 5;
 

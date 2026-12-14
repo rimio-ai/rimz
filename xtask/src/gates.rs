@@ -1441,6 +1441,7 @@ pub(crate) fn test(root: &Path, args: &[String]) -> Result<()> {
 const SUPPORT_REPORT_TEST: &str = "checked_in_support_report_matches_replay";
 const SAMPLE_TRIM_TEST: &str = "checked_in_samples_are_minimal";
 const SUPPORT_DIFF_TEST: &str = "run_support_diff_from_env";
+const CAPTURE_FINALIZE_TEST: &str = "run_capture_finalize_from_env";
 
 pub(crate) fn support_report(root: &Path) -> Result<()> {
     let sandbox =
@@ -1677,6 +1678,46 @@ pub(crate) fn support_diff(root: &Path, args: &[String]) -> Result<()> {
     };
     let invocation = format!("cargo xtask support-diff {}", args.join(" "));
     run_named_tests(root, command, &sandbox, &|| None, &invocation)
+}
+
+#[derive(Serialize)]
+struct CaptureFinalizeEnvSpec<'a> {
+    staged_dir: &'a Path,
+    out_dir: &'a Path,
+    report_path: &'a Path,
+}
+
+pub(crate) fn run_capture_finalize(
+    root: &Path,
+    staged_dir: &Path,
+    out_dir: &Path,
+    report_path: &Path,
+) -> Result<()> {
+    let spec = CaptureFinalizeEnvSpec {
+        staged_dir,
+        out_dir,
+        report_path,
+    };
+    let env_value = serde_json::to_string(&spec).context("encoding capture finalize arguments")?;
+    let sandbox =
+        HostSandbox::for_tests_with_env(root, crate::sandbox::CAPTURE_FINALIZE_ENV, &env_value)?;
+    let command = TestCommand {
+        names: vec![CAPTURE_FINALIZE_TEST.to_owned()],
+        forwarded: vec![
+            "--run-ignored".to_owned(),
+            "all".to_owned(),
+            "--no-capture".to_owned(),
+        ],
+        list: false,
+        deny_skips: false,
+    };
+    run_named_tests(
+        root,
+        command,
+        &sandbox,
+        &|| None,
+        "cargo xtask capture (finalize)",
+    )
 }
 
 fn str_refs(keys: &[String]) -> Vec<&str> {

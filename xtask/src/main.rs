@@ -7,6 +7,7 @@
 mod atlas;
 mod brew;
 mod build;
+mod capture;
 mod deadline;
 mod docs_links;
 mod files;
@@ -229,6 +230,11 @@ const TASKS: &[TaskInfo] = &[
         runs: "cargo xtask support-diff <adapter> --from <version> --to <version|dir>: run `run_support_diff_from_env` via isolated nextest (`--run-ignored all --no-capture`) with `RIMZ_SUPPORT_DIFF` in the task sandbox env",
     },
     TaskInfo {
+        name: "capture",
+        summary: "Drive a provider recipe in isolated homes and emit sanitized, minimized samples.",
+        runs: "cargo xtask capture <adapter> [--scenario <slug>]... --out <dir> [--dry-run] [--allow-real-login]",
+    },
+    TaskInfo {
         name: "screenshot",
         summary: "Render sidebar ANSI captures to PNG, contact sheets, and MP4/GIF clips.",
         runs: "list, live, pane <id>, scenario <file.scn> [--at TIME], frames <dir>, sheet <dir>, or clip <dir>",
@@ -273,6 +279,7 @@ const OWN_SESSION_TASKS: &[&str] = &[
     "support-report",
     "sample-trim",
     "support-diff",
+    "capture",
 ];
 
 fn should_reenter_own_session(in_session: bool, action: &Action<'_>) -> bool {
@@ -282,6 +289,9 @@ fn should_reenter_own_session(in_session: bool, action: &Action<'_>) -> bool {
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     if sandbox::run_reaper_mode(&args)? {
+        return Ok(());
+    }
+    if capture::run_recorder_mode(&args)? {
         return Ok(());
     }
     if palette_latency::run_pty_exec_mode(&args)? {
@@ -381,6 +391,7 @@ fn task_accepts_args(task: &str) -> bool {
             | "gate"
             | "sample-trim"
             | "support-diff"
+            | "capture"
     )
 }
 
@@ -473,6 +484,7 @@ fn dispatch(task: &str, args: &[String], root: &Path) -> Result<()> {
         "support-report" => gates::support_report(root),
         "sample-trim" => gates::sample_trim(root, args),
         "support-diff" => gates::support_diff(root, args),
+        "capture" => capture::run(root, args),
         "screenshot" => screenshot::screenshot(root, args),
         "palette-latency" => palette_latency::run(root, args),
         "ci" => gates::ci(root),
