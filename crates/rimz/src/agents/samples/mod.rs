@@ -416,7 +416,7 @@ pub(crate) enum Provenance {
 }
 
 /// One replayable, version-grounded adapter scenario.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sample {
     pub adapter: String,
@@ -426,9 +426,9 @@ pub(crate) struct Sample {
     pub citation: String,
     pub clock_epoch: Timestamp,
     pub workspace: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_stamp: Option<String>,
     pub steps: Vec<Step>,
 }
@@ -441,7 +441,7 @@ pub(crate) struct LoadedSample {
 }
 
 /// An ordered entry in [`Sample::steps`].
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Step {
     Input(InputStep),
@@ -449,7 +449,7 @@ pub(crate) enum Step {
 }
 
 /// A native input delivered at `clock_epoch + offset_ms`.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InputStep {
     pub offset_ms: u32,
@@ -465,6 +465,12 @@ pub(crate) enum FileRoot {
     Workspace,
 }
 
+impl FileRoot {
+    fn is_default(&self) -> bool {
+        *self == Self::ProviderHome
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SqliteTable {
@@ -473,7 +479,7 @@ pub(crate) struct SqliteTable {
 }
 
 /// Transport channel and native payload for one [`InputStep`].
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ChannelInput {
     Hook {
@@ -495,13 +501,13 @@ pub(crate) enum ChannelInput {
         rows: Vec<Value>,
     },
     File {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "FileRoot::is_default")]
         root: FileRoot,
         path: String,
         content: String,
     },
     Sqlite {
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "FileRoot::is_default")]
         root: FileRoot,
         path: String,
         tables: BTreeMap<String, SqliteTable>,
@@ -512,23 +518,23 @@ pub(crate) enum ChannelInput {
 }
 
 /// Captured external probe response delivered through [`ChannelInput::ProbeResponse`].
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum CapturedProbe {
     Subprocess {
         program: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
         exit_code: i32,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         stdout: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         stderr: String,
     },
     Http {
         url: String,
         status: u16,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         body: String,
     },
 }
@@ -2540,4 +2546,4 @@ fn file_err(path: &Path, reason: impl Display) -> SampleErr {
     }
 }
 
-mod tests;
+pub(in crate::agents) mod tests;

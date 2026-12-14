@@ -5,6 +5,8 @@
 //! checked-in JSON report and hand-owned accepted baseline. Reporting only.
 
 mod account_tests;
+#[cfg(test)]
+mod capture_finalize;
 mod collector;
 #[cfg(test)]
 mod diff;
