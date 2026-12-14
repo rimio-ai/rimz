@@ -275,7 +275,7 @@ A project task runs unattended only when both hold:
 - The task item `task:<name>` and every repository item its target reaches are granted on this machine ([project trust](./hooks-trust.md#project-trust)), either one item at a time with `rimz trust grant <kind>:<name>` or all pending items together with `rimz trust grant`; the whole `[tasks.<name>]` table is hashed as canonical JSON.
 - The task is enabled here with `rimz loop enable <name>`. A task pulled from a repository starts disabled; `loop add --project` enables it on the machine that ran the add, and enablement survives upgrades, edits, and re-grants.
 
-A project task replaces any same-named machine or instance task. While a project task (or a repository item it reaches) is held (`new`, `changed`, or `unreadable`), no new fire starts under that name even if a machine namesake exists; any already-running fire of the displaced machine task finishes and settles normally.
+A project task replaces any same-named machine or instance task. While a project task (or a repository item it reaches) is held (`new`, `changed`, or `unreadable`), no new fire starts under that name even if a machine task or `rimz watch` instance namesake exists; any already-running fire of a displaced machine task and any running `rimz shell` command watch (which runs no repository content) still finishes, delivers, and settles normally.
 
 `add --project`, and `remove` or `rename` of a project task, update only that one `task:<name>` trust item without touching other items in `.rimz/config.toml`. What they print depends on that item's trust state before the write:
 
