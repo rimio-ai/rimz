@@ -78,6 +78,23 @@ fn definition_bytes_hash(digest: &str) -> Option<&str> {
         .then_some(hex)
 }
 
+fn symlink_target_part(digest: &str) -> Option<(bool, &str)> {
+    let (raw, rest) = match digest.strip_prefix("symlink-file-raw:") {
+        Some(rest) => (true, rest),
+        None => (false, digest.strip_prefix("symlink-file:")?),
+    };
+    let after_hash = rest.strip_prefix(HASH_PREFIX)?.get(64..)?;
+    after_hash.split_once(':').map(|(_, target)| (raw, target))
+}
+
+fn render_symlink_target(link: Option<&str>, digest: Option<&str>) -> String {
+    match (link, digest.and_then(symlink_target_part)) {
+        (None, _) => "(regular file)".to_owned(),
+        (Some(text), Some((true, hex))) => format!("{text} (bytes {hex})"),
+        (Some(text), _) => text.to_owned(),
+    }
+}
+
 pub(super) fn diff_item_content(
     granted: &GrantedContent,
     current: &GrantedContent,
@@ -115,11 +132,17 @@ pub(super) fn diff_item_content(
             },
         ) => {
             let mut notes = Vec::new();
-            if g_link != c_link {
+            let encoded_target_changed = match (granted_digest, current_digest) {
+                (Some(g_digest), Some(c_digest)) => {
+                    symlink_target_part(g_digest) != symlink_target_part(c_digest)
+                }
+                _ => false,
+            };
+            if g_link != c_link || encoded_target_changed {
                 notes.push(format!(
                     "symlink target changed: {} -> {}",
-                    g_link.as_deref().unwrap_or("(regular file)"),
-                    c_link.as_deref().unwrap_or("(regular file)"),
+                    render_symlink_target(g_link.as_deref(), granted_digest),
+                    render_symlink_target(c_link.as_deref(), current_digest),
                 ));
             }
             if g_mode != c_mode {
