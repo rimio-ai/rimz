@@ -476,6 +476,7 @@ fn sleeping(run: Record) -> Record {
             hold: crate::store::workflow_run::Hold::Room {
                 reason: "capacity".to_owned(),
                 kind: Some(HoldKind::Capacity),
+                key: None,
             },
         },
     )

@@ -31,6 +31,7 @@ fn held(kind: crate::ids::HoldKind) -> Work {
         hold: Hold::Room {
             reason: "held".to_owned(),
             kind: Some(kind),
+            key: None,
         },
     }
 }
@@ -47,6 +48,7 @@ fn each_committed_edge_fires_its_signals_once() {
         reason: "boom".to_owned(),
         step: None,
         failure: None,
+        launch_refused: false,
     };
     let cases: [(Record, Record, &[&str]); 10] = [
         (first(), open([(2, Work::Watch)]), &["workflow.moved"]),
@@ -106,6 +108,7 @@ fn a_loop_tasks_own_command_run_fires_nothing() {
         reason: "exit 1".to_owned(),
         step: Some(1),
         failure: None,
+        launch_refused: false,
     };
     assert!(
         run_signals(
@@ -133,6 +136,7 @@ fn a_signal_names_the_run_its_newest_step_and_its_checkout() {
         reason: "boom".to_owned(),
         step: Some(2),
         failure: None,
+        launch_refused: false,
     };
     for signal in &run_signals(&failing(), &ended(failing(), failure)) {
         assert_eq!(

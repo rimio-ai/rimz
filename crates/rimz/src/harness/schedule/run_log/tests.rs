@@ -1176,6 +1176,7 @@ fn failed(reason: &str) -> Ending {
         reason: reason.to_owned(),
         step: Some(1),
         failure: None,
+        launch_refused: false,
     }
 }
 
@@ -1190,6 +1191,7 @@ fn a_command_a_signal_killed_reports_its_check_with_its_output() {
         reason: reason.to_owned(),
         step: Some(1),
         failure: Some(serde_json::json!({"cause": "exit", "reason": reason, "output": log})),
+        launch_refused: false,
     };
     let run = command_run(ended_run(
         "sh",
@@ -1421,6 +1423,7 @@ fn a_run_that_gave_up_on_capacity_reports_a_neutral_throttle_skip() {
             reason: reason.to_owned(),
             step: Some(1),
             failure: Some(serde_json::json!({"cause": "capacity", "reason": reason})),
+            launch_refused: false,
         },
         0,
     );

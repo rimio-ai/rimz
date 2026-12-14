@@ -606,11 +606,13 @@ pub enum Hold {
     /// The run's own parallel cap.
     Parallel,
     /// The room, for this reason; with the kind of the machine gate's hold when that gate held
-    /// it.
+    /// it, or the middleware hold key when launch middleware held it.
     Room {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<crate::ids::HoldKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
     },
 }
 
@@ -645,6 +647,8 @@ pub enum Ending {
         /// The failure that ended the run, when one did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<Value>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        launch_refused: bool,
     },
     Canceled,
 }
@@ -973,6 +977,7 @@ pub struct AnswerLine {
     pub at_timeout: Option<TimeoutSnapshot>,
     pub last_look: Option<WatchLook>,
     pub dropped: Vec<DroppedStep>,
+    pub launch_refused: bool,
     pub settled: Settled,
 }
 
@@ -1036,6 +1041,8 @@ struct WireLine {
     last_look: Option<WatchLook>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     dropped: Vec<DroppedStep>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    launch_refused: bool,
     #[serde(flatten)]
     outcome: WireOutcome,
 }
@@ -1707,6 +1714,7 @@ fn decode_lines(path: &Path, bytes: &[u8], display_only: bool) -> Result<Vec<Ans
             at_timeout: wire.at_timeout,
             last_look: wire.last_look,
             dropped: wire.dropped,
+            launch_refused: wire.launch_refused,
             settled,
         });
     }
@@ -1796,6 +1804,7 @@ fn encode_lines(
             at_timeout: line.at_timeout.clone(),
             last_look: line.last_look.clone(),
             dropped: line.dropped.clone(),
+            launch_refused: line.launch_refused,
             outcome,
         };
         serde_json::to_writer(&mut bytes, &wire).map_err(json_err(&paths.home))?;

@@ -270,6 +270,7 @@ fn any_mode_returns_first_ended_in_input_order_and_all_mode_waits_for_every_run(
                     reason: "boom".into(),
                     step: Some(1),
                     failure: None,
+                    launch_refused: false,
                 },
             )
         } else {

@@ -366,6 +366,7 @@ fn expire(run: &Run<'_>) -> Result<bool> {
                         reason,
                         step: None,
                         failure: Some(to_value(&failure)),
+                        launch_refused: false,
                     },
                     now,
                 );
@@ -887,9 +888,24 @@ fn settle_unchanged(
     settled: Settled,
     now: Timestamp,
 ) -> Result<bool> {
+    settle_unchanged_with(run, step, settled, now, false)
+}
+
+fn settle_unchanged_with(
+    run: &Run<'_>,
+    step: &OpenStep,
+    settled: Settled,
+    now: Timestamp,
+    launch_refused: bool,
+) -> Result<bool> {
     run.publish(|on_disk, change| {
-        (on_disk.ended.is_none() && on_disk.open.get(&step.number) == Some(step))
-            .then(|| change.settle(step.number, settled, now))
+        (on_disk.ended.is_none() && on_disk.open.get(&step.number) == Some(step)).then(|| {
+            if launch_refused {
+                change.settle_refused(step.number, settled, now);
+            } else {
+                change.settle(step.number, settled, now);
+            }
+        })
     })?;
     Ok(true)
 }
@@ -960,6 +976,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
                         reason,
                         step: Some(number),
                         failure: Some(to_value(&failure)),
+                        launch_refused: false,
                     },
                     now,
                 );
@@ -983,10 +1000,14 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     };
     match run.room.admit(block, &step.object, &base, skip, owner) {
         Admit::Go => {}
-        Admit::Hold(reason) => return room_hold(run, step, reason, None, give_up, now),
+        Admit::Hold(reason) => return room_hold(run, step, reason, None, None, give_up, now),
         Admit::Refuse(reason) => {
             let settled = failed(&failure(step, Cause::Invalid, reason));
             return settle_unchanged(run, step, settled, now);
+        }
+        Admit::PolicyRefused(reason) => {
+            let settled = failed(&failure(step, Cause::Invalid, reason));
+            return settle_unchanged_with(run, step, settled, now, true);
         }
     }
     let me = run.room.me();
@@ -1029,7 +1050,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
         .room
         .launch(block, &step.object, &base, &pin, skip, owner)
     {
-        Launched::Held { reason, kind } => {
+        Launched::Held { reason, kind, key } => {
             let restored = run.publish(|on_disk, change| {
                 mine(on_disk).then(|| {
                     change.unseen = true;
@@ -1040,7 +1061,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
             if restored.is_none() {
                 return Ok(true);
             }
-            return room_hold(run, step, reason, kind, give_up, run.room.now());
+            return room_hold(run, step, reason, kind, key, give_up, run.room.now());
         }
         Launched::Started { launches, handle } => {
             let kept = run.publish(|on_disk, change| {
@@ -1069,6 +1090,19 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
                     record_start(change, number, attempt, now);
                     let open = &on_disk.open[&number];
                     change.settle(number, failed(&failure(open, Cause::Invalid, reason)), now);
+                })
+            })?;
+        }
+        Launched::PolicyRefused(reason) => {
+            run.publish(|on_disk, change| {
+                mine(on_disk).then(|| {
+                    record_start(change, number, attempt, now);
+                    let open = &on_disk.open[&number];
+                    change.settle_refused(
+                        number,
+                        failed(&failure(open, Cause::Invalid, reason)),
+                        now,
+                    );
                 })
             })?;
         }
@@ -1142,6 +1176,7 @@ fn room_hold(
     step: &OpenStep,
     reason: String,
     kind: Option<crate::ids::HoldKind>,
+    key: Option<String>,
     give_up: Option<Timestamp>,
     now: Timestamp,
 ) -> Result<bool> {
@@ -1150,23 +1185,41 @@ fn room_hold(
         let settled = failed(&failure(step, Cause::Capacity, reason));
         return settle_unchanged(run, step, settled, now);
     }
-    hold(run, step, Hold::Room { reason, kind }, now)
+    hold(run, step, Hold::Room { reason, kind, key }, now)
 }
 
 /// Hold `step` by `hold`, publishing only a change.
 fn hold(run: &Run<'_>, step: &OpenStep, hold: Hold, now: Timestamp) -> Result<bool> {
-    if matches!(&step.work, Work::Held { hold: current, .. } if *current == hold) {
-        return Ok(false);
-    }
+    let is_middleware_hold = matches!(hold, Hold::Room { key: Some(_), .. });
+    let (since, progress) = match (&step.work, &hold) {
+        (Work::Held { hold: current, .. }, _) if *current == hold => return Ok(false),
+        (
+            Work::Held {
+                since,
+                hold:
+                    Hold::Room {
+                        kind: current_kind,
+                        key: Some(current_key),
+                        ..
+                    },
+            },
+            Hold::Room {
+                kind: next_kind,
+                key: Some(next_key),
+                ..
+            },
+        ) if current_kind == next_kind && current_key == next_key => (*since, false),
+        _ => (now, !is_middleware_hold),
+    };
     let published = run.publish(|on_disk, change| {
         if on_disk.ended.is_some() || on_disk.open.get(&step.number) != Some(step) {
             return None;
         }
         let open = change.next.open.get_mut(&step.number)?;
-        open.work = Work::Held { since: now, hold };
+        open.work = Work::Held { since, hold };
         Some(())
     })?;
-    Ok(published.is_some())
+    Ok(progress && published.is_some())
 }
 
 fn starting(change: &mut Change, number: u64, attempt: u32, me: &Process) {

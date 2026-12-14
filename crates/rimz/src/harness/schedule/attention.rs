@@ -62,7 +62,7 @@ impl<'a> Hold<'a> {
     pub fn of_step(step: &'a OpenStep) -> Option<Self> {
         let Work::Held {
             since,
-            hold: crate::store::workflow_run::Hold::Room { reason, kind },
+            hold: crate::store::workflow_run::Hold::Room { reason, kind, .. },
         } = &step.work
         else {
             return None;

@@ -5647,6 +5647,7 @@ fn loop_rename_keeps_the_tasks_runs_by_their_fire_id() {
                 reason: "no".into(),
                 step: None,
                 failure: None,
+                launch_refused: false,
             }),
             &own,
         ),

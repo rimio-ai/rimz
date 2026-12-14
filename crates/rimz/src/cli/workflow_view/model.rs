@@ -536,6 +536,7 @@ fn resolve_synthetic_step(
             reason,
             step: Some(n),
             failure,
+            ..
         } if *n == step_number => Some((reason, failure.as_ref())),
         _ => None,
     };

@@ -628,7 +628,7 @@ fn throttle_notices(workflows: &[crate::store::workflow_run::Record]) -> Vec<Thr
         .filter_map(|step| match &step.work {
             Work::Held {
                 since,
-                hold: Hold::Room { reason, kind },
+                hold: Hold::Room { reason, kind, .. },
             } => Some((*kind, *since, reason.as_str())),
             _ => None,
         });

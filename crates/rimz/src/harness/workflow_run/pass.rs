@@ -182,6 +182,7 @@ fn apply(
                     reason,
                     step: None,
                     failure: Some(to_value(&failure)),
+                    launch_refused: false,
                 },
                 now,
             );
@@ -232,19 +233,29 @@ fn apply(
     match replay.end {
         End::Pending => {}
         End::Returned(result) => change.end(Ending::Done { result }, now),
-        End::Failed(failure) => change.end(
-            Ending::Failed {
-                reason: failure.reason.clone(),
-                step: failure.step,
-                failure: Some(to_value(&failure)),
-            },
-            now,
-        ),
+        End::Failed(failure) => {
+            let launch_refused = failure.cause == Cause::Invalid
+                && failure.step.is_some_and(|step| {
+                    lines
+                        .iter()
+                        .any(|line| line.number == step && line.launch_refused)
+                });
+            change.end(
+                Ending::Failed {
+                    reason: failure.reason.clone(),
+                    step: failure.step,
+                    failure: Some(to_value(&failure)),
+                    launch_refused,
+                },
+                now,
+            );
+        }
         End::Threw(reason) => change.end(
             Ending::Failed {
                 reason,
                 step: None,
                 failure: None,
+                launch_refused: false,
             },
             now,
         ),
@@ -384,6 +395,7 @@ fn record_settled_calls(
             at_timeout: None,
             last_look: None,
             dropped,
+            launch_refused: false,
             settled,
         });
     }

@@ -554,14 +554,15 @@ impl Room for Fake {
                 .admit_dirs
                 .push((profile.unwrap_or("").to_owned(), checkout.to_path_buf()));
         }
-        if skip {
-            return Admit::Go;
-        }
         let inner = self.inner.borrow();
-        profile
+        let admit = profile
             .and_then(|profile| inner.admits.get(profile))
             .unwrap_or(&inner.admit)
-            .clone()
+            .clone();
+        if skip && !matches!(admit, Admit::PolicyRefused(_)) {
+            return Admit::Go;
+        }
+        admit
     }
 
     fn launch(
@@ -577,9 +578,16 @@ impl Room for Fake {
         let answer = {
             let mut inner = self.inner.borrow_mut();
             inner.launch_skips.push(skip);
-            let held = inner.launch_hold.clone().filter(|_| !skip);
+            let held = inner
+                .launch_hold
+                .clone()
+                .filter(|held| !skip || matches!(held, Launched::Held { key: Some(_), .. }));
             match held.or_else(|| inner.launch_answer.take()) {
-                Some(answer @ (Launched::Refused(_) | Launched::Held { .. })) => answer,
+                Some(
+                    answer @ (Launched::Refused(_)
+                    | Launched::PolicyRefused(_)
+                    | Launched::Held { .. }),
+                ) => answer,
                 answer => {
                     let seats = if block == BlockName::Team { 2 } else { 1 };
                     let start = inner.launches.len();
