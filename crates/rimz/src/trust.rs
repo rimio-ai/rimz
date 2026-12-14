@@ -355,13 +355,7 @@ fn grant_offer_with_roots(config_root: &Path, offer: &TrustOffer) -> Result<Offe
                     }
                 };
                 if fresh_digest != expected_digest {
-                    if let Some(scan::ScannedItem::Ready {
-                        digest: scanned_digest,
-                        ..
-                    }) = scanned.items.get_mut(&offered.id)
-                    {
-                        *scanned_digest = fresh_digest;
-                    }
+                    update_scanned_digest(&mut scanned, &offered.id, &fresh_digest);
                     stale.push(offered.id.clone());
                     continue;
                 }
@@ -369,10 +363,8 @@ fn grant_offer_with_roots(config_root: &Path, offer: &TrustOffer) -> Result<Offe
                     &offer.project_root,
                     config_root,
                     &workspace_id,
-                    &mut scanned,
                     &mut records,
                     &offered.id,
-                    &digest,
                     fresh_digest,
                     granted_content,
                     now,
@@ -525,10 +517,16 @@ fn capture_pre_grant_items(
     config_root: &Path,
     scanned: &scan::ScannedProject,
     records: &store::LoadedRecordHeaders,
+    materialized: &BTreeMap<ItemId, (String, store::GrantedContent)>,
     include: impl Fn(&ItemReport) -> bool,
 ) -> Result<Vec<ItemReport>> {
     let mut ignored_corrupt = Vec::new();
-    let mut items = scan::build_item_reports(scanned, &records.valid, &mut ignored_corrupt)?;
+    let mut items = scan::build_item_reports_with_materialized(
+        scanned,
+        &records.valid,
+        Some(materialized),
+        &mut ignored_corrupt,
+    )?;
     if !items.iter().any(&include) {
         return Ok(Vec::new());
     }
@@ -544,6 +542,17 @@ fn capture_pre_grant_items(
     Ok(items.into_iter().filter(include).collect())
 }
 
+fn update_scanned_digest(scanned: &mut scan::ScannedProject, id: &ItemId, fresh_digest: &str) {
+    if let Some(scan::ScannedItem::Ready {
+        digest: scanned_digest,
+        ..
+    }) = scanned.items.get_mut(id)
+        && scanned_digest.as_str() != fresh_digest
+    {
+        *scanned_digest = fresh_digest.to_owned();
+    }
+}
+
 fn grant_scanned_with_roots(
     project_root: &Path,
     config_root: &Path,
@@ -551,14 +560,6 @@ fn grant_scanned_with_roots(
 ) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
-    let pre_items =
-        capture_pre_grant_items(project_root, config_root, &scanned, &records, |item| {
-            matches!(
-                item.state,
-                ItemState::New | ItemState::Changed | ItemState::Removed
-            )
-        })?;
-    let now = Timestamp::now();
 
     let ready_items: Vec<(ItemId, String, Option<PathBuf>, scan::ScanContent)> = scanned
         .items
@@ -578,7 +579,7 @@ fn grant_scanned_with_roots(
         })
         .collect();
 
-    let mut written_ids = BTreeSet::new();
+    let mut materialized = BTreeMap::new();
     for (id, digest, source_path, content) in ready_items {
         let unchanged = records
             .valid
@@ -589,20 +590,46 @@ fn grant_scanned_with_roots(
         }
         let (fresh_digest, granted_content) =
             match scan::materialize_item_content(&scanned, &id, &digest, &content) {
-                Ok(materialized) => materialized,
+                Ok(materialized_item) => materialized_item,
                 Err(reason) => {
                     record_materialize_failure(&mut scanned, &id, source_path, reason);
                     continue;
                 }
             };
+        update_scanned_digest(&mut scanned, &id, &fresh_digest);
+        if records
+            .valid
+            .get(&id)
+            .is_some_and(|(_, existing)| existing.digest == fresh_digest)
+        {
+            continue;
+        }
+        materialized.insert(id, (fresh_digest, granted_content));
+    }
+
+    let pre_items = capture_pre_grant_items(
+        project_root,
+        config_root,
+        &scanned,
+        &records,
+        &materialized,
+        |item| {
+            matches!(
+                item.state,
+                ItemState::New | ItemState::Changed | ItemState::Removed
+            )
+        },
+    )?;
+
+    let now = Timestamp::now();
+    let mut written_ids = BTreeSet::new();
+    for (id, (fresh_digest, granted_content)) in materialized {
         write_granted_record(
             project_root,
             config_root,
             &workspace_id,
-            &mut scanned,
             &mut records,
             &id,
-            &digest,
             fresh_digest,
             granted_content,
             now,
@@ -656,8 +683,17 @@ fn grant_items_with_roots(
     config_root: &Path,
     ids: &[ItemId],
 ) -> Result<TrustReport> {
+    let scanned = scan::scan_project(project_root, config_root);
+    grant_items_scanned_with_roots(project_root, config_root, scanned, ids)
+}
+
+fn grant_items_scanned_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+    mut scanned: scan::ScannedProject,
+    ids: &[ItemId],
+) -> Result<TrustReport> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
-    let mut scanned = scan::scan_project(project_root, config_root);
     let mut records = store::read_all_item_record_headers(config_root, &workspace_id)?;
 
     let mut ready_targets = Vec::with_capacity(ids.len());
@@ -689,13 +725,11 @@ fn grant_items_with_roots(
         }
     }
 
-    let pre_items =
-        capture_pre_grant_items(project_root, config_root, &scanned, &records, |item| {
-            ids.contains(&item.id) && matches!(item.state, ItemState::New | ItemState::Changed)
-        })?;
-    let now = Timestamp::now();
-    let mut written_ids = BTreeSet::new();
+    let mut materialized = BTreeMap::new();
     for (id, digest, content) in ready_targets {
+        if materialized.contains_key(&id) {
+            continue;
+        }
         let (fresh_digest, granted_content) =
             scan::materialize_item_content(&scanned, &id, &digest, &content).map_err(|reason| {
                 TrustErr::UnreadableItem {
@@ -703,14 +737,27 @@ fn grant_items_with_roots(
                     reason,
                 }
             })?;
+        update_scanned_digest(&mut scanned, &id, &fresh_digest);
+        materialized.insert(id, (fresh_digest, granted_content));
+    }
+
+    let pre_items = capture_pre_grant_items(
+        project_root,
+        config_root,
+        &scanned,
+        &records,
+        &materialized,
+        |item| ids.contains(&item.id) && matches!(item.state, ItemState::New | ItemState::Changed),
+    )?;
+    let now = Timestamp::now();
+    let mut written_ids = BTreeSet::new();
+    for (id, (fresh_digest, granted_content)) in materialized {
         write_granted_record(
             project_root,
             config_root,
             &workspace_id,
-            &mut scanned,
             &mut records,
             &id,
-            &digest,
             fresh_digest,
             granted_content,
             now,
@@ -732,10 +779,8 @@ fn write_granted_record(
     project_root: &Path,
     config_root: &Path,
     workspace_id: &WorkspaceId,
-    scanned: &mut scan::ScannedProject,
     records: &mut store::LoadedRecordHeaders,
     id: &ItemId,
-    scanned_digest_before: &str,
     fresh_digest: String,
     granted_content: store::GrantedContent,
     granted_at: Timestamp,
@@ -743,20 +788,12 @@ fn write_granted_record(
     let record = store::ItemGrantRecord {
         project_root: project_root.to_path_buf(),
         item: id.clone(),
-        digest: fresh_digest.clone(),
+        digest: fresh_digest,
         granted_at,
         content: granted_content,
     };
     let path = store::write_item_record(config_root, workspace_id, &record)?;
     records.corrupt.retain(|corrupt| corrupt.path != path);
-    if fresh_digest != scanned_digest_before
-        && let Some(scan::ScannedItem::Ready {
-            digest: scanned_digest,
-            ..
-        }) = scanned.items.get_mut(id)
-    {
-        *scanned_digest = fresh_digest;
-    }
     let header = Arc::new(store::ItemGrantHeader::from(&record));
     records.valid.insert(id.clone(), (path, header));
     Ok(())
@@ -772,6 +809,9 @@ fn record_materialize_failure(
         "could not grant {}: {reason}",
         id.display_escaped()
     ));
+    if id.kind == ItemKind::Workflow {
+        scanned.workflow_folders.remove(&id.name);
+    }
     scanned.items.insert(
         id.clone(),
         scan::ScannedItem::Unreadable {
