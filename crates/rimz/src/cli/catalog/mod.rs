@@ -5,7 +5,7 @@ pub(crate) mod classify;
 mod tests;
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -266,6 +266,19 @@ fn extract_args(cmd: &Command, path: &[&str]) -> Vec<ArgSpec> {
         .get_arguments()
         .filter(|arg| !arg.is_hide_set() && !is_synthetic_arg(arg) && !is_root_global(arg))
         .collect();
+    let visible_ids: HashSet<&str> = visible.iter().map(|arg| arg.get_id().as_str()).collect();
+    let single_member_required: HashSet<&str> = cmd
+        .get_groups()
+        .filter(|group| group.is_required_set())
+        .filter_map(|group| {
+            let mut members = group
+                .get_args()
+                .map(|id| id.as_str())
+                .filter(|id| visible_ids.contains(id));
+            let only = members.next()?;
+            members.next().is_none().then_some(only)
+        })
+        .collect();
 
     let mut bool_by_long: HashMap<&str, String> = HashMap::new();
     for arg in &visible {
@@ -350,7 +363,8 @@ fn extract_args(cmd: &Command, path: &[&str]) -> Vec<ArgSpec> {
             help,
             value_name,
             positional_index,
-            required: arg.is_required_set(),
+            required: arg.is_required_set()
+                || single_member_required.contains(arg.get_id().as_str()),
             multiple,
             takes_value: arg_takes_value,
             default,
