@@ -3059,6 +3059,34 @@ fn trust_coverage_gate_catches_split_rimz_joins_and_raw_definition_helpers() {
             "unallowlisted repo_definition_files call",
             "fn f(p: &Path) { let _ = repo_definition_files(p, p); }\n",
         ),
+        (
+            "format macro expression argument",
+            "fn f(p: &Path) { let _ = format!(\"{}\", p.join(\".rimz/config.toml\").display()); }\n",
+        ),
+        (
+            "vec macro expression argument",
+            "fn f(p: &Path) { let _ = vec![p.join(\".rimz/workflows\")]; }\n",
+        ),
+        (
+            "macro expression using dot_rimz local",
+            "fn f(p: &Path) {\n    let dot_rimz = p.join(\".rimz\");\n    let _ = format!(\"{}\", dot_rimz.join(\"agents\").display());\n}\n",
+        ),
+        (
+            "non-comma-expr macro fallback join",
+            "fn f(p: &Path) { let _ = vec![p.join(\".rimz/workflows\"); 2]; }\n",
+        ),
+        (
+            "non-comma-expr macro fallback raw reader call",
+            "fn f(p: &Path) { custom_macro!(raw => read_repo_config_text(p, p)); }\n",
+        ),
+        (
+            "impl associated const",
+            "struct C;\nimpl C {\n    const REL: &str = \".rimz/config.toml\";\n}\n",
+        ),
+        (
+            "trait associated const",
+            "trait T {\n    const REL: &str = \".rimz/workflows\";\n}\n",
+        ),
     ] {
         std::fs::write(&rogue, source).unwrap();
         let err = trust::ensure_trust_covers_repo_inputs(&root, &files)

@@ -727,6 +727,16 @@ fn pat_binding_ident(pat: &syn::Pat) -> Option<String> {
     }
 }
 
+fn trait_item_attrs(item: &syn::TraitItem) -> &[syn::Attribute] {
+    match item {
+        syn::TraitItem::Const(i) => &i.attrs,
+        syn::TraitItem::Fn(i) => &i.attrs,
+        syn::TraitItem::Type(i) => &i.attrs,
+        syn::TraitItem::Macro(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
 struct RawRepoInputVisitor<'a> {
     path: &'a Path,
     dot_rimz_locals: BTreeSet<String>,
@@ -773,7 +783,66 @@ impl<'ast> Visit<'ast> for RawRepoInputVisitor<'_> {
         if is_cfg_test_only(impl_item_attrs(item)) {
             return;
         }
+        if let syn::ImplItem::Const(item_const) = item
+            && let Some(lit) = string_lit(&item_const.expr)
+            && is_repo_input_rel_path(&lit)
+        {
+            self.record(item_const.expr.span().start().line, &lit);
+        }
         visit::visit_impl_item(self, item);
+    }
+
+    fn visit_trait_item(&mut self, item: &'ast syn::TraitItem) {
+        if is_cfg_test_only(trait_item_attrs(item)) {
+            return;
+        }
+        if let syn::TraitItem::Const(item_const) = item
+            && let Some((_, expr)) = &item_const.default
+            && let Some(lit) = string_lit(expr)
+            && is_repo_input_rel_path(&lit)
+        {
+            self.record(expr.span().start().line, &lit);
+        }
+        visit::visit_trait_item(self, item);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if let Ok(exprs) = mac.parse_body_with(
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+        ) {
+            for expr in &exprs {
+                self.visit_expr(expr);
+            }
+            return;
+        }
+        let compact: String = mac
+            .tokens
+            .to_string()
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        let line = mac.path.span().start().line;
+        for name in RAW_REPO_READER_FNS {
+            let needle = format!("{name}(");
+            if compact.contains(&needle) {
+                self.record(line, &needle);
+            }
+        }
+        for sub in REPO_INPUT_SUBPATHS {
+            for pattern in [
+                format!(".join(\".rimz/{sub}\")"),
+                format!(".push(\".rimz/{sub}\")"),
+                format!(".join(\".rimz/{sub}/"),
+                format!(".push(\".rimz/{sub}/"),
+                format!("=\".rimz/{sub}\""),
+                format!(".join(\".rimz\").join(\"{sub}\")"),
+                format!(".join(\".rimz\").push(\"{sub}\")"),
+            ] {
+                if compact.contains(&pattern) {
+                    self.record(line, &pattern);
+                }
+            }
+        }
     }
 
     fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
