@@ -102,8 +102,8 @@ fn resolve_limit(task: &str, raw_override: Option<&str>) -> Result<Option<Durati
 fn task_budget(task: &str) -> Option<Duration> {
     match task {
         "sandbox" | "screenshot" => None,
-        "atlas" | "ci" | "checks" | "cross-check" | "lint" | "test" | "stress" | "test-archive"
-        | "coverage" | "perf" | "semver" | "dist" | "install" | "install-dev"
+        "atlas" | "capture" | "ci" | "checks" | "cross-check" | "lint" | "test" | "stress"
+        | "test-archive" | "coverage" | "perf" | "semver" | "dist" | "install" | "install-dev"
         | "install-system" | "stage-install" | "profile-build" | "sample-trim" => Some(LONG_BUDGET),
         _ => Some(DEFAULT_BUDGET),
     }
@@ -157,6 +157,7 @@ mod tests {
         assert_eq!(task_budget("coverage"), Some(LONG_BUDGET));
         assert_eq!(task_budget("stress"), Some(LONG_BUDGET));
         assert_eq!(task_budget("sample-trim"), Some(LONG_BUDGET));
+        assert_eq!(task_budget("capture"), Some(LONG_BUDGET));
     }
 
     #[test]

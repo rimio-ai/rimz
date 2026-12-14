@@ -1,0 +1,818 @@
+adapter = "opencode"
+display_name = "OpenCode"
+citation_doc = "docs/externals/agent-adapter/opencode-reference.md"
+default_citation_anchors = [
+  "#opencode-2-plugins-and-runtime",
+  "#opencode-2-events-and-http",
+  "#opencode-2-storage-and-credentials",
+]
+
+[binary]
+program = "opencode"
+search_paths = ["~/.opencode/bin/opencode"]
+version_args = ["--version"]
+
+[isolation]
+provider_home_rel = ".local/share/opencode"
+scratch_root = "tmp"
+init_git = true
+config_root = "home"
+config_path = ".config/opencode/opencode.json"
+real_home_leak_dirs = [
+  ".opencode",
+  ".local/share/opencode",
+  ".config/opencode",
+  ".cache/opencode",
+  ".local/state/opencode",
+]
+leak_ignore_dirs = ["log"]
+leak_ignore_files = ["opencode.db-shm", "opencode.db-wal"]
+
+[isolation.base_env]
+OPENCODE_DISABLE_AUTOUPDATE = "1"
+RIMZ_WORKSPACE_ID = "ws_capture"
+
+[[isolation.seed_files]]
+root = "home"
+path = ".config/opencode/opencode.json"
+content = "{\"update\":\"disable\",\"model\":\"opencode/deepseek-v4.1-flash-free#low\"}\n"
+
+[credentials]
+env_var = "RIMZ_CAPTURE_OPENCODE_DB"
+mode = "sqlite_credential_scrub_refresh"
+dest_root = "home"
+db_rel_path = ".local/share/opencode/opencode.db"
+init_commands = [["{{provider_bin}}", "auth", "list", "--standalone"]]
+table = "credential"
+scrub_json_fields = ["refresh", "refresh_token", "refreshToken"]
+scrub_placeholder = "revoked-capture-placeholder"
+forbid_logout = true
+
+[hooks]
+install_command = ["hooks", "install", "opencode"]
+route = "rimz_bin_env"
+forward_to_rimz = true
+shim_name = "rimz-opencode-shim"
+expected_installed_files = [
+  ".config/opencode/plugins/rimz/index.ts",
+  ".config/opencode/plugins/rimz/tui.ts",
+]
+
+[[hooks.snapshot_files]]
+root = "home"
+glob = ".local/share/opencode/opencode.db"
+kind = "sqlite"
+
+[drive]
+cols = 140
+rows = 40
+default_args = ["--standalone", "--auto"]
+dry_run_args = ["--standalone"]
+exit_hold_ms = 1000
+ready_pane = "Ask anything"
+ready_timeout_secs = 30
+ready_settle_ms = 1500
+quit_text = "/exit"
+dry_run_timeout_secs = 15
+
+[builder]
+workspace = "/workspace/sample"
+keep_prompts = true
+id_prefixes = ["ses", "msg", "prt", "per", "que", "tool", "call", "prj", "org", "usr", "user", "cred", "frm"]
+workspace_literal_fields = ["cwd", "worktree_path", "directory", "worktree"]
+
+[[builder.sqlite_files]]
+root = "home"
+path = ".local/share/opencode/opencode.db"
+include_tables = [
+  "project",
+  "session_v2",
+  "session_message",
+  "session_part",
+  "permission",
+  "credential",
+]
+credential_table = "credential"
+json_columns = ["data", "value"]
+workspace_literal_columns = ["directory", "worktree"]
+
+[[scenarios]]
+slug = "turn_starts"
+citation_note = "deepseek-v4.1-flash-free#low; chat_message before reply"
+steps = [
+  { action = "send_text", text = "Reply with the single word hello." },
+  { action = "wait_hook", event = "chat_message", after_last = true, timeout_secs = 30 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "turn_ends"
+citation_note = "deepseek-v4.1-flash-free#low; full turn ending in session_idle"
+steps = [
+  { action = "send_text", text = "Reply with the single word OK." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "permission_waiting"
+citation_note = "deepseek-v4.1-flash-free#low; explicit bash ask policy held"
+replace_default_args = true
+extra_args = ["--standalone"]
+steps = [
+  { action = "send_text", text = "Run the shell command `echo hello-permission`." },
+  { action = "wait_hook", event = "permission_ask", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "held" },
+  { action = "truncate_after" },
+]
+[scenarios.config_json_merge]
+permission = { bash = "ask" }
+
+[[scenarios]]
+slug = "question_waiting"
+citation_note = "deepseek-v4.1-flash-free#low; preceding context sentence then structured question held"
+steps = [
+  { action = "send_text", text = "Write one short sentence noting we are choosing between Postgres and SQLite." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "Now call the question tool asking whether to use Postgres or SQLite with short descriptions for both options." },
+  { action = "wait_hook", event = "question_ask", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "held" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "context_fill"
+citation_note = "deepseek-v4.1-flash-free#low; two turns warming and hitting prompt cache"
+steps = [
+  { action = "send_text", text = "Read README.md and summarize it in two sentences." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "Read README.md again and tell me its line count." },
+  { action = "wait_hook", event = "tool_after", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "mid_turn_steer"
+citation_note = "deepseek-v4.1-flash-free#low; steer while sleep 5 shell runs"
+steps = [
+  { action = "send_text", text = "Run the shell command `sleep 5 && echo step1` and report the output." },
+  { action = "wait_hook", event = "chat_message", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 2500 },
+  { action = "send_text", text = "Also mention the word steered." },
+  { action = "wait_hook", event = "chat_message", after_last = true, timeout_secs = 30 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "turn_error"
+requires_credentials = false
+citation_note = "invalid OPENAI_API_KEY triggers session_error(provider.auth)"
+steps = [
+  { action = "send_text", text = "Reply with OK." },
+  { action = "wait_hook", event = "session_error", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "snapshot", label = "errored" },
+  { action = "truncate_after" },
+]
+[scenarios.extra_env]
+OPENAI_API_KEY = "invalid"
+[scenarios.config_json_merge]
+model = "openai/gpt-5"
+
+[[scenarios]]
+slug = "turn_limit"
+citation_note = "deepseek-v4.1-flash-free#low with agents.build.steps = 1"
+steps = [
+  { action = "send_text", text = "Read a.txt first, then in a separate step read b.txt and combine them." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"a.txt" = "alpha\n"
+"b.txt" = "beta\n"
+[scenarios.config_json_merge]
+agents = { build = { steps = 1 } }
+
+[[scenarios]]
+slug = "denial_vs_interrupt"
+citation_note = "Escape interrupt during slow shell then invalid OpenAI model error"
+steps = [
+  { action = "send_text", text = "Run the shell command `sleep 15 && echo done`." },
+  { action = "wait_hook", event = "chat_message", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 2500 },
+  { action = "send_keys", keys = ["Escape", "Escape"] },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 30 },
+  { action = "snapshot", label = "interrupted" },
+  { action = "send_text", text = "/models", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "GPT-5", submit = false, record_prompt = false },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["Enter", "Enter"] },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Reply with OK." },
+  { action = "wait_hook", event = "session_error", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "snapshot", label = "errored" },
+  { action = "truncate_after" },
+]
+[scenarios.extra_env]
+OPENAI_API_KEY = "invalid"
+
+[[scenarios]]
+slug = "pre_tool_progress"
+citation_note = "deepseek-v4.1-flash-free#low; snapshot running session_part before tool_after"
+steps = [
+  { action = "send_text", text = "Run the shell command `sleep 10 && echo done`." },
+  { action = "wait_sqlite", root = "home", path = ".local/share/opencode/opencode.db", sql = "SELECT COUNT(*) FROM session_part WHERE type = 'tool'", timeout_secs = 45 },
+  { action = "snapshot", label = "running_tool" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "tool_progress"
+citation_note = "deepseek-v4.1-flash-free#low; read notes.txt, edit it, and finish"
+steps = [
+  { action = "send_text", text = "Read notes.txt, edit it to add `line three`, then read it again and reply DONE." },
+  { action = "wait_hook", event = "tool_after", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"notes.txt" = "line one\nline two\n"
+
+[[scenarios]]
+slug = "tool_loop"
+citation_note = "deepseek-v4.1-flash-free#low; consecutive identical read notes.txt calls"
+steps = [
+  { action = "send_text", text = "Call read on notes.txt twice in a row with the exact same arguments and then reply DONE." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"notes.txt" = "sample loop line\n"
+
+[[scenarios]]
+slug = "manual_compact"
+citation_note = "deepseek-v4.1-flash-free#low; /compact after reading notes"
+steps = [
+  { action = "send_text", text = "Read notes.txt and summarize it briefly." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "/compact", record_prompt = false },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "compacted" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"notes.txt" = "alpha beta gamma delta epsilon\nzeta eta theta iota kappa\n"
+
+[[scenarios]]
+slug = "clean_exit"
+citation_note = "deepseek-v4.1-flash-free#low; /exit emits session_ended"
+steps = [
+  { action = "send_text", text = "Reply with the single word OK." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_hook", event = "session_ended", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "fresh_clear"
+citation_note = "deepseek-v4.1-flash-free#low; /clear starts fresh session id"
+steps = [
+  { action = "send_text", text = "Reply with the single word first." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "/clear", record_prompt = false },
+  { action = "sleep", ms = 1000 },
+  { action = "send_text", text = "Reply with the single word second." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "same_pane_fork"
+citation_note = "deepseek-v4.1-flash-free#low; /fork then prompt in fork"
+steps = [
+  { action = "send_text", text = "Reply with the single word origin." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "/fork", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "sleep", ms = 1000 },
+  { action = "send_text", text = "Reply with the single word forked." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "conversation_rewind"
+citation_note = "deepseek-v4.1-flash-free#low; /undo writes session_v2.revert then replacement turn"
+steps = [
+  { action = "send_text", text = "Reply with the single word ONE." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "/undo", record_prompt = false },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "reverted" },
+  { action = "send_keys", keys = ["C-u"] },
+  { action = "send_text", text = "Reply with the single word TWO." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "model_switch"
+citation_note = "deepseek-v4.1-flash-free#low switched via /models to hy4-flash-free"
+steps = [
+  { action = "send_text", text = "Reply with the single word one." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "/models", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Hy4", submit = false, record_prompt = false },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["Enter", "Enter"] },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "Reply with the single word two." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "session_title"
+citation_note = "deepseek-v4.1-flash-free#low; /rename sets explicit session_updated title"
+steps = [
+  { action = "send_text", text = "Reply with the single word OK." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "/rename Custom Audit Session", record_prompt = false },
+  { action = "wait_hook", event = "session_updated", contains = "Custom Audit Session", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 800 },
+  { action = "snapshot", label = "renamed" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "outside_rimz_spend"
+mode = "headless"
+install_hooks = false
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "hookless opencode run --standalone outside sample workspace"
+steps = [
+  { action = "run_headless", workspace = "outside", args = ["run", "--standalone", "--model", "opencode/deepseek-v4.1-flash-free", "Reply with the single word outside."], timeout_secs = 120 },
+]
+
+[[scenarios]]
+slug = "spend_project_origin"
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "TUI turn in workspace plus headless run in other cwd sharing one opencode.db"
+steps = [
+  { action = "send_text", text = "Reply with the single word ALPHA." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+  { action = "run_headless", workspace = "outside", args = ["run", "--standalone", "--model", "opencode/deepseek-v4.1-flash-free", "Reply with the single word BETA."], timeout_secs = 120 },
+  { action = "snapshot", label = "final" },
+]
+
+[[scenarios]]
+slug = "signed_out"
+real_login = true
+keep_credential = true
+citation_note = "signed-in turn + Go probes followed by fresh credential-free DB snapshot (no logout)"
+steps = [
+  { action = "send_text", text = "Reply with the single word OK." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "snapshot", label = "signed_in" },
+  { action = "http_probe", url = "https://opencode.ai/zen/go/v1/usage", org_header = "x-opencode-org-id", timeout_secs = 10 },
+  { action = "http_probe", url = "https://opencode.ai/console/api/go/status", org_header = "x-org-id", status_date_keys = ["resetAt", "updatedAt", "createdAt", "accessEndedAt"], timeout_secs = 10 },
+  { action = "snapshot_credential_free_db", label = "signed_out_db" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "lapsed_subscription"
+real_login = true
+mode = "probe"
+install_hooks = false
+keep_credential = true
+citation_note = "staged scrubbed OAuth DB plus read-only Go usage/status HTTP probes"
+steps = [
+  { action = "snapshot", label = "oauth_db" },
+  { action = "http_probe", url = "https://opencode.ai/zen/go/v1/usage", org_header = "x-opencode-org-id", timeout_secs = 10 },
+  { action = "http_probe", url = "https://opencode.ai/console/api/go/status", org_header = "x-org-id", status_date_keys = ["resetAt", "updatedAt", "createdAt", "accessEndedAt"], timeout_secs = 10 },
+]
+
+[[scenarios]]
+slug = "ask_answered"
+citation_note = "deepseek-v4.1-flash-free#low; hold question_ask then select Postgres with Enter"
+steps = [
+  { action = "send_text", text = "Call the question tool asking me to pick between Postgres and SQLite." },
+  { action = "wait_hook", event = "question_ask", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "question_replied", after_last = true, timeout_secs = 30 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "edit_permission"
+citation_note = "deepseek-v4.1-flash-free#low; explicit edit ask policy held"
+replace_default_args = true
+extra_args = ["--standalone"]
+steps = [
+  { action = "send_text", text = "Read notes.txt and edit it to replace `old value` with `new value`." },
+  { action = "wait_hook", event = "permission_ask", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "held" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"notes.txt" = "old value\n"
+[scenarios.config_json_merge]
+permission = { edit = "ask" }
+
+[[scenarios]]
+slug = "network_permission"
+citation_note = "deepseek-v4.1-flash-free#low; explicit webfetch ask policy held"
+replace_default_args = true
+extra_args = ["--standalone"]
+steps = [
+  { action = "send_text", text = "Use webfetch to fetch https://example.com and tell me the title." },
+  { action = "wait_hook", event = "permission_ask", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "held" },
+  { action = "truncate_after" },
+]
+[scenarios.config_json_merge]
+permission = { webfetch = "ask" }
+
+[[scenarios]]
+slug = "plan_approval"
+citation_note = "deepseek-v4.1-flash-free#low; Shift+Tab into Plan mode -> session_idle(plan_proposed)"
+steps = [
+  { action = "send_keys", keys = ["BTab"] },
+  { action = "sleep", ms = 600 },
+  { action = "send_text", text = "Propose a brief two-step plan to update README.md and present it for approval. Do not call the question tool." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 800 },
+  { action = "snapshot", label = "plan_held" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"README.md" = "# Demo\n"
+
+[[scenarios]]
+slug = "multi_question"
+citation_note = "deepseek-v4.1-flash-free#low; single question call with single-choice + multi-select"
+steps = [
+  { action = "send_text", text = "Call the question tool once with two questions: first a single-choice database question (Postgres/SQLite), second a multi-select features question (Auth/Metrics/Cache)." },
+  { action = "wait_hook", event = "question_ask", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "held" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "unrelated_tool_wait"
+citation_note = "deepseek-v4.1-flash-free#low; parallel gated edit + allowed sleep shell"
+replace_default_args = true
+extra_args = ["--standalone"]
+steps = [
+  { action = "send_text", text = "In one response, run two parallel tool calls: edit notes.txt replacing before with after, and run bash `sleep 2 && echo ok`." },
+  { action = "wait_hook", event = "permission_ask", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "tool_after", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "held_after_unrelated" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"notes.txt" = "before\n"
+[scenarios.config_json_merge]
+permission = { edit = "ask", bash = "allow" }
+
+[[scenarios]]
+slug = "parked_keeps_ask"
+citation_note = "deepseek-v4.1-flash-free#low with OPENCODE_FLAGS=full_codemode; background execute raises ask while parent idles"
+replace_default_args = true
+extra_args = ["--standalone"]
+steps = [
+  { action = "send_text", text = "Run an execute call with background:true that invokes bash `echo parked-ask`, then end your turn immediately." },
+  { action = "wait_hook", event = "permission_ask", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "parked_with_ask" },
+  { action = "truncate_after" },
+]
+[scenarios.extra_env]
+OPENCODE_FLAGS = "full_codemode"
+[scenarios.config_json_merge]
+permission = { bash = "ask" }
+
+[[scenarios]]
+slug = "child_permission"
+citation_note = "deepseek-v4.1-flash-free#low; custom worker child raises gated shell permission"
+replace_default_args = true
+extra_args = ["--standalone"]
+steps = [
+  { action = "send_text", text = "Delegate to the `worker` subagent to run bash `echo child-perm`." },
+  { action = "wait_pane", contains = "Permission", timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "child_perm_held" },
+  { action = "truncate_after" },
+]
+[scenarios.config_json_merge]
+permission = { bash = "ask" }
+agent = { worker = { mode = "subagent", description = "Shell worker" } }
+
+[[scenarios]]
+slug = "child_question"
+citation_note = "deepseek-v4.1-flash-free#low; custom asker child raises question in pane"
+steps = [
+  { action = "send_text", text = "Delegate to the `asker` subagent to call the question tool asking Red or Blue." },
+  { action = "wait_hook", event = "SubagentStart", after_last = true, timeout_secs = 60 },
+  { action = "wait_sqlite", root = "home", path = ".local/share/opencode/opencode.db", sql = "SELECT COUNT(*) FROM session_part WHERE type = 'tool' AND json_valid(data) AND json_extract(data, '$.name') = 'question'", timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "snapshot", label = "child_q_held" },
+  { action = "truncate_after" },
+]
+[scenarios.config_json_merge]
+agent = { asker = { mode = "subagent", description = "Question asker" } }
+
+[[scenarios]]
+slug = "native_subagent"
+citation_note = "deepseek-v4.1-flash-free#low; explore subagent reads notes.txt"
+steps = [
+  { action = "send_text", text = "Delegate to the `explore` subagent to read notes.txt and report its contents. Do not read notes.txt directly in the parent." },
+  { action = "wait_hook", event = "session_idle", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1200 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"notes.txt" = "EXPLORE_NOTE_TOKEN\n"
+
+[[scenarios]]
+slug = "interrupted_subagent"
+citation_note = "deepseek-v4.1-flash-free#low; cancel running worker child via picker Down + C-d"
+steps = [
+  { action = "send_text", text = "Delegate to the `worker` subagent to run bash `sleep 25 && echo child_done`." },
+  { action = "wait_sqlite", root = "home", path = ".local/share/opencode/opencode.db", sql = "SELECT COUNT(*) FROM session_v2 WHERE parent_id IS NOT NULL", timeout_secs = 45 },
+  { action = "sleep", ms = 1500 },
+  { action = "send_keys", keys = ["Down", "C-d"] },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "interrupted" },
+  { action = "truncate_after" },
+]
+[scenarios.config_json_merge]
+agent = { worker = { mode = "subagent", description = "Slow worker" } }
+
+[[scenarios]]
+slug = "child_lifecycle_states"
+citation_note = "deepseek-v4.1-flash-free#low; nested worker reads large file, compacts, asks shell, spawns leaf, parks, wakes"
+replace_default_args = true
+extra_args = ["--standalone"]
+steps = [
+  { action = "send_text", text = "Delegate to `worker` to read README.md, run bash `echo stage`, spawn `leaf` to sleep 6, end its turn while leaf runs, and reply after leaf wakes it." },
+  { action = "wait_pane", contains = "Permission", timeout_secs = 90 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "session_idle", min_count = 2, after_last = true, timeout_secs = 120 },
+  { action = "sleep", ms = 1200 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+[scenarios.config_json_merge]
+permission = { bash = "ask" }
+compaction = { auto = true, background = false, buffer = 192000 }
+agent = { worker = { mode = "subagent", description = "Lifecycle worker" }, leaf = { mode = "subagent", description = "Leaf worker" } }
+
+[[scenarios]]
+slug = "child_stop_outcome"
+citation_note = "deepseek-v4.1-flash-free#low explore child + unavailable openai/gpt-5 broken child"
+steps = [
+  { action = "send_text", text = "Call the subagent tool twice: first with agent 'explore' and description 'Read notes' to read notes.txt, and second with agent 'broken' and description 'Check broken model' asking it to reply OK. Report both outcomes." },
+  { action = "wait_hook", event = "SubagentStop", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"notes.txt" = "CHILD_OUTCOME_OK\n"
+[scenarios.config_json_merge]
+agent = { broken = { mode = "subagent", description = "Broken route child", model = "openai/gpt-5" } }
+
+[[scenarios]]
+slug = "child_compaction"
+citation_note = "deepseek-v4.1-flash-free#low; reader child auto-compacts with buffer 192000 without parent compacting"
+steps = [
+  { action = "send_text", text = "Delegate to `reader` to read README.md in full and summarize it in two steps." },
+  { action = "wait_hook", event = "session_idle", min_count = 2, after_last = true, timeout_secs = 120 },
+  { action = "sleep", ms = 1200 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+[scenarios.config_json_merge]
+compaction = { auto = true, background = false, buffer = 192000 }
+agent = { reader = { mode = "subagent", description = "Large file reader" } }
+
+[[scenarios]]
+slug = "parent_parked_child"
+citation_note = "deepseek-v4.1-flash-free#low; async worker sleep 6 parks parent then wakes"
+steps = [
+  { action = "send_text", text = "Spawn `worker` asynchronously to run bash `sleep 6 && echo child_done` and end your turn immediately while it runs." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+[scenarios.config_json_merge]
+agent = { worker = { mode = "subagent", description = "Async worker" } }
+
+[[scenarios]]
+slug = "background_shells"
+citation_note = "deepseek-v4.1-flash-free#low; background bash sleep 5 parks then wakes"
+steps = [
+  { action = "send_text", text = "Run bash `sleep 5 && echo bg_done` with background:true and immediately end your turn." },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "background_script"
+citation_note = "deepseek-v4.1-flash-free#low with OPENCODE_FLAGS=full_codemode; >30s execute script with gated shell ask"
+replace_default_args = true
+extra_args = ["--standalone"]
+steps = [
+  { action = "send_text", text = "Use the execute tool to run a script that sleeps 32 seconds and then runs bash `echo script_done`." },
+  { action = "wait_hook", event = "permission_ask", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.extra_env]
+OPENCODE_FLAGS = "full_codemode"
+[scenarios.config_json_merge]
+permission = { bash = "ask" }
+
+[[skip]]
+slug = "session_startup"
+reason = "OpenCode emits no pre-prompt session_created hook or DB row on bare TUI startup"
+
+[[skip]]
+slug = "resume_session"
+reason = "OpenCode standalone --session resume emits no pre-prompt hook or DB update"
+
+[[skip]]
+slug = "resume_clears_ask"
+reason = "OpenCode standalone --session resume emits no pre-prompt hook to clear a prior ask"
+
+[[skip]]
+slug = "side_question"
+reason = "OpenCode /btw answers inline with no hook frame or new DB rows"
+
+[[skip]]
+slug = "compact_rotation"
+reason = "OpenCode /compact compacts in place on the same session id"
+
+[[skip]]
+slug = "subagent_turn_dedup"
+reason = "OpenCode native child sessions start fresh without replaying parent turns"
+
+[[skip]]
+slug = "error_retires_ask"
+reason = "no reliable live mid-stream provider fault while an ask is open"
+
+[[skip]]
+slug = "thinking_mode"
+reason = "OpenCode model catalog exposes named effort variants rather than binary thinking"
+
+[[skip]]
+slug = "account_status"
+reason = "requires an active paid OpenCode Go subscription login"
+
+[[skip]]
+slug = "billing_mode"
+reason = "requires both an active subscription login and API-key login"
+
+[[skip]]
+slug = "other_rate_window"
+reason = "OpenCode Go probe exposes no non-5h/non-7d timed quota window"
+
+[[skip]]
+slug = "credential_switch"
+reason = "requires two distinct real accounts switched under one login home"
+
+[[skip]]
+slug = "hookless_turn_error"
+reason = "OpenCode terminal errors emit session_error hooks rather than hookless errors"
+
+[[skip]]
+slug = "hookless_review"
+reason = "OpenCode terminal completions emit session_idle hooks"
+
+[[skip]]
+slug = "no_request_alert"
+reason = "OpenCode does not record pre-request stalls for no-request alerts"
+
+[[skip]]
+slug = "fast_mode_toggle"
+reason = "OpenCode uses separate model IDs rather than a live fast-mode toggle"
+
+[[skip]]
+slug = "usage_limit_pause"
+reason = "OpenCode plugin does not subscribe to retry/rate-limit pause events"
+
+[[skip]]
+slug = "overload_pause"
+reason = "OpenCode plugin does not subscribe to overload retry events"
+
+[[skip]]
+slug = "late_tool_after_stop"
+reason = "OpenCode tool hooks do not forward a turn_id"
+
+[[skip]]
+slug = "safety_outage_pause"
+reason = "OpenCode has no safety-classifier outage approval pause"
+
+[[skip]]
+slug = "default_window_fill"
+reason = "OpenCode reports per-model context windows rather than a fallback default"
+
+[[skip]]
+slug = "model_sub_limit"
+reason = "OpenCode Console does not expose model-scoped sub-limits"
+
+[[skip]]
+slug = "gateway_spend_limit"
+reason = "OpenCode Console gateway limits are monthly rather than durationless spend limits"
+
+[[skip]]
+slug = "extra_credits"
+reason = "OpenCode does not expose paid extra-credits balance telemetry"
+
+[[skip]]
+slug = "auto_review_permission"
+reason = "OpenCode uses static permission policies without auto-review"
+
+[[skip]]
+slug = "queued_questions"
+reason = "OpenCode question tool blocks synchronously until answered"
+
+[[skip]]
+slug = "untrusted_folder"
+reason = "OpenCode has no folder-trust gate"
+
+[[skip]]
+slug = "untrusted_hooks"
+reason = "OpenCode has no hook-trust consent gate"
+
+[[skip]]
+slug = "detail_free_question"
+reason = "OpenCode question tool requires structured question text and options"
+
+[[skip]]
+slug = "child_clears_wait"
+reason = "OpenCode child asks are keyed under the child session rather than the parent"

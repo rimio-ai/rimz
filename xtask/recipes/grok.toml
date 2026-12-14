@@ -1,0 +1,828 @@
+adapter = "grok"
+display_name = "Grok Build"
+citation_doc = "docs/externals/agent-adapter/grok-reference.md"
+default_citation_anchors = [
+  "#common-input-envelope",
+  "#event-catalog",
+  "#turn-end-reports-and-notifications",
+  "#stdin-json-payload",
+  "#sidecar-files-and-sessionsqlite",
+]
+
+[binary]
+program = "grok"
+search_paths = ["~/.grok/bin/grok"]
+version_args = ["--version"]
+
+[isolation]
+provider_home_rel = ".grok"
+provider_home_env = "GROK_HOME"
+scratch_root = "tmp"
+init_git = true
+config_root = "provider_home"
+config_path = "config.toml"
+real_home_leak_dirs = [".grok"]
+leak_ignore_dirs = ["daemon-logs", "logs", "managed-skills", "repl", "runtime"]
+leak_ignore_files = [
+  "daemon-*.sock",
+  "daemon-*.sock.lock",
+  "daemon-*.remote-settings.json",
+  "*.sqlite-shm",
+  "*.sqlite-wal",
+  "statsig-bootstrap.json",
+  "statsig-bootstrap-anonymous.json",
+  "statsig-unify-card-copy-anonymous.json",
+]
+
+[isolation.trust_file]
+root = "provider_home"
+path = "trusted_folders.toml"
+template = "[folders.\"{{workspace}}\"]\ntrusted = true\ndecided_at = 1797033600\n"
+mode = 384
+
+[credentials]
+env_var = "RIMZ_CAPTURE_GROK_AUTH"
+mode = "env_path_in_place"
+target_env = "GROK_AUTH_PATH"
+forbid_logout = true
+forbidden_scratch_files = ["auth.json"]
+
+[hooks]
+install_command = ["hooks", "install", "grok"]
+route = "path_shim"
+forward_to_rimz = false
+shim_name = "rimz"
+expected_installed_files = ["hooks/rimz.json", "config.toml"]
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "agent-host/sessions/*/meta.json"
+kind = "file"
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "agent-host/sessions/*/usage.json"
+kind = "file"
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "agent-host/sessions/*/grok-session-*"
+kind = "file"
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "agent-host/sessions/*/grok-fork"
+kind = "file"
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "agent-host/sessions/*/grok-side-*"
+kind = "file"
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "agent-host/sessions/*/grok-unopened-fork"
+kind = "file"
+
+[[hooks.snapshot_files]]
+root = "provider_home"
+glob = "agent-host/grok-task-depths/*"
+kind = "file"
+
+[drive]
+cols = 120
+rows = 35
+default_args = [
+  "--model",
+  "grok-4.6",
+  "--reasoning-effort",
+  "low",
+  "--permission-mode",
+  "default",
+]
+dry_run_args = [
+  "--model",
+  "grok-4.6",
+  "--reasoning-effort",
+  "low",
+  "--permission-mode",
+  "default",
+]
+exit_hold_ms = 1000
+ready_hook = "SessionStart"
+ready_timeout_secs = 45
+ready_settle_ms = 500
+quit_text = "/quit"
+dry_run_timeout_secs = 15
+
+[builder]
+workspace = "/workspace/sample"
+transcript_globs = [
+  "agent-host/projects/*/agent-transcripts/*/*.jsonl",
+  "agent-host/projects/*/agent-transcripts/*/subagents/*/*.jsonl",
+]
+transcript_channel = "transcript"
+file_globs = [
+  "agent-host/sessions/*/meta.json",
+  "agent-host/sessions/*/usage.json",
+  "agent-host/sessions/*/grok-session-*",
+  "agent-host/sessions/*/grok-fork",
+  "agent-host/sessions/*/grok-side-*",
+  "agent-host/sessions/*/grok-unopened-fork",
+  "agent-host/grok-task-depths/*",
+]
+dedup_statusline = true
+keep_prompts = false
+id_prefixes = ["toolu", "call", "req", "msg"]
+workspace_slug_replace = true
+workspace_literal_fields = [
+  "cwd",
+  "workspaceRoot",
+  "workspacePaths",
+  "worktree_path",
+  "directory",
+]
+
+[[scenarios]]
+slug = "turn_starts"
+citation_note = "grok-4.6, effort low, default mode; truncated while running before Stop"
+steps = [
+  { action = "send_text", text = "Explain in two short paragraphs how atomic file writes work on Linux." },
+  { action = "wait_hook", event = "UserPromptSubmit", after_last = true, timeout_secs = 30 },
+  { action = "wait_statusline", after_last = true, timeout_secs = 15 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "turn_ends"
+citation_note = "grok-4.6, effort low, default mode"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "permission_waiting"
+citation_note = "grok-4.6, effort low, default mode; shell permission held"
+steps = [
+  { action = "send_text", text = "Use your shell tool (not a file write tool) to run the exact command `echo probe > {{workspace}}/probe.txt` right now." },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "question_waiting"
+citation_note = "grok-4.6, effort low, default mode; question ask held"
+steps = [
+  { action = "send_text", text = "First write one short sentence about choosing a config format, then call ask_user_question with labeled JSON and YAML options." },
+  { action = "wait_hook", event = "Notification", contains = "elicitation_dialog", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "context_fill"
+citation_note = "grok-4.6, effort low, default mode; two turns warming and hitting prompt cache"
+steps = [
+  { action = "send_text", text = "Explain in three short paragraphs how prompt caching works." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "send_text", text = "Summarize your previous answer in five words." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "session_startup"
+citation_note = "grok-4.6, effort low; pre-prompt SessionStart"
+steps = [
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "resume_session"
+citation_note = "grok-4.6, effort low; quit then --resume <session_id>"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_hook", event = "SessionEnd", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 15 },
+  { action = "restart", args = ["--resume", "{{session_id}}"] },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "mid_turn_steer"
+citation_note = "grok-4.6, effort low, bypassPermissions; steering while bash sleeps"
+replace_default_args = true
+extra_args = [
+  "--model",
+  "grok-4.6",
+  "--reasoning-effort",
+  "low",
+  "--permission-mode",
+  "bypassPermissions",
+]
+steps = [
+  { action = "send_text", text = "Run the shell command `sleep 6 && echo step1` and report the output." },
+  { action = "wait_hook", event = "UserPromptSubmit", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 2500 },
+  { action = "send_text", text = "Also include the word steered in your reply.", submit = true, delay_ms = 200 },
+  { action = "sleep", ms = 1100 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "denial_vs_interrupt"
+citation_note = "grok-4.6, effort low; Ctrl+C interrupt followed by declined permission"
+steps = [
+  { action = "send_text", text = "Write a numbered list of 80 historical inventions with one sentence each." },
+  { action = "wait_hook", event = "UserPromptSubmit", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1500 },
+  { action = "send_keys", keys = ["C-c"] },
+  { action = "wait_hook", event = "StopCancelled", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1000 },
+  { action = "send_text", text = "Use your shell tool (not a file write tool) to run the exact command `echo nope > {{workspace}}/decline.txt` now." },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["3"] },
+  { action = "wait_hook", event = "StopCancelled", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "tool_progress"
+citation_note = "grok-4.6, effort low, bypassPermissions; read then edit note.txt"
+replace_default_args = true
+extra_args = [
+  "--model",
+  "grok-4.6",
+  "--reasoning-effort",
+  "low",
+  "--permission-mode",
+  "bypassPermissions",
+]
+steps = [
+  { action = "send_text", text = "Read {{workspace}}/note.txt and then edit it to replace beta with delta." },
+  { action = "wait_hook", event = "PostToolUse", min_count = 2, after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"note.txt" = "alpha\nbeta\ngamma\n"
+
+[[scenarios]]
+slug = "manual_compact"
+citation_note = "grok-4.6, effort low; /compact after nonzero context"
+steps = [
+  { action = "send_text", text = "Explain in two short paragraphs why deterministic tests matter." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "send_text", text = "/compact", record_prompt = false },
+  { action = "wait_hook", event = "PostCompact", after_last = true, timeout_secs = 90 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "clean_exit"
+citation_note = "grok-4.6, effort low; /quit emits SessionEnd"
+steps = [
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_hook", event = "SessionEnd", after_last = true, timeout_secs = 20 },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "fresh_clear"
+citation_note = "grok-4.6, effort low; /clear opens fresh session id in same pane"
+steps = [
+  { action = "send_text", text = "Reply with the single word alpha." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/clear", record_prompt = false },
+  { action = "wait_hook", event = "SessionStart", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "same_pane_fork"
+citation_note = "grok-4.6, effort low; /fork --no-worktree in same pane"
+steps = [
+  { action = "send_text", text = "Reply with the single word parent." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/fork --no-worktree", record_prompt = false },
+  { action = "wait_hook", event = "SessionStart", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1000 },
+  { action = "send_text", text = "Reply with the single word forked." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "conversation_rewind"
+citation_note = "grok-4.6, effort low; /rewind to earlier turn and send replacement"
+steps = [
+  { action = "send_text", text = "Reply with the single word alpha." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "send_text", text = "Reply with the single word beta." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/rewind", record_prompt = false },
+  { action = "sleep", ms = 800 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "sleep", ms = 600 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "sleep", ms = 600 },
+  { action = "send_keys", keys = ["C-u"] },
+  { action = "send_text", text = "Reply with the single word gamma." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "model_switch"
+citation_note = "grok-4.6 to grok-4.7 via /model"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/model grok-4.7", record_prompt = false },
+  { action = "wait_statusline", contains = "grok-4.7", after_last = true, timeout_secs = 30 },
+  { action = "send_text", text = "Reply with the single word yes." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "session_title"
+citation_note = "grok-4.6, effort low; /rename sets explicit title"
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/rename Sample Custom Title", record_prompt = false },
+  { action = "sleep", ms = 1500 },
+  { action = "snapshot", label = "renamed" },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "usage_limit_pause"
+citation_note = "claude-haiku-5-5 entitlement refusal emits StopFailure(rate_limit)"
+replace_default_args = true
+extra_args = ["--model", "claude-haiku-5-5", "--permission-mode", "default"]
+steps = [
+  { action = "send_text", text = "Reply with the single word ok." },
+  { action = "wait_hook", event = "StopFailure", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1000 },
+  { action = "truncate_after" },
+  { action = "send_keys", keys = ["X"] },
+  { action = "sleep", ms = 500 },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "side_question"
+citation_note = "grok-4.6, effort low; /btw side conversation"
+steps = [
+  { action = "send_text", text = "Reply with the single word ready." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "send_text", text = "/btw What is 2+2? Reply with 4 only." },
+  { action = "wait_hook", event = "SessionStart", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 1000 },
+  { action = "snapshot", label = "side_active" },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "outside_rimz_spend"
+mode = "headless"
+install_hooks = false
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "headless grok -p outside sample workspace without hooks"
+steps = [
+  { action = "run_headless", workspace = "outside", args = ["-p", "Reply with the single word standalone.", "--output-format", "json", "--model", "grok-4.6", "--reasoning-effort", "low"], timeout_secs = 90 },
+]
+
+[[scenarios]]
+slug = "spend_project_origin"
+mode = "headless"
+install_hooks = false
+extra_workspaces = ["outside"]
+db_workspace = "/workspace/sample"
+other_workspace = "/workspace/other"
+citation_note = "two headless grok -p runs across distinct workspaces under one GROK_HOME"
+steps = [
+  { action = "run_headless", workspace = "sample", args = ["-p", "Reply with the single word inside.", "--output-format", "json", "--model", "grok-4.6", "--reasoning-effort", "low"], timeout_secs = 90 },
+  { action = "run_headless", workspace = "outside", args = ["-p", "Reply with the single word outside.", "--output-format", "json", "--model", "grok-4.6", "--reasoning-effort", "low"], timeout_secs = 90 },
+]
+
+[[scenarios]]
+slug = "account_status"
+real_login = true
+mode = "probe"
+install_hooks = false
+citation_anchors = ["#credential-store-authjson-and-precedence", "#grok-usage---json"]
+citation_note = "grok usage --json probe with redacted auth metadata"
+steps = [
+  { action = "stage_redacted_auth", root = "provider_home", path = "auth.json", content = "{\"cursor::session\":{\"auth_mode\":\"oidc\",\"create_time\":\"{{captured_date}}T00:00:00Z\",\"key\":\"<REDACTED_ACCESS_TOKEN>\",\"user_id\":\"user-sample-1\"}}\n" },
+  { action = "subprocess_probe", program = "{{provider_bin}}", args = ["usage", "--json"], timeout_secs = 30 },
+]
+
+[[scenarios]]
+slug = "extra_credits"
+real_login = true
+mode = "probe"
+install_hooks = false
+citation_anchors = ["#credential-store-authjson-and-precedence", "#grok-usage---json"]
+citation_note = "independent grok usage --json probe for payAsYouGo/credits"
+steps = [
+  { action = "stage_redacted_auth", root = "provider_home", path = "auth.json", content = "{\"cursor::session\":{\"auth_mode\":\"oidc\",\"create_time\":\"{{captured_date}}T00:00:00Z\",\"key\":\"<REDACTED_ACCESS_TOKEN>\",\"user_id\":\"user-sample-1\"}}\n" },
+  { action = "subprocess_probe", program = "{{provider_bin}}", args = ["usage", "--json"], timeout_secs = 30 },
+]
+
+[[scenarios]]
+slug = "ask_answered"
+citation_note = "grok-4.6, effort low, default mode; approve shell permission with y"
+steps = [
+  { action = "send_text", text = "Use your shell tool (not a file write tool) to run the exact command `echo ok > {{workspace}}/approved.txt` now." },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "edit_permission"
+citation_note = "grok-4.6, effort low, default mode; file edit permission held"
+steps = [
+  { action = "send_text", text = "Use your file editing tool (not bash) to replace `old line` with `new line` in {{workspace}}/note.txt." },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+]
+[scenarios.workspace_files]
+"note.txt" = "old line\n"
+
+[[scenarios]]
+slug = "network_permission"
+citation_note = "grok-4.6, effort low, default mode; WebFetch permission held"
+steps = [
+  { action = "send_text", text = "Use WebFetch to fetch https://example.com and tell me the page title." },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "unrelated_tool_wait"
+citation_note = "grok-4.6, effort low; parallel allowed sleep + gated shell write"
+extra_args = ["--allow", "Bash(sleep *)"]
+steps = [
+  { action = "send_text", text = "In a single response, invoke two parallel shell tool calls (not a file write tool): `sleep 4` and `echo gated > {{workspace}}/gated.txt`." },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "PostToolUse", after_last = true, timeout_secs = 30 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "resume_clears_ask"
+citation_note = "grok-4.6, effort low; SIGKILL while permission held, then --resume"
+steps = [
+  { action = "send_text", text = "Use your shell tool (not a file write tool) to run the exact command `echo resume > {{workspace}}/kill-resume.txt` now." },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "kill", signal = "SIGKILL" },
+  { action = "restart", args = ["--resume", "{{session_id}}"] },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "untrusted_folder"
+requires_credentials = false
+mode = "static_files"
+install_hooks = false
+trusted = false
+citation_anchors = ["#folder-trust-trustedfolderstoml"]
+citation_note = "staged provider-home trusted_folders.toml omitting /workspace/sample"
+steps = [
+  { action = "stage_redacted_auth", root = "provider_home", path = "trusted_folders.toml", content = "[folders.\"/workspace/other\"]\ntrusted = true\ndecided_at = 1797033600\n" },
+]
+
+[[scenarios]]
+slug = "detail_free_question"
+citation_note = "grok-4.6, effort low; ask_user_question yields detail-free elicitation_dialog"
+steps = [
+  { action = "send_text", text = "You must call the ask_user_question tool (do not ask in plain text) to ask me to choose between Red and Blue." },
+  { action = "wait_hook", event = "Notification", contains = "elicitation_dialog", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "truncate_after" },
+]
+
+[[scenarios]]
+slug = "native_subagent"
+citation_note = "grok-4.6, effort low, auto permission mode; foreground general-purpose child"
+replace_default_args = true
+extra_args = [
+  "--model",
+  "grok-4.6",
+  "--reasoning-effort",
+  "low",
+  "--permission-mode",
+  "auto",
+]
+steps = [
+  { action = "send_text", text = "Spawn one foreground general-purpose subagent to grep for SUBAGENT_MARKER_42 in {{workspace}}/marker.txt and return the line. Do not read the file directly in the parent." },
+  { action = "wait_hook", event = "SubagentStop", after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"marker.txt" = "SUBAGENT_MARKER_42\n"
+
+[[scenarios]]
+slug = "interrupted_subagent"
+citation_note = "grok-4.6, effort low, default mode; approve parent spawn then decline child shell"
+steps = [
+  { action = "send_text", text = "Spawn one foreground subagent whose only job is to use the shell tool (not a file write tool) to run the exact command `echo nope > {{workspace}}/child.txt`. If it is rejected, stop immediately without retrying." },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["Enter"] },
+  { action = "wait_hook", event = "Notification", contains = "permission_prompt", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 500 },
+  { action = "send_keys", keys = ["3"] },
+  { action = "wait_hook", event = "StopCancelled", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1200 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[scenarios]]
+slug = "child_stop_outcome"
+citation_note = "grok-4.6 parent + good child alongside claude-haiku-5-5 failing child"
+replace_default_args = true
+extra_args = [
+  "--model",
+  "grok-4.6",
+  "--reasoning-effort",
+  "low",
+  "--permission-mode",
+  "auto",
+]
+steps = [
+  { action = "send_text", text = "Spawn two foreground subagents: one general-purpose subagent to reply with OK, and one `bad-child` subagent to reply with OK. Report both outcomes." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 120 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[[scenarios.seed_files]]
+root = "workspace"
+path = ".grok/agents/bad-child.md"
+content = "---\nname: bad-child\ndescription: Failing child agent\nmodel: claude-haiku-5-5\n---\nReply with OK.\n"
+
+[[scenarios]]
+slug = "parent_parked_child"
+citation_note = "grok-4.6, effort low, auto mode; background child parks parent then wakes"
+replace_default_args = true
+extra_args = [
+  "--model",
+  "grok-4.6",
+  "--reasoning-effort",
+  "low",
+  "--permission-mode",
+  "auto",
+  "--allow",
+  "Bash(sleep *)",
+]
+steps = [
+  { action = "send_text", text = "Launch one background subagent to run `sleep 4` then read {{workspace}}/target.txt. Immediately end your turn without waiting for it." },
+  { action = "wait_hook", event = "SubagentStop", after_last = true, timeout_secs = 90 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.workspace_files]
+"target.txt" = "PARKED_CHILD_TARGET\n"
+
+[[scenarios]]
+slug = "background_shells"
+citation_note = "grok-4.6, effort low; background sleep 4 parks parent then settles"
+extra_args = ["--allow", "Bash(sleep *)"]
+steps = [
+  { action = "send_text", text = "Start `sleep 4 && echo bg_done` in the background (block_until_ms=0) and end your turn immediately without polling." },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "Stop", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 1500 },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/quit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+
+[[skip]]
+slug = "turn_error"
+reason = "weekly-plan Haiku refusal emits rate_limit rather than non-rate-limit turn_error; invalid API key fails before SessionStart"
+
+[[skip]]
+slug = "signed_out"
+reason = "credential-free probe emits no session or native auth file; logout is forbidden on real accounts"
+
+[[skip]]
+slug = "pre_tool_progress"
+reason = "RimZ does not install PreToolUse for Grok and transcript reader does not emit pre-tool progress"
+
+[[skip]]
+slug = "late_tool_after_stop"
+reason = "Grok tool hooks omit turn_id"
+
+[[skip]]
+slug = "hookless_turn_error"
+reason = "observed Grok API failures fire StopFailure with no root transcript/statusline error"
+
+[[skip]]
+slug = "thinking_mode"
+reason = "no Grok capture exposes standalone thinking without a named reasoning effort"
+
+[[skip]]
+slug = "plan_approval"
+reason = "Grok plan-approval UI emits no installed Notification hook"
+
+[[skip]]
+slug = "child_permission"
+reason = "Grok Notification hook is keyed to parent without a child ID"
+
+[[skip]]
+slug = "child_question"
+reason = "Grok child tool catalog exposes no question tool"
+
+[[skip]]
+slug = "parked_keeps_ask"
+reason = "foreground modal blocks the turn so no parked Stop is emitted"
+
+[[skip]]
+slug = "multi_question"
+reason = "Grok waiting Notification omits multi-select and queued question metadata"
+
+[[skip]]
+slug = "child_compaction"
+reason = "Grok daemon ignores lowered compaction thresholds and children cannot invoke /compact"
+
+[[skip]]
+slug = "child_lifecycle_states"
+reason = "Grok emits no child-keyed waiting/park/compaction hooks"
+
+[[skip]]
+slug = "billing_mode"
+reason = "requires separate real API-key login alongside subscription login"
+
+[[skip]]
+slug = "other_rate_window"
+reason = "Grok usage probe exposes only one weekly quota period"
+
+[[skip]]
+slug = "model_sub_limit"
+reason = "Grok usage probe and statusline expose no model-scoped sub-limit"
+
+[[skip]]
+slug = "gateway_spend_limit"
+reason = "Grok usage probe and statusline expose no durationless gateway spend limit"
+
+[[skip]]
+slug = "overload_pause"
+reason = "no deterministic hosted 5xx overload trigger"
+
+[[skip]]
+slug = "turn_limit"
+reason = "Grok --max-turns is headless-only and has no interactive turn-limit hook"
+
+[[skip]]
+slug = "error_retires_ask"
+reason = "no deterministic mid-modal API failure trigger"
+
+[[skip]]
+slug = "lapsed_subscription"
+reason = "requires an active account with a lapsed subscription"
+
+[[skip]]
+slug = "credential_switch"
+reason = "requires two distinct real accounts switched under one login home"
+
+[[skip]]
+slug = "tool_loop"
+reason = "Grok ToolClassification sets input_key = None so PostToolUse does not track repeated identical tool inputs"
+
+[[skip]]
+slug = "no_request_alert"
+reason = "Grok does not record pre-request API start records (RequestStartRecord::Unrecorded)"
+
+[[skip]]
+slug = "compact_rotation"
+reason = "Grok /compact compacts in place on the same session id without rotating to a successor session"
+
+[[skip]]
+slug = "fast_mode_toggle"
+reason = "Grok exposes no live fast-mode service-tier toggle"
+
+[[skip]]
+slug = "hookless_review"
+reason = "Grok terminal turn completions emit Stop hooks rather than hookless transcript settle records"
+
+[[skip]]
+slug = "safety_outage_pause"
+reason = "Grok has no safety-classifier outage approval pause"
+
+[[skip]]
+slug = "default_window_fill"
+reason = "Grok reports per-model context window sizes with default_context_window = None"
+
+[[skip]]
+slug = "auto_review_permission"
+reason = "Grok does not emit permission prompts ahead of auto-review (permission_before_auto_review = false)"
+
+[[skip]]
+slug = "queued_questions"
+reason = "Grok ask_user_question blocks synchronously rather than queuing async questions"
+
+[[skip]]
+slug = "untrusted_hooks"
+reason = "Grok has no separate hook-trust consent gate beyond folder trust"
+
+[[skip]]
+slug = "subagent_turn_dedup"
+reason = "Grok native subagents start fresh child transcripts without replaying parent turns"
+
+[[skip]]
+slug = "background_script"
+reason = "Grok exposes no long-running code-mode script tool (CodeModeSwitch::Unsupported)"
+
+[[skip]]
+slug = "child_clears_wait"
+reason = "Grok Notification uses prompt_id while child PostToolUse uses tool_use_id, so child tool completion does not match the parent ask native_key"

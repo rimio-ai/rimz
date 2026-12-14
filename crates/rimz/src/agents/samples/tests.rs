@@ -1573,7 +1573,7 @@ fn sanitization_scan_matches_sk_only_at_token_start() {
     );
 }
 
-fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
+pub(in crate::agents) fn check_sample_sanitization(sample: &Sample) -> Result<(), String> {
     fn walk_strings(value: &Value, visit: &mut impl FnMut(&str)) {
         match value {
             Value::String(text) => visit(text),
@@ -3025,5 +3025,99 @@ fn validate_sample_checks_trim_stamp_format() {
             err.to_string().contains("trim_stamp"),
             "expected trim_stamp error for `{bad}`, got `{err}`"
         );
+    }
+}
+
+#[test]
+fn capture_recipes_name_only_known_scenarios() {
+    let recipes_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/recipes");
+    let entries = fs::read_dir(&recipes_dir).unwrap_or_else(|err| {
+        panic!(
+            "capture recipes directory `{}` must exist: {err}",
+            recipes_dir.display()
+        )
+    });
+    let mut recipe_files: Vec<_> = entries
+        .map(|entry| entry.expect("read recipe entry").path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .collect();
+    recipe_files.sort();
+    assert!(
+        recipe_files.len() >= 2,
+        "expected checked-in grok and opencode recipes in {}",
+        recipes_dir.display()
+    );
+
+    let known_slugs: BTreeSet<&str> = super::scenarios::SCENARIOS
+        .iter()
+        .map(|spec| spec.slug)
+        .collect();
+
+    let mut adapters_seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for path in recipe_files {
+        let raw = fs::read_to_string(&path).expect("read capture recipe");
+        let parsed: toml::Table = raw
+            .parse()
+            .unwrap_or_else(|err| panic!("failed to parse {}: {err}", path.display()));
+        let adapter = parsed
+            .get("adapter")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_else(|| panic!("{}: missing string `adapter`", path.display()))
+            .to_owned();
+        let mut seen_in_file = BTreeSet::new();
+        let mut active_slugs = BTreeSet::new();
+        for section in ["scenarios", "skip"] {
+            let Some(entries) = parsed.get(section).and_then(toml::Value::as_array) else {
+                continue;
+            };
+            for item in entries {
+                let slug = item
+                    .get("slug")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_else(|| {
+                        panic!("{}: `{section}` entry missing `slug`", path.display())
+                    });
+                assert!(
+                    known_slugs.contains(slug),
+                    "{}: `{section}` references unknown scenario slug `{slug}`",
+                    path.display()
+                );
+                assert!(
+                    seen_in_file.insert(slug.to_owned()),
+                    "{}: duplicate scenario slug `{slug}`",
+                    path.display()
+                );
+                if section == "scenarios" {
+                    active_slugs.insert(slug.to_owned());
+                }
+            }
+        }
+        assert!(
+            !active_slugs.is_empty(),
+            "{}: recipe must declare at least one active scenario",
+            path.display()
+        );
+        adapters_seen.insert(adapter, active_slugs);
+    }
+
+    for (adapter, version) in [("grok", "2.0.15"), ("opencode", "2.5.1")] {
+        let active = adapters_seen
+            .get(adapter)
+            .unwrap_or_else(|| panic!("missing checked-in recipe for `{adapter}`"));
+        let version_dir = super::corpus_dir().join(adapter).join(version);
+        for entry in fs::read_dir(&version_dir).expect("read corpus version dir") {
+            let path = entry.expect("read corpus entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let slug = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .expect("valid sample filename");
+            assert!(
+                active.contains(slug),
+                "recipe `{adapter}.toml` is missing corpus scenario `{slug}` from {adapter}/{version}"
+            );
+        }
     }
 }
