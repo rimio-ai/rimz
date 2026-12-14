@@ -1,16 +1,19 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::disk::atomic::AtomicErr;
 use crate::disk::paths;
 
 const FORMAT_VERSION: u32 = 1;
 const MAX_ENTRIES: usize = 200;
 const RECORD_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+const DIR_MODE: u32 = 0o700;
 
 pub const TARGET_SLOT: &str = "{target}";
 
@@ -271,12 +274,34 @@ fn ensure_history_dir(path: &Path) -> Result<(), CommandHistoryErr> {
     let Some(dir) = path.parent() else {
         return Ok(());
     };
-    crate::disk::atomic::create_dir_all_mode(dir, 0o700).map_err(|source| {
+    crate::disk::atomic::create_dir_all_mode(dir, DIR_MODE).map_err(|source| {
         CommandHistoryErr::Write {
             path: dir.to_path_buf(),
             source,
         }
-    })
+    })?;
+    let mode = std::fs::metadata(dir)
+        .map_err(|source| CommandHistoryErr::Write {
+            path: dir.to_path_buf(),
+            source: AtomicErr::Io {
+                path: dir.to_path_buf(),
+                source,
+            },
+        })?
+        .permissions()
+        .mode();
+    if (mode & 0o7777) != DIR_MODE {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(DIR_MODE)).map_err(
+            |source| CommandHistoryErr::Write {
+                path: dir.to_path_buf(),
+                source: AtomicErr::Io {
+                    path: dir.to_path_buf(),
+                    source,
+                },
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn load_from(path: &Path) -> Result<CommandHistoryFile, CommandHistoryErr> {

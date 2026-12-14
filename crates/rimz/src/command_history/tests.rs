@@ -787,3 +787,24 @@ fn record_gives_up_after_one_second_on_a_held_lock() {
     record_under(home.path(), &argv(&["stats"]), None, now).unwrap();
     brief_holder.join().unwrap();
 }
+
+#[test]
+fn record_tightens_existing_history_dir_to_0700() {
+    let home = tempfile::tempdir().unwrap();
+    let now = ts("2026-12-09T10:00:00Z");
+    let record_path = paths::command_history_path_under(home.path());
+    let history_dir = record_path.parent().unwrap();
+
+    std::fs::create_dir_all(history_dir).unwrap();
+    std::fs::set_permissions(history_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        std::fs::metadata(history_dir).unwrap().permissions().mode() & 0o7777,
+        0o755
+    );
+
+    record_under(home.path(), &argv(&["stats"]), None, now).unwrap();
+    assert_eq!(
+        std::fs::metadata(history_dir).unwrap().permissions().mode() & 0o7777,
+        0o700
+    );
+}
