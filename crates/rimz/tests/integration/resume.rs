@@ -2499,6 +2499,53 @@ mod agent_ref {
     }
 
     #[test]
+    fn ordinary_lane_resume_with_fresh_team_seat_refuses_under_unreadable_core_config() {
+        let fixture = Fixture::new(
+            LaunchParams {
+                team: Some("pair".into()),
+                role: Some("planner".into()),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &fixture.env,
+            "teams",
+            "pair",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Pair.",
+        );
+        let config = fixture.env.rimz_home().join("config.toml");
+        std::fs::write(&config, "[middleware]\nlaunch = [\"bad/name\"]\n").unwrap();
+        let events_before = fixture.env.store().read_events().unwrap().len();
+
+        let output = fixture
+            .command_args(&["resume", "saved"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(rimz::config::LAUNCH_REFUSAL_EXIT_CODE)),
+            "ordinary lane resume with fresh team seat under unreadable core must exit 122:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot launch:")
+                && stderr.contains(&config.display().to_string())
+                && stderr.contains("rimz config get"),
+            "ordinary lane resume refusal missing details:\n{stderr}"
+        );
+        let events_after = fixture.env.store().read_events().unwrap();
+        assert_eq!(
+            events_after.len(),
+            events_before,
+            "refused lane refill must not write events: {events_after:?}"
+        );
+        fixture.assert_no_placement();
+    }
+
+    #[test]
     fn team_continue_and_teams_resume_route_each_seat_on_its_own_login_availability() {
         use rimz::agents::account::{RateLimitCacheEntry, RateLimitsCache};
 

@@ -2878,3 +2878,58 @@ fn continue_refill_builds_seat_request_only_for_fresh_seats_and_resumed_skips_it
         .expect("restored droid cell");
     assert_eq!(restored_droid.kind.as_str(), "droid");
 }
+
+#[test]
+fn lane_restore_plan_has_fresh_seats_distinguishes_fresh_refill_from_recorded_only() {
+    let root = tempfile::tempdir().unwrap();
+
+    let mut flat = agent("claude", "solo-1", "/repo", 10);
+    set_trunk(&mut flat);
+    let flat_action = LaneCase::new(
+        LaneResumeSelector::Scope("#root".into()),
+        std::slice::from_ref(&flat),
+    )
+    .current_root("/repo")
+    .run()
+    .unwrap();
+    let LaneResumeAction::RestoreClosed {
+        plan: flat_plan, ..
+    } = flat_action
+    else {
+        panic!("expected flat RestoreClosed, got {flat_action:?}");
+    };
+    assert!(!flat_plan.has_fresh_seats());
+
+    let full_agents = [
+        split_member("plan-1", "planner", 10),
+        split_member("code-1", "coder", 5),
+    ];
+    let full_restore = split_team_restore(root.path());
+    let full_action = LaneCase::new(LaneResumeSelector::Current, &full_agents)
+        .current_root("/lane")
+        .restore(|| Ok(full_restore))
+        .run()
+        .unwrap();
+    let LaneResumeAction::RestoreClosed {
+        plan: full_plan, ..
+    } = full_action
+    else {
+        panic!("expected full team RestoreClosed, got {full_action:?}");
+    };
+    assert!(!full_plan.has_fresh_seats());
+
+    let partial_agents = [split_member("plan-1", "planner", 10)];
+    let partial_restore = split_team_restore(root.path());
+    let partial_action = LaneCase::new(LaneResumeSelector::Current, &partial_agents)
+        .current_root("/lane")
+        .restore(|| Ok(partial_restore))
+        .run()
+        .unwrap();
+    let LaneResumeAction::RestoreClosed {
+        plan: partial_plan, ..
+    } = partial_action
+    else {
+        panic!("expected partial team RestoreClosed, got {partial_action:?}");
+    };
+    assert!(partial_plan.has_fresh_seats());
+}
