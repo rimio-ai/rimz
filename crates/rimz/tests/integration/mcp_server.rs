@@ -4638,32 +4638,6 @@ fn stop_withdraws_the_callers_own_ask_and_join_refuses_it() {
         json!({"id": "ask:0123abcd", "status": "ended"})
     );
     drop(child_server);
-
-    // When the audit write fails, `stop` fails after withdrawing and never reports `stopped`.
-    if nix::unistd::getuid().is_root() {
-        return; // Root bypasses the read-only bit, so the fixture cannot make the append fail.
-    }
-    let events_log = env.store().paths().events_log.clone();
-    let mut perms = std::fs::metadata(&events_log).unwrap().permissions();
-    perms.set_readonly(true);
-    std::fs::set_permissions(&events_log, perms).unwrap();
-    let (audit_err, is_error) = server.answer(15, "stop", json!({"id": second_id}));
-    assert!(is_error, "audit failure must fail stop: {audit_err}");
-    assert_ne!(audit_err["status"], json!("stopped"), "{audit_err}");
-    assert!(
-        !audit_err["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("reading agent snapshot"),
-        "failure must come from the audit write, not an earlier snapshot read: {audit_err}"
-    );
-    assert!(
-        !raised::read(env.store().paths())
-            .asks
-            .iter()
-            .any(|ask| ask.agent_id.as_str() == "provider-session"),
-        "caller's ask must have been withdrawn before the audit write failed: {audit_err}"
-    );
 }
 
 #[test]

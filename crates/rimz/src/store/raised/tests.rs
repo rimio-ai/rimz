@@ -393,6 +393,7 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
     )
     .unwrap_err();
     assert!(matches!(err, RaisedErr::Audit(_)), "{err:?}");
+    assert!(read(store.paths()).asks.is_empty());
 }
 
 #[test]

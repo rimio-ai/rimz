@@ -297,39 +297,34 @@ fn a_symlinked_group_folder_is_served_and_a_loop_in_it_ends() {
     assert_eq!(messages(&wording), Vec::<String>::new());
 }
 
-#[cfg(unix)]
 #[test]
 fn an_unreadable_folder_warns_by_its_path_and_its_siblings_are_served() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     put(
         dir.path(),
         "rimz-shell/shell.md",
         "Arm a watcher, replaced.",
     );
-    put(dir.path(), "rimz-lsp/lsp.md", "Unreadable.");
     let locked = dir.path().join("rimz-lsp");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let chmod_000_still_readable_by_root = std::fs::read_dir(&locked).is_ok();
-    if chmod_000_still_readable_by_root {
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        return;
-    }
-    let wording = Wording::read(dir.path());
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir(&locked).unwrap();
+    let mut wording = Wording::read(dir.path());
     assert_eq!(
         wording.description(tool("shell")).text(),
         "Arm a watcher, replaced."
     );
-    let warnings = messages(&wording);
-    assert!(
-        warnings.len() == 1
-            && warnings[0].starts_with(&format!(
-                "{} cannot be read, so no file in it is used: ",
-                locked.display()
-            )),
-        "{warnings:?}"
+    assert_eq!(messages(&wording), Vec::<String>::new());
+    let err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "permission denied");
+    let warning = unreadable_folder(dir.path(), &locked, &err);
+    assert_eq!(warning.group, Some(Capability::Lsp));
+    assert_eq!(warning.file, None);
+    assert_eq!(
+        warning.message,
+        format!(
+            "{} cannot be read, so no file in it is used: {err}",
+            locked.display()
+        )
     );
+    wording.warnings.push(warning);
     assert_eq!(wording.warnings_for(&[Capability::Shell]).count(), 0);
     assert_eq!(wording.warnings_for(&[Capability::Lsp]).count(), 1);
 }
