@@ -3308,12 +3308,16 @@ fn seat_own_spec_routing_matches_base_pass_for_team_and_inline_layout() {
         .unwrap();
         let effective_spec = qualified_spec.as_deref().or(inputs.spec.as_deref());
         let (slots, _) = extract_layout_seat_slots(
-            &resolved,
-            effective_spec,
+            &LayoutSlotSource {
+                layout: &resolved.layout,
+                teams: &resolved.teams,
+                team_name: resolved.team_name.as_deref(),
+                effective_spec,
+                scope: ProfileScope::Agents,
+                teams_scene: false,
+            },
             &effective,
-            ProfileScope::Agents,
             &machine.agents.commands,
-            false,
         );
         let cohort_cells: Vec<(Option<String>, Option<String>)> = resolved
             .layout
@@ -3331,6 +3335,7 @@ fn seat_own_spec_routing_matches_base_pass_for_team_and_inline_layout() {
                 slot_index,
                 slot,
                 base_request: &own_req,
+                base_state: LayoutSeatBase::Unfinalized,
                 cohort_cells: &cohort_cells,
                 team_name: resolved.team_name.as_deref(),
                 scope: ProfileScope::Agents,
@@ -3440,10 +3445,12 @@ fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
             fire_env: None,
             has_loop_fire: false,
             caller: None,
-            cwd: Some(&repo_root),
-            workspace: &workspace,
-            worktree_config: &machine.agents.worktree,
-            worktree_name: None,
+            paths: super::super::middleware::LaunchCtxPaths::Pending {
+                cwd: Some(&repo_root),
+                workspace: &workspace,
+                worktree_config: &machine.agents.worktree,
+                worktree_name: None,
+            },
             now,
         },
     )
@@ -3565,10 +3572,12 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
             fire_env: None,
             has_loop_fire: false,
             caller: None,
-            cwd: Some(&repo_root),
-            workspace: &workspace,
-            worktree_config: &machine.agents.worktree,
-            worktree_name: None,
+            paths: super::super::middleware::LaunchCtxPaths::Pending {
+                cwd: Some(&repo_root),
+                workspace: &workspace,
+                worktree_config: &machine.agents.worktree,
+                worktree_name: None,
+            },
             now,
         },
     )

@@ -247,6 +247,15 @@ pub enum LaneResumeError {
 }
 
 /// All-closed lane plan awaiting durable identity allocation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FreshTeamTab<'a> {
+    pub(crate) team: &'a str,
+    pub(crate) is_machine_tier: bool,
+    pub(crate) cwd: &'a Path,
+    pub(crate) layout: &'a LayoutSpec,
+    pub(crate) seeds: &'a [CohortSeed],
+}
+
 #[derive(Clone, Debug)]
 pub struct LaneRestorePlan {
     recovery: RecoveryPlan,
@@ -288,25 +297,81 @@ impl LaneRestorePlan {
         })
     }
 
-    /// Resolve and pin the account for every fresh refill seat in this plan's team tabs
-    /// before [`Self::materialize`] allocates durable identities.
-    pub fn pin_fresh_logins(
+    pub(crate) fn fresh_team_tabs(&self) -> Vec<FreshTeamTab<'_>> {
+        self.recovery
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let RecoveryEntry::Team(planned) = entry else {
+                    return None;
+                };
+                planned
+                    .cohort
+                    .seeds
+                    .iter()
+                    .any(|seed| matches!(seed, CohortSeed::Fresh))
+                    .then_some(FreshTeamTab {
+                        team: &planned.team,
+                        is_machine_tier: planned.is_machine_tier,
+                        cwd: &planned.cwd,
+                        layout: &planned.layout,
+                        seeds: &planned.cohort.seeds,
+                    })
+            })
+            .collect()
+    }
+
+    pub(crate) fn apply_fresh_team_seats(
         &mut self,
-        mut resolve: impl FnMut(&AgentKind) -> anyhow::Result<LoginName>,
+        tabs: impl IntoIterator<Item = Vec<(crate::harness::spec::AgentCell, LoginName)>>,
     ) -> anyhow::Result<()> {
+        let mut updates = tabs.into_iter();
         for entry in &mut self.recovery.entries {
             let RecoveryEntry::Team(planned) = entry else {
                 continue;
             };
-            let mut fresh_logins = Vec::new();
-            for (cell, seed) in planned.layout.agent_cells().zip(&planned.cohort.seeds) {
-                if matches!(seed, CohortSeed::Fresh) {
-                    fresh_logins.push(resolve(&cell.kind)?);
+            if !planned
+                .cohort
+                .seeds
+                .iter()
+                .any(|seed| matches!(seed, CohortSeed::Fresh))
+            {
+                continue;
+            }
+            let replacements = updates.next().ok_or_else(|| {
+                anyhow::anyhow!("fresh team seat writeback returned fewer tabs than planned")
+            })?;
+            let mut replacement_iter = replacements.into_iter();
+            let mut logins = Vec::new();
+            for (cell, seed) in planned.layout.agent_cells_mut().zip(&planned.cohort.seeds) {
+                if !matches!(seed, CohortSeed::Fresh) {
+                    continue;
+                }
+                let (new_cell, login) = replacement_iter.next().ok_or_else(|| {
+                    anyhow::anyhow!("fresh team seat writeback returned fewer seats than planned")
+                })?;
+                *cell = new_cell;
+                logins.push(login);
+            }
+            planned.fresh_logins = logins;
+        }
+        self.refresh_preflight_kinds();
+        Ok(())
+    }
+
+    fn refresh_preflight_kinds(&mut self) {
+        let mut kinds = Vec::new();
+        for entry in &self.recovery.entries {
+            match entry {
+                RecoveryEntry::Team(planned) => {
+                    kinds.extend(planned.layout.agent_kinds().map(AgentKind::new_unchecked));
+                }
+                RecoveryEntry::Flat(planned) => {
+                    kinds.extend(planned.resumed.iter().map(|(kind, _)| kind.clone()));
                 }
             }
-            planned.fresh_logins = fresh_logins;
         }
-        Ok(())
+        self.preflight_kinds = kinds;
     }
 
     /// Materialize team entries strictly, retaining each tab's replacement keys.
@@ -1074,6 +1139,7 @@ pub(super) struct PlannedTeamTab {
     pub env: BTreeMap<String, String>,
     pub team: String,
     pub team_def: Option<crate::config::Team>,
+    pub is_machine_tier: bool,
     pub layout: LayoutSpec,
     pub cohort: CohortResumePlan,
     /// Resolved accounts for each [`CohortSeed::Fresh`] seat in cell order, pinned at
@@ -2692,6 +2758,7 @@ fn plan_team_restore_tabs(
         );
         let env = tab_pin_env(workspace_id, project_root, &cwd, channel.as_deref());
         let team_def = tier_teams.0.get(&team).cloned();
+        let is_machine_tier = std::ptr::eq(tier_teams, &launch.machine_teams);
         plan.tabs.push(PlannedTeamTab {
             warnings,
             label,
@@ -2700,6 +2767,7 @@ fn plan_team_restore_tabs(
             env,
             team,
             team_def,
+            is_machine_tier,
             layout,
             cohort,
             fresh_logins: Vec::new(),
@@ -3788,7 +3856,7 @@ pub fn with_account_move_hint(err: anyhow::Error, hint: Option<&'static str>) ->
     }
 }
 
-fn refill_seat_request(
+pub(crate) fn refill_seat_request(
     cell: &crate::harness::spec::AgentCell,
     overrides: &ResumeOverrides<'_>,
 ) -> crate::harness::seat::SeatRequest {
@@ -3798,7 +3866,9 @@ fn refill_seat_request(
         profile: Some(
             cell.launch
                 .profile
-                .clone()
+                .as_deref()
+                .map(crate::config::public_profile_name)
+                .map(str::to_owned)
                 .unwrap_or_else(|| cell.kind.to_string()),
         ),
         harness: overrides.selection.harness_flag(),

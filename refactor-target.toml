@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1538
+surface-budget = 1542
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -278,7 +278,7 @@ surface-budget = 78
 
 [[module]]
 path = "crates/rimz/src/launcher"
-surface-budget = 288
+surface-budget = 292
 
 [[module]]
 path = "crates/rimz/src/main.rs"
@@ -756,7 +756,7 @@ allowed-dependencies = [
     "workspace",
     "worktree",
 ]
-surface-budget = 82
+surface-budget = 85
 
 [[module]]
 path = "crates/rimz/src/harness/launch.rs"
@@ -2408,7 +2408,7 @@ reason = "Local serde Wire helper struct inside RemoteControlConfig::deserialize
 [[verdict]]
 kind = "guard"
 key = "ptr::eq($0,&$1.machine_teams)"
-reason = "Three sites (config::effective::LaunchAgents::cohort_team, harness::plan::qualify_spec_in_lane, launcher::molt::replacement_posture) use pointer identity against machine_teams to recover whether a cohort's team table is the machine tier (7e907ce8ae, 4eed032dd8); introducing a typed cohort tier adds a type across seven caller files without removing machine_teams, which five other sites still read (pass r1-010)."
+reason = "Three sites (config::effective::LaunchAgents::cohort_team, harness::plan::qualify_spec_in_lane, launcher::seat_resolver::source_profile_admission) use pointer identity against machine_teams to recover whether a cohort's team table is the machine tier (7e907ce8ae, 4eed032dd8); introducing a typed cohort tier adds a type across seven caller files without removing machine_teams, which five other sites still read (pass r1-010)."
 
 [[verdict]]
 kind = "shape"
