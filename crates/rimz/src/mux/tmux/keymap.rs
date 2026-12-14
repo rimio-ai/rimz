@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use crate::config::keys::{
-    KeyAction, KeyActionName, KeyChord, KeyDirection, KeyMode, KeyScrollback, KeySplitDirection,
-    RoomKeymap,
+    KeyAction, KeyActionName, KeyChord, KeyDirection, KeyMode, KeyPaletteMode, KeyScrollback,
+    KeySplitDirection, RoomKeymap,
 };
 
 use super::{TmuxBackend, join_commands, quote_word};
@@ -227,12 +227,7 @@ fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>)
     };
     match name {
         KeyActionName::Command { args, .. } => run_command(rimz_bin, &words(args), true, ""),
-        KeyActionName::Palette(mode) => run_command(
-            rimz_bin,
-            &words(&mode.command()),
-            true,
-            &format!(" '--client' '#{{client_name}}'{FROM_PANE}"),
-        ),
+        KeyActionName::Palette(mode) => palette_command(rimz_bin, mode),
         KeyActionName::PaneFocus(direction) => words(&["select-pane", direction_flag(direction)]),
         KeyActionName::PaneFocusNext => words(&["select-pane", "-t", ":.+"]),
         KeyActionName::PaneSendPrefix => {
@@ -299,14 +294,17 @@ fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>)
         KeyActionName::Mode(mode) => words(&["switch-client", "-T", table(mode)]),
         KeyActionName::Scrollback => words(&["copy-mode"]),
         KeyActionName::SessionDetach => words(&["detach-client"]),
-        KeyActionName::KeysHelp => words(&[
-            "display-popup",
-            "-E",
-            "-d",
-            "#{session_path}",
-            &shell_argv(rimz_bin, &words(&["keys", "--wait"])),
-        ]),
+        KeyActionName::KeysHelp => palette_command(rimz_bin, KeyPaletteMode::Keys),
     }
+}
+
+fn palette_command(rimz_bin: &Path, mode: KeyPaletteMode) -> Vec<String> {
+    run_command(
+        rimz_bin,
+        &words(&mode.command()),
+        true,
+        &format!(" '--client' '#{{client_name}}'{FROM_PANE}"),
+    )
 }
 
 fn direction_flag(direction: KeyDirection) -> &'static str {

@@ -787,15 +787,12 @@ fn registry_runs_match_tmux_compile() {
                 );
             }
             ActionRuns::KeysHelp => {
-                assert_eq!(compiled[0], "display-popup", "{}", info.id);
-                let popup_words = parsed(compiled.last().unwrap());
                 assert_eq!(
-                    &popup_words[..3],
-                    ["/bin/rimz", "--mux", "tmux"],
-                    "{}",
+                    tmux_rimz_argv(&compiled),
+                    crate::config::keys::KeyPaletteMode::Keys.command(),
+                    "{} palette argv drifted from tmux compile",
                     info.id
                 );
-                assert_eq!(&popup_words[3..], ["keys", "--wait"], "{}", info.id);
             }
             ActionRuns::Mode(mode) => {
                 assert_eq!(
@@ -838,5 +835,43 @@ fn registry_runs_match_tmux_compile() {
             }
             ActionRuns::Custom(_) => panic!("static registry must not hold Custom: {}", info.id),
         }
+    }
+}
+
+#[test]
+fn prefix_question_mark_opens_palette_keys_and_no_bundled_bind_runs_keys_wait() {
+    for keymap in ["rimz", "tmux", "zellij", "vim"] {
+        let cmds = commands(
+            &format!("[room]\nstyle='rimz'\n[keys]\nkeymap='{keymap}'\n"),
+            "",
+            None,
+        );
+        for cmd in &cmds {
+            assert!(
+                !cmd.iter().any(|word| word.contains("--wait")),
+                "{keymap} must not bind keys --wait: {cmd:?}"
+            );
+        }
+        let help = bind(&cmds, "rimz-prefix", "?");
+        assert_eq!(&help[..2], ["run-shell", "-b"], "{keymap}");
+        assert_eq!(
+            parsed(&help[2]),
+            words(&[
+                "/bin/rimz",
+                "--mux",
+                "tmux",
+                "palette",
+                "--popup",
+                "--mode",
+                "keys",
+                "--client",
+                "#{client_name}",
+                "--from-pane",
+                "tmux:#{pane_id}",
+                "--session-name",
+                "#{session_name}",
+            ]),
+            "{keymap}"
+        );
     }
 }

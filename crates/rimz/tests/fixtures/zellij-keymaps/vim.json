@@ -182,14 +182,6 @@
       "zellij",
       "--root",
       "/project,=%2C",
-      "keys",
-      "--wait"
-    ],
-    [
-      "--mux",
-      "zellij",
-      "--root",
-      "/project,=%2C",
       "sidebar",
       "close",
       "--session-name",
@@ -448,7 +440,7 @@
           "key": "?",
           "steps": [
             {
-              "float": 16
+              "palette": "keys"
             },
             {
               "mode": "locked"
@@ -544,7 +536,7 @@
           "key": "c",
           "steps": [
             {
-              "run_focused": 17
+              "run_focused": 16
             },
             {
               "mode": "locked"
@@ -642,7 +634,7 @@
                   "NewPane",
                   "Down"
                 ],
-                "run": 18
+                "run": 17
               }
             },
             {
@@ -654,7 +646,7 @@
           "key": "o",
           "steps": [
             {
-              "run": 19
+              "run": 18
             },
             {
               "mode": "locked"
@@ -665,7 +657,7 @@
           "key": "p",
           "steps": [
             {
-              "run": 20
+              "run": 19
             },
             {
               "mode": "locked"
@@ -676,7 +668,7 @@
           "key": "q",
           "steps": [
             {
-              "run_focused": 21
+              "run_focused": 20
             },
             {
               "mode": "locked"
@@ -700,7 +692,7 @@
                   "NewPane",
                   "Down"
                 ],
-                "run": 22
+                "run": 21
               }
             },
             {
@@ -725,7 +717,7 @@
           "key": "u",
           "steps": [
             {
-              "run": 23
+              "run": 22
             },
             {
               "mode": "locked"
@@ -741,7 +733,7 @@
                   "NewPane",
                   "Right"
                 ],
-                "run": 24
+                "run": 23
               }
             },
             {

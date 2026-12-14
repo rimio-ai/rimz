@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::config::keys::{
-    KeyAction, KeyActionName, KeyChord, KeyDirection, KeyMode, KeyScrollback, KeySplitDirection,
-    RoomKeymap,
+    KeyAction, KeyActionName, KeyChord, KeyDirection, KeyMode, KeyPaletteMode, KeyScrollback,
+    KeySplitDirection, RoomKeymap,
 };
 use serde_json::{Value, json};
 
@@ -166,10 +166,7 @@ fn step(
         KeyActionName::Palette(mode) => return json!({"palette":mode.as_str()}),
         KeyActionName::Mode(mode) => return json!({"mode":mode_word(mode)}),
         KeyActionName::Scrollback => return json!({"mode":"scroll"}),
-        KeyActionName::KeysHelp => {
-            let args = ["keys", "--wait"].map(str::to_owned).to_vec();
-            return command_step(commands, args, "float", root);
-        }
+        KeyActionName::KeysHelp => return json!({"palette":KeyPaletteMode::Keys.as_str()}),
         KeyActionName::PaneSendPrefix => {
             let write = std::iter::once("Write".to_owned())
                 .chain(
