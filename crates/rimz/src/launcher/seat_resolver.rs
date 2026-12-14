@@ -885,7 +885,7 @@ pub(super) struct ResolvedLayoutPass {
 
 pub(super) enum LayoutPassOutcome {
     Ready(Box<ResolvedLayoutPass>),
-    Hold { reason: String },
+    Hold { reason: String, key: String },
 }
 
 fn extract_layout_seat_slots(
@@ -1261,8 +1261,8 @@ pub(super) fn resolve_layout_pass_with_chain(
                 }
             })?;
         match outcome {
-            super::middleware::SeatEvalOutcome::Hold { reason } => {
-                return Ok(LayoutPassOutcome::Hold { reason });
+            super::middleware::SeatEvalOutcome::Hold { reason, key } => {
+                return Ok(LayoutPassOutcome::Hold { reason, key });
             }
             super::middleware::SeatEvalOutcome::Accepted {
                 handle: seat,

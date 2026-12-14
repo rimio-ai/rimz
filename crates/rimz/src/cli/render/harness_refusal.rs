@@ -38,10 +38,11 @@ pub(super) const FANOUT_TASK_SURFACE: HarnessRefusalSurface = HarnessRefusalSurf
 /// [`HarnessRefusal`] (or around one of the wrappers below) will silently fall back to tool-field
 /// wording on CLI surfaces until it is added here.
 pub(super) fn find_refusal(error: &anyhow::Error) -> Option<&HarnessRefusal> {
-    if error
-        .chain()
-        .any(|cause| cause.is::<rimz::launcher::MiddlewareRefusal>())
-    {
+    if error.chain().any(|cause| {
+        cause
+            .downcast_ref::<rimz::launcher::MiddlewareError>()
+            .is_some_and(rimz::launcher::MiddlewareError::is_refusal)
+    }) {
         return None;
     }
     error.chain().find_map(|cause| {
@@ -376,7 +377,7 @@ mod tests {
             model_kind: "antigravity",
         };
         let tool = refusal.to_string();
-        let attributed = anyhow::Error::new(rimz::launcher::MiddlewareRefusal::new(
+        let attributed = anyhow::Error::new(rimz::launcher::MiddlewareError::refusal(
             anyhow::Error::from(refusal),
             vec![rimz::harness::middleware::MiddlewareChange {
                 stem: "pin".to_owned(),

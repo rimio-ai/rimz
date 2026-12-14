@@ -13,7 +13,7 @@ mod layout_launch;
 pub mod lsp_admission;
 pub mod message_recovery;
 mod middleware;
-pub use middleware::MiddlewareRefusal;
+pub use middleware::{MiddlewareError, is_launch_refusal_error};
 pub mod molt;
 pub mod placement;
 mod reconcile;
@@ -844,8 +844,8 @@ fn prepare_layout_with_clock(
                         err.source
                     })? {
                         seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
-                        seat_resolver::LayoutPassOutcome::Hold { reason } => {
-                            return Ok(start_gate::AttemptStep::Hold { reason });
+                        seat_resolver::LayoutPassOutcome::Hold { reason, key } => {
+                            return Ok(start_gate::AttemptStep::Hold { reason, key });
                         }
                     };
                     let admission = if start_gate::should_gate(start_class) {

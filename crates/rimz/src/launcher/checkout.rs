@@ -35,7 +35,7 @@ pub fn resolve_launch_checkout(
     interaction: &mut dyn Interaction,
 ) -> Result<Option<crate::worktree::LaunchCheckout>> {
     if worktree.is_some() {
-        config.require_readable_core("create a worktree")?;
+        config.require_readable_core_for_launch()?;
     }
     let config = &config.agents.worktree;
     let launch =

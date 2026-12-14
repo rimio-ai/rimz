@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
+use super::middleware::MiddlewareError;
 use super::{Interaction, Notice, Starter};
 use crate::agents::AgentState;
 use crate::config::{ThrottleConfig, WorktreeConfig};
@@ -125,6 +126,7 @@ pub(super) enum AttemptStep<T> {
     },
     Hold {
         reason: String,
+        key: String,
     },
 }
 
@@ -136,6 +138,67 @@ enum AdmissionCall {
 enum AdmissionResult {
     Turn(Option<Turn>),
     Held { kind: HoldKind, text: String },
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum HeldBy {
+    Machine { kind: HoldKind, text: String },
+    Middleware { reason: String, key: String },
+}
+
+impl HeldBy {
+    fn text(&self) -> &str {
+        match self {
+            Self::Machine { text, .. } => text,
+            Self::Middleware { reason, .. } => reason,
+        }
+    }
+
+    fn reports_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Machine {
+                    kind: HoldKind::Stagger,
+                    ..
+                },
+                Self::Machine {
+                    kind: HoldKind::Stagger,
+                    ..
+                },
+            ) => true,
+            (
+                Self::Machine {
+                    kind: left_kind,
+                    text: left_text,
+                },
+                Self::Machine {
+                    kind: right_kind,
+                    text: right_text,
+                },
+            ) => left_kind == right_kind && left_text == right_text,
+            (Self::Middleware { reason: left, .. }, Self::Middleware { reason: right, .. }) => {
+                left == right
+            }
+            _ => false,
+        }
+    }
+
+    fn into_timeout(self, waited: Duration) -> anyhow::Error {
+        match self {
+            Self::Machine { kind, text } => ThrottleError::TimedOut {
+                waited,
+                kind: Some(kind),
+                hold: text,
+            }
+            .into(),
+            Self::Middleware { reason, key } => MiddlewareError::HoldTimeout {
+                waited,
+                hold: reason,
+                key,
+            }
+            .into(),
+        }
+    }
 }
 
 pub(super) fn run_attempts<T>(
@@ -180,26 +243,21 @@ fn run_attempts_with<T>(
     let wait = ctx.throttle.wait_timeout();
     let mut attempt_ms = clock.now_ms();
     let deadline_ms = attempt_ms.saturating_add(duration_ms(wait));
-    let mut last_reported: Option<(Option<HoldKind>, String)> = None;
-    let mut last_hold: Option<(Option<HoldKind>, String)> = None;
+    let mut last_reported: Option<HeldBy> = None;
+    let mut last_hold: Option<HeldBy> = None;
     loop {
-        let (kind, text) = match attempt(timestamp_from_ms(attempt_ms), interaction)? {
-            AttemptStep::Hold { reason } => {
+        let held = match attempt(timestamp_from_ms(attempt_ms), interaction)? {
+            AttemptStep::Hold { reason, key } => {
                 if class == StartClass::WorkflowStep {
-                    anyhow::bail!("{reason}");
+                    return Err(MiddlewareError::Hold { reason, key }.into());
                 }
-                (None, reason)
+                HeldBy::Middleware { reason, key }
             }
             AttemptStep::Ready { value, admission } => {
-                if let Some((kind, hold)) = last_hold.as_ref()
+                if let Some(held) = last_hold.as_ref()
                     && clock.now_ms() >= deadline_ms
                 {
-                    return Err(ThrottleError::TimedOut {
-                        waited: wait,
-                        kind: *kind,
-                        hold: hold.clone(),
-                    }
-                    .into());
+                    return Err(held.clone().into_timeout(wait));
                 }
                 let Some(admission) = admission.filter(|admission| !admission.groups.is_empty())
                 else {
@@ -223,39 +281,30 @@ fn run_attempts_with<T>(
                 };
                 match admit(ctx.throttle, &request, call)? {
                     AdmissionResult::Turn(turn) => return Ok((value, turn)),
-                    AdmissionResult::Held { kind, text } => (Some(kind), text),
+                    AdmissionResult::Held { kind, text } => HeldBy::Machine { kind, text },
                 }
             }
         };
         let now = clock.now_ms();
         if now >= deadline_ms {
-            return Err(ThrottleError::TimedOut {
-                waited: wait,
-                kind,
-                hold: text,
-            }
-            .into());
+            return Err(held.into_timeout(wait));
         }
-        let changed = match &last_reported {
-            None => true,
-            Some((Some(HoldKind::Stagger), _)) if kind == Some(HoldKind::Stagger) => false,
-            Some((prev_kind, prev_text)) => *prev_kind != kind || prev_text != &text,
-        };
+        let changed = last_reported
+            .as_ref()
+            .is_none_or(|prev| !prev.reports_same(&held));
         if changed {
-            let _ = interaction.notice(Notice::Warning(&format!("rimz: waiting to start: {text}")));
-            last_reported = Some((kind, text.clone()));
+            let _ = interaction.notice(Notice::Warning(&format!(
+                "rimz: waiting to start: {}",
+                held.text()
+            )));
+            last_reported = Some(held.clone());
         }
-        last_hold = Some((kind, text.clone()));
+        last_hold = Some(held.clone());
         let remaining = Duration::from_millis(deadline_ms.saturating_sub(now));
         clock.sleep(POLL_INTERVAL.min(remaining));
         attempt_ms = clock.now_ms();
         if attempt_ms >= deadline_ms {
-            return Err(ThrottleError::TimedOut {
-                waited: wait,
-                kind,
-                hold: text,
-            }
-            .into());
+            return Err(held.into_timeout(wait));
         }
     }
 }

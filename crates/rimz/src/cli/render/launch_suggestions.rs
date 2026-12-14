@@ -43,10 +43,11 @@ pub(in crate::cli) fn teams_suggestions(
 }
 
 fn unknown_spec(error: &anyhow::Error) -> Option<&UnknownSpec> {
-    if error
-        .chain()
-        .any(|cause| cause.is::<rimz::launcher::MiddlewareRefusal>())
-    {
+    if error.chain().any(|cause| {
+        cause
+            .downcast_ref::<rimz::launcher::MiddlewareError>()
+            .is_some_and(rimz::launcher::MiddlewareError::is_refusal)
+    }) {
         return None;
     }
     error.chain().find_map(|cause| {
