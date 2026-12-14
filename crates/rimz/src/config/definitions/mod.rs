@@ -152,7 +152,7 @@ impl From<SkillCheck<'_>> for OwnedSkillCheck {
 }
 
 type SkillInventory = Arc<crate::agents::skills::SkillInventory>;
-pub(in crate::config) type TextRead = Result<Arc<str>, Arc<std::io::Error>>;
+type TextRead = Result<Arc<str>, Arc<std::io::Error>>;
 
 #[cfg(test)]
 thread_local! {
@@ -524,29 +524,6 @@ pub(crate) enum RepoDefinitionEntry {
     },
 }
 
-impl RepoDefinitionEntry {
-    pub(in crate::config) fn path(&self) -> &Path {
-        match self {
-            Self::File { path, .. }
-            | Self::Refused { path, .. }
-            | Self::Unreadable { path, .. } => path.as_path(),
-        }
-    }
-}
-
-pub(in crate::config) fn sort_repo_definition_entries(listed: &mut [RepoDefinitionEntry]) {
-    fn sort_key(entry: &RepoDefinitionEntry) -> (&str, &Path) {
-        match entry {
-            RepoDefinitionEntry::File { relative, path, .. }
-            | RepoDefinitionEntry::Refused { relative, path, .. }
-            | RepoDefinitionEntry::Unreadable { relative, path, .. } => {
-                (relative.as_str(), path.as_path())
-            }
-        }
-    }
-    listed.sort_by(|left, right| sort_key(left).cmp(&sort_key(right)));
-}
-
 pub(crate) fn repo_dot_rimz(
     project_root: &Path,
     config_root: &Path,
@@ -800,7 +777,16 @@ pub(crate) fn repo_definition_files(
             }
         }
     }
-    sort_repo_definition_entries(&mut listed);
+    fn sort_key(entry: &RepoDefinitionEntry) -> (&str, &Path) {
+        match entry {
+            RepoDefinitionEntry::File { relative, path, .. }
+            | RepoDefinitionEntry::Refused { relative, path, .. }
+            | RepoDefinitionEntry::Unreadable { relative, path, .. } => {
+                (relative.as_str(), path.as_path())
+            }
+        }
+    }
+    listed.sort_by(|left, right| sort_key(left).cmp(&sort_key(right)));
     Ok(listed)
 }
 
@@ -1386,7 +1372,6 @@ fn check_repo_embedded_file(path: &Path, root: &Path) -> Result<(), DefinitionEr
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn load_embedded_workflow_folder(
     workflow: &str,
     dir: &Path,
@@ -1394,10 +1379,9 @@ fn load_embedded_workflow_folder(
     tree_cause: &DefinitionCause,
     target: &mut EmbeddedFolderTarget<'_>,
     read_text: &impl Fn(&Path) -> TextRead,
-    materialized: Option<&crate::config::trust_review::MaterializedWorkflowReview>,
     mut on_error: impl FnMut(EmbeddedLoadError),
 ) {
-    let repo_root = if scope == EmbeddedScope::Repo && materialized.is_none() {
+    let repo_root = if scope == EmbeddedScope::Repo {
         match dir.canonicalize() {
             Ok(root) => Some(root),
             Err(error) => {
@@ -1415,72 +1399,25 @@ fn load_embedded_workflow_folder(
         ("agents", &mut *target.agents),
         ("subagents", &mut *target.subagents),
     ] {
-        let paths: Vec<(PathBuf, Option<DefinitionErr>)> = if let Some(wf) = materialized {
-            let slot = if namespace == "agents" {
-                &wf.agents
-            } else {
-                &wf.subagents
-            };
-            match slot {
-                None => continue,
-                Some(crate::config::trust_review::MaterializedEmbeddedNamespace::Refused {
-                    path,
-                    reason,
-                }) => {
+        let tree_dir = dir.join(namespace);
+        if let Some(root) = repo_root.as_deref()
+            && std::fs::symlink_metadata(&tree_dir).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            match contained_symlink(
+                &tree_dir,
+                root,
+                SymlinkTarget::Any,
+                "the workflow's directory",
+                "embedded definitions",
+            ) {
+                Ok(ContainedSymlink::Contained { .. }) => {}
+                Ok(ContainedSymlink::Refused { reason, .. }) => {
                     on_error(EmbeddedLoadError::Tree(
-                        DefinitionErr::new(path, reason).with_cause(tree_cause.clone()),
+                        DefinitionErr::new(&tree_dir, reason).with_cause(tree_cause.clone()),
                     ));
                     continue;
                 }
-                Some(crate::config::trust_review::MaterializedEmbeddedNamespace::Entries(
-                    entries,
-                )) => entries
-                    .iter()
-                    .map(|(path, status)| {
-                        (
-                            path.clone(),
-                            status
-                                .as_ref()
-                                .err()
-                                .map(|reason| DefinitionErr::new(path, reason)),
-                        )
-                    })
-                    .collect(),
-            }
-        } else {
-            let tree_dir = dir.join(namespace);
-            if let Some(root) = repo_root.as_deref()
-                && std::fs::symlink_metadata(&tree_dir)
-                    .is_ok_and(|meta| meta.file_type().is_symlink())
-            {
-                match contained_symlink(
-                    &tree_dir,
-                    root,
-                    SymlinkTarget::Any,
-                    "the workflow's directory",
-                    "embedded definitions",
-                ) {
-                    Ok(ContainedSymlink::Contained { .. }) => {}
-                    Ok(ContainedSymlink::Refused { reason, .. }) => {
-                        on_error(EmbeddedLoadError::Tree(
-                            DefinitionErr::new(&tree_dir, reason).with_cause(tree_cause.clone()),
-                        ));
-                        continue;
-                    }
-                    Err((_, error)) => {
-                        on_error(EmbeddedLoadError::Tree(
-                            DefinitionErr::new(&tree_dir, error.to_string())
-                                .with_cause(tree_cause.clone()),
-                        ));
-                        continue;
-                    }
-                }
-            }
-            match std::fs::metadata(&tree_dir) {
-                Ok(meta) if meta.is_dir() => {}
-                Ok(_) => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => {
+                Err((_, error)) => {
                     on_error(EmbeddedLoadError::Tree(
                         DefinitionErr::new(&tree_dir, error.to_string())
                             .with_cause(tree_cause.clone()),
@@ -1488,31 +1425,36 @@ fn load_embedded_workflow_folder(
                     continue;
                 }
             }
-            match files(dir, namespace) {
-                Ok(paths) => paths
-                    .into_iter()
-                    .map(|path| {
-                        let check_err = repo_root
-                            .as_deref()
-                            .and_then(|root| check_repo_embedded_file(&path, root).err());
-                        (path, check_err)
-                    })
-                    .collect(),
-                Err(error) => {
-                    on_error(EmbeddedLoadError::Tree(
-                        error.with_cause(tree_cause.clone()),
-                    ));
-                    continue;
-                }
+        }
+        match std::fs::metadata(&tree_dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                on_error(EmbeddedLoadError::Tree(
+                    DefinitionErr::new(&tree_dir, error.to_string()).with_cause(tree_cause.clone()),
+                ));
+                continue;
+            }
+        }
+        let paths = match files(dir, namespace) {
+            Ok(paths) => paths,
+            Err(error) => {
+                on_error(EmbeddedLoadError::Tree(
+                    error.with_cause(tree_cause.clone()),
+                ));
+                continue;
             }
         };
-        for (path, pre_error) in paths {
+        for path in paths {
             let stem = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 .unwrap_or_default()
                 .to_owned();
-            if let Some(error) = pre_error {
+            if let Some(root) = repo_root.as_deref()
+                && let Err(error) = check_repo_embedded_file(&path, root)
+            {
                 let stored_key = format!("{workflow}~{stem}");
                 tree.failed.insert(stored_key.clone());
                 on_error(EmbeddedLoadError::File {
@@ -1624,7 +1566,6 @@ fn load_embedded_workflows(
             &cause,
             &mut target,
             &read_text,
-            None,
             |err| match err {
                 EmbeddedLoadError::Tree(error) => loaded.errors.push(error),
                 EmbeddedLoadError::File {
