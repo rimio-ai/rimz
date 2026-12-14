@@ -89,7 +89,7 @@ fn fold_entry(cursor: &mut SubagentUsageCursor, entry: &ClaudeEntry, prices: &Pr
     if main.is_empty() {
         return;
     }
-    cursor.last_call = main
+    if let Some(call) = main
         .cache_write
         .checked_add(main.cache_write_1h)
         .and_then(|cache_write| {
@@ -100,9 +100,12 @@ fn fold_entry(cursor: &mut SubagentUsageCursor, entry: &ClaudeEntry, prices: &Pr
                 Some(main.output),
             )
         })
-        .map(|call| {
-            AgentUsageSummary::from_reading(ContextReading::from_call(call, Timestamp::UNIX_EPOCH))
-        });
+    {
+        cursor.last_call = Some(AgentUsageSummary::from_reading(ContextReading::from_call(
+            call,
+            Timestamp::UNIX_EPOCH,
+        )));
+    }
     let Some(mut request) = price_usage(
         &entry.message.usage,
         entry.message.model.as_deref(),

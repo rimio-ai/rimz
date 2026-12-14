@@ -26,6 +26,9 @@ impl CallSplit {
             .unwrap_or(0)
             .checked_add(cache_write.unwrap_or(0))?
             .checked_add(cache_read.unwrap_or(0))?;
+        if input_sum == 0 {
+            return None;
+        }
         Some(Self {
             fresh_input,
             cache_write,
@@ -90,10 +93,6 @@ impl CallSplit {
 
     pub const fn raw_output(self) -> Option<u64> {
         self.output
-    }
-
-    pub(crate) const fn is_zero_input(self) -> bool {
-        self.input_sum == 0
     }
 
     #[cfg(test)]
@@ -231,27 +230,6 @@ pub enum ReadingShapeMarker {
     OccupancyProviderFigure,
 }
 
-pub(in crate::agents) fn is_r8_zero_call(occupancy: Occupancy, call: CallSplit) -> bool {
-    occupancy.is_nonzero() && call.is_zero_input()
-}
-
-pub(in crate::agents) fn strip_r8_zero_call(
-    total_tokens: Option<u64>,
-    call: Option<CallSplit>,
-    reading_is_estimate: bool,
-) -> (Option<CallSplit>, ReadingBasis) {
-    let r8_zero_call = total_tokens
-        .zip(call)
-        .is_some_and(|(total, call)| is_r8_zero_call(Occupancy::tokens(total), call));
-    let call = (!r8_zero_call).then_some(call).flatten();
-    let basis = if reading_is_estimate {
-        ReadingBasis::PostCompactionEstimate
-    } else {
-        ReadingBasis::Measured
-    };
-    (call, basis)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ContextReading {
     body: ReadingBody,
@@ -270,14 +248,11 @@ impl ContextReading {
         }
     }
 
-    pub(crate) fn provider_and_call(
+    pub(crate) const fn provider_and_call(
         occupancy: Occupancy,
         call: CallSplit,
         observed_at: Timestamp,
     ) -> Self {
-        if is_r8_zero_call(occupancy, call) {
-            return Self::occupancy_only(occupancy, OccupancyMeasure::ProviderFigure, observed_at);
-        }
         Self {
             body: ReadingBody::ProviderAndCall { occupancy, call },
             companion_percent: None,
@@ -557,10 +532,7 @@ impl RetiredReading {
         let retired = Self {
             occupancy_tokens: reading.occupancy_tokens().filter(|tokens| *tokens > 0),
             occupancy_pct: reading.occupancy_percent().filter(|pct| *pct > 0.0),
-            call: reading
-                .call()
-                .filter(|call| !call.is_zero_input())
-                .map(CallSplit::to_current_usage),
+            call: reading.call().map(CallSplit::to_current_usage),
         };
         (!retired.is_empty()).then_some(retired)
     }
@@ -568,10 +540,7 @@ impl RetiredReading {
     pub(crate) fn from_decoded(decoded: DecodedReading) -> Option<Self> {
         let mut retired = Self::from_reading(decoded.reading?)?;
         if retired.call.is_none() {
-            retired.call = decoded
-                .unpaired_call
-                .filter(|call| !call.is_zero_input())
-                .map(CallSplit::to_current_usage);
+            retired.call = decoded.unpaired_call.map(CallSplit::to_current_usage);
         }
         Some(retired)
     }

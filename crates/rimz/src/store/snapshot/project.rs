@@ -1581,9 +1581,10 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
             mark.low_water_pct = Some(mark.low_water_pct.map_or(pct, |low| low.min(pct)));
         }
     }
-    if observed_usage.reading().is_some_and(|reading| {
-        reading.is_measured() && reading.call().is_some_and(|call| !call.is_zero_input())
-    }) {
+    if observed_usage
+        .reading()
+        .is_some_and(|reading| reading.is_measured() && reading.call().is_some())
+    {
         state.compacted_unmeasured = false;
     }
     let incoming_updates_reading =

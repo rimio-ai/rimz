@@ -461,3 +461,52 @@ fn post_api_request_projects_call_split_keeping_model_through_sidecar_ingress() 
     assert_eq!(fallback.occupancy_tokens(), Some(1_500));
     assert_eq!(fallback.call(), None);
 }
+
+#[test]
+fn post_api_request_zero_input_split_falls_back_to_prompt_tokens() {
+    let with_prompt = decode(
+        "post_api_request",
+        json!({
+            "model": "openai/gpt-5",
+            "context_length": 200_000,
+            "usage": {
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "output_tokens": 50,
+                "prompt_tokens": 12_000
+            }
+        }),
+    );
+    let tokens = with_prompt
+        .observed_context()
+        .expect("fallback context")
+        .context
+        .tokens
+        .as_ref()
+        .expect("tokens");
+    let reading = tokens.reading().expect("prompt_tokens fallback reading");
+    assert_eq!(reading.occupancy_tokens(), Some(12_000));
+    assert_eq!(reading.call(), None);
+
+    let zero_only = decode(
+        "post_api_request",
+        json!({
+            "model": "openai/gpt-5",
+            "context_length": 200_000,
+            "usage": {
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+                "output_tokens": 50
+            }
+        }),
+    );
+    assert_eq!(
+        zero_only
+            .observed_context()
+            .and_then(|obs| obs.context.tokens.as_ref())
+            .and_then(|tokens| tokens.reading()),
+        None
+    );
+}

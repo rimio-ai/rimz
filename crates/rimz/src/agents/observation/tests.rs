@@ -134,16 +134,10 @@ fn zero_split_with_a_nonzero_total_is_an_estimate_not_a_call() {
 
     for total in [Some(0), None] {
         usage.total_tokens = total;
-        assert_eq!(
-            usage
-                .reading()
-                .and_then(ContextReading::call)
-                .map(CallSplit::input_tokens),
-            Some(0)
-        );
+        assert_eq!(usage.reading().and_then(ContextReading::call), None);
         assert_eq!(
             usage.reading().and_then(ContextReading::occupancy_tokens),
-            Some(0)
+            total
         );
     }
     usage.total_tokens = Some(19_359);
@@ -1236,12 +1230,9 @@ fn usage_summary_reading_keys_decode_both_ways_standalone_and_flattened() {
 }
 
 #[test]
-fn marked_call_decodes_zero_input_call_beside_legacy_total_as_identity() {
-    use crate::agents::context::reading::{CallSplit, ContextReading, ReadingShapeMarker};
+fn marked_call_rejects_zero_input_call_beside_legacy_total() {
+    use crate::agents::context::reading::ReadingShapeMarker;
 
-    let t = jiff::Timestamp::UNIX_EPOCH;
-    let zero_call = CallSplit::new(Some(0), Some(0), Some(0), Some(42)).unwrap();
-    let expected = ContextReading::from_call(zero_call, t);
     let usage: AgentUsageSummary = serde_json::from_value(serde_json::json!({
         "reading_shape": "call",
         "total_tokens": 19_359,
@@ -1253,7 +1244,7 @@ fn marked_call_decodes_zero_input_call_beside_legacy_total_as_identity() {
     .unwrap();
     assert_eq!(usage.reading_shape, Some(ReadingShapeMarker::Call));
     assert_eq!(usage.total_tokens, Some(19_359));
-    assert_eq!(usage.reading(), Some(expected));
+    assert_eq!(usage.reading(), None);
 }
 
 #[test]

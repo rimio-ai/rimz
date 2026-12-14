@@ -1539,6 +1539,61 @@ fn rejected_stop_clears_prior_call_and_blocks_equal_sum_statusline_join_through_
 }
 
 #[test]
+fn stop_zero_input_transcript_call_falls_back_to_hook_scalar_and_pct() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("zero-call.jsonl");
+    fs::write(
+        &transcript,
+        concat!(
+            r#"{"uuid":"u1","type":"user","promptId":"p1"}"#,
+            "\n",
+            r#"{"uuid":"a1","parentUuid":"u1","type":"assistant","model":"qwen-3","contextWindowSize":1000000,"usageMetadata":{"promptTokenCount":0,"cachedContentTokenCount":0,"candidatesTokenCount":40}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let with_input = hook_lifecycle(
+        &QwenAdapter,
+        "Stop",
+        &json!({
+            "session_id": "s-zero-in",
+            "transcript_path": transcript,
+            "prompt_id": "p1",
+            "input_tokens": 12_000
+        }),
+    );
+    let reading = with_input.usage.reading().expect("input_tokens fallback");
+    assert_eq!(reading.occupancy_tokens(), Some(12_000));
+    assert_eq!(reading.call(), None);
+
+    let with_pct = hook_lifecycle(
+        &QwenAdapter,
+        "Stop",
+        &json!({
+            "session_id": "s-zero-pct",
+            "transcript_path": transcript,
+            "prompt_id": "p1",
+            "context_usage": 0.375
+        }),
+    );
+    let pct_reading = with_pct.usage.reading().expect("context_usage fallback");
+    assert_eq!(pct_reading.occupancy_percent(), Some(37.5));
+    assert_eq!(pct_reading.call(), None);
+
+    let zero_only = hook_lifecycle(
+        &QwenAdapter,
+        "Stop",
+        &json!({
+            "session_id": "s-zero-none",
+            "transcript_path": transcript,
+            "prompt_id": "p1"
+        }),
+    );
+    assert_eq!(zero_only.usage.reading(), None);
+}
+
+#[test]
 fn stop_occupancy_never_uses_output_inclusive_total_token_count() {
     let dir = tempfile::tempdir().unwrap();
     let transcript = dir.path().join("total-only.jsonl");

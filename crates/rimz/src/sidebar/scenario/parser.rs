@@ -619,7 +619,6 @@ fn parse_call_split(raw: &str) -> Option<crate::agents::context::reading::CallSp
         Some(cache_read),
         Some(output),
     )
-    .filter(|call| !call.is_zero_input())
 }
 
 fn ui(statement: &mut Statement, room: &Room) -> Result<UiAction, ScenarioError> {

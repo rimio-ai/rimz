@@ -77,7 +77,6 @@ fn summarize(log: &SessionLog) -> ContextSummary {
                         usage.cache_read_tokens,
                         Some(usage.output_tokens),
                     )
-                    .filter(|call| !call.is_zero_input())
                 }) {
                     occupancy = Occupancy::Measured {
                         call,

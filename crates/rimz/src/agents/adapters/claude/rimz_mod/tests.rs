@@ -763,3 +763,27 @@ fn turn_step_keeps_provider_occupancy_alongside_step_split_through_mod_ingress()
     assert_eq!(cleared.explicit_clear_at(), Some(later));
     assert_eq!(cleared.context_window_size, Some(1_000_000));
 }
+
+#[test]
+fn output_only_turn_step_does_not_overwrite_explicit_clear() {
+    let report = observe(
+        &json!({
+            "v": MOD_VERSION,
+            "event": "turn.step",
+            "session_id": "s",
+            "usage": {"context": {"window": 1_000_000}},
+            "step": {
+                "model": "claude-opus-5-6",
+                "input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "output_tokens": 42,
+            }
+        }),
+        at(),
+    )
+    .unwrap();
+    let tokens = report.context.tokens.as_ref().expect("cleared tokens");
+    assert_eq!(tokens.reading(), None);
+    assert_eq!(tokens.explicit_clear_at(), Some(at()));
+}

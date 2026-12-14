@@ -283,15 +283,9 @@ fn observe_step(step: &Value, context: &mut AgentContext) {
     ) else {
         return;
     };
-    if call.is_zero_input() && call.output() == 0 {
-        return;
-    }
     let tokens = context.tokens.get_or_insert_with(AgentTokenUsage::default);
     let reading = match tokens.reading() {
         Some(prior) => {
-            if prior.is_nonzero() && call.is_zero_input() {
-                return;
-            }
             ContextReading::provider_and_call(prior.occupancy(), call, context.observed_at)
                 .with_optional_companion_percent(prior.companion_percent())
         }

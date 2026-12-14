@@ -784,9 +784,7 @@ pub(super) fn latest_context_state(records: &[WireRecord]) -> WireContextState {
                         usage.input_cache_creation,
                         usage.input_cache_read,
                         usage.output,
-                    )
-                    .filter(|call| !call.is_zero_input())
-                    {
+                    ) {
                         Some(call) => WireContextState::Step {
                             call,
                             observed_at: record.timestamp(),

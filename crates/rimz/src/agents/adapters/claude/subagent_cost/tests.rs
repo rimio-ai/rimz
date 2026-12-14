@@ -576,3 +576,20 @@ fn invalid_schema_entries_are_skipped_and_extreme_cache_writes_saturate() {
     let saturated = advance(&parent, None);
     assert!(!saturated.unpriced && saturated.display_cost().is_some_and(f64::is_finite));
 }
+
+#[test]
+fn output_only_entry_does_not_produce_zero_input_last_call() {
+    let (_dir, parent, child) = session();
+    write_lines(
+        &child,
+        &[line(
+            "msg-out",
+            "req-out",
+            "model-a",
+            json!({"input_tokens": 0, "output_tokens": 50}),
+        )],
+    );
+    let cursor = advance(&parent, None);
+    assert_eq!(cursor.last_call, None);
+    assert_eq!(cursor.display_cost(), Some(100.0));
+}

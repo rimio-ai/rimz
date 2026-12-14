@@ -4260,6 +4260,34 @@ fn a_statusline_quota_that_is_no_map_keeps_the_rest_of_the_reading() {
 }
 
 #[test]
+fn statusline_zero_input_current_usage_does_not_become_a_measured_call() {
+    let observed_at: Timestamp = "2026-11-19T19:42:27Z".parse().unwrap();
+    let zero_only = statusline_context(
+        r#"{"context_window":{"current_usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":50}}}"#,
+        observed_at,
+    );
+    assert_eq!(
+        zero_only
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.reading()),
+        None
+    );
+
+    let with_pct = statusline_context(
+        r#"{"context_window":{"used_percentage":14.0,"current_usage":{"input_tokens":0,"output_tokens":50}}}"#,
+        observed_at,
+    );
+    let reading = with_pct
+        .tokens
+        .as_ref()
+        .and_then(|tokens| tokens.reading())
+        .expect("used_percentage fallback reading");
+    assert_eq!(reading.occupancy_percent(), Some(14.0));
+    assert_eq!(reading.call(), None);
+}
+
+#[test]
 fn an_expired_gemini_bucket_drops_only_its_own_window() {
     let observed_at: Timestamp = "2026-11-19T19:42:27Z".parse().unwrap();
     let context = statusline_context(

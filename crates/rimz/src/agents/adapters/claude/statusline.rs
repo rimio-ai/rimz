@@ -520,10 +520,7 @@ fn context_from_fields(
         let raw_pct = map_f64(cw, "used_percentage")
             .filter(|pct| pct.is_finite())
             .map(|pct| pct.clamp(0.0, 100.0));
-        let nonzero_call = raw_usage
-            .as_ref()
-            .filter(|usage| !usage.is_zero())
-            .and_then(CallSplit::from_current_usage);
+        let nonzero_call = raw_usage.as_ref().and_then(CallSplit::from_current_usage);
         let reading = if let Some(call) = nonzero_call {
             let companion = raw_pct.filter(|_| {
                 positive_window(window).is_none() && !percentages_measure_auto_compact_window

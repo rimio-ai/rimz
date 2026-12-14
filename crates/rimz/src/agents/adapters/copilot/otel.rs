@@ -598,6 +598,7 @@ mod tests {
         let ok_compact = r#"{"type":"span","name":"invoke_agent","endTime":[1783955699,0],"attributes":{"gen_ai.operation.name":"invoke_agent","gen_ai.conversation.id":"sess-b3"},"events":[{"name":"github.copilot.session.compaction_complete","time":[1783955610,0],"attributes":{"github.copilot.success":true}}]}"#;
         let post_chat = r#"{"type":"span","name":"chat post","endTime":[1783955615,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.conversation.id":"sess-b3","gen_ai.response.model":"gpt-5-mini","gen_ai.usage.input_tokens":3000,"gen_ai.usage.output_tokens":20}}"#;
         let usageless_chat = r#"{"type":"span","name":"chat err","endTime":[1783955620,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.conversation.id":"sess-b3","gen_ai.response.model":"gpt-5-next"}}"#;
+        let zero_input_chat = r#"{"type":"span","name":"chat zero","endTime":[1783955625,0],"attributes":{"gen_ai.operation.name":"chat","gen_ai.conversation.id":"sess-b3","gen_ai.response.model":"gpt-5-next","gen_ai.usage.input_tokens":0,"gen_ai.usage.output_tokens":50}}"#;
 
         let run_refresh = || {
             refresh(&LocalContextRefreshCtx {
@@ -661,5 +662,21 @@ mod tests {
             Some(3_000)
         );
         assert_eq!(record.context.model_id.as_deref(), Some("gpt-5-next"));
+
+        std::fs::write(&path, format!("{zero_input_chat}\n")).unwrap();
+        let mut zero_record = crate::agents::context::record::AgentContextRecord::new(
+            "copilot",
+            "sess-b3",
+            crate::agents::context::AgentContext::new("copilot", t1),
+        );
+        zero_record.apply_local_refresh(spec, run_refresh(), t1);
+        assert_eq!(
+            zero_record
+                .context
+                .tokens
+                .as_ref()
+                .and_then(|tokens| tokens.reading()),
+            None
+        );
     }
 }

@@ -97,8 +97,7 @@ pub(super) fn reading(
         parsed.cache_write_input_tokens,
         parsed.cache_read_input_tokens,
         parsed.output_tokens,
-    )
-    .filter(|call| !call.is_zero_input());
+    );
     let companion = parsed
         .context_window
         .is_none_or(|window| window == 0)
