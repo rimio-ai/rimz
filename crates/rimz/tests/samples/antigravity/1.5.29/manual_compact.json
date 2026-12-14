@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #transcripts, #compaction-compact); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (two bare /compact runs in one gemini-4-hydrogen session with prior nonzero used_percentage and follow-up turns; 0 reverse-stamp statusline hits across all 34 pushes; SessionStart omitted as uninstalled by RimZ; statusline minimized to state/usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "d1a9da4216fcb0f5",
+  "trim_stamp": "e5889ff6e834160f",
   "steps": [
     {
       "kind": "input",
@@ -54,8 +54,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -158,8 +157,7 @@
               "input_tokens": 10693,
               "output_tokens": 23
             },
-            "remaining_percentage": 98.53477478027344,
-            "used_percentage": 1.4652252197265625
+            "total_input_tokens": 15364
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -246,8 +244,7 @@
               "input_tokens": 10693,
               "output_tokens": 23
             },
-            "remaining_percentage": 98.53477478027344,
-            "used_percentage": 1.4652252197265625
+            "total_input_tokens": 15364
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -336,8 +333,7 @@
               "input_tokens": 10693,
               "output_tokens": 23
             },
-            "remaining_percentage": 98.53477478027344,
-            "used_percentage": 1.4652252197265625
+            "total_input_tokens": 15364
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -381,8 +377,7 @@
               "input_tokens": 10693,
               "output_tokens": 23
             },
-            "remaining_percentage": 98.53477478027344,
-            "used_percentage": 1.4652252197265625
+            "total_input_tokens": 15364
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -469,8 +464,7 @@
               "input_tokens": 10693,
               "output_tokens": 23
             },
-            "remaining_percentage": 98.53477478027344,
-            "used_percentage": 1.4652252197265625
+            "total_input_tokens": 15364
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -615,8 +609,7 @@
               "input_tokens": 11362,
               "output_tokens": 119
             },
-            "remaining_percentage": 98.45714569091797,
-            "used_percentage": 1.5428543090820312
+            "total_input_tokens": 16178
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -720,8 +713,7 @@
               "input_tokens": 2202,
               "output_tokens": 62
             },
-            "remaining_percentage": 98.44417572021484,
-            "used_percentage": 1.5558242797851562
+            "total_input_tokens": 16314
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -802,8 +794,7 @@
               "input_tokens": 2202,
               "output_tokens": 62
             },
-            "remaining_percentage": 98.44417572021484,
-            "used_percentage": 1.5558242797851562
+            "total_input_tokens": 16314
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -907,8 +898,7 @@
               "input_tokens": 2197,
               "output_tokens": 45
             },
-            "remaining_percentage": 98.43158721923828,
-            "used_percentage": 1.5684127807617188
+            "total_input_tokens": 16446
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -952,8 +942,7 @@
               "input_tokens": 2197,
               "output_tokens": 45
             },
-            "remaining_percentage": 98.43158721923828,
-            "used_percentage": 1.5684127807617188
+            "total_input_tokens": 16446
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -1034,8 +1023,7 @@
               "input_tokens": 2197,
               "output_tokens": 45
             },
-            "remaining_percentage": 98.43158721923828,
-            "used_percentage": 1.5684127807617188
+            "total_input_tokens": 16446
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -1124,8 +1112,7 @@
               "input_tokens": 2197,
               "output_tokens": 45
             },
-            "remaining_percentage": 98.43158721923828,
-            "used_percentage": 1.5684127807617188
+            "total_input_tokens": 16446
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -1169,8 +1156,7 @@
               "input_tokens": 2197,
               "output_tokens": 45
             },
-            "remaining_percentage": 98.43158721923828,
-            "used_percentage": 1.5684127807617188
+            "total_input_tokens": 16446
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -1257,8 +1243,7 @@
               "input_tokens": 2197,
               "output_tokens": 45
             },
-            "remaining_percentage": 98.43158721923828,
-            "used_percentage": 1.5684127807617188
+            "total_input_tokens": 16446
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",
@@ -1361,8 +1346,7 @@
               "input_tokens": 11588,
               "output_tokens": 14
             },
-            "remaining_percentage": 98.43587875366211,
-            "used_percentage": 1.5641212463378906
+            "total_input_tokens": 16401
           },
           "conversation_id": "00000000-0000-4000-8000-000000000006",
           "cycle_mode": "auto",

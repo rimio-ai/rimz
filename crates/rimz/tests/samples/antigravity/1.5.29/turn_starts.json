@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (SessionStart omitted as uninstalled by RimZ; statusline minimized to first identified push with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "835b2b60c4baa075",
+  "trim_stamp": "d25de9944900b0a8",
   "steps": [
     {
       "kind": "input",
@@ -54,8 +54,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000001",
           "cycle_mode": "auto",

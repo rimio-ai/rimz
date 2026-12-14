@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #tool-vocabulary, #payload, #transcripts); Antigravity CLI 1.5.25 live capture dated 2026-12-06 (ask_question picker opened and answered with Alpha; SessionStart and PreToolUse omitted as uninstalled by RimZ, PostToolUse mapped to installed PostToolUse:observed; statusline minimized to state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-06T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "2a415ce97690bca2",
+  "trim_stamp": "0fd8e3dbee56ca2f",
   "steps": [
     {
       "kind": "input",
@@ -59,8 +59,7 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 0,
-            "remaining_percentage": 100
+            "total_input_tokens": 0
           },
           "quota": {
             "3p-5h": {
@@ -104,8 +103,7 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 0.9768486022949219,
-            "remaining_percentage": 99.02315139770508
+            "total_input_tokens": 10141
           },
           "quota": {
             "3p-5h": {
@@ -182,14 +180,13 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 1.3746261596679688,
-            "remaining_percentage": 98.62537384033203,
             "current_usage": {
               "input_tokens": 10141,
               "output_tokens": 102,
               "cache_creation_input_tokens": 0,
               "cache_read_input_tokens": 0
-            }
+            },
+            "total_input_tokens": 14414
           },
           "quota": {
             "3p-5h": {
@@ -233,14 +230,13 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 1.3746261596679688,
-            "remaining_percentage": 98.62537384033203,
             "current_usage": {
               "input_tokens": 10141,
               "output_tokens": 102,
               "cache_creation_input_tokens": 0,
               "cache_read_input_tokens": 0
-            }
+            },
+            "total_input_tokens": 14414
           },
           "quota": {
             "3p-5h": {
@@ -424,14 +420,13 @@
           "version": "1.5.25",
           "context_window": {
             "context_window_size": 1048576,
-            "used_percentage": 1.3855934143066406,
-            "remaining_percentage": 98.61440658569336,
             "current_usage": {
               "input_tokens": 2175,
               "output_tokens": 17,
               "cache_creation_input_tokens": 0,
               "cache_read_input_tokens": 8099
-            }
+            },
+            "total_input_tokens": 14529
           },
           "quota": {
             "3p-5h": {

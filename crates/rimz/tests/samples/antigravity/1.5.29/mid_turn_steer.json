@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#interrupt-and-queued-messages, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (foreground run_command turn steered mid-turn via M-m; taken-in USER_INPUT step=3 read on PostInvocation inv=1 initialNumSteps=3 before Stop; SessionStart omitted as uninstalled by RimZ; statusline minimized to state/usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "1b981d4a3ca61768",
+  "trim_stamp": "47ab91e5522ed2e4",
   "steps": [
     {
       "kind": "input",
@@ -54,8 +54,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000007",
           "cycle_mode": "auto",
@@ -106,8 +105,7 @@
               "input_tokens": 10714,
               "output_tokens": 98
             },
-            "remaining_percentage": 98.53229522705078,
-            "used_percentage": 1.4677047729492188
+            "total_input_tokens": 15390
           },
           "conversation_id": "00000000-0000-4000-8000-000000000007",
           "cycle_mode": "auto",
@@ -338,8 +336,7 @@
               "input_tokens": 2260,
               "output_tokens": 35
             },
-            "remaining_percentage": 98.5147476196289,
-            "used_percentage": 1.4852523803710938
+            "total_input_tokens": 15574
           },
           "conversation_id": "00000000-0000-4000-8000-000000000007",
           "cycle_mode": "auto",

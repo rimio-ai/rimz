@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#conversations, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (Turn 1 receives auto-generated conversation_title on statusline, then /rename Explicit Sample Title updates statusline conversation_title immediately with no hook; activity_description is left unasserted because statusline.rs does not yet read conversation_title; SessionStart omitted as uninstalled by RimZ; email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "62ec000ee803c751",
+  "trim_stamp": "fe2148ec1b08128c",
   "steps": [
     {
       "kind": "input",
@@ -54,8 +54,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000021",
           "cycle_mode": "auto",
@@ -93,8 +92,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000021",
           "cycle_mode": "auto",
@@ -197,8 +195,7 @@
               "input_tokens": 10695,
               "output_tokens": 16
             },
-            "remaining_percentage": 98.53506088256836,
-            "used_percentage": 1.4649391174316406
+            "total_input_tokens": 15361
           },
           "conversation_id": "00000000-0000-4000-8000-000000000021",
           "cycle_mode": "auto",
@@ -248,8 +245,7 @@
               "input_tokens": 10695,
               "output_tokens": 16
             },
-            "remaining_percentage": 98.53506088256836,
-            "used_percentage": 1.4649391174316406
+            "total_input_tokens": 15361
           },
           "conversation_id": "00000000-0000-4000-8000-000000000021",
           "cycle_mode": "auto",

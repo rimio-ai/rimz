@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#human-waits, #execution-modes, #settings-and-permissions, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 under RimZ ask settings (--settings '{\"agentMode\":\"\"}', no toolPermission, trusted non-git workspace outside /tmp; read_file runs unprompted and edit_file prompts Accept this file edit?; SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "b9f8bd2073e4893f",
+  "trim_stamp": "99a3c935f8ae95da",
   "steps": [
     {
       "kind": "input",
@@ -54,8 +54,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000023",
           "model": {
@@ -199,8 +198,7 @@
               "input_tokens": 9968,
               "output_tokens": 80
             },
-            "remaining_percentage": 98.64015579223633,
-            "used_percentage": 1.3598442077636719
+            "total_input_tokens": 14259
           },
           "conversation_id": "00000000-0000-4000-8000-000000000023",
           "model": {
@@ -269,8 +267,7 @@
               "input_tokens": 2163,
               "output_tokens": 91
             },
-            "remaining_percentage": 98.63090515136719,
-            "used_percentage": 1.3690948486328125
+            "total_input_tokens": 14356
           },
           "conversation_id": "00000000-0000-4000-8000-000000000023",
           "model": {

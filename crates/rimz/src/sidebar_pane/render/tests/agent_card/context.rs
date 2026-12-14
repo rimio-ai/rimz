@@ -3220,9 +3220,6 @@ fn a_correlated_zero_rich_call_stops_the_lifecycle_split_in_bar_and_legend() {
 #[test]
 fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     let theme = Theme::fixed(false);
-    // Captured agy 1.5.25 context_fill statusline push (offset 4334): used_percentage tracks
-    // total_input_tokens (14383 / 1048576 * 100 = 1.3716697692871094), not the smaller
-    // current_usage input sum (2052 + 0 + 8075 = 10127, 0.97%).
     let sample = crate::agents::samples::load_sample(
         &crate::agents::samples::corpus_dir().join("antigravity/1.5.25/context_fill.json"),
     )
@@ -3230,9 +3227,13 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     let payload = sample
         .statusline_at(4334)
         .expect("agy 1.5.25 context_fill sample has statusline push at offset 4334");
-    let captured_pct = payload["context_window"]["used_percentage"]
-        .as_f64()
-        .expect("captured used_percentage");
+    let captured_tokens = payload["context_window"]["total_input_tokens"]
+        .as_u64()
+        .expect("captured total_input_tokens");
+    let captured_window = payload["context_window"]["context_window_size"]
+        .as_u64()
+        .expect("captured context_window_size");
+    let expected_pct = captured_tokens as f64 / captured_window as f64 * 100.0;
     let definition =
         crate::agents::definition_by_kind("antigravity").expect("antigravity built-in");
     let mut observed = definition
@@ -3257,13 +3258,13 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     agy.attach_context(Some(record.context));
     assert_eq!(
         agy.context_fill().and_then(ContextFill::exact_percent),
-        Some(captured_pct)
+        Some(expected_pct)
     );
 
     let snapshot = snapshot_with(vec![agy]);
     let row = snapshot.rows().next().expect("antigravity card row");
     let meter = row.context_meter(crate::config::ContextMeterScale::Window);
-    assert_eq!(meter.precise_percent, Some(captured_pct));
+    assert_eq!(meter.precise_percent, Some(expected_pct));
     assert_eq!(
         row.context_fill().and_then(ContextFill::tokens),
         Some(14_383)

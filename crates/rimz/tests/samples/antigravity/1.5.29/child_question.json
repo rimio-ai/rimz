@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#subagents-and-background-tasks, #human-waits, #tool-vocabulary, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (child step-0 transcript.jsonl and transcript_full.jsonl staged immediately before parent PreInvocation at offset_ms 5213 per the 1.5.29 file-presence observation: absent at the opener, present at the parent's next PreInvocation; SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "36d61964a95ee932",
+  "trim_stamp": "36b616bf8d36df40",
   "steps": [
     {
       "kind": "input",
@@ -54,8 +54,7 @@
           "agent_state": "working",
           "context_window": {
             "context_window_size": 1048576,
-            "remaining_percentage": 100,
-            "used_percentage": 0
+            "total_input_tokens": 0
           },
           "conversation_id": "00000000-0000-4000-8000-000000000038",
           "cycle_mode": "auto",
@@ -242,8 +241,7 @@
               "input_tokens": 10724,
               "output_tokens": 150
             },
-            "remaining_percentage": 98.52924346923828,
-            "used_percentage": 1.4707565307617188
+            "total_input_tokens": 15422
           },
           "conversation_id": "00000000-0000-4000-8000-000000000038",
           "cycle_mode": "auto",
@@ -352,8 +350,7 @@
               "input_tokens": 2399,
               "output_tokens": 70
             },
-            "remaining_percentage": 98.50006103515625,
-            "used_percentage": 1.49993896484375
+            "total_input_tokens": 15728
           },
           "conversation_id": "00000000-0000-4000-8000-000000000038",
           "cycle_mode": "auto",
@@ -402,8 +399,7 @@
               "input_tokens": 2399,
               "output_tokens": 70
             },
-            "remaining_percentage": 98.50006103515625,
-            "used_percentage": 1.49993896484375
+            "total_input_tokens": 15728
           },
           "conversation_id": "00000000-0000-4000-8000-000000000038",
           "cycle_mode": "auto",
