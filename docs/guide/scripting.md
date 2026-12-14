@@ -37,6 +37,7 @@ Ctrl+C on a blocking run cancels it cleanly: exit `130`, the agent stopped, the 
 | `0` | The run completed. |
 | `1` | The run failed. |
 | `2` | The run never started: RimZ rejected the command line, or a precondition failed. |
+| `122` | [Launch middleware](../reference/middleware.md#results) or an unreadable machine `config.toml` refused the launch. |
 | `123` | The run exhausted `--max-attempts` with its `--verify` command still red. |
 | `124` | The run hit its `--timeout`. |
 | `125` | A dollar cap or a spent provider quota window stopped it. |

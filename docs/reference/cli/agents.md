@@ -349,6 +349,7 @@ cat build-error.txt | rimz agents claude -p --stdin 'explain the root cause' > o
 | --- | --- |
 | `0` | completed |
 | `1` | failed |
+| `122` | launch refused by [launch middleware](../middleware.md#results) or an unreadable machine `config.toml` |
 | `123` | verify failed: `--verify` still red after `--max-attempts` |
 | `124` | timed out |
 | `125` | budget exceeded, including a room or account cap with no headroom at launch |

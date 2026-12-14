@@ -92,6 +92,7 @@ A launch refuses before it writes a run record or opens a pane when:
 | `1` | The launch was refused or failed. With `--wait`, the child failed. |
 | `2` | Usage error: a flag clap rejects, bare `rimz subagents`, or the retired `--detach` or `--agent`. |
 | `4` | The launch was declined at a confirmation. |
+| `122` | [Launch middleware](../middleware.md#results) or an unreadable machine `config.toml` refused the launch. |
 | `125` | A room or account cap, or a Qwen quota window, refused the launch. With `--wait`, the child's run ended `budget_exceeded`. |
 | `123`, `124`, `130` | With `--wait` only: the run's status ([exit codes](./agents.md#supervised-runs--p)). |
 | `75` | With `--wait` only: the child is still running, and its answer comes in the fleet report, or a prompt for the calling agent was queued ([the message stop](./agents.md#wait)). |
