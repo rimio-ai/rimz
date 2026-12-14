@@ -439,6 +439,25 @@ fn delivered_summary_names_target_handle() {
 }
 
 #[test]
+fn manual_multi_line_launch_refusal_keeps_its_timing_on_the_headline() {
+    let entry = TaskEntry {
+        kind: Some(rimz::config::LaunchKind::Agent),
+        target: Some("worker".to_owned()),
+        ..TaskEntry::default()
+    };
+    let mut refused = RunOutcome::terminal(LoopRunResult::LaunchRefused);
+    refused.record.error = Some(
+        "middleware `gate` rejected the launch: maintenance window\nfix: wait for the window to close"
+            .to_owned(),
+    );
+    assert_eq!(
+        summary("nightly", &entry, 1_900, LoopRunMode::Manual, &refused),
+        "○ launch refused: middleware `gate` rejected the launch: maintenance window in 1.9s\n  \
+         fix: wait for the window to close\n"
+    );
+}
+
+#[test]
 fn manual_early_exits_explain_what_stays_in_place() {
     let entry = wait_entry(CheckOn::Fail);
     let gone = RunOutcome::target_gone("@planner", None);

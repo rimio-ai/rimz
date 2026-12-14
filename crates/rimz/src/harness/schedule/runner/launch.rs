@@ -139,6 +139,8 @@ impl Fire<'_> {
                     LoopRunResult::LaunchRefused,
                     Some(if tail.is_empty() {
                         format!("the {} launch was refused", kind.as_str())
+                    } else if let Some(reason) = tail.strip_prefix("error: ") {
+                        reason.to_owned()
                     } else {
                         tail
                     }),

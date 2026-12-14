@@ -3652,8 +3652,8 @@ fn loop_launch_middleware_refusals_are_neutral_while_unchanged_resolver_refusals
                 record
                     .error
                     .as_deref()
-                    .is_some_and(|err| err.contains(expected_needle)),
-                "{label}/{task}: expected {expected_needle:?} in {:?}",
+                    .is_some_and(|err| err.contains(expected_needle) && !err.starts_with("error: ")),
+                "{label}/{task}: expected {expected_needle:?} without the child's `error: ` prefix in {:?}",
                 record.error
             );
             assert_eq!(
