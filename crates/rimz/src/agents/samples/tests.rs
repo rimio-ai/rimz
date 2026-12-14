@@ -8,6 +8,7 @@ use super::{
     CapturedProbe, ChannelInput, FileRoot, HOME_TOKEN, PROVIDER_HOME_TOKEN, Provenance, Sample,
     Step, WORKSPACE_TOKEN, corpus, corpus_from, load_sample, parse_sample, resolve_sample_tokens,
 };
+use crate::agents::account::AccountProbe;
 use crate::agents::state::AgentStatus;
 use crate::agents::support_catalog;
 
@@ -3042,9 +3043,10 @@ fn capture_recipes_name_only_known_scenarios() {
         .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
         .collect();
     recipe_files.sort();
-    assert!(
-        recipe_files.len() >= 2,
-        "expected checked-in grok and opencode recipes in {}",
+    assert_eq!(
+        recipe_files.len(),
+        7,
+        "expected all 7 adapter recipes in {}",
         recipes_dir.display()
     );
 
@@ -3097,14 +3099,47 @@ fn capture_recipes_name_only_known_scenarios() {
             "{}: recipe must declare at least one active scenario",
             path.display()
         );
+        let missing_from_recipe: Vec<&str> = known_slugs
+            .iter()
+            .copied()
+            .filter(|slug| !seen_in_file.contains(*slug))
+            .collect();
+        assert!(
+            missing_from_recipe.is_empty(),
+            "{}: recipe must list every known scenario in `scenarios` or `skip`; missing {missing_from_recipe:?}",
+            path.display()
+        );
         adapters_seen.insert(adapter, active_slugs);
     }
 
-    for (adapter, version) in [("grok", "2.0.15"), ("opencode", "2.5.1")] {
+    for adapter in [
+        "grok",
+        "opencode",
+        "claude",
+        "antigravity",
+        "pi",
+        "deepseek",
+    ] {
         let active = adapters_seen
             .get(adapter)
             .unwrap_or_else(|| panic!("missing checked-in recipe for `{adapter}`"));
-        let version_dir = super::corpus_dir().join(adapter).join(version);
+        let adapter_dir = super::corpus_dir().join(adapter);
+        let versions: Vec<String> = fs::read_dir(&adapter_dir)
+            .unwrap_or_else(|err| {
+                panic!("read corpus adapter dir `{}`: {err}", adapter_dir.display())
+            })
+            .filter_map(|entry| {
+                let entry = entry.expect("read corpus version entry");
+                entry
+                    .file_type()
+                    .expect("read corpus version file type")
+                    .is_dir()
+                    .then(|| entry.file_name().to_string_lossy().into_owned())
+            })
+            .collect();
+        let version = super::newest_by_semver(versions, String::as_str)
+            .unwrap_or_else(|| panic!("no checked-in version dir for adapter `{adapter}`"));
+        let version_dir = adapter_dir.join(&version);
         for entry in fs::read_dir(&version_dir).expect("read corpus version dir") {
             let path = entry.expect("read corpus entry").path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -3120,4 +3155,348 @@ fn capture_recipes_name_only_known_scenarios() {
             );
         }
     }
+
+    let codex_active = adapters_seen
+        .get("codex")
+        .expect("missing checked-in recipe for `codex`");
+    for slug in [
+        "hookless_turn_error",
+        "signed_out",
+        "untrusted_folder",
+        "untrusted_hooks",
+    ] {
+        assert!(
+            codex_active.contains(slug),
+            "recipe `codex.toml` is missing m6-driven scenario `{slug}`"
+        );
+    }
+}
+
+fn markdown_heading_slugs(text: &str) -> BTreeSet<String> {
+    let mut slugs = BTreeSet::new();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let hashes = trimmed.chars().take_while(|&c| c == '#').count();
+        if !(1..=6).contains(&hashes) {
+            continue;
+        }
+        let title = trimmed[hashes..]
+            .trim_start()
+            .trim_end_matches('#')
+            .trim_end();
+        let mut stripped = String::with_capacity(title.len());
+        let mut rest = title;
+        while let Some(open) = rest.find('[') {
+            let (before, tail) = rest.split_at(open);
+            stripped.push_str(before);
+            if let Some(close) = tail.find(']')
+                && tail[close + 1..].starts_with('(')
+                && let Some(paren) = tail[close + 2..].find(')')
+            {
+                stripped.push_str(&tail[1..close]);
+                rest = &tail[close + 2 + paren + 1..];
+                continue;
+            }
+            stripped.push('[');
+            rest = &tail[1..];
+        }
+        stripped.push_str(rest);
+        let lowered = stripped.to_lowercase();
+        let mut base = String::with_capacity(lowered.len());
+        for ch in lowered.chars() {
+            if matches!(ch, '`' | '*' | '_' | '~') {
+                continue;
+            }
+            if ch == ' ' {
+                base.push('-');
+            } else if ch.is_alphanumeric() || ch == '-' {
+                base.push(ch);
+            }
+        }
+        if base.is_empty() {
+            continue;
+        }
+        let repeats = seen.entry(base.clone()).or_insert(0);
+        let slug = if *repeats == 0 {
+            base
+        } else {
+            format!("{base}-{repeats}")
+        };
+        *repeats += 1;
+        slugs.insert(slug);
+    }
+    slugs
+}
+
+fn checked_in_recipe_paths() -> Vec<std::path::PathBuf> {
+    let recipes_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/recipes");
+    let mut recipe_files: Vec<_> = fs::read_dir(&recipes_dir)
+        .unwrap_or_else(|err| {
+            panic!(
+                "capture recipes directory `{}` must exist: {err}",
+                recipes_dir.display()
+            )
+        })
+        .map(|entry| entry.expect("read recipe entry").path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("toml"))
+        .collect();
+    recipe_files.sort();
+    recipe_files
+}
+
+#[test]
+fn capture_recipes_have_existing_citation_docs_and_valid_heading_anchors() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut violations = Vec::new();
+    for path in checked_in_recipe_paths() {
+        let raw = fs::read_to_string(&path).expect("read capture recipe");
+        let parsed: toml::Table = raw
+            .parse()
+            .unwrap_or_else(|err| panic!("failed to parse {}: {err}", path.display()));
+        let citation_doc = parsed
+            .get("citation_doc")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_else(|| panic!("{}: missing `citation_doc`", path.display()));
+        let doc_path = repo_root.join(citation_doc);
+        if !doc_path.is_file() {
+            violations.push(format!(
+                "{}: missing citation_doc `{citation_doc}`",
+                path.display()
+            ));
+            continue;
+        }
+        let doc_text = fs::read_to_string(&doc_path)
+            .unwrap_or_else(|err| panic!("read `{}`: {err}", doc_path.display()));
+        let slugs = markdown_heading_slugs(&doc_text);
+
+        let mut check_anchor = |ctx: &str, anchor: &str| {
+            let Some(frag) = anchor.strip_prefix('#') else {
+                violations.push(format!(
+                    "{}: {ctx} anchor `{anchor}` must start with `#`",
+                    path.display()
+                ));
+                return;
+            };
+            if !slugs.contains(&frag.to_lowercase()) {
+                violations.push(format!(
+                    "{}: {ctx} anchor `{anchor}` not found in `{citation_doc}`",
+                    path.display()
+                ));
+            }
+        };
+
+        if let Some(defaults) = parsed
+            .get("default_citation_anchors")
+            .and_then(toml::Value::as_array)
+        {
+            for anchor in defaults {
+                if let Some(a) = anchor.as_str() {
+                    check_anchor("default_citation_anchors", a);
+                }
+            }
+        }
+        if let Some(scenarios) = parsed.get("scenarios").and_then(toml::Value::as_array) {
+            for scenario in scenarios {
+                let slug = scenario
+                    .get("slug")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or("<unknown>");
+                if let Some(anchors) = scenario
+                    .get("citation_anchors")
+                    .and_then(toml::Value::as_array)
+                {
+                    for anchor in anchors {
+                        if let Some(a) = anchor.as_str() {
+                            check_anchor(&format!("scenario `{slug}`"), a);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "capture recipe citation violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn capture_recipes_use_valid_hook_events_and_statusline_waits() {
+    let mut corpus_statuslines: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut corpus_hooks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for loaded in corpus().expect("load checked-in sample corpus") {
+        for step in &loaded.sample.steps {
+            if let Step::Input(input) = step {
+                match &input.channel {
+                    ChannelInput::Statusline { payload } => {
+                        corpus_statuslines
+                            .entry(loaded.sample.adapter.clone())
+                            .or_default()
+                            .push(payload.to_string());
+                    }
+                    ChannelInput::Hook { event, .. } => {
+                        corpus_hooks
+                            .entry(loaded.sample.adapter.clone())
+                            .or_default()
+                            .insert(event.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let mut violations = Vec::new();
+    for path in checked_in_recipe_paths() {
+        let raw = fs::read_to_string(&path).expect("read capture recipe");
+        let parsed: toml::Table = raw
+            .parse()
+            .unwrap_or_else(|err| panic!("failed to parse {}: {err}", path.display()));
+        let adapter_name = parsed
+            .get("adapter")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_else(|| panic!("{}: missing `adapter`", path.display()));
+        let adapter = crate::agents::registry::BUILTINS
+            .iter()
+            .copied()
+            .find(|a| a.spec().kind == adapter_name)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: unknown built-in adapter `{adapter_name}`",
+                    path.display()
+                )
+            });
+        let mut native_events: BTreeSet<String> = adapter
+            .conformance()
+            .native_event_names()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if let Some(observed) = corpus_hooks.get(adapter_name) {
+            native_events.extend(observed.iter().cloned());
+        }
+
+        if let Some(ready_hook) = parsed
+            .get("drive")
+            .and_then(|d| d.get("ready_hook"))
+            .and_then(toml::Value::as_str)
+            && !native_events.contains(ready_hook)
+        {
+            violations.push(format!(
+                "{}: drive.ready_hook `{ready_hook}` not in adapter `{adapter_name}` native events {native_events:?}",
+                path.display()
+            ));
+        }
+
+        let statuslines = corpus_statuslines
+            .get(adapter_name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        if let Some(scenarios) = parsed.get("scenarios").and_then(toml::Value::as_array) {
+            for scenario in scenarios {
+                let slug = scenario
+                    .get("slug")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or("<unknown>");
+                let Some(steps) = scenario.get("steps").and_then(toml::Value::as_array) else {
+                    continue;
+                };
+                let mut rename_targets: Vec<String> = Vec::new();
+                for step in steps {
+                    let action = step
+                        .get("action")
+                        .and_then(toml::Value::as_str)
+                        .unwrap_or("");
+                    if action == "send_text"
+                        && let Some(text) = step.get("text").and_then(toml::Value::as_str)
+                        && let Some(title) = text.strip_prefix("/rename ")
+                    {
+                        rename_targets.push(title.trim().to_owned());
+                    }
+                    if action == "wait_hook"
+                        && let Some(event) = step.get("event").and_then(toml::Value::as_str)
+                        && !native_events.contains(event)
+                    {
+                        violations.push(format!(
+                            "{}: scenario `{slug}` wait_hook event `{event}` not in adapter `{adapter_name}` native events {native_events:?}",
+                            path.display()
+                        ));
+                    }
+                    if action == "wait_statusline"
+                        && let Some(needle) = step.get("contains").and_then(toml::Value::as_str)
+                    {
+                        let in_corpus = statuslines.iter().any(|frame| frame.contains(needle));
+                        let in_rename = rename_targets.iter().any(|title| title.contains(needle));
+                        if !in_corpus && !in_rename {
+                            violations.push(format!(
+                                "{}: scenario `{slug}` wait_statusline needle `{needle}` never appears in `{adapter_name}` corpus statusline frames",
+                                path.display()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "capture recipe wait-string violations:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn capture_recipe_deepseek_signed_out_yaml_loads_as_logged_in() {
+    let recipe_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/recipes/deepseek.toml");
+    let raw = fs::read_to_string(&recipe_path).expect("read deepseek recipe");
+    let parsed: toml::Table = raw.parse().expect("parse deepseek recipe");
+    let scenarios = parsed
+        .get("scenarios")
+        .and_then(toml::Value::as_array)
+        .expect("deepseek scenarios");
+    let signed_out = scenarios
+        .iter()
+        .find(|s| s.get("slug").and_then(toml::Value::as_str) == Some("signed_out"))
+        .expect("deepseek signed_out scenario");
+    let yaml_content = signed_out
+        .get("steps")
+        .and_then(toml::Value::as_array)
+        .expect("signed_out steps")
+        .iter()
+        .find(|st| {
+            st.get("action").and_then(toml::Value::as_str) == Some("write_file")
+                && st.get("path").and_then(toml::Value::as_str) == Some(".credentials.yaml")
+        })
+        .and_then(|st| st.get("content"))
+        .and_then(toml::Value::as_str)
+        .expect("signed_out write_file .credentials.yaml content");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join(".credentials.yaml"), yaml_content).expect("write credentials yaml");
+    let adapter = crate::agents::registry::BUILTINS
+        .iter()
+        .copied()
+        .find(|a| a.spec().kind == "deepseek")
+        .expect("deepseek builtin adapter");
+    let env = BTreeMap::from([(
+        "DSH_HOME".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    let probe = adapter.probe_account(&env);
+    assert!(
+        matches!(probe, AccountProbe::Found(_)),
+        "deepseek.toml signed_out .credentials.yaml must parse as AccountProbe::Found, got {probe:?}"
+    );
 }

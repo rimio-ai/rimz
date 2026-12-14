@@ -544,15 +544,7 @@ pub(crate) fn dry_run_probe(
         let hooks_installed = !recipe.hooks.install_command.is_empty();
         isolated.install_hooks(recipe, None, provider_bin, rimz_bin, shim_opt)?;
 
-        let env = isolated.build_env(
-            recipe,
-            None,
-            provider_bin,
-            rimz_bin,
-            shim_opt,
-            false,
-            &BTreeMap::new(),
-        );
+        let env = isolated.build_env(recipe, None, provider_bin, rimz_bin, shim_opt, false);
         let mut tpl_vars = BTreeMap::new();
         tpl_vars.insert(
             "provider_bin".to_owned(),
@@ -812,9 +804,7 @@ pub(crate) fn run_scenario(
                 rimz_bin,
                 shim_path.as_deref(),
                 &[],
-                &BTreeMap::new(),
                 None,
-                false,
                 &vars,
             )?);
             last_seq = wait_for_ready(
@@ -830,22 +820,11 @@ pub(crate) fn run_scenario(
         for step in &scenario.steps {
             let vars = base_vars(raw_dir, &isolated);
             match step {
-                StepAction::Start {
-                    args,
-                    env,
-                    workspace,
-                    replace_default_args,
-                } => {
+                StepAction::Start { workspace } => {
                     logout_guard.reset();
                     if let Some(mut active) = tmux.take() {
                         active.stop();
                     }
-                    let rendered_args: Vec<String> = args
-                        .iter()
-                        .map(|a| isolated.render_template(a, &vars))
-                        .collect();
-                    let refs: Vec<&str> = rendered_args.iter().map(String::as_str).collect();
-                    ensure_no_logout(recipe.credentials.forbid_logout, "Start", &refs)?;
                     let before_seq = current_seq(raw_dir);
                     tmux = Some(start_tmux_for_scenario(
                         &isolated,
@@ -854,10 +833,8 @@ pub(crate) fn run_scenario(
                         provider_bin,
                         rimz_bin,
                         shim_path.as_deref(),
-                        &rendered_args,
-                        env,
+                        &[],
                         workspace.as_deref(),
-                        *replace_default_args,
                         &vars,
                     )?);
                     last_seq = wait_for_ready(
@@ -869,11 +846,7 @@ pub(crate) fn run_scenario(
                         &isolated.extra_secrets,
                     )?;
                 }
-                StepAction::Restart {
-                    args,
-                    env,
-                    replace_default_args,
-                } => {
+                StepAction::Restart { args } => {
                     logout_guard.reset();
                     if let Some(mut active) = tmux.take() {
                         active.stop();
@@ -893,9 +866,7 @@ pub(crate) fn run_scenario(
                         rimz_bin,
                         shim_path.as_deref(),
                         &rendered_args,
-                        env,
                         None,
-                        *replace_default_args,
                         &vars,
                     )?);
                     last_seq = wait_for_ready(
@@ -909,7 +880,6 @@ pub(crate) fn run_scenario(
                 }
                 StepAction::RunHeadless {
                     args,
-                    env,
                     workspace,
                     timeout_secs,
                 } => {
@@ -927,7 +897,6 @@ pub(crate) fn run_scenario(
                         rimz_bin,
                         shim_path.as_deref(),
                         scenario.requires_credentials,
-                        env,
                     );
                     let output = run_command_with_timeout(
                         provider_bin,
@@ -1055,14 +1024,6 @@ pub(crate) fn run_scenario(
                     let seq = record_manual_snapshot(&recorder_cfg, label, None)?;
                     last_seq = seq;
                 }
-                StepAction::CapturePane { label } => {
-                    if let Some(session) = tmux.as_ref() {
-                        let pane_dir = raw_dir.join("panes");
-                        fs::create_dir_all(&pane_dir)?;
-                        let text = session.capture_pane();
-                        fs::write(pane_dir.join(format!("{label}.txt")), text)?;
-                    }
-                }
                 StepAction::WriteFile {
                     root,
                     path,
@@ -1078,12 +1039,6 @@ pub(crate) fn run_scenario(
                             fs::create_dir_all(parent)?;
                         }
                         fs::write(&target, rendered)?;
-                    }
-                }
-                StepAction::RemoveFile { root, path } => {
-                    let target = isolated.root_path(*root).join(path);
-                    if target.exists() {
-                        let _ = fs::remove_file(&target);
                     }
                 }
                 StepAction::Kill { signal } => {
@@ -1144,7 +1099,6 @@ pub(crate) fn run_scenario(
                         rimz_bin,
                         None,
                         scenario.requires_credentials,
-                        &BTreeMap::new(),
                     );
                     let output = run_command_with_timeout(
                         Path::new(&prog_str),
@@ -1198,15 +1152,8 @@ pub(crate) fn run_scenario(
                                     "SnapshotCredentialFreeDb requires credentials.db_rel_path"
                                 )
                             })?;
-                        let env = fresh.build_env(
-                            recipe,
-                            None,
-                            provider_bin,
-                            rimz_bin,
-                            None,
-                            false,
-                            &BTreeMap::new(),
-                        );
+                        let env =
+                            fresh.build_env(recipe, None, provider_bin, rimz_bin, None, false);
                         let mut tpl = BTreeMap::new();
                         tpl.insert(
                             "provider_bin".to_owned(),
@@ -1308,13 +1255,11 @@ fn start_tmux_for_scenario(
     rimz_bin: &Path,
     shim_path: Option<&Path>,
     step_args: &[String],
-    step_env: &BTreeMap<String, String>,
     workspace_alias: Option<&str>,
-    replace_default_args: bool,
     tpl_vars: &BTreeMap<String, String>,
 ) -> Result<TmuxSession> {
     let mut args = Vec::new();
-    if !replace_default_args && !scenario.replace_default_args {
+    if !scenario.replace_default_args {
         args.extend(
             recipe
                 .drive
@@ -1342,7 +1287,6 @@ fn start_tmux_for_scenario(
         rimz_bin,
         shim_path,
         false,
-        step_env,
     );
     let empty_secrets = BTreeMap::new();
     let secret_env = if scenario.requires_credentials {
@@ -1434,22 +1378,6 @@ fn apply_scenario_config_overlays(
     let target = isolated
         .root_path(recipe.isolation.config_root)
         .join(rel_cfg);
-    let empty = BTreeMap::new();
-
-    if let Some(append) = scenario.config_append.as_deref() {
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut existing = fs::read_to_string(&target).unwrap_or_default();
-        if !existing.is_empty() && !existing.ends_with('\n') {
-            existing.push('\n');
-        }
-        existing.push_str(&isolated.render_template(append, &empty));
-        if !existing.ends_with('\n') {
-            existing.push('\n');
-        }
-        fs::write(&target, existing)?;
-    }
 
     if let Some(merge_toml) = &scenario.config_json_merge {
         if let Some(parent) = target.parent() {

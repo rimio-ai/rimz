@@ -80,6 +80,7 @@ struct Sanitizer<'a> {
     uuid_map: BTreeMap<String, String>,
     prefixed_map: BTreeMap<String, String>,
     workspace_literal_fields: BTreeSet<&'a str>,
+    chunk_list_fields: BTreeSet<&'a str>,
 }
 
 fn push_workspace_slug_pairs(pairs: &mut Vec<(String, String)>, raw_ws: &str, sample_ws: &str) {
@@ -138,6 +139,12 @@ impl<'a> Sanitizer<'a> {
             .iter()
             .map(String::as_str)
             .collect();
+        let chunk_list_fields = recipe
+            .builder
+            .chunk_list_fields
+            .iter()
+            .map(String::as_str)
+            .collect();
         Self {
             recipe,
             scenario,
@@ -148,6 +155,7 @@ impl<'a> Sanitizer<'a> {
             uuid_map: BTreeMap::new(),
             prefixed_map: BTreeMap::new(),
             workspace_literal_fields,
+            chunk_list_fields,
         }
     }
 
@@ -272,6 +280,7 @@ impl<'a> Sanitizer<'a> {
         while i < bytes.len() {
             if i + 36 <= bytes.len()
                 && is_uuid_slice(&bytes[i..i + 36])
+                && !input[i..i + 36].starts_with("00000000-0000-4000-8000-")
                 && (i == 0 || !bytes[i - 1].is_ascii_hexdigit())
                 && (i + 36 == bytes.len() || !bytes[i + 36].is_ascii_hexdigit())
             {
@@ -343,15 +352,24 @@ impl<'a> Sanitizer<'a> {
     fn sanitize_value(&mut self, value: &Value, field_name: Option<&str>) -> Value {
         let workspace_literal =
             field_name.is_some_and(|name| self.workspace_literal_fields.contains(name));
+        let is_chunk_list = field_name.is_some_and(|name| self.chunk_list_fields.contains(name));
         match value {
             Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
             Value::String(text) => Value::String(self.sanitize_str(text, workspace_literal)),
-            Value::Array(items) => Value::Array(
-                items
-                    .iter()
-                    .map(|item| self.sanitize_value(item, field_name))
-                    .collect(),
-            ),
+            Value::Array(items) => {
+                if items.len() > 1 && items.iter().all(Value::is_string) {
+                    if is_chunk_list {
+                        return self.sanitize_chunk_list(items, workspace_literal);
+                    }
+                    return self.sanitize_string_array(items, workspace_literal);
+                }
+                Value::Array(
+                    items
+                        .iter()
+                        .map(|item| self.sanitize_value(item, field_name))
+                        .collect(),
+                )
+            }
             Value::Object(map) => {
                 let mut out = Map::new();
                 for (k, v) in map {
@@ -363,6 +381,192 @@ impl<'a> Sanitizer<'a> {
             }
         }
     }
+
+    fn sanitize_chunk_list(&mut self, items: &[Value], workspace_literal: bool) -> Value {
+        let raw_strs: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+        let joined_raw = raw_strs.concat();
+        let sanitized = self.sanitize_str(&joined_raw, workspace_literal);
+        let redistributed = redistribute_sanitized_chunks(&raw_strs, &sanitized);
+        Value::Array(redistributed.into_iter().map(Value::String).collect())
+    }
+
+    fn sanitize_string_array(&mut self, items: &[Value], workspace_literal: bool) -> Value {
+        let raw_strs: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+        let mut offsets = Vec::with_capacity(raw_strs.len() + 1);
+        offsets.push(0);
+        let mut joined_raw = String::new();
+        for s in &raw_strs {
+            joined_raw.push_str(s);
+            offsets.push(joined_raw.len());
+        }
+        let mut spans = self.find_split_literal_element_ranges(&joined_raw, &offsets);
+        spans.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (first, last) in spans {
+            if let Some(prev) = merged.last_mut()
+                && first <= prev.1
+            {
+                prev.1 = prev.1.max(last);
+            } else {
+                merged.push((first, last));
+            }
+        }
+        let mut out = Vec::with_capacity(raw_strs.len());
+        let mut span_idx = 0;
+        let mut idx = 0;
+        while idx < raw_strs.len() {
+            if let Some(&(first, last)) = merged.get(span_idx)
+                && idx == first
+            {
+                let slice = &raw_strs[first..=last];
+                let slice_joined = slice.concat();
+                let sanitized = self.sanitize_str(&slice_joined, workspace_literal);
+                for chunk in redistribute_sanitized_chunks(slice, &sanitized) {
+                    out.push(Value::String(chunk));
+                }
+                idx = last + 1;
+                span_idx += 1;
+            } else {
+                out.push(Value::String(
+                    self.sanitize_str(raw_strs[idx], workspace_literal),
+                ));
+                idx += 1;
+            }
+        }
+        Value::Array(out)
+    }
+
+    fn find_split_literal_element_ranges(
+        &self,
+        joined: &str,
+        offsets: &[usize],
+    ) -> Vec<(usize, usize)> {
+        let mut ranges = Vec::new();
+        let mut needles: Vec<&str> = Vec::new();
+        for secret in &self.extra_secrets {
+            if !secret.is_empty() {
+                needles.push(secret.as_str());
+            }
+        }
+        if !self.meta.scratch_provider_home.is_empty() {
+            needles.push(self.meta.scratch_provider_home.as_str());
+        }
+        if !self.meta.scratch_home.is_empty() {
+            needles.push(self.meta.scratch_home.as_str());
+        }
+        if !self.meta.scratch_workspace.is_empty() {
+            needles.push(self.meta.scratch_workspace.as_str());
+        }
+        for path in self.meta.scratch_other_workspaces.values() {
+            if !path.is_empty() {
+                needles.push(path.as_str());
+            }
+        }
+        if let Some(real_home) = &self.real_home
+            && real_home != &self.meta.scratch_home
+        {
+            needles.push(real_home.as_str());
+        }
+        for (from_slug, _) in &self.workspace_slug_pairs {
+            if !from_slug.is_empty() {
+                needles.push(from_slug.as_str());
+            }
+        }
+        if !self.recipe.builder.keep_prompts {
+            for prompt in &self.meta.prompts {
+                if !prompt.is_empty() {
+                    needles.push(prompt.as_str());
+                }
+            }
+        }
+        for needle in needles {
+            for (start, _) in joined.match_indices(needle) {
+                if let Some(pair) = crossing_element_range(start, start + needle.len(), offsets) {
+                    ranges.push(pair);
+                }
+            }
+        }
+        ranges
+    }
+}
+
+fn redistribute_sanitized_chunks(raw_strs: &[&str], sanitized: &str) -> Vec<String> {
+    let mut offsets = Vec::with_capacity(raw_strs.len() + 1);
+    offsets.push(0);
+    let mut joined = String::new();
+    for s in raw_strs {
+        joined.push_str(s);
+        offsets.push(joined.len());
+    }
+    if sanitized == joined || raw_strs.is_empty() {
+        return raw_strs.iter().map(|&s| s.to_owned()).collect();
+    }
+
+    let mut prefix = 0;
+    for (a, b) in joined.chars().zip(sanitized.chars()) {
+        if a != b {
+            break;
+        }
+        prefix += a.len_utf8();
+    }
+
+    let raw_rem = &joined[prefix..];
+    let san_rem = &sanitized[prefix..];
+    let mut suffix = 0;
+    for (a, b) in raw_rem.chars().rev().zip(san_rem.chars().rev()) {
+        if a != b {
+            break;
+        }
+        suffix += a.len_utf8();
+    }
+
+    let raw_change_start = prefix;
+    let raw_change_end = joined.len() - suffix;
+    let replacement = &sanitized[prefix..sanitized.len() - suffix];
+
+    let mut out: Vec<String> = raw_strs.iter().map(|&s| s.to_owned()).collect();
+    if raw_change_start == raw_change_end {
+        let target = (0..raw_strs.len())
+            .find(|&i| offsets[i] <= raw_change_start && raw_change_start < offsets[i + 1])
+            .unwrap_or(raw_strs.len() - 1);
+        let local = raw_change_start - offsets[target];
+        out[target].insert_str(local, replacement);
+        return out;
+    }
+
+    let first = (0..raw_strs.len())
+        .find(|&i| offsets[i] <= raw_change_start && raw_change_start < offsets[i + 1])
+        .unwrap_or(0);
+    let last_byte = raw_change_end - 1;
+    let last = (first..raw_strs.len())
+        .find(|&i| offsets[i] <= last_byte && last_byte < offsets[i + 1])
+        .unwrap_or(raw_strs.len() - 1);
+
+    if first == last {
+        let head = &joined[offsets[first]..raw_change_start];
+        let tail = &joined[raw_change_end..offsets[first + 1]];
+        out[first] = format!("{head}{replacement}{tail}");
+    } else {
+        let head = &joined[offsets[first]..raw_change_start];
+        let tail = &joined[raw_change_end..offsets[last + 1]];
+        out[first] = format!("{head}{replacement}");
+        for slot in &mut out[first + 1..last] {
+            slot.clear();
+        }
+        out[last] = tail.to_owned();
+    }
+    out
+}
+
+fn crossing_element_range(start: usize, end: usize, offsets: &[usize]) -> Option<(usize, usize)> {
+    if start >= end || offsets.len() < 2 {
+        return None;
+    }
+    let last_byte = end - 1;
+    let first = (0..offsets.len() - 1).find(|&e| offsets[e] <= start && start < offsets[e + 1])?;
+    let last = (first..offsets.len() - 1)
+        .find(|&e| offsets[e] <= last_byte && last_byte < offsets[e + 1])?;
+    (first < last).then_some((first, last))
 }
 
 pub(crate) fn build_sample_from_raw(
@@ -466,7 +670,7 @@ pub(crate) fn build_sample_from_raw(
             }
         }
 
-        if scenario.include_sqlite || !recipe.builder.sqlite_files.is_empty() {
+        if !recipe.builder.sqlite_files.is_empty() {
             for (db_key, snap_rel) in &ev.sqlite_snapshots {
                 if let Some((spec, snap_path)) =
                     match_sqlite_snapshot(recipe, raw_dir, db_key, snap_rel)
@@ -1324,29 +1528,121 @@ fn scrub_remaining_host_paths(input: &str) -> String {
     out
 }
 
+fn is_ls_mode(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    let core = match bytes.len() {
+        10 => bytes,
+        11 if matches!(bytes[10], b'+' | b'.') => &bytes[..10],
+        _ => return false,
+    };
+    matches!(core[0], b'-' | b'd' | b'l' | b'b' | b'c' | b'p' | b's')
+        && matches!(core[1], b'r' | b'-')
+        && matches!(core[2], b'w' | b'-')
+        && matches!(core[3], b'x' | b's' | b'S' | b'-')
+        && matches!(core[4], b'r' | b'-')
+        && matches!(core[5], b'w' | b'-')
+        && matches!(core[6], b'x' | b's' | b'S' | b'-')
+        && matches!(core[7], b'r' | b'-')
+        && matches!(core[8], b'w' | b'-')
+        && matches!(core[9], b'x' | b't' | b'T' | b'-')
+}
+
+fn is_ls_size(token: &str) -> bool {
+    let body = token
+        .strip_suffix(|ch: char| matches!(ch, 'B' | 'K' | 'M' | 'G' | 'T' | 'P' | 'E'))
+        .unwrap_or(token);
+    let mut parts = body.split('.');
+    let Some(whole) = parts.next() else {
+        return false;
+    };
+    if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(frac), None) => !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+struct LsUnsanitizedSpans {
+    owner: (usize, usize),
+    group: (usize, usize),
+}
+
+fn token_ends_with_ls_mode(token: &str) -> bool {
+    if is_ls_mode(token) {
+        return true;
+    }
+    let bytes = token.as_bytes();
+    for mode_len in [11usize, 10] {
+        if bytes.len() > mode_len {
+            let start = bytes.len() - mode_len;
+            if bytes[start - 1] != b'-'
+                && is_ls_mode(&token[start..])
+                && bytes[start + 1..start + 10].iter().any(|&b| b != b'-')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ls_line_unsanitized_spans(line: &str) -> Option<LsUnsanitizedSpans> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let start = pos;
+        while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        spans.push((start, pos));
+    }
+    for window in spans.windows(5) {
+        let mode = &line[window[0].0..window[0].1];
+        let links = &line[window[1].0..window[1].1];
+        let owner = &line[window[2].0..window[2].1];
+        let group = &line[window[3].0..window[3].1];
+        let size = &line[window[4].0..window[4].1];
+        if !token_ends_with_ls_mode(mode)
+            || !links.bytes().all(|b| b.is_ascii_digit())
+            || !is_ls_size(size)
+        {
+            continue;
+        }
+        if !matches!(owner, "user" | "root") || !matches!(group, "user" | "root") {
+            return Some(LsUnsanitizedSpans {
+                owner: window[2],
+                group: window[3],
+            });
+        }
+    }
+    None
+}
+
 fn scrub_ls_long_lines(input: &str) -> String {
     let mut changed = false;
     let lines: Vec<String> = input
         .split('\n')
         .map(|line| {
-            let parts: Vec<&str> = line.split_ascii_whitespace().collect();
-            if parts.len() >= 6
-                && parts[0].len() >= 10
-                && matches!(
-                    parts[0].as_bytes()[0],
-                    b'-' | b'd' | b'l' | b'b' | b'c' | b'p' | b's'
-                )
-                && parts[1].bytes().all(|b| b.is_ascii_digit())
-                && (!matches!(parts[2], "user" | "root") || !matches!(parts[3], "user" | "root"))
-            {
+            if let Some(ls) = ls_line_unsanitized_spans(line) {
                 changed = true;
-                let mut rebuilt = Vec::with_capacity(parts.len());
-                rebuilt.push(parts[0]);
-                rebuilt.push(parts[1]);
-                rebuilt.push("user");
-                rebuilt.push("user");
-                rebuilt.extend_from_slice(&parts[4..]);
-                rebuilt.join(" ")
+                let mut rebuilt = line.to_owned();
+                if !matches!(&line[ls.group.0..ls.group.1], "user" | "root") {
+                    rebuilt.replace_range(ls.group.0..ls.group.1, "user");
+                }
+                if !matches!(&line[ls.owner.0..ls.owner.1], "user" | "root") {
+                    rebuilt.replace_range(ls.owner.0..ls.owner.1, "user");
+                }
+                rebuilt
             } else {
                 line.to_owned()
             }
