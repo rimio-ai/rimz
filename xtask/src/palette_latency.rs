@@ -3,8 +3,8 @@
 //! Spawns one isolated home and private tmux room (reusing [`crate::sandbox::HostSandbox`] and its
 //! keepalive reaper), seeds ~40 agent definitions and 31 live cards (or copies a definitions home
 //! via `--seed-from`), then times spawn to first complete frame across `cards`, `commands`, and
-//! `new` for each `--bin`. Answers `ESC[6n` if emitted so baseline binaries can be compared on
-//! the same seeded room without stalling.
+//! `new` by default (plus `--mode keys`) for each `--bin`. Answers `ESC[6n` if emitted so
+//! baseline binaries can be compared on the same seeded room without stalling.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -51,6 +51,7 @@ enum ProbeMode {
     Cards,
     Commands,
     New,
+    Keys,
 }
 
 impl ProbeMode {
@@ -59,6 +60,7 @@ impl ProbeMode {
             Self::Cards => "cards",
             Self::Commands => "commands",
             Self::New => "new",
+            Self::Keys => "keys",
         }
     }
 
@@ -67,7 +69,10 @@ impl ProbeMode {
             "cards" => Ok(Self::Cards),
             "commands" => Ok(Self::Commands),
             "new" => Ok(Self::New),
-            other => bail!("unknown palette mode `{other}`; expected cards, commands, or new"),
+            "keys" => Ok(Self::Keys),
+            other => {
+                bail!("unknown palette mode `{other}`; expected cards, commands, new, or keys")
+            }
         }
     }
 }
@@ -1159,12 +1164,20 @@ fn frame_matches_mode(screen: &str, footer: &str, mode: ProbeMode, cards: usize)
     match mode {
         ProbeMode::Cards if cards > 0 => footer.contains("$ rimz pane focus"),
         ProbeMode::Cards => footer.contains("esc close") || footer.contains("nothing to run"),
-        ProbeMode::Commands => footer.contains("$ rimz agents list"),
+        ProbeMode::Commands => {
+            footer.contains("$ rimz agents list")
+                || footer.contains("$ rimz config set theme.scheme")
+                || (screen.contains("[> Commands]") && footer.contains("$ rimz "))
+        }
         ProbeMode::New => {
             screen.contains("[+ New]")
                 || footer.contains("esc close")
                 || footer.contains("$ rimz agents launch")
                 || footer.contains("$ rimz teams launch")
+        }
+        ProbeMode::Keys => {
+            screen.contains("[? Keys]")
+                && (footer.contains("esc for j/k") || footer.contains("esc close"))
         }
     }
 }
@@ -1373,6 +1386,9 @@ mod tests {
         assert_eq!(custom.rows, 24);
         assert_eq!(custom.pause_ms, 50);
         assert!(custom.json);
+
+        let keys_only = parse_config(root, &strings(&["--mode", "keys"])).unwrap();
+        assert_eq!(keys_only.modes, vec![ProbeMode::Keys]);
     }
 
     #[test]
@@ -1444,6 +1460,42 @@ mod tests {
         );
         assert_eq!(
             classify_frame(
+                "Agents + New [> Commands] ? Keys\n$ rimz config set theme.scheme ‹scheme›",
+                "$ rimz config set theme.scheme ‹scheme›  ⏎ choose  esc for j/k",
+                ProbeMode::Commands,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "Agents + New [> Commands] ? Keys\n$ rimz doctor",
+                "$ rimz doctor                           ⏎ run  esc for j/k",
+                ProbeMode::Commands,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "Agents + New > Commands [? Keys]\n$ rimz sidebar focus --toggle",
+                "$ rimz sidebar focus --toggle           ⏎ run  esc for j/k",
+                ProbeMode::Keys,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "Agents + New > Commands [? Keys]\nopens the Agents tab",
+                "opens the Agents tab                    ⏎ open  esc for j/k",
+                ProbeMode::Keys,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
                 "  Agents  [+ New]  > Commands\n+\nnothing to run    esc close",
                 "nothing to run                                     esc close",
                 ProbeMode::New,
@@ -1507,6 +1559,41 @@ mod tests {
             ),
             FrameCheck::Error(_)
         ));
+    }
+
+    #[test]
+    fn classify_frame_accepts_keys_for_non_rimz_keymaps() {
+        assert_eq!(
+            classify_frame(
+                "Agents + New > Commands [? Keys]\nNORMAL",
+                "press Ctrl+b in your pane                          esc for j/k",
+                ProbeMode::Keys,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "Agents + New > Commands [? Keys]\nNORMAL",
+                "press Ctrl+g in your pane                          esc for j/k",
+                ProbeMode::Keys,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame(
+                "Agents + New > Commands [? Keys]\nNORMAL",
+                "press Ctrl+b in your pane                            esc close",
+                ProbeMode::Keys,
+                31
+            ),
+            FrameCheck::Ready { loader_ready: true }
+        );
+        assert_eq!(
+            classify_frame("Agents + New > Commands [? Keys]", "", ProbeMode::Keys, 31),
+            FrameCheck::Pending
+        );
     }
 
     #[test]
