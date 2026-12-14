@@ -57,7 +57,8 @@ use super::usage::UsageError;
 use super::{Ctx, GlobalFlags};
 use actions::TeamSeatLoader;
 use command_form::CommandCompleterLoader;
-use commands::CommandExec;
+use commands::{CommandCatalogCache, CommandExec};
+use keys::KeysData;
 use launch::{
     FoldedHistory, LaunchDataState, LaunchPollEvent, LaunchSetup, PendingLaunch, Place,
     RunningLaunch, place_flag_text, same_path,
@@ -267,6 +268,90 @@ impl ClosedLoader {
                 state.set_closed_state(ClosedState::Failed(
                     "closed agents worker exited".to_owned(),
                 ))
+            }
+        }
+    }
+}
+
+enum CatalogLoader {
+    Idle,
+    Pending {
+        rx: mpsc::Receiver<(Arc<CommandCatalogCache>, Arc<KeysData>)>,
+        keys_generation: u64,
+    },
+    Done,
+}
+
+impl CatalogLoader {
+    fn new() -> Self {
+        Self::Idle
+    }
+
+    fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending { .. })
+    }
+
+    fn ensure_started(&mut self, state: &mut PaletteState, now: Instant) -> bool {
+        if !matches!(self, Self::Idle) {
+            return false;
+        }
+        self.start_with(state, now, || {
+            let machine = MachineConfig::load_settings_lenient();
+            (
+                Arc::new(CommandCatalogCache::build(machine.room_keymap())),
+                Arc::new(KeysData::from_machine(&machine)),
+            )
+        })
+    }
+
+    fn start_with(
+        &mut self,
+        state: &mut PaletteState,
+        now: Instant,
+        work: impl FnOnce() -> (Arc<CommandCatalogCache>, Arc<KeysData>) + Send + 'static,
+    ) -> bool {
+        if !matches!(self, Self::Idle) {
+            return false;
+        }
+        let keys_generation = state.keys_generation();
+        let (tx, rx) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("palette-catalog-load".into())
+            .spawn(move || {
+                let _ = tx.send(work());
+            }) {
+            Ok(_) => {
+                *self = Self::Pending {
+                    rx,
+                    keys_generation,
+                };
+                state.begin_catalog_load(now)
+            }
+            Err(_) => {
+                *self = Self::Done;
+                state.fallback_catalog_load_sync()
+            }
+        }
+    }
+
+    fn poll(&mut self, state: &mut PaletteState) -> bool {
+        let Self::Pending {
+            rx,
+            keys_generation,
+        } = self
+        else {
+            return false;
+        };
+        let keys_generation = *keys_generation;
+        match rx.try_recv() {
+            Ok((cache, keys)) => {
+                *self = Self::Done;
+                state.finish_catalog_load(cache, keys, keys_generation)
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                *self = Self::Done;
+                state.fallback_catalog_load_sync()
             }
         }
     }
@@ -923,6 +1008,18 @@ impl LoopDriver {
         }
     }
 
+    fn start_catalog_if_ready(
+        &mut self,
+        state: &mut PaletteState,
+        loader: &mut CatalogLoader,
+        now: Instant,
+        start: impl FnOnce(&mut CatalogLoader, &mut PaletteState, Instant) -> bool,
+    ) {
+        if self.first_frame_drawn && state.mode() == Mode::Commands && state.is_catalog_deferred() {
+            self.mark_dirty(start(loader, state, now));
+        }
+    }
+
     #[cfg(test)]
     fn apply_event(
         &mut self,
@@ -967,6 +1064,7 @@ fn seed_palette_state(mode: SeedMode, opener: Option<PaneId>, session_name: &str
 
 fn open_palette_state(mode: SeedMode, opener: Option<PaneId>, session_name: &str) -> PaletteState {
     let mut state = seed_palette_state(mode, opener, session_name);
+    state.defer_catalog_load();
     if let Some(notice) = purge_prompt_history_if_disabled() {
         state.set_prompt_history_notice(notice);
     }
@@ -1023,6 +1121,7 @@ fn run_terminal(
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
     let mut launch_loader = LaunchLoader::new();
     let mut closed_loader = ClosedLoader::new();
+    let mut catalog_loader = CatalogLoader::new();
     let mut team_seat_loader = TeamSeatLoader::new();
     let mut command_completer_loader = CommandCompleterLoader::new(
         Some(ctx.workspace.clone()),
@@ -1145,6 +1244,8 @@ fn run_terminal(
         driver.mark_dirty(state.tick_command_completer(now));
         driver.mark_dirty(launch_loader.poll(now, &mut state, Some(&mut preview_worker)));
         driver.mark_dirty(closed_loader.poll(&mut state));
+        driver.mark_dirty(catalog_loader.poll(&mut state));
+        driver.mark_dirty(state.tick_catalog_loading(now));
         match state.pending_team_seat_load() {
             Some(team) => {
                 team_seat_loader.ensure_started(ctx.workspace.project_root.clone(), team);
@@ -1279,6 +1380,12 @@ fn run_terminal(
                 )
             },
         );
+        driver.start_catalog_if_ready(
+            &mut state,
+            &mut catalog_loader,
+            Instant::now(),
+            |loader, state, at| loader.ensure_started(state, at),
+        );
         let poll_now = Instant::now();
         let mut timeout = loop_poll_timeout(
             &launch_loader,
@@ -1290,9 +1397,13 @@ fn run_terminal(
                 || command_completer_loader.is_busy(),
             preview_worker.is_busy()
                 || closed_loader.is_pending()
+                || catalog_loader.is_pending()
                 || running_output.is_some()
                 || running_act.is_some(),
         );
+        if let Some(wait) = state.catalog_loading_deadline(poll_now) {
+            timeout = timeout.min(wait);
+        }
         if let Some(wait) = state.command_completer_deadline(poll_now) {
             timeout = timeout.min(wait);
         }

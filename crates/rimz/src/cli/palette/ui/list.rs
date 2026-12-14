@@ -302,11 +302,18 @@ fn build_rows<'a>(
         Mode::Cards => build_cards_rows(state, entries, viewport_h),
         Mode::Commands => {
             if state.is_commands_typed_query() {
-                return entries
+                let mut rows: Vec<ListRow<'a>> = entries
                     .iter()
                     .enumerate()
                     .map(|(entry_idx, entry)| ListRow::Command { entry_idx, entry })
                     .collect();
+                if state.show_catalog_loading_row() {
+                    rows.push(ListRow::ClosedNote {
+                        text: "reading commands…".to_owned(),
+                        alarm: false,
+                    });
+                }
+                return rows;
             }
             let target = state.command_target();
             let mut rows = Vec::new();
@@ -336,6 +343,12 @@ fn build_rows<'a>(
                     }
                 }
                 rows.push(ListRow::Command { entry_idx, entry });
+            }
+            if state.show_catalog_loading_row() {
+                rows.push(ListRow::ClosedNote {
+                    text: "reading commands…".to_owned(),
+                    alarm: false,
+                });
             }
             rows
         }

@@ -2925,7 +2925,7 @@ fn commands_read_error_keeps_sidebar_selection_and_shows_alarm_notice() {
             .expect("action after read error")
             .args,
         expected_args,
-        "SIDEBAR command must stay selected after FOR rows drop on read error"
+        "sidebar walk next must stay selected after FOR rows drop on read error"
     );
     assert_eq!(
         state.active_notice(),
@@ -37103,5 +37103,311 @@ keymap = \"rimz\"
     assert!(
         native.resolve_setting_picker().is_some(),
         "Enter on native Room style row must open room.style picker"
+    );
+}
+
+#[test]
+fn catalog_loader_waits_for_first_frame_and_shows_loading_after_150ms() {
+    use ratatui::backend::TestBackend;
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let now = closed_test_now();
+    let start = Instant::now();
+    let mut state = open_palette_state(SeedMode::Commands, None, "rimz-7552");
+    state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    state.with_command_history(Vec::new());
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.ensure_commands_loaded(now);
+
+    assert!(
+        state.is_catalog_deferred(),
+        "Commands open via run_terminal must defer catalog build until after first frame"
+    );
+    let pre_entries = state.entries();
+    assert_eq!(pre_entries[0].id, "setting:theme.scheme");
+    assert!(
+        !pre_entries.iter().any(|entry| {
+            entry
+                .command_row
+                .as_deref()
+                .is_some_and(|row| matches!(row.group, super::commands::CommandGroup::Catalog(_)))
+        }),
+        "catalog rows must stay out of the first frame while catalog load is deferred"
+    );
+
+    let mut driver = LoopDriver::new(false, start);
+    let mut catalog_loader = CatalogLoader::new();
+    let launch_loader = LaunchLoader::new();
+
+    driver.start_catalog_if_ready(&mut state, &mut catalog_loader, start, |l, s, at| {
+        l.start_with(s, at, || {
+            (
+                Arc::new(super::commands::CommandCatalogCache::build(
+                    rimz::config::keys::RoomKeymap::default(),
+                )),
+                Arc::new(super::keys::KeysData::from_machine(
+                    &MachineConfig::default(),
+                )),
+            )
+        })
+    });
+    assert!(
+        !catalog_loader.is_pending(),
+        "catalog loader must stay off the first-frame path before the first draw"
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, false);
+    let (drew, _) = driver
+        .draw_if_dirty(&mut terminal, &mut state, &theme)
+        .unwrap();
+    assert!(drew);
+    let first_frame = fixtures::buffer_text(terminal.backend().buffer());
+    assert!(
+        first_frame.contains("$ rimz config set theme.scheme ‹scheme›"),
+        "first frame must show the fresh Commands settings footer:\n{first_frame}"
+    );
+    assert!(
+        !first_frame.contains("reading commands…"),
+        "loading hint must not appear before 150 ms:\n{first_frame}"
+    );
+
+    let (gate_tx, gate_rx) = mpsc::sync_channel::<()>(0);
+    driver.start_catalog_if_ready(&mut state, &mut catalog_loader, start, |l, s, at| {
+        l.start_with(s, at, move || {
+            let _ = gate_rx.recv();
+            (
+                Arc::new(super::commands::CommandCatalogCache::build(
+                    rimz::config::keys::RoomKeymap::default(),
+                )),
+                Arc::new(super::keys::KeysData::from_machine(
+                    &MachineConfig::default(),
+                )),
+            )
+        })
+    });
+    assert!(
+        catalog_loader.is_pending(),
+        "catalog loader must start immediately after the first draw"
+    );
+    assert_eq!(
+        loop_poll_timeout(&launch_loader, false, catalog_loader.is_pending()),
+        LAUNCH_POLL_INTERVAL
+    );
+
+    assert!(
+        !state.tick_catalog_loading(start + Duration::from_millis(149)),
+        "loading hint must stay hidden before 150 ms"
+    );
+    assert!(
+        state.tick_catalog_loading(start + Duration::from_millis(150)),
+        "loading hint must activate at 150 ms"
+    );
+    let loading_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 80, 24, false));
+    assert!(
+        loading_frame.contains("reading commands…"),
+        "slow catalog load must show `reading commands…`:\n{loading_frame}"
+    );
+
+    state.handle_key(KeyCode::Char('d'), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('o'), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('c'), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('t'), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('o'), KeyModifiers::NONE, 10);
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::NONE, 10);
+    let typed_loading =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 80, 24, false));
+    assert!(
+        typed_loading.contains("reading commands…"),
+        "typing a catalog query while loading past 150 ms must show `reading commands…`:\n{typed_loading}"
+    );
+    assert!(
+        !typed_loading.contains("no matching command"),
+        "must not flash `no matching command` while catalog is still loading:\n{typed_loading}"
+    );
+
+    gate_tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !catalog_loader.poll(&mut state) {
+        assert!(Instant::now() < deadline, "catalog loader did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!catalog_loader.is_pending());
+    let loaded_entries = state.entries();
+    assert!(
+        loaded_entries.iter().any(|entry| entry.label == "doctor"),
+        "catalog rows must populate once worker finishes"
+    );
+    let loaded_frame =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 80, 24, false));
+    assert!(
+        !loaded_frame.contains("reading commands…"),
+        "loading hint must clear once catalog arrives:\n{loaded_frame}"
+    );
+}
+
+#[test]
+fn deferred_catalog_load_with_whitespace_query_skips_destructive_recent_row() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let now = closed_test_now();
+    let recent = vec![rimz::command_history::CommandUse {
+        argv: vec!["worktree".to_owned(), "remove".to_owned(), "foo".to_owned()],
+        count: 5,
+        first_used: now,
+        last_used: now,
+        current_score: 10.0,
+    }];
+    let cache = Arc::new(super::commands::CommandCatalogCache::build(
+        rimz::config::keys::RoomKeymap::default(),
+    ));
+    let keys = Arc::new(super::keys::KeysData::from_machine(
+        &MachineConfig::default(),
+    ));
+
+    let mut typed_state = open_palette_state(SeedMode::Commands, None, "rimz-7552");
+    typed_state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    typed_state.with_command_history(recent.clone());
+    typed_state.refresh_room_at(RoomRoster::default(), true, now);
+    typed_state.ensure_commands_loaded(now);
+    assert!(typed_state.is_catalog_deferred());
+    typed_state.handle_key(KeyCode::Char(' '), KeyModifiers::NONE, 10);
+    assert_eq!(typed_state.query, "> ");
+    let typed_gen = typed_state.keys_generation();
+    typed_state.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), typed_gen);
+    let typed_entries = typed_state.entries();
+    assert_eq!(
+        typed_entries[0].command_row.as_deref().map(|r| r.danger),
+        Some(true),
+        "RECENT row 0 must be destructive"
+    );
+    let typed_selected = typed_entries
+        .get(typed_state.selected)
+        .and_then(|e| e.command_row.as_deref());
+    assert_ne!(
+        typed_selected.map(|r| r.danger),
+        Some(true),
+        "typing '> ' before deferred catalog finishes must still skip destructive RECENT row"
+    );
+
+    let mut set_state = open_palette_state(SeedMode::Commands, None, "rimz-7552");
+    set_state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    set_state.with_command_history(recent);
+    set_state.refresh_room_at(RoomRoster::default(), true, now);
+    set_state.ensure_commands_loaded(now);
+    set_state.set_query("> ".to_owned());
+    let set_gen = set_state.keys_generation();
+    set_state.finish_catalog_load(cache, keys, set_gen);
+    let set_entries = set_state.entries();
+    let set_selected = set_entries
+        .get(set_state.selected)
+        .and_then(|e| e.command_row.as_deref());
+    assert_ne!(
+        set_selected.map(|r| r.danger),
+        Some(true),
+        "set_query('> ') before deferred catalog finishes must still skip destructive RECENT row"
+    );
+}
+
+#[test]
+fn deferred_catalog_load_rebuilds_cache_when_keymap_changed_in_flight() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    assert!(
+        !crate::cli::catalog::catalog_is_initialized(),
+        "test process should start with uninitialized catalog"
+    );
+    let now = closed_test_now();
+    let start = Instant::now();
+    let mut state = open_palette_state(SeedMode::Commands, Some(pane(1)), "rimz-7552");
+    state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    state.with_command_history(Vec::new());
+    state.refresh_room_at(RoomRoster::from_cards(cards()), true, now);
+    state.ensure_commands_loaded(now);
+
+    let first_entries = state.entries();
+    assert!(
+        first_entries
+            .iter()
+            .any(|e| e.group == Some(super::commands::CommandGroup::Target)),
+        "deferred Commands first frame must include FOR target rows"
+    );
+    assert!(
+        !crate::cli::catalog::catalog_is_initialized(),
+        "deferred Commands first frame with FOR target must not initialize clap"
+    );
+
+    const OLD_TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+d\" = { run = \"rimz doctor\" }
+";
+    const NEW_TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+q\" = { run = \"rimz doctor\" }
+";
+    let old_machine: MachineConfig = toml::from_str(OLD_TOML).expect("old keymap");
+    let new_machine: MachineConfig = toml::from_str(NEW_TOML).expect("new keymap");
+
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+    let mut catalog_loader = CatalogLoader::new();
+    catalog_loader.start_with(&mut state, start, move || {
+        let _ = gate_rx.recv();
+        (
+            Arc::new(super::commands::CommandCatalogCache::build(
+                old_machine.room_keymap(),
+            )),
+            Arc::new(super::keys::KeysData::from_machine(&old_machine)),
+        )
+    });
+
+    state.with_keys_data(super::keys::KeysData::from_machine(&new_machine));
+
+    gate_tx.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !catalog_loader.poll(&mut state) {
+        assert!(Instant::now() < deadline, "catalog loader did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    state.set_query(">doctor".to_owned());
+    let doctor_chord = state
+        .entries()
+        .into_iter()
+        .find(|entry| entry.label == "doctor")
+        .and_then(|entry| entry.command_row)
+        .and_then(|row| row.chord.primary);
+    assert_eq!(
+        doctor_chord.as_deref(),
+        Some("Alt+q"),
+        "deferred catalog load must rebuild chord badges when keymap changed in flight"
     );
 }
