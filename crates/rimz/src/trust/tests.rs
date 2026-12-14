@@ -1683,6 +1683,49 @@ fn definition_diff_reports_simultaneous_text_mode_and_symlink_changes() {
 
 #[cfg(unix)]
 #[test]
+fn definition_diff_reports_repoint_between_non_utf8_symlink_targets() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::symlink;
+
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    let body = "---\ndescription: Coder\nharness: claude\n---\nSame text.\n";
+    let coder = write_definition_file(project.path(), "agents/coder.md", body);
+    let shared = project.path().join(".rimz/shared");
+    std::fs::create_dir_all(&shared).expect("mkdir shared");
+    for byte in [0xff, 0xfe] {
+        let name = OsString::from_vec(vec![b'a', byte, b'.', b'm', b'd']);
+        std::fs::write(shared.join(name), body).expect("write non-UTF-8 target");
+    }
+    let target = |byte: u8| {
+        PathBuf::from(OsString::from_vec(
+            [b"../shared/a".as_slice(), &[byte], b".md"].concat(),
+        ))
+    };
+    std::fs::remove_file(&coder).expect("unlink coder");
+    symlink(target(0xff), &coder).expect("symlink to a\\xff");
+    grant_with_roots(project.path(), home.path()).expect("grant first target");
+
+    std::fs::remove_file(&coder).expect("unlink symlink");
+    symlink(target(0xfe), &coder).expect("repoint to a\\xfe");
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    let coder_item = find_item(&report, &ItemId::new(ItemKind::Agent, "coder"));
+    let diff_json = serde_json::to_value(coder_item.diff.as_ref()).expect("json");
+    let old_hex = hex::encode(target(0xff).as_os_str().as_encoded_bytes());
+    let new_hex = hex::encode(target(0xfe).as_os_str().as_encoded_bytes());
+    let detail = diff_json["detail"].as_str().unwrap_or("");
+    assert!(
+        diff_json["kind"] == "message"
+            && detail.contains("symlink target changed:")
+            && detail.contains(&format!("(bytes {old_hex})"))
+            && detail.contains(&format!("(bytes {new_hex})")),
+        "unexpected diff: {diff_json}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn repo_definitions_and_workflows_contain_symlinks_without_reading_outside() {
     use std::os::unix::fs::symlink;
 
