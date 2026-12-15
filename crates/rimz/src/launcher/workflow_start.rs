@@ -237,12 +237,25 @@ pub(super) fn installed_with_origin(
 }
 
 fn path_in_tree(candidate: &Path, dir: &Path) -> bool {
-    let (Ok(candidate), Ok(dir)) = (candidate.canonicalize(), dir.canonicalize()) else {
-        return false;
-    };
-    candidate
-        .strip_prefix(&dir)
-        .is_ok_and(|rel| !rel.as_os_str().is_empty())
+    let lexical_candidate = crate::utils::env::absolute_path(candidate)
+        .map(|abs| crate::utils::path::normalize_path_lexical(&abs));
+    let lexical_dir = crate::utils::env::absolute_path(dir)
+        .map(|abs| crate::utils::path::normalize_path_lexical(&abs));
+    if let (Ok(candidate), Ok(dir)) = (lexical_candidate, lexical_dir)
+        && candidate
+            .strip_prefix(&dir)
+            .is_ok_and(|rel| !rel.as_os_str().is_empty())
+    {
+        return true;
+    }
+    if let (Ok(candidate), Ok(dir)) = (candidate.canonicalize(), dir.canonicalize())
+        && candidate
+            .strip_prefix(&dir)
+            .is_ok_and(|rel| !rel.as_os_str().is_empty())
+    {
+        return true;
+    }
+    false
 }
 
 fn try_root_tier_with_home(path: &Path, agents_home: &Path) -> crate::agents::WorkflowTier {
@@ -941,5 +954,18 @@ mod tests {
             try_root_tier_with_home(&scratch, &home),
             WorkflowTier::Doorway
         );
+
+        #[cfg(unix)]
+        {
+            let dotfiles_wf = dir.path().join("dotfiles/linked_wf");
+            std::fs::create_dir_all(&dotfiles_wf).unwrap();
+            std::fs::write(dotfiles_wf.join("workflow.js"), "export default () => 5\n").unwrap();
+            let linked = home.join("workflows/linked_wf");
+            std::os::unix::fs::symlink(&dotfiles_wf, &linked).unwrap();
+            assert_eq!(
+                try_root_tier_with_home(&linked.join("workflow.js"), &home),
+                WorkflowTier::Machine
+            );
+        }
     }
 }
