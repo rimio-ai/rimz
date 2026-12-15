@@ -27,6 +27,7 @@ pub struct TextArea {
     text: String,
     cursor: usize,
     scroll_row: usize,
+    scroll_detached: bool,
     preferred_col: Option<usize>,
 }
 
@@ -56,6 +57,7 @@ impl TextArea {
             text,
             cursor,
             scroll_row: 0,
+            scroll_detached: false,
             preferred_col: None,
         }
     }
@@ -88,6 +90,7 @@ impl TextArea {
         self.text = sanitize_paste(&text.into());
         self.cursor = self.text.len();
         self.scroll_row = 0;
+        self.scroll_detached = false;
         self.preferred_col = None;
     }
 
@@ -98,6 +101,7 @@ impl TextArea {
         }
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
+        self.scroll_detached = false;
         self.preferred_col = None;
     }
 
@@ -109,6 +113,49 @@ impl TextArea {
         self.insert_str(raw);
     }
 
+    pub fn place_cursor_at(&mut self, col: u16, row: u16, wrap_width: u16) -> bool {
+        let width = usize::from(wrap_width).max(1);
+        let rows = visual_rows(&self.text, width);
+        let target_row = self.scroll_row.saturating_add(usize::from(row));
+        let next_cursor = match rows.get(target_row) {
+            Some(&visual_row) => offset_for_column(&self.text, visual_row, usize::from(col), width),
+            None => self.text.len(),
+        };
+        let changed = next_cursor != self.cursor || self.scroll_detached;
+        self.cursor = next_cursor;
+        self.preferred_col = None;
+        self.scroll_detached = false;
+        changed
+    }
+
+    pub fn scroll_by(&mut self, delta: isize, wrap_width: u16, viewport_height: u16) -> bool {
+        let height = usize::from(viewport_height);
+        if height == 0 {
+            return false;
+        }
+        let width = usize::from(wrap_width).max(1);
+        let rows = visual_rows(&self.text, width);
+        let (raw_row, raw_col) = locate_cursor(&self.text, &rows, self.cursor, width);
+        let (cursor_row, _) = cursor_grid_pos(raw_row, raw_col, width);
+        let row_count = rows.len().max(cursor_row + 1);
+        let max_scroll = row_count.saturating_sub(height);
+        if max_scroll == 0 {
+            return false;
+        }
+        let next = if delta < 0 {
+            self.scroll_row.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.scroll_row.saturating_add(delta.unsigned_abs())
+        }
+        .min(max_scroll);
+        if next == self.scroll_row {
+            return false;
+        }
+        self.scroll_row = next;
+        self.scroll_detached = true;
+        true
+    }
+
     pub fn handle_key(
         &mut self,
         code: KeyCode,
@@ -118,7 +165,7 @@ impl TextArea {
         let ctrl = modifiers.contains(KeyModifiers::CONTROL);
         let alt = modifiers.contains(KeyModifiers::ALT);
         let shift = modifiers.contains(KeyModifiers::SHIFT);
-        match code {
+        let outcome = match code {
             KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc => TextAreaOutcome::Ignored,
             KeyCode::Enter if !ctrl && (alt || shift) => {
                 self.insert_newline();
@@ -195,7 +242,11 @@ impl TextArea {
             KeyCode::Backspace if !ctrl && !alt => self.delete_char_back(),
             KeyCode::Delete if !ctrl && !alt => self.delete_char_forward(),
             _ => TextAreaOutcome::Ignored,
+        };
+        if outcome != TextAreaOutcome::Ignored {
+            self.scroll_detached = false;
         }
+        outcome
     }
 
     pub fn render(
@@ -218,12 +269,13 @@ impl TextArea {
         let screen = screen_cursor(area, cursor_row, cursor_col, self.scroll_row);
         let visible = area.intersection(buf.area);
         if visible.is_empty() {
-            return Some(screen);
+            return screen;
         }
 
         for y in visible.y..visible.bottom() {
             for x in visible.x..visible.right() {
-                buf[(x, y)].set_symbol(" ").set_style(style.text);
+                buf[(x, y)].reset();
+                buf[(x, y)].set_style(style.text);
             }
         }
 
@@ -263,21 +315,23 @@ impl TextArea {
             }
         }
 
-        if let Some(cursor_style) = style.cursor {
-            let (cx, cy) = screen;
-            if cx >= visible.x && cx < visible.right() && cy >= visible.y && cy < visible.bottom() {
-                if buf[(cx, cy)].symbol().is_empty() && cx > visible.x {
-                    buf[(cx - 1, cy)].set_style(cursor_style);
-                    buf[(cx, cy)].set_style(cursor_style);
-                } else if cx + 1 < visible.right() && buf[(cx + 1, cy)].symbol().is_empty() {
-                    buf[(cx, cy)].set_style(cursor_style);
-                    buf[(cx + 1, cy)].set_style(cursor_style);
-                } else {
-                    buf[(cx, cy)].set_style(cursor_style);
-                }
+        if let (Some(cursor_style), Some((cx, cy))) = (style.cursor, screen)
+            && cx >= visible.x
+            && cx < visible.right()
+            && cy >= visible.y
+            && cy < visible.bottom()
+        {
+            if buf[(cx, cy)].symbol().is_empty() && cx > visible.x {
+                buf[(cx - 1, cy)].set_style(cursor_style);
+                buf[(cx, cy)].set_style(cursor_style);
+            } else if cx + 1 < visible.right() && buf[(cx + 1, cy)].symbol().is_empty() {
+                buf[(cx, cy)].set_style(cursor_style);
+                buf[(cx + 1, cy)].set_style(cursor_style);
+            } else {
+                buf[(cx, cy)].set_style(cursor_style);
             }
         }
-        Some(screen)
+        screen
     }
 
     pub fn cursor_position(&self, area: Rect) -> Option<(u16, u16)> {
@@ -291,17 +345,21 @@ impl TextArea {
         let (cursor_row, cursor_col) = cursor_grid_pos(raw_row, raw_col, wrap_width);
         let row_count = rows.len().max(cursor_row + 1);
         let scroll = self.effective_scroll_row(row_count, cursor_row, height);
-        Some(screen_cursor(area, cursor_row, cursor_col, scroll))
+        screen_cursor(area, cursor_row, cursor_col, scroll)
     }
 
     fn effective_scroll_row(&self, row_count: usize, cursor_row: usize, height: usize) -> usize {
+        let max_scroll = row_count.saturating_sub(height);
+        if self.scroll_detached {
+            return self.scroll_row.min(max_scroll);
+        }
         let mut scroll = self.scroll_row;
         if cursor_row < scroll {
             scroll = cursor_row;
         } else if cursor_row >= scroll.saturating_add(height) {
             scroll = cursor_row + 1 - height;
         }
-        scroll.min(row_count.saturating_sub(height))
+        scroll.min(max_scroll)
     }
 
     fn line_start(&self) -> usize {
@@ -658,15 +716,19 @@ fn screen_cursor(
     cursor_row: usize,
     cursor_col: usize,
     scroll_row: usize,
-) -> (u16, u16) {
+) -> Option<(u16, u16)> {
+    let height = usize::from(area.height);
+    if cursor_row < scroll_row || cursor_row >= scroll_row.saturating_add(height) {
+        return None;
+    }
     let clamped_col = cursor_col.min(usize::from(area.width.saturating_sub(1)));
     let screen_x = area
         .x
         .saturating_add(u16::try_from(clamped_col).unwrap_or(u16::MAX));
     let screen_y = area
         .y
-        .saturating_add(u16::try_from(cursor_row.saturating_sub(scroll_row)).unwrap_or(u16::MAX));
-    (screen_x, screen_y)
+        .saturating_add(u16::try_from(cursor_row - scroll_row).unwrap_or(u16::MAX));
+    Some((screen_x, screen_y))
 }
 
 #[cfg(test)]
