@@ -52,6 +52,7 @@ fn resolve_installed_name(name: &str, project_root: &Path) -> Result<Option<Reso
         project_root,
         &paths::rimz_home(),
         &paths::agents_home(),
+        true,
     )
 }
 
@@ -60,10 +61,15 @@ fn resolve_installed_name_with_roots(
     project_root: &Path,
     config_root: &Path,
     agents_home: &Path,
+    allow_repo: bool,
 ) -> Result<Option<ResolvedWorkflow>> {
     let catalog =
         InstalledWorkflowCatalog::load_with_roots(project_root, config_root, agents_home)?;
-    Ok(catalog.resolve(name)?)
+    if allow_repo {
+        Ok(catalog.resolve(name)?)
+    } else {
+        Ok(catalog.resolve_machine(name)?)
+    }
 }
 
 pub fn installed_dir(name: &str, project_root: &Path) -> Result<Option<PathBuf>> {
@@ -217,18 +223,67 @@ fn read_dir_meta(dir: &Path) -> Result<crate::harness::workflow_script::Meta> {
 pub(super) fn installed_with_origin(
     name: &str,
     project_root: &Path,
+    allow_repo: bool,
 ) -> Result<Option<(PathBuf, bool)>> {
-    Ok(resolve_installed_name(name, project_root)?
-        .filter(|resolved| crate::packs::require_script(&resolved.dir).is_ok())
-        .map(|resolved| (resolved.dir, resolved.origin.is_repo())))
+    Ok(resolve_installed_name_with_roots(
+        name,
+        project_root,
+        &paths::rimz_home(),
+        &paths::agents_home(),
+        allow_repo,
+    )?
+    .filter(|resolved| crate::packs::require_script(&resolved.dir).is_ok())
+    .map(|resolved| (resolved.dir, resolved.origin.is_repo())))
+}
+
+fn path_in_tree(candidate: &Path, dir: &Path) -> bool {
+    let lexical_candidate = crate::utils::env::absolute_path(candidate)
+        .map(|abs| crate::utils::path::normalize_path_lexical(&abs));
+    let lexical_dir = crate::utils::env::absolute_path(dir)
+        .map(|abs| crate::utils::path::normalize_path_lexical(&abs));
+    if let (Ok(candidate), Ok(dir)) = (lexical_candidate, lexical_dir)
+        && candidate
+            .strip_prefix(&dir)
+            .is_ok_and(|rel| !rel.as_os_str().is_empty())
+    {
+        return true;
+    }
+    if let (Ok(candidate), Ok(dir)) = (candidate.canonicalize(), dir.canonicalize())
+        && candidate
+            .strip_prefix(&dir)
+            .is_ok_and(|rel| !rel.as_os_str().is_empty())
+    {
+        return true;
+    }
+    false
+}
+
+fn try_root_tier_with_home(
+    path: &Path,
+    agents_home: &Path,
+) -> crate::store::workflow_run::CopyTier {
+    if path_in_tree(path, &paths::workflows_dir_under(agents_home)) {
+        return crate::store::workflow_run::CopyTier::Machine;
+    }
+    for pack in crate::packs::resolve(agents_home).packs {
+        if path_in_tree(path, &paths::workflows_dir_under(&pack.root)) {
+            return crate::store::workflow_run::CopyTier::Machine;
+        }
+    }
+    crate::store::workflow_run::CopyTier::Doorway
+}
+
+pub fn try_root_tier(path: &Path) -> crate::store::workflow_run::CopyTier {
+    try_root_tier_with_home(path, &paths::agents_home())
 }
 
 pub fn replay_reader(
     base: Option<PathBuf>,
     project_root: PathBuf,
+    root_tier: crate::store::workflow_run::CopyTier,
 ) -> Rc<crate::harness::workflow_script::Reader> {
-    engine::replay_reader(base, move |name| {
-        installed_with_origin(name, &project_root).map_err(|error| format!("{error:#}"))
+    engine::replay_reader(base, root_tier, move |name, allow_repo| {
+        installed_with_origin(name, &project_root, allow_repo).map_err(|error| format!("{error:#}"))
     })
 }
 
@@ -742,14 +797,20 @@ mod tests {
             project.path(),
             home.path(),
             home.path(),
+            true,
         )
         .expect("home workflow resolves while repo workflow file is unreadable")
         .expect("home_only exists");
         assert!(!resolved_home.origin.is_repo());
 
-        let err =
-            resolve_installed_name_with_roots("ship", project.path(), home.path(), home.path())
-                .expect_err("unreadable repo workflow refuses immediately without stepping aside");
+        let err = resolve_installed_name_with_roots(
+            "ship",
+            project.path(),
+            home.path(),
+            home.path(),
+            true,
+        )
+        .expect_err("unreadable repo workflow refuses immediately without stepping aside");
         let err_text = err.to_string();
         assert!(
             err_text.contains("workflow:ship")
@@ -759,28 +820,43 @@ mod tests {
             "{err_text}"
         );
 
-        let resolved_sibling =
-            resolve_installed_name_with_roots("sibling", project.path(), home.path(), home.path())
-                .expect("untouched granted sibling keeps resolving while ship is unreadable")
-                .expect("sibling exists");
+        let resolved_sibling = resolve_installed_name_with_roots(
+            "sibling",
+            project.path(),
+            home.path(),
+            home.path(),
+            true,
+        )
+        .expect("untouched granted sibling keeps resolving while ship is unreadable")
+        .expect("sibling exists");
         assert!(resolved_sibling.origin.is_repo());
         assert_eq!(resolved_sibling.dir, repo_sibling_dir);
 
         crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
 
-        let err =
-            resolve_installed_name_with_roots("ship", project.path(), home.path(), home.path())
-                .expect_err("unreadable workflow still refuses by name after grant");
+        let err = resolve_installed_name_with_roots(
+            "ship",
+            project.path(),
+            home.path(),
+            home.path(),
+            true,
+        )
+        .expect_err("unreadable workflow still refuses by name after grant");
         let err_text = err.to_string();
         assert!(
             err_text.contains("ship") && err_text.contains(&repo_ship_dir.display().to_string()),
             "{err_text}"
         );
 
-        let resolved_sibling =
-            resolve_installed_name_with_roots("sibling", project.path(), home.path(), home.path())
-                .expect("sibling repo workflow resolves after grant")
-                .expect("sibling exists");
+        let resolved_sibling = resolve_installed_name_with_roots(
+            "sibling",
+            project.path(),
+            home.path(),
+            home.path(),
+            true,
+        )
+        .expect("sibling repo workflow resolves after grant")
+        .expect("sibling exists");
         assert!(resolved_sibling.origin.is_repo());
         assert_eq!(resolved_sibling.dir, repo_sibling_dir);
 
@@ -815,5 +891,68 @@ mod tests {
             matches!(sibling_row.status, CatalogStatus::Loaded { .. }),
             "{sibling_row:?}"
         );
+    }
+
+    #[test]
+    fn try_root_tier_classifies_home_and_pack_workflows_as_machine_and_others_as_doorway() {
+        use crate::store::workflow_run::CopyTier;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let project = dir.path().join("project");
+        let pack_src = dir.path().join("pack-src");
+        std::fs::create_dir_all(home.join("workflows/outer/sub")).unwrap();
+        std::fs::create_dir_all(project.join(".rimz/workflows/repo_wf")).unwrap();
+        std::fs::create_dir_all(pack_src.join("crew/workflows/pack_wf")).unwrap();
+        std::fs::write(
+            pack_src.join("rimz-packs.toml"),
+            "[[pack]]\nname = 'crew'\ndescription = 'crew'\npath = 'crew'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pack_src.join("crew/workflows/pack_wf/workflow.js"),
+            "export default async function () { return 1 }\n",
+        )
+        .unwrap();
+        crate::packs::install(&home, &pack_src).unwrap();
+
+        let home_script = home.join("workflows/outer/workflow.js");
+        let home_nested = home.join("workflows/outer/sub/helper.js");
+        let repo_script = project.join(".rimz/workflows/repo_wf/workflow.js");
+        let scratch = dir.path().join("scratch.js");
+        std::fs::write(&home_script, "export default () => 1\n").unwrap();
+        std::fs::write(&home_nested, "export default () => 2\n").unwrap();
+        std::fs::write(&repo_script, "export default () => 3\n").unwrap();
+        std::fs::write(&scratch, "export default () => 4\n").unwrap();
+
+        let pack_root = crate::packs::resolve(&home)
+            .packs
+            .into_iter()
+            .find(|pack| pack.name.as_str() == "crew")
+            .unwrap()
+            .root;
+        let pack_script = pack_root.join("workflows/pack_wf/workflow.js");
+
+        assert_eq!(
+            try_root_tier_with_home(&home_script, &home),
+            CopyTier::Machine
+        );
+        assert_eq!(
+            try_root_tier_with_home(&home_nested, &home),
+            CopyTier::Machine
+        );
+        assert_eq!(
+            try_root_tier_with_home(&pack_script, &home),
+            CopyTier::Machine
+        );
+        assert_eq!(
+            try_root_tier_with_home(&home.join("workflows"), &home),
+            CopyTier::Doorway
+        );
+        assert_eq!(
+            try_root_tier_with_home(&repo_script, &home),
+            CopyTier::Doorway
+        );
+        assert_eq!(try_root_tier_with_home(&scratch, &home), CopyTier::Doorway);
     }
 }

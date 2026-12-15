@@ -142,10 +142,7 @@ pub(crate) trait Room {
         base: &Path,
         scope: &StepScope,
     ) -> Result<String, String>;
-    /// The directory of the installed workflow `name` and whether it resolved to a repository
-    /// workflow folder, or the refusal sentence when lookup fails (for example a held repository
-    /// workflow with no fallback, a pack conflict, or an unreadable lookup).
-    fn installed(&self, name: &str) -> Result<Option<(PathBuf, bool)>, String>;
+    fn installed(&self, name: &str, allow_repo: bool) -> Result<Option<(PathBuf, bool)>, String>;
     /// What the environment of each command of the run `record` adds, beside the step's own:
     /// the room's pin and saved terminal PATH, and a task-started run's fire. Read under the
     /// lock, so it reads only the record and the room's workspace record.

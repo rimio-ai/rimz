@@ -50,7 +50,7 @@ pub(super) fn seal_root(
         ),
         Origin::Name(name) => {
             let (found, from_repo) = room
-                .installed(name)
+                .installed(name, true)
                 .map_err(anyhow::Error::msg)?
                 .ok_or_else(|| anyhow!("no installed workflow is named `{name}`"))?;
             crate::packs::refuse_embedded_trees(&found, Some(name)).map_err(anyhow::Error::msg)?;
@@ -346,18 +346,21 @@ fn target_escapes_root(root: &Path, target: &Path) -> bool {
 struct CalledOrigin {
     dir: Option<PathBuf>,
     repo_item: Option<(PathBuf, PathBuf)>,
+    tier: CopyTier,
 }
 
 type InstalledResult = Result<Option<(PathBuf, bool)>, String>;
 
 pub(crate) fn replay_reader(
     base: Option<PathBuf>,
-    installed: impl Fn(&str) -> InstalledResult + 'static,
+    root_tier: CopyTier,
+    installed: impl Fn(&str, bool) -> InstalledResult + 'static,
 ) -> Rc<Reader> {
     let origins = RefCell::new(BTreeMap::<u64, CalledOrigin>::new());
     let root = CalledOrigin {
         dir: base,
         repo_item: None,
+        tier: root_tier,
     };
     Rc::new(move |calling: &Calling<'_>| {
         let parent = match calling.parent {
@@ -369,6 +372,7 @@ pub(crate) fn replay_reader(
                 .unwrap_or(CalledOrigin {
                     dir: None,
                     repo_item: None,
+                    tier: CopyTier::Doorway,
                 }),
         };
         let (called, origin) = read_called(calling, &parent, &installed)?;
@@ -377,14 +381,12 @@ pub(crate) fn replay_reader(
     })
 }
 
-/// The script the `workflow` call `calling` names, read in place where a run reads the copy it
-/// seals, and the origin the calls that script makes inherit.
 fn read_called(
     calling: &Calling<'_>,
     parent: &CalledOrigin,
-    installed: &dyn Fn(&str) -> InstalledResult,
+    installed: &dyn Fn(&str, bool) -> InstalledResult,
 ) -> Result<(Called, CalledOrigin), String> {
-    let (installed_name, path, next_repo_item) = match calling.target {
+    let (installed_name, path, next_repo_item, next_tier) = match calling.target {
         WorkflowTarget::Script(text) => {
             let called = Called {
                 name: "workflow.js".into(),
@@ -396,14 +398,20 @@ fn read_called(
                 CalledOrigin {
                     dir: None,
                     repo_item: parent.repo_item.clone(),
+                    tier: parent.tier,
                 },
             ));
         }
         WorkflowTarget::Name(name) => {
-            let (dir, from_repo) = installed(name)?
+            let (dir, from_repo) = installed(name, parent.tier.allows_repo())?
                 .ok_or_else(|| format!("no installed workflow is named `{name}`"))?;
             let repo_item = from_repo.then(|| (dir.clone(), PathBuf::new()));
-            (Some(name), dir, repo_item)
+            let tier = if from_repo {
+                CopyTier::Repo
+            } else {
+                CopyTier::Machine
+            };
+            (Some(name), dir, repo_item, tier)
         }
         WorkflowTarget::Path(raw) => {
             if let Some((item_root, rel_dir)) = &parent.repo_item {
@@ -417,7 +425,12 @@ fn read_called(
                 if target_escapes_root(item_root, &target) {
                     return Err(repo_path_refusal(raw));
                 }
-                (None, target, Some((item_root.clone(), new_rel)))
+                (
+                    None,
+                    target,
+                    Some((item_root.clone(), new_rel)),
+                    parent.tier,
+                )
             } else {
                 let path = if Path::new(raw).is_absolute() {
                     PathBuf::from(raw)
@@ -426,7 +439,7 @@ fn read_called(
                 } else {
                     return Err(no_directory_refusal(raw));
                 };
-                (None, path, None)
+                (None, path, None, parent.tier)
             }
         }
     };
@@ -437,6 +450,7 @@ fn read_called(
             let origin = CalledOrigin {
                 dir: Some(dir.clone()),
                 repo_item: next_repo_item,
+                tier: next_tier,
             };
             (script, Some(dir), origin)
         }
@@ -445,6 +459,7 @@ fn read_called(
                 dir: path.parent().map(Path::to_path_buf),
                 repo_item: next_repo_item
                     .map(|(root, rel)| (root, rel.parent().unwrap_or(Path::new("")).to_path_buf())),
+                tier: next_tier,
             };
             (path, None, origin)
         }
@@ -553,8 +568,9 @@ fn resolve_call(
             Source::Text(text.to_owned()),
         )),
         WorkflowTarget::Name(name) => {
+            let allow_repo = parent_tier.is_none_or(CopyTier::allows_repo);
             let (path, from_repo) = room
-                .installed(name)?
+                .installed(name, allow_repo)?
                 .ok_or_else(|| format!("no installed workflow is named `{name}`"))?;
             let own_key = from_repo.then(|| calling.number.to_string());
             let tier = Some(if from_repo {

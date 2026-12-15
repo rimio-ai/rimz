@@ -74,7 +74,8 @@ struct Inner {
     booking_owners: Vec<(String, StepScope)>,
     booking_dirs: Vec<(String, PathBuf)>,
     booking_refusal: Option<String>,
-    installed: BTreeMap<String, (PathBuf, bool)>,
+    installed_machine: BTreeMap<String, PathBuf>,
+    installed_repo: BTreeMap<String, PathBuf>,
     crash: Option<Crash>,
     calls: BTreeMap<&'static str, usize>,
     all_calls: usize,
@@ -116,7 +117,8 @@ impl Fake {
                 booking_owners: Vec::new(),
                 booking_dirs: Vec::new(),
                 booking_refusal: None,
-                installed: BTreeMap::new(),
+                installed_machine: BTreeMap::new(),
+                installed_repo: BTreeMap::new(),
                 crash: None,
                 calls: BTreeMap::new(),
                 all_calls: 0,
@@ -453,15 +455,15 @@ impl Fake {
     pub fn install(&self, name: &str, dir: &Path) {
         self.inner
             .borrow_mut()
-            .installed
-            .insert(name.to_owned(), (dir.to_path_buf(), false));
+            .installed_machine
+            .insert(name.to_owned(), dir.to_path_buf());
     }
 
     pub fn install_repo(&self, name: &str, dir: &Path) {
         self.inner
             .borrow_mut()
-            .installed
-            .insert(name.to_owned(), (dir.to_path_buf(), true));
+            .installed_repo
+            .insert(name.to_owned(), dir.to_path_buf());
     }
 
     pub fn stopped(&self) -> Vec<String> {
@@ -806,7 +808,15 @@ impl Room for Fake {
         answer
     }
 
-    fn installed(&self, name: &str) -> Result<Option<(PathBuf, bool)>, String> {
-        Ok(self.inner.borrow().installed.get(name).cloned())
+    fn installed(&self, name: &str, allow_repo: bool) -> Result<Option<(PathBuf, bool)>, String> {
+        let inner = self.inner.borrow();
+        if allow_repo && let Some(dir) = inner.installed_repo.get(name) {
+            return Ok(Some((dir.clone(), true)));
+        }
+        Ok(inner
+            .installed_machine
+            .get(name)
+            .cloned()
+            .map(|dir| (dir, false)))
     }
 }

@@ -923,9 +923,13 @@ impl Room for WorkflowRoom {
         )
     }
 
-    fn installed(&self, name: &str) -> std::result::Result<Option<(PathBuf, bool)>, String> {
+    fn installed(
+        &self,
+        name: &str,
+        allow_repo: bool,
+    ) -> std::result::Result<Option<(PathBuf, bool)>, String> {
         let project_root = self.project_root().map_err(|error| format!("{error:#}"))?;
-        super::workflow_start::installed_with_origin(name, &project_root)
+        super::workflow_start::installed_with_origin(name, &project_root, allow_repo)
             .map_err(|error| format!("{error:#}"))
     }
 

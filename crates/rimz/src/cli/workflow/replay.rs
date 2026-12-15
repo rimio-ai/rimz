@@ -44,6 +44,7 @@ pub(super) fn run(
     let name = script
         .file_name()
         .map_or_else(|| "workflow.js".into(), |name| name.to_string_lossy());
+    let root_tier = rimz::launcher::workflow_start::try_root_tier(&script);
     let replay = workflow_script::replay(&Pass {
         name: &name,
         text: &text,
@@ -54,6 +55,7 @@ pub(super) fn run(
         reader: Some(rimz::launcher::workflow_start::replay_reader(
             base,
             project_root.to_path_buf(),
+            root_tier,
         )),
         covered: answers.len().checked_sub(1),
         steps: None,
