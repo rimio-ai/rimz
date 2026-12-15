@@ -427,7 +427,7 @@ fn collect_machine_config() -> model::MachineConfigHealth {
             rimz::harness::middleware::check_chain(&dir, stems)
                 .into_iter()
                 .map(|check| {
-                    let error = check.error.as_ref().map(format_middleware_check_error);
+                    let error = check.format_error();
                     model::LaunchMiddlewareCheck {
                         stem: check.stem,
                         file: check.file.display().to_string(),
@@ -444,16 +444,6 @@ fn collect_machine_config() -> model::MachineConfigHealth {
         definition_warnings,
         launch_middleware,
         launch_middleware_checks,
-    }
-}
-
-fn format_middleware_check_error(err: &rimz::harness::middleware::ChainError) -> String {
-    match &err.location {
-        Some(loc) if loc.file == err.file.to_string_lossy() => {
-            format!("line {}: {}", loc.line, err.message)
-        }
-        Some(loc) => format!("{}:{}: {}", loc.file, loc.line, err.message),
-        None => err.message.clone(),
     }
 }
 

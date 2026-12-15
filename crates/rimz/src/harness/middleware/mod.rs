@@ -490,6 +490,18 @@ pub struct LoadCheck {
     pub error: Option<ChainError>,
 }
 
+impl LoadCheck {
+    pub fn format_error(&self) -> Option<String> {
+        self.error.as_ref().map(|err| match &err.location {
+            Some(loc) if loc.file == err.file.to_string_lossy() => {
+                format!("line {}: {}", loc.line, err.message)
+            }
+            Some(loc) => format!("{}:{}: {}", loc.file, loc.line, err.message),
+            None => err.message.clone(),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct EntrySpec {
     stem: String,
