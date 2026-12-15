@@ -664,13 +664,19 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
                     workflow: "review".into(),
                     step: "build".into(),
                     depth: None,
-                    tier: None,
+                    tier: Some(rimz::agents::WorkflowTier::Machine),
+                });
+                let inherited_stamp = Some(Automation::Workflow {
+                    workflow: "review".into(),
+                    step: "build".into(),
+                    depth: None,
+                    tier: Some(rimz::agents::WorkflowTier::Doorway),
                 });
                 let mut actual = Vec::new();
                 for (agent, automation) in [
                     (&loop_source, None),
                     (&workflow_source, Some(Automation::Loop)),
-                    (&loop_source, workflow_stamp.clone()),
+                    (&loop_source, workflow_stamp),
                 ] {
                     caller.automation = automation;
                     actual.push(seed_for(agent, Some(&caller)).unwrap());
@@ -678,7 +684,7 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
                 actual.push(seed_for(&loop_source, None).unwrap());
                 assert_eq!(
                     actual,
-                    vec![None, Some(Automation::Loop), workflow_stamp, None]
+                    vec![None, Some(Automation::Loop), inherited_stamp, None]
                 );
             }
             "step-command" => {
@@ -700,11 +706,19 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
                     workflow: "review".into(),
                     step: "build".into(),
                     depth: Some(1),
-                    tier: None,
+                    tier: Some(rimz::agents::WorkflowTier::Machine),
                 });
                 let got = seed_for(&loop_source, Some(&caller))
-                    .expect("step agent fork must inherit caller automation");
-                assert_eq!(got, caller.automation);
+                    .expect("step agent fork must inherit caller automation at doorway tier");
+                assert_eq!(
+                    got,
+                    Some(Automation::Workflow {
+                        workflow: "review".into(),
+                        step: "build".into(),
+                        depth: Some(1),
+                        tier: Some(rimz::agents::WorkflowTier::Doorway),
+                    })
+                );
             }
             "malformed-run-id" => {
                 let err = seed_for(&loop_source, None)

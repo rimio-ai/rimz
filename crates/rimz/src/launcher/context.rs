@@ -270,7 +270,20 @@ pub fn launch_automation(
     if loop_fire {
         return Ok(Some(crate::agents::Automation::Loop));
     }
-    Ok(caller.and_then(|caller| caller.automation.clone()))
+    Ok(caller.and_then(|caller| match caller.automation.clone()? {
+        crate::agents::Automation::Workflow {
+            workflow,
+            step,
+            depth,
+            ..
+        } => Some(crate::agents::Automation::Workflow {
+            workflow,
+            step,
+            depth,
+            tier: Some(crate::agents::WorkflowTier::Doorway),
+        }),
+        other => Some(other),
+    }))
 }
 
 /// The workflow automation stamp for a `shell` step command (`RIMZ_WORKFLOW_RUN` without
@@ -510,13 +523,19 @@ mod tests {
                 workflow: "caller-flow".to_owned(),
                 step: "claude".to_owned(),
                 depth: Some(1),
-                tier: None,
+                tier: Some(WorkflowTier::Machine),
+            });
+            let expected_inherited = Some(Automation::Workflow {
+                workflow: "caller-flow".to_owned(),
+                step: "claude".to_owned(),
+                depth: Some(1),
+                tier: Some(WorkflowTier::Doorway),
             });
             let explicit = Automation::Workflow {
                 workflow: "explicit-flow".to_owned(),
                 step: "coder".to_owned(),
                 depth: Some(3),
-                tier: None,
+                tier: Some(WorkflowTier::Machine),
             };
             match case.as_str() {
                 "explicit-wins-over-bad-env" => {
@@ -616,8 +635,8 @@ mod tests {
                 }
                 "step-agent-inherits-caller" => {
                     let got = launch_automation(&state_a, None, Some(&caller), false)
-                        .expect("step agent must inherit caller automation");
-                    assert_eq!(got, caller.automation);
+                        .expect("step agent must inherit caller automation at doorway tier");
+                    assert_eq!(got, expected_inherited);
                 }
                 "outside-workflow" => {
                     assert_eq!(
@@ -626,7 +645,14 @@ mod tests {
                     );
                     assert_eq!(
                         launch_automation(&state_a, None, Some(&caller), false).unwrap(),
-                        caller.automation
+                        expected_inherited
+                    );
+                    let mut loop_caller =
+                        AgentState::stub("claude", "loop-sess", AgentStatus::Running);
+                    loop_caller.automation = Some(Automation::Loop);
+                    assert_eq!(
+                        launch_automation(&state_a, None, Some(&loop_caller), false).unwrap(),
+                        Some(Automation::Loop)
                     );
                     assert_eq!(
                         launch_automation(&state_a, None, None, false).unwrap(),
