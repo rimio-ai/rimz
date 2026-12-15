@@ -14,6 +14,13 @@ use super::picker::{FormField, PickerChoice};
 use super::prompt_editor::PromptHistoryId;
 
 pub(super) const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(500);
+pub(super) const CLICK_GUARD: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Debug)]
+pub(super) struct ClickGuard {
+    pub(super) until: Instant,
+    pub(super) hits: FrameHits,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LastClick {
@@ -241,6 +248,10 @@ impl FrameHits {
             .iter()
             .find(|zone| rect_contains(zone.rect, x, y))
             .map(|zone| zone.kind)
+    }
+
+    pub(super) fn content_moved_before(&self, next: &Self) -> bool {
+        self.list_rows != next.list_rows || self.form_rows != next.form_rows
     }
 }
 

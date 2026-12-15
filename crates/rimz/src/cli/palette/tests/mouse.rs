@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
@@ -10,7 +11,8 @@ use ratatui::crossterm::event::{
 };
 use ratatui::layout::{Position, Size};
 use rimz::agents::AgentStatus;
-use rimz::config::ThemeConfig;
+use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+use rimz::config::{MachineConfig, ThemeConfig};
 use rimz::ids::{Lane, MuxName, PaneId, WorkspaceId};
 use rimz::launcher::answer_channel::{LaunchAsk, LaunchRefusal};
 use rimz::prompt_history::PromptEntry;
@@ -18,23 +20,30 @@ use rimz::store::snapshot::{
     AgentCard, RowCard, SidebarRow, SidebarSnapshot, SidebarWorktreeGroup,
 };
 
-use super::super::actions::TargetActionKind;
+use super::super::actions::{
+    CardCohort, CardPlace, TargetActionKind, TeamSeatLoadOutcome, TeamSeats,
+};
+use super::super::command_form::CommandCompleterResult;
+use super::super::commands::CommandCatalogCache;
 use super::super::keys::{KeysData, build_key_entries};
 use super::super::launch::{
     ContinueFocusTarget, ContinueReason, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
     ContinueStopKind, FoldedHistory, SeatOutcomeKind,
 };
 use super::super::model::{
-    AskChoice, InputMode, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone, PaletteState,
-    RefusalOption, room_roster_with_root_at,
+    AskChoice, CatalogLoadApply, ClosedState, InputMode, KeyOutcome, LaunchChildOutcome, Notice,
+    NoticeTone, PaletteState, RefusalOption, RoomRoster, room_roster_with_root_at,
 };
 use super::super::mouse::{BreadcrumbTarget, FormRowTarget, HitTarget, RowHitId, WheelZoneKind};
 use super::super::new_draft::{LaunchingSummary, PreviewTrigger};
+use super::super::output::ActOutcome;
 use super::super::picker::{FormField, PickerChoice};
 use super::super::prompt_editor::PromptHistoryId;
+use super::super::settings::PendingSettingWrite;
 use super::super::ui::PaletteTheme;
-use super::super::{LoopDriver, Mode};
+use super::super::{LoopDriver, Mode, SeedMode, open_palette_state};
 use super::fixtures;
+use crate::cli::complete::Candidate as CompleteCandidate;
 
 fn pane(id: u32) -> PaneId {
     PaneId::from_parts(MuxName::Tmux, format!("%{id}"))
@@ -2182,4 +2191,547 @@ fn input_field_modifiers_releases_drags_and_busy_states() {
     let (tx, ty) = tab_center(&launching, Mode::New);
     assert_eq!(send_left_click(&mut launching, tx, ty, t0), None);
     assert_eq!(launching.mode(), Mode::Cards);
+}
+
+fn roster_from(handles: &[(&str, u32, AgentStatus)]) -> RoomRoster {
+    let snap = live_agent_snapshot(handles);
+    room_roster_with_root_at(&snap, snap.project_root.as_deref(), fixtures::fixture_now())
+}
+
+#[test]
+fn click_guard_timing_retention_clearing_absent_row_resize_and_double_click() {
+    let t0 = Instant::now();
+    let mut state = PaletteState::new(Mode::Cards, Some(pane(99)), "rimz-7552");
+    state.refresh_room_at(
+        roster_from(&[
+            ("alpha", 1, AgentStatus::Running),
+            ("beta", 2, AgentStatus::Running),
+            ("gamma", 3, AgentStatus::Running),
+        ]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    let (x2, y2) = row_center(&state, 2);
+    assert_eq!(state.entries()[2].id, "agent-gamma");
+
+    let t1 = t0 + Duration::from_secs(1);
+    state.refresh_room_at(
+        roster_from(&[
+            ("urgent", 4, AgentStatus::Waiting),
+            ("alpha", 1, AgentStatus::Running),
+            ("beta", 2, AgentStatus::Running),
+            ("gamma", 3, AgentStatus::Running),
+        ]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t1), false);
+    assert_eq!(
+        state.frame_hits().hit_at(x2, y2),
+        Some(HitTarget::Row(RowHitId::Entry("agent-beta".to_owned()))),
+        "new frame moved agent-beta onto the row where agent-gamma used to be"
+    );
+
+    let t2 = t1 + Duration::from_millis(100);
+    state.refresh_room_at(
+        roster_from(&[
+            ("urgent2", 5, AgentStatus::Waiting),
+            ("urgent", 4, AgentStatus::Waiting),
+            ("alpha", 1, AgentStatus::Running),
+            ("beta", 2, AgentStatus::Running),
+            ("gamma", 3, AgentStatus::Running),
+        ]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t2), false);
+    assert_eq!(
+        state.frame_hits().hit_at(x2, y2),
+        Some(HitTarget::Row(RowHitId::Entry("agent-alpha".to_owned()))),
+        "second auto move placed agent-alpha at that cell"
+    );
+
+    assert_eq!(
+        send_left_click(&mut state, x2, y2, t1 + Duration::from_millis(399)),
+        Some(KeyOutcome::Continue),
+        "at 399 ms after first move, click must still hit frame 0's agent-gamma (not frame 1 or 2)"
+    );
+    assert_eq!(state.entries()[state.selected].id, "agent-gamma");
+
+    assert_eq!(
+        send_left_click(&mut state, x2, y2, t1 + Duration::from_millis(400)),
+        Some(KeyOutcome::Continue),
+        "at 400 ms after first move (even with a second move at +100 ms), guard must expire without extending"
+    );
+    assert_eq!(state.entries()[state.selected].id, "agent-alpha");
+
+    let t3 = t1 + Duration::from_secs(2);
+    state.refresh_room_at(
+        roster_from(&[
+            ("alpha", 1, AgentStatus::Running),
+            ("beta", 2, AgentStatus::Running),
+        ]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t3), true);
+
+    let t4 = t3 + Duration::from_secs(1);
+    state.refresh_room_at(
+        roster_from(&[
+            ("urgent3", 6, AgentStatus::Waiting),
+            ("alpha", 1, AgentStatus::Running),
+            ("beta", 2, AgentStatus::Running),
+        ]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t4), false);
+    let (ux0, uy0) = row_center(&state, 0);
+    assert_eq!(
+        send_left_click(&mut state, ux0, uy0, t4 + Duration::from_millis(20)),
+        None,
+        "before user_input paint, guard blocks newly inserted urgent3 cell"
+    );
+    let _ = fixtures::render_state_buffer_at(
+        &mut state,
+        100,
+        30,
+        true,
+        Some(t4 + Duration::from_millis(50)),
+        true,
+    );
+    assert_eq!(
+        send_left_click(&mut state, ux0, uy0, t4 + Duration::from_millis(60)),
+        Some(KeyOutcome::Continue),
+        "user_input paint must clear the guard immediately"
+    );
+    assert_eq!(state.entries()[state.selected].id, "agent-urgent3");
+
+    let _ = fixtures::render_state_buffer_at(
+        &mut state,
+        100,
+        30,
+        true,
+        Some(t4 + Duration::from_millis(70)),
+        true,
+    );
+    state.notice = Some(Notice {
+        tone: NoticeTone::Warn,
+        text: "keep me".to_owned(),
+    });
+    let (gone_x, gone_y) = row_center(&state, 2);
+    assert_eq!(
+        state.frame_hits().hit_at(gone_x, gone_y),
+        Some(HitTarget::Row(RowHitId::Entry("agent-beta".to_owned())))
+    );
+    let t5 = t4 + Duration::from_secs(1);
+    state.refresh_room_at(
+        roster_from(&[
+            ("urgent3", 6, AgentStatus::Waiting),
+            ("alpha", 1, AgentStatus::Running),
+            ("delta", 7, AgentStatus::Running),
+        ]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut state, 100, 30, true, Some(t5), false);
+    let selected_before = state.entries()[state.selected].id.clone();
+    assert_eq!(
+        send_left_click(&mut state, gone_x, gone_y, t5 + Duration::from_millis(100)),
+        None,
+        "clicking a departed row under guard must be a clean no-op and never select row 0 or replacement"
+    );
+    assert_eq!(state.entries()[state.selected].id, selected_before);
+    assert!(
+        state.notice.is_some(),
+        "absent guarded row click must preserve notice"
+    );
+    assert_eq!(
+        send_right_click(&mut state, gone_x, gone_y, t5 + Duration::from_millis(120)),
+        None,
+        "right-clicking a departed row under guard must also be a clean no-op"
+    );
+    assert!(state.card_actions().is_none());
+
+    assert_eq!(
+        state.handle_event(
+            Event::Resize(90, 28),
+            10,
+            Some(t5 + Duration::from_millis(150))
+        ),
+        None
+    );
+    let _ = fixtures::render_state_buffer_at(
+        &mut state,
+        90,
+        28,
+        true,
+        Some(t5 + Duration::from_millis(160)),
+        false,
+    );
+    let (new_x2, new_y2) = row_center(&state, 2);
+    assert_eq!(
+        send_left_click(&mut state, new_x2, new_y2, t5 + Duration::from_millis(170)),
+        Some(KeyOutcome::Continue),
+        "Resize must clear the guard and its redraw must not re-arm one"
+    );
+    assert_eq!(state.entries()[state.selected].id, "agent-delta");
+
+    let mut dbl = PaletteState::new(Mode::Cards, Some(pane(99)), "rimz-7552");
+    dbl.refresh_room_at(
+        roster_from(&[
+            ("alpha", 1, AgentStatus::Running),
+            ("beta", 2, AgentStatus::Running),
+        ]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut dbl, 100, 30, true, Some(t0), false);
+    let (bx, by) = row_center(&dbl, 1);
+    assert_eq!(
+        send_left_click(&mut dbl, bx, by, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(dbl.entries()[dbl.selected].id, "agent-beta");
+    let t_move = t0 + Duration::from_millis(20);
+    dbl.refresh_room_at(
+        roster_from(&[
+            ("urgent", 4, AgentStatus::Waiting),
+            ("alpha", 1, AgentStatus::Running),
+            ("beta", 2, AgentStatus::Running),
+        ]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut dbl, 100, 30, true, Some(t_move), false);
+    assert_eq!(
+        send_left_click(&mut dbl, bx, by, t0 + Duration::from_millis(450)),
+        Some(KeyOutcome::Continue),
+        "second click after guard expires on shifted row must select the new row and never double-click"
+    );
+    assert_eq!(dbl.entries()[dbl.selected].id, "agent-alpha");
+}
+
+#[test]
+fn click_guard_arms_across_all_eight_non_input_triggers() {
+    let t0 = Instant::now();
+    let t1 = t0 + Duration::from_secs(1);
+
+    let mut closed_state = PaletteState::new(Mode::Cards, Some(pane(99)), "rimz-7552");
+    closed_state.refresh_room_at(
+        roster_from(&[("alpha", 1, AgentStatus::Running)]),
+        true,
+        fixtures::fixture_now(),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut closed_state, 100, 30, true, Some(t0), false);
+    let closed_fixture = fixture_state("agents.closed-seat");
+    let closed_rows = match closed_fixture.closed_state() {
+        ClosedState::Ready(rows) => rows.clone(),
+        other => panic!("expected Ready closed rows, got {other:?}"),
+    };
+    assert!(closed_state.set_closed_state(ClosedState::Ready(closed_rows)));
+    let _ = fixtures::render_state_buffer_at(&mut closed_state, 100, 30, true, Some(t1), false);
+    let closed_hit_idx = closed_state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| matches!(&r.id, RowHitId::Entry(id) if id.starts_with("closed:")))
+        .expect("closed row hit");
+    let (clx, cly) = row_center(&closed_state, closed_hit_idx);
+    assert_eq!(
+        send_left_click(&mut closed_state, clx, cly, t1 + Duration::from_millis(100)),
+        None,
+        "trigger 2 (CLOSED arriving): click on newly appeared CLOSED row inside 400 ms must be inert"
+    );
+    assert_eq!(
+        send_left_click(&mut closed_state, clx, cly, t1 + Duration::from_millis(400)),
+        Some(KeyOutcome::Continue),
+        "trigger 2 (CLOSED arriving): click after 400 ms selects the CLOSED row"
+    );
+
+    let team_card = super::actions_test_card(
+        "c-team",
+        2,
+        "@coder",
+        "palette-seams",
+        CardPlace::Worktree {
+            name: "palette-seams".to_owned(),
+            path: PathBuf::from("/workspace/worktrees/palette-seams"),
+        },
+        Some(CardCohort {
+            team: "forge".to_owned(),
+            lane: Some("palette-seams".to_owned()),
+            live_roles: vec!["coder".to_owned()],
+            live_ordinals: vec![0],
+            live_count: 1,
+        }),
+    );
+    let mut for_pending = PaletteState::new(Mode::Commands, Some(pane(2)), "rimz-7552");
+    for_pending.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|q| (q, CurrentValue::Unset))
+            .collect(),
+    );
+    for_pending.with_command_history(Vec::new());
+    for_pending.ensure_commands_loaded(fixtures::fixture_now());
+    for_pending.refresh(vec![team_card], true);
+    assert_eq!(for_pending.pending_team_seat_load(), Some("forge"));
+    let _ = fixtures::render_state_buffer_at(&mut for_pending, 100, 30, true, Some(t0), false);
+    let before_row1 = for_pending.frame_hits().list_rows[1].id.clone();
+    let (tx1, ty1) = row_center(&for_pending, 1);
+    assert!(for_pending.apply_team_seat_load(
+        "forge",
+        TeamSeatLoadOutcome::Loaded(TeamSeats::Roles(vec![
+            "coder".to_owned(),
+            "scout".to_owned(),
+            "reviewer".to_owned(),
+        ])),
+    ));
+    let _ = fixtures::render_state_buffer_at(&mut for_pending, 100, 30, true, Some(t1), false);
+    assert_ne!(
+        for_pending.frame_hits().list_rows[1].id,
+        before_row1,
+        "late team-seat load must insert Continue into FOR ahead of pre-load row 1"
+    );
+    assert_eq!(
+        send_left_click(&mut for_pending, tx1, ty1, t1 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue),
+        "trigger 3 (late team-seat load): click inside 400 ms hits pre-load FOR row 1, not newly inserted Continue"
+    );
+    if let RowHitId::Entry(id) = before_row1 {
+        assert_eq!(for_pending.entries()[for_pending.selected].id, id);
+    }
+
+    let mut outcome_state = fixture_state("agents.populated");
+    let _ = fixtures::render_state_buffer_at(&mut outcome_state, 100, 30, true, Some(t0), false);
+    let focus_card = outcome_state.entries()[0].id.clone();
+    let report = ContinueReport {
+        team: "forge".to_owned(),
+        lane: "main".to_owned(),
+        opener_label: "forge".to_owned(),
+        kind: ContinueRunKind::Continue,
+        seats: vec![
+            ContinueSeatOutcome {
+                seat: "forge.coder".to_owned(),
+                focus_target: ContinueFocusTarget::team_seat("forge", "coder", "main")
+                    .with_receipt_id(Some(focus_card)),
+                kind: SeatOutcomeKind::Resumed,
+            },
+            ContinueSeatOutcome::was_live("forge", "scout", "main"),
+        ],
+        stop: ContinueStopKind::Completed,
+    };
+    outcome_state.finish_launch(LaunchChildOutcome::ContinueOutcome(Box::new(report)));
+    let _ = fixtures::render_state_buffer_at(&mut outcome_state, 100, 30, true, Some(t1), false);
+    let (ox1, oy1) = row_center(&outcome_state, 1);
+    assert_eq!(
+        send_left_click(
+            &mut outcome_state,
+            ox1,
+            oy1,
+            t1 + Duration::from_millis(100)
+        ),
+        None,
+        "trigger 4 (ContinueOutcome replacing list): click inside 400 ms must be inert"
+    );
+    assert_eq!(
+        send_left_click(
+            &mut outcome_state,
+            ox1,
+            oy1,
+            t1 + Duration::from_millis(450)
+        ),
+        Some(KeyOutcome::Continue),
+        "trigger 4 (ContinueOutcome replacing list): click after 400 ms selects outcome row"
+    );
+
+    let mut ask_state = fixture_state("new.profiles");
+    let _ = fixtures::render_state_buffer_at(&mut ask_state, 100, 30, true, Some(t0), false);
+    let form_hit = ask_state
+        .frame_hits()
+        .form_rows
+        .first()
+        .expect("New form row")
+        .clone();
+    ask_state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t1),
+    );
+    let _ = fixtures::render_state_buffer_at(&mut ask_state, 100, 30, true, Some(t1), false);
+    let yes_idx = ask_state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| r.id == RowHitId::LaunchAsk(AskChoice::Accept))
+        .expect("yes row");
+    let (yx, yy) = row_center(&ask_state, yes_idx);
+    assert_eq!(
+        send_left_click(
+            &mut ask_state,
+            form_hit.columns.start,
+            form_hit.rows.start,
+            t1 + Duration::from_millis(100),
+        ),
+        None,
+        "trigger 5 (LaunchAsk): click where form row was inside 400 ms does nothing"
+    );
+    assert_eq!(
+        send_left_click(&mut ask_state, yx, yy, t1 + Duration::from_millis(100)),
+        None,
+        "trigger 5 (LaunchAsk): click on yes inside 400 ms does nothing"
+    );
+    assert_eq!(
+        ask_state.launch_ask().expect("ask").selected,
+        AskChoice::Decline
+    );
+    assert_eq!(
+        send_left_click(&mut ask_state, yx, yy, t1 + Duration::from_millis(450)),
+        Some(KeyOutcome::Continue),
+        "trigger 5 (LaunchAsk): click on yes after 400 ms selects yes without answering"
+    );
+    assert_eq!(
+        ask_state.launch_ask().expect("ask").selected,
+        AskChoice::Accept
+    );
+
+    let now_ts = fixtures::fixture_now();
+    let recent = vec![rimz::command_history::CommandUse {
+        argv: vec!["stats".to_owned(), "--window".to_owned(), "week".to_owned()],
+        count: 5,
+        first_used: now_ts,
+        last_used: now_ts,
+        current_score: 10.0,
+    }];
+    let cache = Arc::new(CommandCatalogCache::build(
+        rimz::config::keys::RoomKeymap::default(),
+    ));
+    let keys = Arc::new(KeysData::from_machine(&MachineConfig::default()));
+    let mut cat_state = open_palette_state(SeedMode::Commands, None, "rimz-7552");
+    cat_state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|q| (q, CurrentValue::Unset))
+            .collect(),
+    );
+    cat_state.with_command_history(recent);
+    cat_state.refresh_room_at(RoomRoster::default(), true, now_ts);
+    cat_state.ensure_commands_loaded(now_ts);
+    let _ = fixtures::render_state_buffer_at(&mut cat_state, 100, 30, true, Some(t0), false);
+    let stale_gen = cat_state.keys_generation();
+    let before_row0_id = match &cat_state.frame_hits().list_rows[0].id {
+        RowHitId::Entry(id) => id.clone(),
+        other => panic!("expected Entry, got {other:?}"),
+    };
+    let (cx0, cy0) = row_center(&cat_state, 0);
+    cat_state.with_keys_data(KeysData::from_machine(&MachineConfig::default()));
+    assert!(
+        matches!(
+            cat_state.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), stale_gen),
+            CatalogLoadApply::StaleKeymap(_)
+        ),
+        "stale keymap result returns StaleKeymap for retry"
+    );
+    let fresh_gen = cat_state.keys_generation();
+    assert!(matches!(
+        cat_state.finish_catalog_load(cache, keys, fresh_gen),
+        CatalogLoadApply::Applied { dirty: true }
+    ));
+    let _ = fixtures::render_state_buffer_at(&mut cat_state, 100, 30, true, Some(t1), false);
+    assert_ne!(
+        cat_state.frame_hits().list_rows[0].id,
+        RowHitId::Entry(before_row0_id.clone()),
+        "late RECENT/catalog must push the pre-load row 0 down"
+    );
+    assert_eq!(
+        send_left_click(&mut cat_state, cx0, cy0, t1 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue),
+        "trigger 6 (late catalog/RECENT): click inside 400 ms hits pre-load row 0"
+    );
+    assert_eq!(cat_state.entries()[cat_state.selected].id, before_row0_id);
+
+    let mut comp_state = fixture_state("commands.catalog");
+    for ch in "loop logs".chars() {
+        comp_state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    comp_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    let (req_id, _) = comp_state
+        .take_pending_command_completer()
+        .expect("pending completer");
+    let _ = fixtures::render_state_buffer_at(&mut comp_state, 100, 30, true, Some(t0), false);
+    assert!(comp_state.frame_hits().list_rows.is_empty());
+    assert!(
+        comp_state.apply_command_completer_result(CommandCompleterResult {
+            request_id: req_id,
+            outcome: Ok(vec![
+                CompleteCandidate {
+                    value: "nightly".to_owned(),
+                    help: Some("nightly task".to_owned()),
+                    hidden: false,
+                },
+                CompleteCandidate {
+                    value: "triage".to_owned(),
+                    help: Some("triage task".to_owned()),
+                    hidden: false,
+                },
+            ]),
+        })
+    );
+    let _ = fixtures::render_state_buffer_at(&mut comp_state, 100, 30, true, Some(t1), false);
+    let (cpx1, cpy1) = row_center(&comp_state, 1);
+    assert_eq!(
+        send_left_click(&mut comp_state, cpx1, cpy1, t1 + Duration::from_millis(100)),
+        None,
+        "trigger 7 (completer candidates arriving): click inside 400 ms must be inert"
+    );
+    assert_eq!(
+        send_left_click(&mut comp_state, cpx1, cpy1, t1 + Duration::from_millis(450)),
+        Some(KeyOutcome::Continue),
+        "trigger 7 (completer candidates arriving): click after 400 ms selects candidate"
+    );
+
+    let mut reload_state = fixture_state("commands.catalog");
+    let _ = fixtures::render_state_buffer_at(&mut reload_state, 100, 30, true, Some(t0), false);
+    let pre_reload_row0 = match &reload_state.frame_hits().list_rows[0].id {
+        RowHitId::Entry(id) => id.clone(),
+        other => panic!("expected Entry, got {other:?}"),
+    };
+    let (rlx0, rly0) = row_center(&reload_state, 0);
+    let room_style = QUICK_SETTINGS
+        .iter()
+        .find(|s| s.key == "room.style")
+        .expect("room.style setting");
+    reload_state.begin_setting_write(PendingSettingWrite {
+        setting: room_style,
+        display_value: "native".to_owned(),
+        is_unset: false,
+    });
+    reload_state.finish_act(ActOutcome::Success);
+    let _ = fixtures::render_state_buffer_at(&mut reload_state, 100, 30, true, Some(t1), false);
+    assert!(
+        reload_state
+            .frame_hits()
+            .list_rows
+            .iter()
+            .any(|r| r.id == RowHitId::Entry("setting:reload".to_owned())),
+        "finish_act must insert reload row"
+    );
+    let _ = send_left_click(
+        &mut reload_state,
+        rlx0,
+        rly0,
+        t1 + Duration::from_millis(100),
+    );
+    assert_eq!(
+        reload_state.entries()[reload_state.selected].id,
+        pre_reload_row0,
+        "trigger 8 (reload row insertion): click at row 0 inside 400 ms hits pre-reload row, not newly inserted reload row"
+    );
 }
