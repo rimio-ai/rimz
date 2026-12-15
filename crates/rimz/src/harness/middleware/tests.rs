@@ -834,6 +834,130 @@ fn purity_promise_clock_random_and_weak_collections_are_refused() {
 }
 
 #[test]
+fn zoned_date_parses_rfc3339_fractions_and_refuses_unzoned_strings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base_sec = "2026-12-15T21:36:58Z"
+        .parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond();
+    let cases = [
+        ("2026-12-15T21:36:58.2Z", base_sec + 200),
+        ("2026-12-15T21:36:58.23Z", base_sec + 230),
+        ("2026-12-15T21:36:58.231Z", base_sec + 231),
+        ("2026-12-15T21:36:58.2311Z", base_sec + 231),
+        ("2026-12-15T21:36:58.231109Z", base_sec + 231),
+        ("2026-12-15T21:36:58.231109876Z", base_sec + 231),
+        ("2026-12-15T21:36:58.231999999Z", base_sec + 231),
+        ("2026-12-15T23:36:58.231109876+02:00", base_sec + 231),
+        ("2026-12-15T16:06:58.231999999-05:30", base_sec + 231),
+    ];
+    let cases_json = serde_json::to_string(&cases).unwrap();
+    write_file(
+        tmp.path(),
+        "fractions_ok.js",
+        &format!(
+            r#"
+            const CASES = {cases_json};
+            export default function (req, ctx, next) {{
+                String.prototype.slice = () => "tampered";
+                for (const [text, expected] of CASES) {{
+                    const fromCtor = new Date(text).getTime();
+                    const fromParse = Date.parse(text);
+                    if (fromCtor !== expected || fromParse !== expected) {{
+                        throw new Error(`${{text}}: ctor=${{fromCtor}} parse=${{fromParse}} expected=${{expected}}`);
+                    }}
+                }}
+                return next(req);
+            }}
+            "#
+        ),
+    );
+
+    let base = SeatRequest::for_profile("claude");
+    let ok_chain = Chain::load(tmp.path(), &stems(&["fractions_ok"])).unwrap();
+    let outcome = ok_chain
+        .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+        .outcome
+        .expect("RFC 3339 timestamps with 1-9 fractional digits must parse");
+    assert!(matches!(outcome, EvalOutcome::Plan(_)));
+
+    let refused_inputs = [
+        (
+            "unzoned_bare_ctor",
+            "new Date('2026-12-15T21:36:58')",
+            "2026-12-15T21:36:58",
+        ),
+        (
+            "unzoned_bare_parse",
+            "Date.parse('2026-12-15T21:36:58')",
+            "2026-12-15T21:36:58",
+        ),
+        (
+            "unzoned_ms_ctor",
+            "new Date('2026-12-15T21:36:58.231')",
+            "2026-12-15T21:36:58.231",
+        ),
+        (
+            "unzoned_ns_ctor",
+            "new Date('2026-12-15T21:36:58.231109876')",
+            "2026-12-15T21:36:58.231109876",
+        ),
+        (
+            "unzoned_ns_parse",
+            "Date.parse('2026-12-15T21:36:58.231109876')",
+            "2026-12-15T21:36:58.231109876",
+        ),
+        (
+            "empty_fraction",
+            "new Date('2026-12-15T21:36:58.Z')",
+            "2026-12-15T21:36:58.Z",
+        ),
+        (
+            "ten_digit_fraction",
+            "new Date('2026-12-15T21:36:58.1234567890Z')",
+            "2026-12-15T21:36:58.1234567890Z",
+        ),
+    ];
+    let mut results = Vec::new();
+    for (stem, expr, raw) in refused_inputs {
+        write_file(
+            tmp.path(),
+            &format!("{stem}.js"),
+            &format!(
+                r#"
+                export default function (req, ctx, next) {{
+                    {expr};
+                    return next(req);
+                }}
+                "#
+            ),
+        );
+        let chain = Chain::load(tmp.path(), &stems(&[stem])).unwrap();
+        let actual = chain
+            .evaluate(&base, &sample_ctx(), &mut (), ok_next)
+            .outcome
+            .err()
+            .map(|err| err.message);
+        results.push((
+            stem,
+            actual,
+            format!(
+                "launch middleware has no time zone: give '{raw}' its zone, such as `Z` or `+02:00`"
+            ),
+        ));
+    }
+    let observed: Vec<_> = results
+        .iter()
+        .map(|(stem, actual, _)| (*stem, actual.clone()))
+        .collect();
+    let expected: Vec<_> = results
+        .iter()
+        .map(|(stem, _, message)| (*stem, Some(message.clone())))
+        .collect();
+    assert_eq!(observed, expected);
+}
+
+#[test]
 fn heap_cap_wall_limit_and_next_call_cap_fail_naming_file() {
     let tmp = tempfile::tempdir().unwrap();
     write_file(

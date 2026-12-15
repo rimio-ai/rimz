@@ -20085,7 +20085,10 @@ fn explain_context_document_flips_branches_and_refuses_invalid_documents() {
         "Work.",
     );
 
-    let now = jiff::Timestamp::now();
+    let now = {
+        let current = jiff::Timestamp::now();
+        jiff::Timestamp::new(current.as_second(), 231_109_876).unwrap()
+    };
     let now_ms = now.as_millisecond() as u64;
     let claude_work: rimz::ids::LoginKey = "claude@work".parse().unwrap();
     let mut accounts = rimz::agents::account::AccountsCache::default();
@@ -20293,6 +20296,62 @@ fn explain_context_document_flips_branches_and_refuses_invalid_documents() {
     )
     .unwrap();
     assert_eq!(flipped_now["model"], "haiku");
+
+    std::fs::write(
+        mw_dir.join("parse_timestamps.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const parseBoth = (label, raw) => {
+                if (typeof raw !== "string") throw new Error(`missing ${label}`);
+                const a = new Date(raw).getTime();
+                const b = Date.parse(raw);
+                if (!Number.isFinite(a) || a !== b) {
+                    throw new Error(`bad ${label}=${raw}: ${a} vs ${b}`);
+                }
+            };
+            parseBoth("ctx.now", ctx.now);
+            const plan = next(req);
+            parseBoth("plan.readAt", plan.readAt);
+            const work = ctx.accounts.find(row => row.account === "claude@work");
+            if (!work || !work.windows || work.windows.length === 0) {
+                throw new Error("missing window");
+            }
+            parseBoth("window.observed_at", work.windows[0].observed_at);
+            parseBoth("window.resets_at", work.windows[0].resets_at);
+            return plan;
+        }
+        "#,
+    )
+    .unwrap();
+    write_cfg("parse_timestamps");
+    let live_explain = env
+        .rimz()
+        .args(["agents", "explain", "worker", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        live_explain.status.success(),
+        "real-clock explain must parse exposed timestamps: {}",
+        String::from_utf8_lossy(&live_explain.stderr)
+    );
+    let offset_now = "2026-12-15T23:36:58.231109876+02:00";
+    let override_explain = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "worker",
+            "--json",
+            "--context",
+            &format!(r#"{{"now":"{offset_now}"}}"#),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        override_explain.status.success(),
+        "--context now with 9-digit fraction and offset must parse: {}",
+        String::from_utf8_lossy(&override_explain.stderr)
+    );
 
     let unknown_key = env
         .rimz()
