@@ -303,7 +303,7 @@ fn catalog_integrity_holds() {
 
 #[test]
 fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
-    use crate::agents::definition::{CardValue, ProviderPanelValue, ValueClass};
+    use crate::agents::definition::{CardValue, ProviderPanelValue, SubAgentValue, ValueClass};
     use crate::agents::registry::{BUILTINS, overlay_standard_test_plugins, spec_by_kind};
 
     let expected_reasons: &[(ObservationUnsupportedReason, &str, &[&str], &[&str])] = &[
@@ -469,6 +469,15 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             &["subagents.child_dollar_cost"],
         ),
         (
+            ObservationUnsupportedReason::NoNativeChildOutcome,
+            "no_native_child_outcome",
+            &[
+                "claude", "amp", "copilot", "droid", "kiro", "qwen", "qoder", "omp", "muse",
+                "minimax",
+            ],
+            &["subagents.child_reported_outcome"],
+        ),
+        (
             ObservationUnsupportedReason::NoBackgroundShells,
             "no_background_shells",
             &[
@@ -593,6 +602,12 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             "{} NoPlanBody vs PlanBody",
             spec.kind
         );
+        assert_eq!(
+            ObservationUnsupportedReason::NoNativeChildOutcome.applies(spec, None),
+            !spec.may_supply(ValueClass::SubAgent(SubAgentValue::Outcome)),
+            "{} NoNativeChildOutcome vs Outcome",
+            spec.kind
+        );
     }
     for plugin_kind in ["testbot", "minimalbot"] {
         let spec = spec_by_kind(plugin_kind).unwrap();
@@ -606,6 +621,7 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             ObservationUnsupportedReason::NoQueuedQuestions,
             ObservationUnsupportedReason::NoNativeChildLifecycle,
             ObservationUnsupportedReason::NoNativeChildCost,
+            ObservationUnsupportedReason::NoNativeChildOutcome,
             ObservationUnsupportedReason::NoBackgroundShells,
             ObservationUnsupportedReason::NoBackgroundScripts,
             ObservationUnsupportedReason::NoLiveContext,
@@ -2108,6 +2124,10 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             json!({ "native_child_status": "failed" }),
         ),
         (
+            CheckWitness::NativeChildOutcome(crate::agents::SubagentOutcome::Cancelled),
+            json!({ "native_child_outcome": "cancelled" }),
+        ),
+        (
             CheckWitness::NativeChildToolActivity,
             json!({ "native_child_tool_activity": true }),
         ),
@@ -2468,6 +2488,7 @@ fn check_task_d_and_c14_witnesses(empty: Checkpoint) {
         effort: Some("medium".to_owned()),
         tokens: Some(samples::CheckpointSubAgentTokens::Window(2400)),
         status: AgentStatus::Running,
+        outcome: None,
         phase: TurnPhase::Reasoning,
         compacting: false,
         compaction_count: 1,
@@ -2830,6 +2851,7 @@ fn check_task_d_and_c14_witnesses(empty: Checkpoint) {
         effort: None,
         tokens: None,
         status: AgentStatus::Running,
+        outcome: None,
         phase: TurnPhase::Reasoning,
         compacting: false,
         compaction_count: 0,
@@ -4139,6 +4161,7 @@ fn subagent_cost_and_dedup_witnesses_match_and_serialize() {
         effort: Some("medium".to_owned()),
         tokens: Some(samples::CheckpointSubAgentTokens::Window(1_000)),
         status: AgentStatus::Running,
+        outcome: None,
         phase: TurnPhase::Reasoning,
         compacting: false,
         compaction_count: 0,
@@ -5640,4 +5663,60 @@ mod reference_docs {
         );
         assert_eq!(observed.get("untested_agent"), Some(&BTreeSet::new()));
     }
+}
+
+#[test]
+fn native_child_outcome_witness_checks_provider_reported_outcome() {
+    use crate::agents::SubagentOutcome;
+
+    let cancelled_child = samples::CheckpointSubAgent {
+        id: "child-cancel".to_owned(),
+        provider_native: true,
+        name: "sleeper".to_owned(),
+        description: None,
+        model: None,
+        effort: None,
+        tokens: None,
+        status: AgentStatus::Success,
+        outcome: Some(SubagentOutcome::Cancelled),
+        phase: TurnPhase::Idle,
+        compacting: false,
+        compaction_count: 0,
+        cost_micro_usd: None,
+        last_activity_offset_ms: None,
+    };
+    let matching = Checkpoint {
+        sub_agents: Some(vec![cancelled_child.clone()]),
+        ..Checkpoint::default()
+    };
+    assert!(
+        CheckWitness::NativeChildOutcome(SubagentOutcome::Cancelled).matches(&matching, Some(500))
+    );
+    assert!(
+        !CheckWitness::NativeChildOutcome(SubagentOutcome::Failed).matches(&matching, Some(500))
+    );
+
+    let non_native = Checkpoint {
+        sub_agents: Some(vec![samples::CheckpointSubAgent {
+            provider_native: false,
+            ..cancelled_child.clone()
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(
+        !CheckWitness::NativeChildOutcome(SubagentOutcome::Cancelled)
+            .matches(&non_native, Some(500))
+    );
+
+    let unreported = Checkpoint {
+        sub_agents: Some(vec![samples::CheckpointSubAgent {
+            outcome: None,
+            ..cancelled_child
+        }]),
+        ..Checkpoint::default()
+    };
+    assert!(
+        !CheckWitness::NativeChildOutcome(SubagentOutcome::Cancelled)
+            .matches(&unreported, Some(500))
+    );
 }

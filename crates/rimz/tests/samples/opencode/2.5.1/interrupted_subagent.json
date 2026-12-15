@@ -3,182 +3,65 @@
   "version": "2.5.1",
   "scenario": "interrupted_subagent",
   "provenance": "captured",
-  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; worker subagent interrupted mid-sleep via subagent picker ctrl+d writing child idle outcome=interrupted in opencode.db while index.ts emits SubagentStop is_error=false; post-interrupt child status is omitted to avoid asserting success misread).",
-  "clock_epoch": "2026-12-12T00:00:00Z",
+  "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 live capture dated 2026-12-15 (deepseek-v4.1-flash-free#low; cancel running worker child via picker Down + C-d).",
+  "clock_epoch": "2026-12-15T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "6e1f6322dbff8fd4",
+  "trim_stamp": "b1446d86103dc103",
   "steps": [
     {
       "kind": "input",
-      "offset_ms": 0,
+      "offset_ms": 100,
+      "channel": {
+        "type": "sqlite",
+        "root": "home",
+        "path": ".local/share/opencode/opencode.db",
+        "tables": {}
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 101,
       "channel": {
         "type": "hook",
         "event": "session_created",
         "payload": {
-          "hook_event_name": "session_created",
-          "session_id": "ses_sample_1",
-          "cwd": "/workspace/sample",
-          "worktree_path": "/workspace/sample",
           "agent_version": "2.5.1",
-          "model": "deepseek-v4.1-flash-free",
-          "effort": "low",
-          "model_display_name": "DeepSeek V4.1 Flash Free",
+          "context_capacity": 200000,
           "context_window": 200000,
-          "context_capacity": 200000
+          "cwd": "/workspace/sample",
+          "effort": "low",
+          "hook_event_name": "session_created",
+          "model": "deepseek-v4.1-flash-free",
+          "model_display_name": "DeepSeek V4.1 Flash 1214 Free",
+          "session_id": "ses_sample_0001",
+          "worktree_path": "/workspace/sample"
         }
       }
     },
     {
       "kind": "input",
-      "offset_ms": 124,
+      "offset_ms": 325,
       "channel": {
         "type": "hook",
         "event": "chat_message",
         "payload": {
+          "agent_version": "2.5.1",
+          "context_capacity": 200000,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "low",
           "hook_event_name": "chat_message",
-          "session_id": "ses_sample_1",
-          "cwd": "/workspace/sample",
-          "worktree_path": "/workspace/sample",
-          "agent_version": "2.5.1",
           "model": "deepseek-v4.1-flash-free",
-          "effort": "low",
-          "model_display_name": "DeepSeek V4.1 Flash Free",
-          "context_window": 200000,
-          "context_capacity": 200000,
-          "prompt": "Call the subagent tool with agent 'worker' and description 'Slow shell worker' telling it to run the shell command `sleep 25 && echo never-done`. Briefly note you launched it."
+          "model_display_name": "DeepSeek V4.1 Flash 1214 Free",
+          "prompt": "Delegate to the `worker` subagent to run bash `sleep 25 && echo child_done`.",
+          "session_id": "ses_sample_0001",
+          "worktree_path": "/workspace/sample"
         }
       }
     },
     {
       "kind": "input",
-      "offset_ms": 2221,
-      "channel": {
-        "type": "hook",
-        "event": "session_updated",
-        "payload": {
-          "hook_event_name": "session_updated",
-          "session_id": "ses_sample_1",
-          "cwd": "/workspace/sample",
-          "worktree_path": "/workspace/sample",
-          "session_name": "Slow shell worker subagent",
-          "agent_version": "2.5.1",
-          "model_display_name": "DeepSeek V4.1 Flash Free"
-        }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 2807,
-      "channel": {
-        "type": "hook",
-        "event": "tool_after",
-        "payload": {
-          "hook_event_name": "tool_after",
-          "session_id": "ses_sample_1",
-          "cwd": "/workspace/sample",
-          "worktree_path": "/workspace/sample",
-          "session_name": "Slow shell worker subagent",
-          "agent_version": "2.5.1",
-          "model": "deepseek-v4.1-flash-free",
-          "effort": "low",
-          "model_display_name": "DeepSeek V4.1 Flash Free",
-          "context_window": 200000,
-          "context_capacity": 200000,
-          "tool_name": "subagent",
-          "is_error": false,
-          "reads_reply": true
-        }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 2936,
-      "channel": {
-        "type": "hook",
-        "event": "SubagentStart",
-        "payload": {
-          "hook_event_name": "SubagentStart",
-          "session_id": "ses_sample_2",
-          "cwd": "/workspace/sample",
-          "worktree_path": "/workspace/sample",
-          "model": "deepseek-v4.1-flash-free",
-          "effort": "low",
-          "context_window": 200000,
-          "context_capacity": 200000,
-          "parent_session_id": "ses_sample_1",
-          "prompt": "Slow shell worker"
-        }
-      }
-    },
-    {
-      "kind": "checkpoint",
-      "status": "running",
-      "sub_agents": [
-        {
-          "id": "ses_sample_2",
-          "provider_native": true,
-          "name": "Slow shell worker",
-          "model": "deepseek-v4.1-flash-free",
-          "effort": "low",
-          "status": "running",
-          "phase": "reasoning",
-          "compacting": false
-        }
-      ]
-    },
-    {
-      "kind": "input",
-      "offset_ms": 4784,
-      "channel": {
-        "type": "hook",
-        "event": "session_idle",
-        "payload": {
-          "hook_event_name": "session_idle",
-          "session_id": "ses_sample_1",
-          "cwd": "/workspace/sample",
-          "worktree_path": "/workspace/sample",
-          "session_name": "Slow shell worker subagent",
-          "agent_version": "2.5.1",
-          "model": "deepseek-v4.1-flash-free",
-          "effort": "low",
-          "model_display_name": "DeepSeek V4.1 Flash Free",
-          "context_window": 200000,
-          "context_capacity": 200000,
-          "input_tokens": 298,
-          "output_tokens": 61,
-          "cache_read_input_tokens": 4864,
-          "cache_write_input_tokens": 0,
-          "is_error": false
-        }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 7000,
-      "channel": {
-        "type": "hook",
-        "event": "SubagentStop",
-        "payload": {
-          "hook_event_name": "SubagentStop",
-          "session_id": "ses_sample_2",
-          "cwd": "/workspace/sample",
-          "worktree_path": "/workspace/sample",
-          "model": "deepseek-v4.1-flash-free",
-          "effort": "low",
-          "context_window": 200000,
-          "context_capacity": 200000,
-          "input_tokens": 3517,
-          "output_tokens": 153,
-          "cache_read_input_tokens": 1408,
-          "cache_write_input_tokens": 0,
-          "parent_session_id": "ses_sample_1",
-          "is_error": false
-        }
-      }
-    },
-    {
-      "kind": "input",
-      "offset_ms": 8294,
+      "offset_ms": 1534,
       "channel": {
         "type": "sqlite",
         "root": "home",
@@ -195,14 +78,14 @@
                     "providerID": "opencode"
                   },
                   "time": {
-                    "completed": 1797033602782,
-                    "created": 1797033600054
+                    "completed": 1797349217108,
+                    "created": 1797349215836
                   }
                 },
-                "id": "msg_sample_2",
+                "id": "msg_sample_0003",
                 "seq": 0,
-                "session_id": "ses_sample_1",
-                "time_created": 1797033600054,
+                "session_id": "ses_sample_0001",
+                "time_created": 1797349215836,
                 "time_updated": 0,
                 "type": "assistant"
               }
@@ -212,11 +95,151 @@
       }
     },
     {
-      "kind": "checkpoint",
-      "row_id": "ses_sample_1",
-      "subagent_heading": {
-        "count": 1
+      "kind": "input",
+      "offset_ms": 1535,
+      "channel": {
+        "type": "hook",
+        "event": "tool_after",
+        "payload": {
+          "agent_version": "2.5.1",
+          "context_capacity": 200000,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "low",
+          "hook_event_name": "tool_after",
+          "is_error": false,
+          "model": "deepseek-v4.1-flash-free",
+          "model_display_name": "DeepSeek V4.1 Flash 1214 Free",
+          "reads_reply": true,
+          "session_id": "ses_sample_0001",
+          "tool_name": "subagent",
+          "worktree_path": "/workspace/sample"
+        }
       }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1720,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStart",
+        "payload": {
+          "context_capacity": 200000,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "low",
+          "hook_event_name": "SubagentStart",
+          "model": "deepseek-v4.1-flash-free",
+          "parent_session_id": "ses_sample_0001",
+          "prompt": "Run sleep command",
+          "session_id": "ses_sample_0005",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2403,
+      "channel": {
+        "type": "hook",
+        "event": "session_idle",
+        "payload": {
+          "agent_version": "2.5.1",
+          "cache_read_input_tokens": 4992,
+          "cache_write_input_tokens": 0,
+          "context_capacity": 200000,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "low",
+          "hook_event_name": "session_idle",
+          "input_tokens": 182,
+          "is_error": false,
+          "model": "deepseek-v4.1-flash-free",
+          "model_display_name": "DeepSeek V4.1 Flash 1214 Free",
+          "output_tokens": 33,
+          "session_id": "ses_sample_0001",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2640,
+      "channel": {
+        "type": "hook",
+        "event": "session_updated",
+        "payload": {
+          "agent_version": "2.5.1",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "session_updated",
+          "model_display_name": "DeepSeek V4.1 Flash 1214 Free",
+          "session_id": "ses_sample_0001",
+          "session_name": "Worker subagent sleep test",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3260,
+      "channel": {
+        "type": "hook",
+        "event": "SubagentStop",
+        "payload": {
+          "context_capacity": 200000,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "low",
+          "hook_event_name": "SubagentStop",
+          "interrupted": true,
+          "is_error": false,
+          "model": "deepseek-v4.1-flash-free",
+          "parent_session_id": "ses_sample_0001",
+          "session_id": "ses_sample_0005",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 4063,
+      "channel": {
+        "type": "hook",
+        "event": "session_idle",
+        "payload": {
+          "agent_version": "2.5.1",
+          "cache_read_input_tokens": 5120,
+          "cache_write_input_tokens": 0,
+          "context_capacity": 200000,
+          "context_window": 200000,
+          "cwd": "/workspace/sample",
+          "effort": "low",
+          "hook_event_name": "session_idle",
+          "input_tokens": 140,
+          "is_error": false,
+          "model": "deepseek-v4.1-flash-free",
+          "model_display_name": "DeepSeek V4.1 Flash 1214 Free",
+          "output_tokens": 76,
+          "session_id": "ses_sample_0001",
+          "session_name": "Worker subagent sleep test",
+          "worktree_path": "/workspace/sample"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "sub_agents": [
+        {
+          "id": "ses_sample_0005",
+          "provider_native": true,
+          "name": "Run sleep command",
+          "model": "deepseek-v4.1-flash-free",
+          "effort": "low",
+          "status": "success",
+          "outcome": "cancelled",
+          "last_activity_offset_ms": 3260
+        }
+      ]
     }
   ]
 }

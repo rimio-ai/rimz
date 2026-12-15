@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; two subagents in one session: explore finishing cleanly and broken failing with provider.no-route).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "30e122420fd11d00",
+  "trim_stamp": "1f3e4b310f92a365",
   "steps": [
     {
       "kind": "input",
@@ -290,14 +290,16 @@
             "kind": "window",
             "count": 1946
           },
-          "status": "success"
+          "status": "success",
+          "outcome": "succeeded"
         },
         {
           "id": "ses_sample_3",
           "provider_native": true,
           "name": "Check broken model",
           "model": "gpt-5",
-          "status": "failed"
+          "status": "failed",
+          "outcome": "failed"
         }
       ]
     }

@@ -2348,6 +2348,23 @@
       "not_replay_provable": null
     },
     {
+      "id": "subagents.child_reported_outcome",
+      "row": "B49",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A provider-native subagent's provider-reported stop outcome (succeeded, failed, or cancelled) projects to SidebarSubAgent::outcome without inventing one on stalled or inferred stops.",
+      "check": {
+        "scenario": "interrupted_subagent",
+        "witnesses": [
+          {
+            "native_child_outcome": "cancelled"
+          }
+        ]
+      },
+      "not_replay_provable": null
+    },
+    {
       "id": "control.interrupt_confirmed",
       "row": "C14",
       "area": "control",
@@ -2622,7 +2639,7 @@
         },
         "subagents": {
           "supplied": 19,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 10,
@@ -3621,6 +3638,10 @@
             "subagents.child_clears_parent_wait": {
               "state": "untested"
             },
+            "subagents.child_reported_outcome": {
+              "state": "unsupported",
+              "reason": "no_native_child_outcome"
+            },
             "control.interrupt_confirmed": {
               "state": "observed",
               "scenario": "denial_vs_interrupt",
@@ -3658,7 +3679,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 8,
@@ -4302,6 +4323,9 @@
             "subagents.child_clears_parent_wait": {
               "state": "untested"
             },
+            "subagents.child_reported_outcome": {
+              "state": "untested"
+            },
             "control.interrupt_confirmed": {
               "state": "untested"
             }
@@ -4370,7 +4394,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 0,
@@ -4632,7 +4656,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 3,
@@ -4889,7 +4913,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 1,
@@ -5133,7 +5157,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 7,
@@ -5788,6 +5812,9 @@
             "subagents.child_clears_parent_wait": {
               "state": "untested"
             },
+            "subagents.child_reported_outcome": {
+              "state": "untested"
+            },
             "control.interrupt_confirmed": {
               "state": "untested"
             }
@@ -5835,8 +5862,8 @@
           "applicable": 29
         },
         "subagents": {
-          "supplied": 7,
-          "applicable": 22
+          "supplied": 8,
+          "applicable": 23
         },
         "control": {
           "supplied": 3,
@@ -6736,6 +6763,11 @@
             "subagents.child_clears_parent_wait": {
               "state": "untested"
             },
+            "subagents.child_reported_outcome": {
+              "state": "observed",
+              "scenario": "interrupted_subagent",
+              "provenance": "captured"
+            },
             "control.interrupt_confirmed": {
               "state": "untested"
             }
@@ -6771,7 +6803,7 @@
         },
         "subagents": {
           "supplied": 11,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 7,
@@ -7417,6 +7449,9 @@
               "state": "untested"
             },
             "subagents.child_clears_parent_wait": {
+              "state": "untested"
+            },
+            "subagents.child_reported_outcome": {
               "state": "untested"
             },
             "control.interrupt_confirmed": {
@@ -8096,6 +8131,9 @@
             "subagents.child_clears_parent_wait": {
               "state": "untested"
             },
+            "subagents.child_reported_outcome": {
+              "state": "untested"
+            },
             "control.interrupt_confirmed": {
               "state": "observed",
               "scenario": "denial_vs_interrupt",
@@ -8166,7 +8204,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 4,
@@ -8422,7 +8460,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 1,
@@ -8681,7 +8719,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 3,
@@ -8901,8 +8939,8 @@
           "applicable": 29
         },
         "subagents": {
-          "supplied": 9,
-          "applicable": 22
+          "supplied": 10,
+          "applicable": 23
         },
         "control": {
           "supplied": 9,
@@ -9775,6 +9813,11 @@
             "subagents.child_clears_parent_wait": {
               "state": "untested"
             },
+            "subagents.child_reported_outcome": {
+              "state": "observed",
+              "scenario": "interrupted_subagent",
+              "provenance": "captured"
+            },
             "control.interrupt_confirmed": {
               "state": "observed",
               "scenario": "denial_vs_interrupt",
@@ -9845,7 +9888,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 2,
@@ -10104,7 +10147,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 2,
@@ -10360,7 +10403,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 2,
@@ -10615,7 +10658,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 1,
@@ -10874,7 +10917,7 @@
         },
         "subagents": {
           "supplied": 0,
-          "applicable": 22
+          "applicable": 23
         },
         "control": {
           "supplied": 2,
@@ -11099,8 +11142,8 @@
           "applicable": 29
         },
         "subagents": {
-          "supplied": 4,
-          "applicable": 22
+          "supplied": 5,
+          "applicable": 23
         },
         "control": {
           "supplied": 6,
@@ -11990,6 +12033,11 @@
             },
             "subagents.child_clears_parent_wait": {
               "state": "untested"
+            },
+            "subagents.child_reported_outcome": {
+              "state": "observed",
+              "scenario": "interrupted_subagent",
+              "provenance": "captured"
             },
             "control.interrupt_confirmed": {
               "state": "observed",

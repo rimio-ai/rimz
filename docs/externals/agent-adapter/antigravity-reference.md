@@ -1114,4 +1114,5 @@ Mapping from each catalog observation element applicable to Antigravity to the u
 | `subagents.heading_count_and_cost` | [Subagents and background tasks](#subagents-and-background-tasks), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
 | `subagents.child_compaction_count` | no upstream surface: automatic child compaction emits no observed signal; manual `/compact` addressed to a child was not tested ([Subagents and background tasks](#subagents-and-background-tasks), [Compaction (`/compact`)](#compaction-compact)) | |
 | `subagents.child_clears_parent_wait` | no upstream surface ([Payload](#payload), [Subagents and background tasks](#subagents-and-background-tasks), [Human waits](#human-waits)) | |
+| `subagents.child_reported_outcome` | [Subagents and background tasks](#subagents-and-background-tasks), [Events](#events), [Transcripts](#transcripts) | untested: not captured |
 | `control.interrupt_confirmed` | [Interrupt and queued messages](#interrupt-and-queued-messages), [Payload](#payload), [Agent state in 1.5.15](#agent-state-in-1515), [Transcripts](#transcripts) | `denial_vs_interrupt` |

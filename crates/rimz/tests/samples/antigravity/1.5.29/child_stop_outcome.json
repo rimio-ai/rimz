@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#subagents-and-background-tasks, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (both children's step-0 transcript.jsonl and transcript_full.jsonl staged immediately before parent PreInvocation at offset_ms 3255 per the 1.5.29 file-presence observation: absent at the opener, present at the parent's next PreInvocation; SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "05a558f0e6c3384b",
+  "trim_stamp": "0faf2b0f22629ce4",
   "steps": [
     {
       "kind": "input",
@@ -1529,6 +1529,7 @@
           "provider_native": true,
           "name": "research",
           "status": "success",
+          "outcome": "succeeded",
           "phase": "idle"
         },
         {
@@ -1536,6 +1537,7 @@
           "provider_native": true,
           "name": "research",
           "status": "failed",
+          "outcome": "failed",
           "phase": "idle"
         }
       ]

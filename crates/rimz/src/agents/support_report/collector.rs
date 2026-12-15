@@ -2317,6 +2317,7 @@ fn project_sub_agent(child: &SidebarSubAgent, clock_epoch: Timestamp) -> Checkpo
             SubAgentTokens::Total(count) => CheckpointSubAgentTokens::Total(count),
         }),
         status: child.status,
+        outcome: child.reported_outcome(),
         phase: child.phase,
         compacting: child.compacting,
         compaction_count: child.compaction_count,
@@ -4291,6 +4292,9 @@ fn sub_agents_match(expected: &[CheckpointSubAgent], actual: &[CheckpointSubAgen
                 && exp.provider_native == act.provider_native
                 && exp.name == act.name
                 && exp.status == act.status
+                && exp
+                    .outcome
+                    .is_none_or(|outcome| act.outcome == Some(outcome))
                 && exp.phase == act.phase
                 && exp.compacting == act.compacting
                 && exp.compaction_count == act.compaction_count

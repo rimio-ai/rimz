@@ -1187,4 +1187,5 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `subagents.heading_count_and_cost` | `SubagentStart` and task `cost.usd` ([Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
 | `subagents.child_compaction_count` | a child's `PostCompact` ([Subagents and background work](#subagents-and-background-work)) | `child_compaction` |
 | `subagents.child_clears_parent_wait` | no upstream surface: a subagent's permission prompt is addressed to the subagent, so no ask of the root session shares a key with a subagent's tool call ([Subagents and background work](#subagents-and-background-work)) |  |
+| `subagents.child_reported_outcome` | task `status`, the notification `<status>`, and the sidecar flags ([Subagents and background work](#subagents-and-background-work)) | untested: reader gap |
 | `control.interrupt_confirmed` | the interrupt line ([Transcript JSONL](#transcript-jsonl), [Observed event sequences](#observed-event-sequences)) and the `Interrupt` event ([Full event catalog](#full-event-catalog)) | `denial_vs_interrupt` |

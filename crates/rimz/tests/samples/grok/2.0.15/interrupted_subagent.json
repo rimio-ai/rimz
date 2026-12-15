@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#event-catalog, #turn-end-reports-and-notifications); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode; foreground subagent shell permission declined, emitting child StopCancelled reason=permission_rejected cancelledBy=user without SubagentStop).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "9f3d1d35d1fd2632",
+  "trim_stamp": "bbeb76bd1822cfc4",
   "steps": [
     {
       "kind": "input",
@@ -294,7 +294,8 @@
           "id": "00000000-0000-4000-8000-000000000042",
           "provider_native": true,
           "name": "run declined shell",
-          "status": "success"
+          "status": "success",
+          "outcome": "cancelled"
         }
       ]
     },

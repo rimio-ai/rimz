@@ -405,4 +405,5 @@ Upstream OpenCode 2.5.1 surfaces for every applicable catalog observation elemen
 | `subagents.heading_count_and_cost` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http), [OpenCode 2 storage and credentials](#opencode-2-storage-and-credentials) | untested: not captured |
 | `subagents.child_compaction_count` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `subagents.child_clears_parent_wait` | no upstream surface (child permission and question prompts fire under the child's own `sessionID`, never as a parent-keyed ask retired by a child tool event: [OpenCode 2 native requests](#opencode-2-native-requests), [`core/src/permission.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/permission.ts), [`core/src/tool/plugin/question.ts`](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/question.ts)) | |
+| `subagents.child_reported_outcome` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `interrupted_subagent` |
 | `control.interrupt_confirmed` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |

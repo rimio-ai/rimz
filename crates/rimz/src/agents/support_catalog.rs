@@ -8,8 +8,10 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::action_report::{ActionFamily, ActionVariant};
-use super::definition::{AgentSpec, CardValue, ProviderPanelValue, RequestStartRecord, ValueClass};
-use super::lifecycle::{AskKind, TurnPhase};
+use super::definition::{
+    AgentSpec, CardValue, ProviderPanelValue, RequestStartRecord, SubAgentValue, ValueClass,
+};
+use super::lifecycle::{AskKind, SubagentOutcome, TurnPhase};
 use super::samples::{
     Checkpoint, CheckpointAccountEntitlement, CheckpointAccountExtraCredits,
     CheckpointAccountStatus, CheckpointAskDelivery, CheckpointAskOwner, CheckpointDelegatedWait,
@@ -344,6 +346,7 @@ pub(super) enum CheckWitness {
     /// A single checkpoint asserts a provider-native child in `sub_agents` with this exact
     /// [`AgentStatus`].
     NativeChildStatus(AgentStatus),
+    NativeChildOutcome(SubagentOutcome),
     /// A single checkpoint asserts a provider-native child advancing `last_activity_offset_ms`
     /// past `prior_input_offset_ms` while running in `{reasoning, acting}`, nonzero
     /// `child_tool_calls`, and parent `tool_calls` asserted without counting at least one child
@@ -1174,6 +1177,13 @@ impl CheckWitness {
                 checkpoint.plan_body,
                 Some(CheckpointPlanBody::Present { .. })
             ),
+            Self::NativeChildOutcome(outcome) => {
+                checkpoint.sub_agents.as_ref().is_some_and(|children| {
+                    children
+                        .iter()
+                        .any(|child| child.provider_native && child.outcome == Some(outcome))
+                })
+            }
         }
     }
 
@@ -1476,6 +1486,9 @@ impl Serialize for CheckWitness {
             Self::NativeChildStatus(status) => {
                 map.serialize_entry("native_child_status", status)?
             }
+            Self::NativeChildOutcome(outcome) => {
+                map.serialize_entry("native_child_outcome", outcome)?
+            }
             Self::NativeChildToolActivity => {
                 map.serialize_entry("native_child_tool_activity", &true)?;
             }
@@ -1581,6 +1594,7 @@ pub(super) enum ObservationUnsupportedReason {
     NoQuestionAsk,
     NoQueuedQuestions,
     NoNativeChildLifecycle,
+    NoNativeChildOutcome,
     NoNativeChildCost,
     NoBackgroundShells,
     NoBackgroundScripts,
@@ -1591,7 +1605,7 @@ pub(super) enum ObservationUnsupportedReason {
 impl ObservationUnsupportedReason {
     /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 19] = [
+    pub(super) const ALL: [Self; 20] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1606,6 +1620,7 @@ impl ObservationUnsupportedReason {
         Self::NoQuestionAsk,
         Self::NoQueuedQuestions,
         Self::NoNativeChildLifecycle,
+        Self::NoNativeChildOutcome,
         Self::NoNativeChildCost,
         Self::NoBackgroundShells,
         Self::NoBackgroundScripts,
@@ -1630,6 +1645,7 @@ impl ObservationUnsupportedReason {
             Self::NoQuestionAsk => "no_question_ask",
             Self::NoQueuedQuestions => "no_queued_questions",
             Self::NoNativeChildLifecycle => "no_native_child_lifecycle",
+            Self::NoNativeChildOutcome => "no_native_child_outcome",
             Self::NoNativeChildCost => "no_native_child_cost",
             Self::NoBackgroundShells => "no_background_shells",
             Self::NoBackgroundScripts => "no_background_scripts",
@@ -1664,6 +1680,9 @@ impl ObservationUnsupportedReason {
                 !spec.may_supply(ValueClass::Card(CardValue::QueuedQuestion))
             }
             Self::NoNativeChildLifecycle => !spec.capabilities.observations.native_child_lifecycle,
+            Self::NoNativeChildOutcome => {
+                !spec.may_supply(ValueClass::SubAgent(SubAgentValue::Outcome))
+            }
             Self::NoNativeChildCost => !spec.capabilities.observations.native_child_cost,
             Self::NoBackgroundShells => !spec.capabilities.observations.background_shells,
             Self::NoBackgroundScripts => !spec.capabilities.observations.background_scripts,
@@ -2857,7 +2876,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         ],
     )
     .unsupported_if(ObservationUnsupportedReason::NoPlanBody),
-    // Subagents (22; B10, B21, B30 reach no surface)
+    // Subagents (23; B10, B21, B30 reach no surface)
     ObservationElement::new(
         "subagents.child_appears_at_start",
         "B1",
@@ -3066,6 +3085,17 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         &[CheckWitness::ParentWaitClearedByChild],
     )
     .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
+    ObservationElement::new(
+        "subagents.child_reported_outcome",
+        "B49",
+        Area::Subagents,
+        "A provider-native subagent's provider-reported stop outcome (succeeded, failed, or cancelled) projects to SidebarSubAgent::outcome without inventing one on stalled or inferred stops.",
+    )
+    .with_check(
+        "interrupted_subagent",
+        &[CheckWitness::NativeChildOutcome(SubagentOutcome::Cancelled)],
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildOutcome),
     // Control (1)
     ObservationElement::new(
         "control.interrupt_confirmed",

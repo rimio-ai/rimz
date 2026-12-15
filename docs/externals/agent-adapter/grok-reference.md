@@ -1140,6 +1140,7 @@ Mapping from each catalog observation element applicable to Grok to the upstream
 | `subagents.heading_count_and_cost` | [Event catalog](#event-catalog), [`usage.json` and `grok usage <session-id>`](#usagejson-and-grok-usage-session-id) | untested: not captured |
 | `subagents.child_compaction_count` | [Event catalog](#event-catalog) | untested: no trigger |
 | `subagents.child_clears_parent_wait` | no upstream surface ([Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
+| `subagents.child_reported_outcome` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `interrupted_subagent` |
 | `control.interrupt_confirmed` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Terminal control keys](#terminal-control-keys) | `denial_vs_interrupt` |
 
 This page describes upstream interfaces only. RimZ's installation, adapter mappings, and unsupported surfaces belong in [adapter_grok.md](../../internals/agents/adapter_grok.md).

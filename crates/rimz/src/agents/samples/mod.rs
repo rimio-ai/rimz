@@ -1039,6 +1039,8 @@ pub(crate) struct CheckpointSubAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<CheckpointSubAgentTokens>,
     pub status: AgentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<crate::agents::SubagentOutcome>,
     #[serde(default, skip_serializing_if = "turn_phase_is_idle")]
     pub phase: TurnPhase,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
