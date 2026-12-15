@@ -1395,12 +1395,11 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
     assert_eq!(claude.summary.progress.asks.applicable, 27);
     assert_eq!(antigravity.summary.progress.asks.applicable, 27);
 
-    // All 5 subagent actions report no_request_path, leaving only the 22 observations applicable.
     let subagent_observations = OBSERVATION_ELEMENTS
         .iter()
         .filter(|element| element.area == Area::Subagents)
         .count();
-    assert_eq!(subagent_observations, 22);
+    assert_eq!(subagent_observations, 23);
     assert_eq!(
         claude.summary.progress.subagents.applicable,
         subagent_observations

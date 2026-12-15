@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #subagents); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, workspace-write) with dsh-tui-subagent-model-selection-settings allowing deepseek-official/deepseek-flash, spawning one succeeding child (stop_reason=completed) and one failing child (stop_reason=error, MISSING_CREDENTIAL) in the same session. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "588488bd191025b0",
+  "trim_stamp": "fabac806b1a6f287",
   "steps": [
     {
       "kind": "input",
@@ -549,6 +549,7 @@
           "provider_native": true,
           "name": "subagent 00000000",
           "status": "success",
+          "outcome": "succeeded",
           "phase": "idle"
         },
         {
@@ -556,6 +557,7 @@
           "provider_native": true,
           "name": "subagent 00000000",
           "status": "failed",
+          "outcome": "failed",
           "phase": "idle"
         }
       ]

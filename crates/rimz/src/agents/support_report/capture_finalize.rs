@@ -1150,6 +1150,7 @@ fn populate_witness_fields(
         | CheckWitness::NativeChildCompacting
         | CheckWitness::NativeChildParked
         | CheckWitness::NativeChildStatus(_)
+        | CheckWitness::NativeChildOutcome(_)
         | CheckWitness::NativeChildCompactionCount
         | CheckWitness::NativeChildDescription
         | CheckWitness::NativeChildCost => {

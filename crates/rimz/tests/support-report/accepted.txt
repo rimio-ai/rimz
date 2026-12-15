@@ -328,6 +328,7 @@ deepseek 0.20.2 element state.turn_error_label
 deepseek 0.20.2 element state.turn_limit_outcome
 deepseek 0.20.2 element state.turn_starts
 deepseek 0.20.2 element subagents.child_appears_at_start
+deepseek 0.20.2 element subagents.child_reported_outcome
 deepseek 0.20.2 element subagents.child_settles_on_stop
 deepseek 0.20.2 element subagents.child_stop_outcome
 deepseek 0.20.2 element subagents.interrupted_child_stops
@@ -416,6 +417,7 @@ grok 2.0.15 element subagents.background_shell_removed
 grok 2.0.15 element subagents.background_shells_listed
 grok 2.0.15 element subagents.child_appears_at_start
 grok 2.0.15 element subagents.child_name_or_type
+grok 2.0.15 element subagents.child_reported_outcome
 grok 2.0.15 element subagents.child_settles_on_stop
 grok 2.0.15 element subagents.child_stop_outcome
 grok 2.0.15 element subagents.child_tool_credit
@@ -504,6 +506,7 @@ opencode 2.5.1 element subagents.child_effort
 opencode 2.5.1 element subagents.child_model
 opencode 2.5.1 element subagents.child_name_or_type
 opencode 2.5.1 element subagents.child_own_tokens
+opencode 2.5.1 element subagents.child_reported_outcome
 opencode 2.5.1 element subagents.child_settles_on_stop
 opencode 2.5.1 element subagents.child_stop_outcome
 opencode 2.5.1 scenario ask_answered

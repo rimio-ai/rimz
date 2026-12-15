@@ -979,4 +979,5 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `subagents.heading_count_and_cost` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
 | `subagents.child_compaction_count` | [Common input](#common-input), [Events](#events) | untested: login ruling |
 | `subagents.child_clears_parent_wait` | no upstream surface (`PermissionRequest` has no `tool_use_id`, child permissions carry `agent_id` rather than a parent-keyed ask, and `request_user_input` is root-only: [`hooks/src/schema.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/hooks/src/schema.rs), [`core/src/tools/handlers/request_user_input.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input.rs)) | |
+| `subagents.child_reported_outcome` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |
 | `control.interrupt_confirmed` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |

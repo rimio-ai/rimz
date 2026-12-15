@@ -678,4 +678,5 @@ Mapping from each catalog observation element applicable to Pi to the upstream s
 | `subagents.heading_count_and_cost` | [Events the adapter wires](#events-the-adapter-wires), [Session JSONL](#session-jsonl), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents) | untested: no working credential (Anthropic API key out of credit) |
 | `subagents.child_compaction_count` | [Events the adapter wires](#events-the-adapter-wires), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents) | untested: no working credential (Anthropic API key out of credit) |
 | `subagents.child_clears_parent_wait` | no upstream surface ([tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents)) | |
+| `subagents.child_reported_outcome` | [Events the adapter wires](#events-the-adapter-wires), [tintinweb `@tintinweb/pi-subagents`](#tintinweb-tintinwebpi-subagents) | untested: no working credential (Anthropic API key out of credit) |
 | `control.interrupt_confirmed` | [Extension events](#extension-events), [Events the adapter wires](#events-the-adapter-wires) | untested: no working credential (Anthropic API key out of credit) |
