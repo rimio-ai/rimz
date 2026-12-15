@@ -1257,3 +1257,52 @@ fn card_dims_series_word_in_brand_colour_and_drops_child_words_right_to_left_whe
         );
     }
 }
+
+#[test]
+fn card_display_model_pins_every_adapter() {
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    let kinds: Vec<&'static str> = crate::agents::all_definitions()
+        .map(|definition| definition.spec().kind)
+        .collect();
+    assert!(kinds.contains(&"testbot"));
+
+    let theme = Theme::fixed(false);
+    let cases = [
+        ("claude-opus-4-8", "claude", "Opus 4.8", "Claude Opus 4.8"),
+        ("gpt-6-sol", "codex", "Sol 6", "GPT Sol 6"),
+        ("gemini-3-neon", "antigravity", "Neon 3", "Gemini Neon 3"),
+        ("deepseek-r1", "", "DeepSeek R1", "DeepSeek R1"),
+    ];
+    for kind in kinds {
+        for (model_id, home_kind, hidden, shown) in cases {
+            let mut state = agent(
+                &format!("{kind}-model"),
+                kind,
+                AgentStatus::Idle,
+                Some("/repo/main"),
+                Some("main"),
+                Some("check model"),
+            );
+            state.model = Some(model_id.to_owned());
+            let mut snapshot = snapshot_with(vec![state]);
+            snapshot
+                .rows_mut()
+                .next()
+                .unwrap()
+                .as_agent_mut()
+                .unwrap()
+                .handle = Some("seat".to_owned());
+            let lines = group_lines_at_width(&snapshot, &theme, usize::MAX, 60);
+            let head = lines
+                .iter()
+                .map(Line::to_string)
+                .find(|line| line.contains("seat · "))
+                .unwrap_or_else(|| panic!("{kind} {model_id}: {lines:?}"));
+            let expected = if kind == home_kind { hidden } else { shown };
+            let after = head
+                .split_once("seat · ")
+                .map(|(_, rest)| rest.trim_matches(['▌', '▐', ' ']));
+            assert_eq!(after, Some(expected), "{kind} {model_id}: {head:?}");
+        }
+    }
+}

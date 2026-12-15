@@ -29,6 +29,47 @@ mod token_usage;
 
 pub use token_usage::AgentTokenUsage;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ResolvedContextLimits {
+    pub(crate) default_window: Option<u64>,
+    pub(crate) window: Option<u64>,
+    pub(crate) compaction: Option<super::registry::NativeCompaction>,
+}
+
+impl ResolvedContextLimits {
+    pub(crate) fn default_window(kind: &str) -> Option<u64> {
+        super::registry::spec_by_kind(kind).and_then(|spec| spec.default_context_window)
+    }
+
+    pub(crate) fn for_kind(
+        kind: &str,
+        observed_window: Option<u64>,
+        auto_compact: Option<u64>,
+        context_capacity: Option<u64>,
+        context: Option<&AgentContext>,
+    ) -> Self {
+        let default_window = Self::default_window(kind);
+        let window = observed_window
+            .filter(|window| *window > 0)
+            .or(default_window)
+            .filter(|window| *window > 0);
+        let compaction = window.and_then(|window| {
+            let limits = context.and_then(|context| {
+                context
+                    .model_context_limits
+                    .as_ref()
+                    .filter(|limits| context.model_id.as_deref() == Some(limits.model.as_str()))
+            });
+            super::registry::native_compaction(kind, auto_compact, window, context_capacity, limits)
+        });
+        Self {
+            default_window,
+            window,
+            compaction,
+        }
+    }
+}
+
 /// Retention of the newest request that wrote prompt-cache tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CacheWriteRetention {

@@ -21,9 +21,87 @@ fn codex_origin_overrides_read_transcript_and_worktree_from_snapshot() {
         now,
     );
 
-    let overrides = codex_origin_overrides(&snapshot);
+    let overrides = transcript_origin_overrides(&snapshot);
 
     assert_eq!(overrides.get(&transcript), Some(&worktree));
+}
+
+#[test]
+fn origin_overrides_pin_every_adapter() {
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    let kinds: Vec<&'static str> = crate::agents::all_definitions()
+        .map(|definition| definition.spec().kind)
+        .collect();
+    assert!(kinds.contains(&"testbot"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = Timestamp::now();
+    for kind in kinds {
+        let transcript = dir.path().join(format!("{kind}-rollout.jsonl"));
+        let worktree = dir.path().join(format!("{kind}-repo"));
+
+        let agent = AgentState {
+            status: AgentStatus::Running,
+            worktree_path: Some(worktree.display().to_string()),
+            transcript_path: Some(transcript.display().to_string()),
+            ..crate::testkit::agent_state(kind, &format!("{kind}-1"), now)
+        };
+        let snapshot = SidebarSnapshot::build_with_agents(
+            WorkspaceId::from_project_root(&worktree),
+            vec![agent],
+            now,
+        );
+        let overrides = transcript_origin_overrides(&snapshot);
+        if kind == "codex" {
+            assert_eq!(overrides.len(), 1, "{kind}");
+            assert_eq!(overrides.get(&transcript), Some(&worktree), "{kind}");
+        } else {
+            assert!(overrides.is_empty(), "{kind}: {overrides:?}");
+        }
+
+        let pane = crate::pane::PaneRef::from_id(crate::ids::PaneId::from_parts(
+            crate::MuxName::Tmux,
+            "%1",
+        ));
+        let fallback_agent = AgentState {
+            status: AgentStatus::Running,
+            pane: Some(pane.clone()),
+            worktree_path: Some(worktree.display().to_string()),
+            transcript_path: Some(transcript.display().to_string()),
+            ..crate::testkit::agent_state(kind, &format!("{kind}-2"), now)
+        };
+        let mut fallback_snapshot = SidebarSnapshot::build_with_agents(
+            WorkspaceId::from_project_root(&worktree),
+            vec![fallback_agent],
+            now,
+        )
+        .with_live_panes(
+            vec![crate::pane::PaneRef {
+                command: Some(kind.to_owned()),
+                cwd: Some(worktree.display().to_string()),
+                ..pane
+            }],
+            None,
+        );
+        assert!(
+            fallback_snapshot.rows().next().is_some(),
+            "{kind} fallback row must exist"
+        );
+        std::sync::Arc::make_mut(&mut fallback_snapshot.agents)[0].worktree_path = None;
+        let fallback_overrides = transcript_origin_overrides(&fallback_snapshot);
+        if kind == "codex" {
+            assert_eq!(
+                fallback_overrides.get(&transcript),
+                Some(&worktree),
+                "{kind} fallback"
+            );
+        } else {
+            assert!(
+                fallback_overrides.is_empty(),
+                "{kind} fallback: {fallback_overrides:?}"
+            );
+        }
+    }
 }
 
 fn runtime_root() -> (tempfile::TempDir, RuntimePaths) {

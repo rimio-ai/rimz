@@ -20,8 +20,8 @@ use crate::ids::{AgentKind, AgentSessionId, LoginKey, LoginName, PaneId};
 
 use super::SidebarSnapshot;
 
-const CODEX_TURN_DEATH_CAPTURE_LINES: u16 = 60;
-const CODEX_TURN_DEATH_RETRY_WINDOW: Duration = Duration::from_secs(10 * 60);
+const TURN_DEATH_CAPTURE_LINES: u16 = 60;
+const TURN_DEATH_RETRY_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 type SessionRefreshResult<T> = std::result::Result<T, crate::disk::atomic::AtomicErr>;
 
@@ -253,7 +253,7 @@ fn refresh_session_transcript_context_core(
     };
     let refresh = adapter.local_context_refresh(trigger, &ctx);
     let Some(refresh) = refresh else {
-        return retry_unconfirmed_codex_turn_death(
+        return retry_unconfirmed_turn_death(
             snapshot,
             runtime,
             kind,
@@ -264,7 +264,7 @@ fn refresh_session_transcript_context_core(
     };
     let mut refresh = refresh;
     if let Some(snapshot) = snapshot {
-        confirm_codex_turn_death_from_snapshot(
+        confirm_turn_death_from_snapshot(
             snapshot,
             runtime,
             kind,
@@ -298,7 +298,7 @@ fn warn_session_transcript_merge(
     );
 }
 
-fn confirm_codex_turn_death_from_snapshot(
+fn confirm_turn_death_from_snapshot(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
     kind: &str,
@@ -309,13 +309,11 @@ fn confirm_codex_turn_death_from_snapshot(
     let crate::agents::FieldPatch::Set(error) = &mut refresh.context.turn_error else {
         return;
     };
-    if kind != "codex"
-        || !crate::agents::session::turn_death_needs_pane_confirmation("codex", error)
-    {
+    if !crate::agents::session::turn_death_needs_pane_confirmation(kind, error) {
         return;
     }
     let pane = session_pane_from_snapshot(snapshot, kind, session_id);
-    confirm_codex_turn_death_from_pane(runtime, login, pane, error);
+    confirm_turn_death_from_pane(runtime, login, pane, error);
 }
 
 fn session_pane_from_snapshot<'a>(
@@ -339,28 +337,29 @@ fn session_pane_from_snapshot<'a>(
 
 /// `pane` is the agent's pane with the session that holds it; a pane whose
 /// session is unknown is not read.
-pub fn confirm_codex_turn_death_from_pane(
+pub fn confirm_turn_death_from_pane(
     runtime: &RuntimePaths,
     login: &LoginKey,
     pane: Option<(&PaneId, &str)>,
     error: &mut AgentTurnError,
 ) {
-    if !crate::agents::session::turn_death_needs_pane_confirmation("codex", error) {
+    let kind = login.kind.as_str();
+    if !crate::agents::session::turn_death_needs_pane_confirmation(kind, error) {
         return;
     }
     if let Some((pane, session)) = pane {
         let backend = crate::mux::backend_for(pane.mux());
-        let lines = Some(CODEX_TURN_DEATH_CAPTURE_LINES);
-        // rimz-invariant: codex-turn-death-confirmation
+        let lines = Some(TURN_DEATH_CAPTURE_LINES);
+        // rimz-invariant: turn-death-confirmation
         if let Ok(capture) = backend.capture_pane(pane, session, lines, false) {
-            crate::agents::session::refine_turn_death_from_frame("codex", error, &capture.raw_text);
+            crate::agents::session::refine_turn_death_from_frame(kind, error, &capture.raw_text);
         }
     }
-    if crate::agents::session::turn_death_needs_pane_confirmation("codex", error) {
+    if crate::agents::session::turn_death_needs_pane_confirmation(kind, error) {
         let now = Timestamp::now();
         let capacity = crate::agents::ProviderCapacity::read(runtime, login);
         crate::agents::session::infer_turn_death_from_spent_window(
-            "codex",
+            kind,
             error,
             capacity.as_ref(),
             now,
@@ -368,7 +367,7 @@ pub fn confirm_codex_turn_death_from_pane(
     }
 }
 
-fn retry_unconfirmed_codex_turn_death(
+fn retry_unconfirmed_turn_death(
     snapshot: Option<&SidebarSnapshot>,
     runtime: &RuntimePaths,
     kind: &str,
@@ -379,12 +378,12 @@ fn retry_unconfirmed_codex_turn_death(
     let Some(error) = prior.and_then(|record| record.context.turn_error.as_ref()) else {
         return Ok(false);
     };
-    if !codex_turn_death_retry_due(kind, error, Timestamp::now()) {
+    if !turn_death_retry_due(kind, error, Timestamp::now()) {
         return Ok(false);
     }
     let mut marker = error.clone();
     let pane = snapshot.and_then(|snapshot| session_pane_from_snapshot(snapshot, kind, session_id));
-    confirm_codex_turn_death_from_pane(runtime, login, pane, &mut marker);
+    confirm_turn_death_from_pane(runtime, login, pane, &mut marker);
     if marker == *error {
         return Ok(false);
     }
@@ -395,13 +394,12 @@ fn retry_unconfirmed_codex_turn_death(
     Ok(changed)
 }
 
-fn codex_turn_death_retry_due(kind: &str, error: &AgentTurnError, now: Timestamp) -> bool {
+fn turn_death_retry_due(kind: &str, error: &AgentTurnError, now: Timestamp) -> bool {
     // A marker stamped ahead of this clock is not recent; it becomes due once the clock passes it.
     let age = now.duration_since(error.at);
-    kind == "codex"
-        && crate::agents::session::turn_death_needs_pane_confirmation("codex", error)
+    crate::agents::session::turn_death_needs_pane_confirmation(kind, error)
         && !age.is_negative()
-        && age.as_secs() <= CODEX_TURN_DEATH_RETRY_WINDOW.as_secs() as i64
+        && age.as_secs() <= TURN_DEATH_RETRY_WINDOW.as_secs() as i64
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

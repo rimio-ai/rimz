@@ -496,6 +496,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             reports_start_on_resume: manifest.capabilities.reports_start_on_resume,
             local_session_discovery: LocalSessionDiscovery::Unsupported,
             daemon_hooked_sessions: false,
+            transcript_origin_override: false,
             direct_account_usage: manifest.probes.account.is_some(),
             same_pane_session: super::SamePaneSessionPolicy::KeepPrimary,
             remote_control: RemoteControlCapability {

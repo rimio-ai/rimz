@@ -102,6 +102,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
         reports_start_on_resume: true,
         local_session_discovery: LocalSessionDiscovery::FullScan,
         daemon_hooked_sessions: false,
+        transcript_origin_override: false,
         direct_account_usage: true,
         same_pane_session: crate::agents::SamePaneSessionPolicy::KeepPrimary,
         remote_control: RemoteControlCapability {

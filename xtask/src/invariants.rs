@@ -2246,7 +2246,7 @@ const PANE_CAPTURE_MARKERS: &[PaneCaptureMarker] = &[
     },
     PaneCaptureMarker {
         relative_path: "crates/rimz/src/sidebar/refresh/sessions.rs",
-        marker: "// rimz-invariant: codex-turn-death-confirmation",
+        marker: "// rimz-invariant: turn-death-confirmation",
     },
 ];
 

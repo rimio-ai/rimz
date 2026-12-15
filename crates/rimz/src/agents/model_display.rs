@@ -28,6 +28,21 @@ pub struct RenderedModel {
 }
 
 impl RenderedModel {
+    pub(crate) fn for_kind(id: &str, kind: &str) -> Self {
+        ParsedModel::parse(id).render(home_series(kind))
+    }
+
+    pub(crate) fn from_observation(
+        kind: &str,
+        display_name: Option<&str>,
+        context_id: Option<&str>,
+        launch_model: Option<&str>,
+    ) -> Option<Self> {
+        model_label_source(display_name, context_id, launch_model)
+            .filter(|model| !model.is_empty())
+            .map(|raw| Self::for_kind(raw, kind))
+    }
+
     /// Every shown word joined with single spaces.
     pub fn full(&self) -> String {
         let name = self.name(self.children.len());
@@ -388,9 +403,10 @@ fn home_series_spec(series: &str) -> Option<&'static super::definition::AgentSpe
 /// Render a provider model id for people, hiding `kind`'s home series only
 /// where one of its line names leads (`Opus 4.8` under Claude).
 pub fn display_model_for_kind(id: &str, kind: Option<&str>) -> String {
-    ParsedModel::parse(id)
-        .render(kind.and_then(home_series))
-        .full()
+    match kind {
+        Some(kind) => RenderedModel::for_kind(id, kind).full(),
+        None => ParsedModel::parse(id).render(None).full(),
+    }
 }
 
 /// Render a provider model id for people, always keeping the series.

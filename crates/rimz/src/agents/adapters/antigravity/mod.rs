@@ -276,6 +276,7 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
         reports_start_on_resume: false,
         local_session_discovery: LocalSessionDiscovery::PerPane,
         daemon_hooked_sessions: false,
+        transcript_origin_override: false,
         direct_account_usage: true,
         same_pane_session: SamePaneSessionPolicy::FollowLatest,
         remote_control: RemoteControlCapability {

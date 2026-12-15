@@ -390,8 +390,8 @@ fn merged_path_fixture(
     ));
 
     atomic::write_temp_then_rename_cache(
-        &codex_daemon_reap_path(&runtime),
-        &CodexDaemonReap {
+        &daemon_reap_path(&runtime),
+        &DaemonReap {
             produced_at_ms: unix_now_ms(),
             daemon_pids: BTreeSet::from([77]),
             loaded: Some(BTreeSet::from(["other-loaded".to_owned()])),
@@ -602,7 +602,7 @@ fn enrich_core_builds_pane_index_pane_refs_and_machine_config_once_per_group() {
             (2, 1, 1),
             "without observations and with daemon reap: 0 local-session + 1 reap + 1 pane-fold index, 1 to_pane_refs, 1 apply_machine_config"
         );
-        std::fs::remove_file(codex_daemon_reap_path(&runtime)).unwrap();
+        std::fs::remove_file(daemon_reap_path(&runtime)).unwrap();
         assert_eq!(
             run(Vec::new()),
             (1, 1, 1),

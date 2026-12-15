@@ -1955,3 +1955,90 @@ fn has_session_history_counts_run_total_without_legacy_total_tokens() {
     };
     assert!(marked_call.has_session_history());
 }
+
+#[test]
+fn context_meter_and_window_pin_every_adapter() {
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    let kinds: Vec<&'static str> = crate::agents::all_definitions()
+        .map(|definition| definition.spec().kind)
+        .collect();
+    assert!(kinds.contains(&"testbot"));
+
+    for kind in kinds {
+        let expected_default = match kind {
+            "claude" => Some(200_000),
+            "kimi" => Some(262_144),
+            _ => None,
+        };
+        let mut default_row = meter_row();
+        default_row.name = kind.to_owned();
+        let default_card = default_row.as_agent_mut().unwrap();
+        default_card.context = None;
+        default_card.usage = AgentUsageSummary::from_tokens(100_000);
+        assert_eq!(
+            default_row.context_window(),
+            expected_default,
+            "{kind} default window"
+        );
+        assert_eq!(
+            default_row.context_fill().and_then(ContextFill::window),
+            expected_default,
+            "{kind} default fill window"
+        );
+        assert_eq!(
+            default_row.context_meter(ContextMeterScale::Window).window,
+            expected_default,
+            "{kind} default meter window"
+        );
+
+        let mut row = meter_row();
+        row.name = kind.to_owned();
+        let card = row.as_agent_mut().unwrap();
+        card.auto_compact = Some(200_000);
+        card.usage.context_capacity = Some(1_048_576);
+        let context = card.context.as_mut().unwrap();
+        context.model_id = Some("m1".into());
+        context.model_context_limits = Some(crate::agents::context::ModelContextLimits {
+            model: "m1".into(),
+            max_window: Some(1_200_000),
+            usable_percent: Some(80),
+            own_compact_limit: None,
+        });
+
+        let (expected_capacity, expected_compact_at, expected_compaction_pct) = match kind {
+            "claude" | "antigravity" | "grok" | "pi" => (Some(1_000_000), Some(200_000), Some(80)),
+            "codex" => (Some(1_200_000), Some(200_000), Some(80)),
+            "opencode" => (Some(1_048_576), Some(850_000), Some(18)),
+            _ => (Some(1_000_000), None, Some(16)),
+        };
+
+        let compaction = row.context_meter(ContextMeterScale::Compaction);
+        assert_eq!(
+            (
+                compaction.window,
+                compaction.capacity,
+                compaction.compact_at,
+                compaction.percent
+            ),
+            (
+                Some(1_000_000),
+                expected_capacity,
+                expected_compact_at,
+                expected_compaction_pct
+            ),
+            "{kind} compaction scale"
+        );
+
+        let window = row.context_meter(ContextMeterScale::Window);
+        assert_eq!(
+            (
+                window.window,
+                window.capacity,
+                window.compact_at,
+                window.percent
+            ),
+            (Some(1_000_000), expected_capacity, None, Some(16)),
+            "{kind} window scale"
+        );
+    }
+}

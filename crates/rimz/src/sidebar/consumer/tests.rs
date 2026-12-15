@@ -289,8 +289,8 @@ fn cached_daemon_reap_drops_paneless_codex_ghost_before_worktree_pins() {
     runtime.ensure_dirs().unwrap();
     let owner_pid = std::process::id();
     atomic::write_temp_then_rename_cache(
-        &crate::sidebar::refresh::daemon_reap::codex_daemon_reap_path(&runtime),
-        &crate::sidebar::refresh::daemon_reap::CodexDaemonReap {
+        &crate::sidebar::refresh::daemon_reap::daemon_reap_path(&runtime),
+        &crate::sidebar::refresh::daemon_reap::DaemonReap {
             produced_at_ms: crate::utils::time::unix_now_ms(),
             daemon_pids: BTreeSet::from([owner_pid]),
             loaded: Some(BTreeSet::new()),
@@ -332,10 +332,10 @@ fn cached_daemon_reap_keeps_ghost_when_publication_is_stale() {
     runtime.ensure_dirs().unwrap();
     let owner_pid = std::process::id();
     atomic::write_temp_then_rename_cache(
-        &crate::sidebar::refresh::daemon_reap::codex_daemon_reap_path(&runtime),
-        &crate::sidebar::refresh::daemon_reap::CodexDaemonReap {
+        &crate::sidebar::refresh::daemon_reap::daemon_reap_path(&runtime),
+        &crate::sidebar::refresh::daemon_reap::DaemonReap {
             produced_at_ms: crate::utils::time::unix_now_ms()
-                - crate::sidebar::timing::CODEX_DAEMON_REAP_STALE.as_millis() as u64
+                - crate::sidebar::timing::DAEMON_REAP_STALE.as_millis() as u64
                 - 1,
             daemon_pids: BTreeSet::from([owner_pid]),
             loaded: Some(BTreeSet::new()),
@@ -361,8 +361,8 @@ fn cached_daemon_reap_forwards_published_live_panes() {
     let pane = crate::pane::PaneRef::from_id(pane_id.clone());
     let codex = daemon_codex("live-pane", dir.path(), Some(pane.clone()), 77);
     atomic::write_temp_then_rename_cache(
-        &crate::sidebar::refresh::daemon_reap::codex_daemon_reap_path(&runtime),
-        &crate::sidebar::refresh::daemon_reap::CodexDaemonReap {
+        &crate::sidebar::refresh::daemon_reap::daemon_reap_path(&runtime),
+        &crate::sidebar::refresh::daemon_reap::DaemonReap {
             produced_at_ms: crate::utils::time::unix_now_ms(),
             daemon_pids: BTreeSet::from([77]),
             loaded: Some(BTreeSet::new()),

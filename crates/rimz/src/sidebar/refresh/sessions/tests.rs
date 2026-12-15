@@ -160,7 +160,7 @@ fn codex_turn_death_without_pane_infers_spent_window() {
     };
 
     let original = error.clone();
-    confirm_codex_turn_death_from_pane(
+    confirm_turn_death_from_pane(
         &runtime,
         &"codex@default".parse().unwrap(),
         None,
@@ -173,7 +173,7 @@ fn codex_turn_death_without_pane_infers_spent_window() {
         Some("usage limit inferred (rate-limit window spent)")
     );
     let mut other_account = original.clone();
-    confirm_codex_turn_death_from_pane(
+    confirm_turn_death_from_pane(
         &runtime,
         &"codex@work".parse().unwrap(),
         None,
@@ -194,30 +194,30 @@ fn codex_turn_death_retry_is_bounded_to_generic_recent_codex_markers() {
         refill_at: None,
     };
 
-    assert!(codex_turn_death_retry_due("codex", &marker, now));
-    assert!(!codex_turn_death_retry_due("claude", &marker, now));
+    assert!(turn_death_retry_due("codex", &marker, now));
+    assert!(!turn_death_retry_due("claude", &marker, now));
 
     let classified = crate::agents::AgentTurnError {
         class: crate::agents::TurnErrorClass::Failed,
         ..marker.clone()
     };
-    assert!(!codex_turn_death_retry_due("codex", &classified, now));
+    assert!(!turn_death_retry_due("codex", &classified, now));
 
     let future = crate::agents::AgentTurnError {
         at: now.checked_add(jiff::SignedDuration::from_secs(1)).unwrap(),
         ..marker.clone()
     };
-    assert!(!codex_turn_death_retry_due("codex", &future, now));
+    assert!(!turn_death_retry_due("codex", &future, now));
 
     let expired = crate::agents::AgentTurnError {
         at: now
             .checked_sub(jiff::SignedDuration::from_secs(
-                CODEX_TURN_DEATH_RETRY_WINDOW.as_secs() as i64 + 1,
+                TURN_DEATH_RETRY_WINDOW.as_secs() as i64 + 1,
             ))
             .unwrap(),
         ..marker
     };
-    assert!(!codex_turn_death_retry_due("codex", &expired, now));
+    assert!(!turn_death_retry_due("codex", &expired, now));
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn codex_turn_death_retry_merges_refined_marker() {
     let prior = crate::store::agent_context::read_one(&runtime, "codex", "sess-1");
 
     assert!(
-        retry_unconfirmed_codex_turn_death(
+        retry_unconfirmed_turn_death(
             None,
             &runtime,
             "codex",
@@ -273,13 +273,17 @@ fn codex_turn_death_retry_merges_refined_marker() {
 }
 
 fn write_spent_codex_window(runtime: &RuntimePaths) -> Timestamp {
+    write_spent_window_for(runtime, "codex")
+}
+
+fn write_spent_window_for(runtime: &RuntimePaths, kind: &str) -> Timestamp {
     let now = Timestamp::now();
     let reset = now
         .checked_add(jiff::SignedDuration::from_secs(60 * 60))
         .unwrap();
     let cache = crate::agents::account::RateLimitsCache {
         entries: BTreeMap::from([(
-            crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked("codex")).into(),
+            crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked(kind)).into(),
             crate::agents::account::RateLimitCacheEntry {
                 limits: crate::agents::AgentRateLimits {
                     windows: vec![crate::agents::RateLimitWindow {
@@ -300,6 +304,83 @@ fn write_spent_codex_window(runtime: &RuntimePaths) -> Timestamp {
     )
     .unwrap();
     now
+}
+
+#[test]
+fn turn_death_confirmation_and_retry_pin_every_adapter() {
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    let kinds: Vec<&'static str> = crate::agents::all_definitions()
+        .map(|definition| definition.spec().kind)
+        .collect();
+    assert!(kinds.contains(&"testbot"));
+
+    for kind in kinds {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = WorkspaceId::from_project_root(dir.path());
+        let runtime = RuntimePaths::under(workspace.clone(), dir.path()).unwrap();
+        runtime.ensure_dirs().unwrap();
+        let at = write_spent_window_for(&runtime, kind);
+        let login = crate::ids::LoginKey::default_for(crate::ids::AgentKind::new_unchecked(kind));
+        let marker = crate::agents::AgentTurnError {
+            model: None,
+            ended_turn: false,
+            class: crate::agents::TurnErrorClass::Unknown,
+            at,
+            label: Some("turn ended with no final message".to_owned()),
+            refill_at: None,
+        };
+        let expected_codex = kind == "codex";
+
+        assert_eq!(
+            turn_death_retry_due(kind, &marker, at),
+            expected_codex,
+            "{kind} retry_due"
+        );
+
+        let mut record = crate::agents::context::record::AgentContextRecord::new(
+            kind,
+            "sess-1",
+            crate::agents::AgentContext::new(kind, at),
+        );
+        record.context.turn_error = Some(marker.clone());
+        crate::store::agent_context::write_record(&runtime, &record).unwrap();
+        let prior = crate::store::agent_context::read_one(&runtime, kind, "sess-1");
+
+        let retried =
+            retry_unconfirmed_turn_death(None, &runtime, kind, "sess-1", prior.as_ref(), &login)
+                .unwrap();
+        assert_eq!(retried, expected_codex, "{kind} retry");
+        let after_retry = crate::store::agent_context::read_one(&runtime, kind, "sess-1")
+            .unwrap()
+            .context
+            .turn_error
+            .unwrap();
+        let expected_class = if expected_codex {
+            crate::agents::TurnErrorClass::PausedRateLimit
+        } else {
+            crate::agents::TurnErrorClass::Unknown
+        };
+        assert_eq!(after_retry.class, expected_class, "{kind} retry class");
+
+        let snapshot = snapshot_with_panels(workspace, Vec::new());
+        let mut refresh = LocalContextRefresh::default();
+        refresh.context.turn_error = crate::agents::FieldPatch::Set(marker.clone());
+        confirm_turn_death_from_snapshot(&snapshot, &runtime, kind, "sess-1", &login, &mut refresh);
+        let crate::agents::FieldPatch::Set(after_snapshot) = refresh.context.turn_error else {
+            panic!("{kind} lost turn_error patch");
+        };
+        assert_eq!(
+            after_snapshot.class, expected_class,
+            "{kind} snapshot confirm class"
+        );
+
+        let mut direct_error = marker;
+        confirm_turn_death_from_pane(&runtime, &login, None, &mut direct_error);
+        assert_eq!(
+            direct_error.class, expected_class,
+            "{kind} pane confirm class"
+        );
+    }
 }
 
 #[test]

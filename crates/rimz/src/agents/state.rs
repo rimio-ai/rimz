@@ -4025,8 +4025,7 @@ impl AgentState {
             .filter(|window| *window > 0)
             .or_else(|| self.usage.context_window.filter(|window| *window > 0))
             .or_else(|| {
-                crate::agents::spec_by_kind(self.kind.as_str())
-                    .and_then(|definition| definition.default_context_window)
+                super::context::ResolvedContextLimits::default_window(self.kind.as_str())
                     .filter(|window| *window > 0)
             })
     }
@@ -4038,8 +4037,8 @@ impl AgentState {
             .as_ref()
             .and_then(|context| context.tokens.as_ref())
             .and_then(|tokens| tokens.context_window_size);
-        let default_window = crate::agents::spec_by_kind(self.kind.as_str())
-            .and_then(|definition| definition.default_context_window);
+        let default_window =
+            super::context::ResolvedContextLimits::default_window(self.kind.as_str());
         ContextFill::from_joined(
             reading,
             sidecar_window,
@@ -4076,19 +4075,14 @@ impl AgentState {
 
     /// Provider-native display limits from the current window and model-matched catalog facts.
     pub fn native_compaction(&self) -> Option<super::registry::NativeCompaction> {
-        let limits = self.context.as_ref().and_then(|context| {
-            context
-                .model_context_limits
-                .as_ref()
-                .filter(|limits| context.model_id.as_deref() == Some(limits.model.as_str()))
-        });
-        super::registry::native_compaction(
+        super::context::ResolvedContextLimits::for_kind(
             self.kind.as_str(),
+            self.context_window(),
             self.record.as_ref().and_then(|record| record.auto_compact),
-            self.context_window()?,
             self.usage.context_capacity,
-            limits,
+            self.context.as_ref(),
         )
+        .compaction
     }
 }
 

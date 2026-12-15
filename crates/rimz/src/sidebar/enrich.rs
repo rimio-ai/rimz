@@ -32,7 +32,7 @@ use super::frame::{PaneFrame, PaneMetrics};
 use super::refresh::accounts::cached_accounts_for_snapshot;
 use super::refresh::cohort_spend::{CohortSpendCache, read_cohort_spend_cache};
 use super::refresh::credits::apply_credits_cache;
-use super::refresh::daemon_reap::read_codex_daemon_reap;
+use super::refresh::daemon_reap::{DaemonReap, read_daemon_reap};
 use super::refresh::git_stats::{
     DiffStatsCache, DiffStatsCacheEntry, is_trunk_branch, read_diff_stats_cache,
     read_group_roots_cache,
@@ -492,6 +492,39 @@ fn claude_host_serving(
 }
 
 impl RemoteControlServerHealth {
+    fn probe(
+        frame_panes: Option<&[crate::pane::PaneRef]>,
+        project_root: Option<&Path>,
+        logins: &crate::agents::RoomLoginSet,
+        room_remote_control: &crate::config::RemoteControlConfig,
+        daemon_inputs: Option<&DaemonReap>,
+    ) -> Self {
+        // A managed pane keeps the joined argv as its title for its whole life, so
+        // pane presence alone cannot see a host whose child stopped serving. The
+        // provider's own record of the serving process settles it; a host with no
+        // record stays healthy, because absence of evidence is not a failure.
+        let claude_rc_enabled = room_remote_control.enabled_for("claude");
+        Self {
+            claude_host_serving: frame_panes.map(|panes| {
+                let pane_present = crate::daemon_view::claude_host_present(panes);
+                // Probe only behind a live pane on an enabled host: a disabled or
+                // paneless host has nothing the record could contradict.
+                let liveness = match (project_root, logins.default_login("claude")) {
+                    (Some(root), Some(login)) if claude_rc_enabled && pane_present => {
+                        crate::agents::runtime_control::host_liveness(
+                            "claude",
+                            root,
+                            &logins.env(&login),
+                        )
+                    }
+                    _ => crate::agents::runtime_control::RuntimeControlLiveness::Unknown,
+                };
+                claude_host_serving(pane_present, claude_rc_enabled, liveness)
+            }),
+            codex_daemon_alive: daemon_inputs.map(|inputs| !inputs.daemon_pids.is_empty()),
+        }
+    }
+
     fn for_kind(self, kind: &str) -> Option<bool> {
         match kind {
             "claude" => self.claude_host_serving,
@@ -887,19 +920,15 @@ fn enrich_core(
     }
     let unread_row_ids = episodes.unread_row_ids(&read_marks);
 
-    // Reap daemon-mode Codex ghosts the app-server no longer holds. The cache
-    // refresher publishes the live daemon pids plus `thread/loaded/list` on the
+    // Reap daemon-hooked session ghosts the app-server no longer holds. The cache
+    // refresher publishes the live daemon pids plus loaded session IDs on the
     // reap TTL; the fetch and consumer lanes read that file, so they never scan
     // proc or contact the app-server. The probe runs for any root daemon-hooked
     // session or while the Codex rc toggle needs its health signal, so
     // pane-stamped daemon ghosts and a session-less rc host both refresh it.
     // Best-effort and fail-safe: no daemon process, an absent or stale cache, or an untrusted
     // loaded list keeps every session.
-    let daemon_inputs = read_codex_daemon_reap(runtime, crate::utils::time::unix_now_ms());
-    // A managed pane keeps the joined argv as its title for its whole life, so
-    // pane presence alone cannot see a host whose child stopped serving. The
-    // provider's own record of the serving process settles it; a host with no
-    // record stays healthy, because absence of evidence is not a failure.
+    let daemon_inputs = read_daemon_reap(runtime, crate::utils::time::unix_now_ms());
     let logins = crate::agents::RoomLoginSet::resolve(
         &state.workspace_record,
         snapshot.project_root.as_deref(),
@@ -910,31 +939,13 @@ fn enrich_core(
         &machine_config.remote_control,
         &state.workspace_record,
     );
-    let claude_rc_enabled = room_remote_control.enabled_for("claude");
-    let remote_control_health = RemoteControlServerHealth {
-        claude_host_serving: frame_panes.as_deref().map(|panes| {
-            let pane_present = crate::daemon_view::claude_host_present(panes);
-            // Probe only behind a live pane on an enabled host: a disabled or
-            // paneless host has nothing the record could contradict.
-            let liveness = match (
-                snapshot.project_root.as_deref(),
-                logins.default_login("claude"),
-            ) {
-                (Some(root), Some(login)) if claude_rc_enabled && pane_present => {
-                    crate::agents::runtime_control::host_liveness(
-                        "claude",
-                        root,
-                        &logins.env(&login),
-                    )
-                }
-                _ => crate::agents::runtime_control::RuntimeControlLiveness::Unknown,
-            };
-            claude_host_serving(pane_present, claude_rc_enabled, liveness)
-        }),
-        codex_daemon_alive: daemon_inputs
-            .as_ref()
-            .map(|inputs| !inputs.daemon_pids.is_empty()),
-    };
+    let remote_control_health = RemoteControlServerHealth::probe(
+        frame_panes.as_deref(),
+        snapshot.project_root.as_deref(),
+        &logins,
+        &room_remote_control,
+        daemon_inputs.as_ref(),
+    );
     let daemon_inputs = daemon_inputs.unwrap_or_default();
     snapshot.reap_runtime(RuntimeReapInputs {
         daemon_pids: &daemon_inputs.daemon_pids,

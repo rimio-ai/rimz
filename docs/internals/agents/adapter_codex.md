@@ -399,10 +399,10 @@ Only an errored `task_complete` or `turn_aborted`, or the synthetic death for a 
 
 A `task_complete` with no final message is the silent capacity kill: Codex can end a turn on a capacity or usage limit with no error record and no `Stop`, showing the warning only in the TUI. The local refresh records it as class unknown with the label `turn ended with no final message`, and two confirmation steps try to name it:
 
-1. [`confirm_codex_turn_death_from_pane`](../../../crates/rimz/src/sidebar/refresh/sessions.rs) captures the last 60 lines of a bound live pane and scans the frame above the `›` input prompt from the bottom up. A line counts when it is a `⚠` banner or its label classifies as a limit, so ordinary agent output that mentions a server error cannot pass as a provider warning. The nearest match supplies the label and class, and an unrecognized `⚠` banner lands as `Failed` with its upstream text. Continuation lines join the label until a blank line, the prompt, or a line that starts with no letter or digit.
+1. [`confirm_turn_death_from_pane`](../../../crates/rimz/src/sidebar/refresh/sessions.rs) captures the last 60 lines of a bound live pane and scans the frame above the `›` input prompt from the bottom up. A line counts when it is a `⚠` banner or its label classifies as a limit, so ordinary agent output that mentions a server error cannot pass as a provider warning. The nearest match supplies the label and class, and an unrecognized `⚠` banner lands as `Failed` with its upstream text. Continuation lines join the label until a blank line, the prompt, or a line that starts with no letter or digit.
 2. Without pane proof, `infer_turn_death_from_spent_window` reads the account's fused windows and sets `PausedRateLimit`, labelled `usage limit inferred (rate-limit window spent)`, only when a window is spent with a future reset.
 
-The producer retries these steps each tick while the marker is unconfirmed and younger than 10 minutes (`CODEX_TURN_DEATH_RETRY_WINDOW`), and `rimz agents refresh @codex` runs them on demand. An explicit error record never needs them.
+The producer retries these steps each tick while the marker is unconfirmed and younger than 10 minutes (`TURN_DEATH_RETRY_WINDOW`), and `rimz agents refresh @codex` runs them on demand. An explicit error record never needs them.
 
 #### Turn-completion marker
 

@@ -1,6 +1,5 @@
 use super::*;
 use crate::agents::context::reading::ContextFill;
-use crate::agents::model_display::model_label_source;
 use crate::sidebar_pane::pixel::meter::{MeterPixels, MeterRaster};
 use crate::sidebar_pane::pixel::{
     image_id_color, placeholder_cluster, placeholder_columns_supported,
@@ -14,13 +13,7 @@ pub(super) fn ctx(row: &SidebarRow) -> Option<&AgentContext> {
 
 /// The most specific observed or carried model name; never synthesized.
 pub(super) fn display_model(row: &SidebarRow) -> Option<RenderedModel> {
-    model_label_source(
-        ctx(row).and_then(|context| context.model_display_name.as_deref()),
-        ctx(row).and_then(|context| context.model_id.as_deref()),
-        row.as_agent().and_then(|agent| agent.model.as_deref()),
-    )
-    .filter(|model| !model.is_empty())
-    .map(|raw| ParsedModel::parse(raw).render(home_series(&row.name)))
+    row.display_model()
 }
 
 /// Reasoning configuration: the session's observed live effort is preferred;

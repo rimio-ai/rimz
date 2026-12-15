@@ -134,7 +134,7 @@ fn confirm_turn_death_from_pane(
         return;
     }
     let pane = session_pane(runtime, workspace_id, kind, session_id);
-    rimz::sidebar::refresh::sessions::confirm_codex_turn_death_from_pane(
+    rimz::sidebar::refresh::sessions::confirm_turn_death_from_pane(
         runtime,
         login,
         pane.as_ref()
