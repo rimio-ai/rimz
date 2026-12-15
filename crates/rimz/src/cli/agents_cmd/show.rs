@@ -1,13 +1,13 @@
 use super::*;
 
-use super::list::agent_pr;
-use super::report::{
-    AgentReportEntry, PrInfo, ReportOverrides, SelfIdentity, build_entry, child_for_agent,
-    render_started, row_for_agent, status_style,
-};
+use super::report::{SelfIdentity, child_for_agent, render_started, row_for_agent, status_style};
 use super::runs_lookup::{agent_name, newest_run_by_ref, newest_run_for_agent, print_run_line};
 use crate::cli::render;
 use rimz::harness::idle_stop::started::Started;
+use rimz::sidebar::enrich::agents::{
+    AgentReportEntry, BudgetReport, PrInfo, ReportOverrides, agent_pr, build_entry,
+    slot_records_for_agent,
+};
 
 #[derive(serde::Serialize, Default)]
 struct ShowReport {
@@ -720,7 +720,7 @@ fn render_context_section(
     writeln!(w)
 }
 
-fn budget_summary(budget: &super::report::BudgetReport) -> String {
+fn budget_summary(budget: &BudgetReport) -> String {
     match (budget.spent_usd, budget.cap.as_deref()) {
         (Some(spent_usd), Some(cap)) => format!("${spent_usd:.2} of {cap}"),
         _ => budget
@@ -1019,7 +1019,7 @@ fn slot_lifetime_records<'a>(
     let candidates = launched_children.as_deref().unwrap_or(records);
     let lifetimes = rimz::worktree::lane_lifetimes(candidates.iter().copied());
     render::warn_unreadable_lanes(&lifetimes);
-    super::report::slot_records_for_agent(
+    slot_records_for_agent(
         &rimz::agents::attribution::slot_groups(candidates, &lifetimes),
         agent,
     )

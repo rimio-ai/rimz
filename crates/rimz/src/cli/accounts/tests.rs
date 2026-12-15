@@ -1,6 +1,7 @@
 use super::super::*;
 use super::*;
 use clap::Parser;
+use rimz::agents::SpendWindow;
 
 #[path = "report_tests.rs"]
 mod reports;

@@ -359,7 +359,7 @@ fn fast_show_header_marks_only_a_resolved_model() {
                 ..Default::default()
             });
             let mut report = entry();
-            report.model = super::super::report::model_report(&state);
+            report.model = rimz::sidebar::enrich::agents::model_report(&state);
             let text = strip(|w| render_agent_section(w, &report));
             match (model, fast) {
                 (Some(_), true) => {
@@ -400,12 +400,12 @@ fn show_model_names_the_tier_and_every_pass() {
         .unwrap(),
     );
     let mut entry = entry();
-    entry.model = super::super::report::model_report(&state);
+    entry.model = rimz::sidebar::enrich::agents::model_report(&state);
     let text = strip(|w| render_agent_section(w, &entry));
     assert!(text.contains("Astra (senior; opus: not buildable: user-only skill; enable model invocation; fable: logged out)"), "{text}");
     state.tier.as_mut().unwrap().unbuildable.clear();
     state.tier.as_mut().unwrap().skipped.clear();
-    entry.model = super::super::report::model_report(&state);
+    entry.model = rimz::sidebar::enrich::agents::model_report(&state);
     let text = strip(|w| render_agent_section(w, &entry));
     assert!(text.contains("Astra (senior)"), "{text}");
     assert!(!text.contains("passed"));

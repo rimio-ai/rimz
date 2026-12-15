@@ -597,7 +597,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let rows = rows.iter().collect::<Vec<_>>();
-        let report = super::super::report::build_list_report(
+        let report = rimz::sidebar::enrich::agents::build_list_report(
             &Default::default(),
             &snapshot,
             &rows,
@@ -605,6 +605,7 @@ mod tests {
             None,
             &[],
             &Default::default(),
+            None,
         );
         let entry = &report.agents[0];
         let mut out = anstream::StripStream::new(Vec::new());

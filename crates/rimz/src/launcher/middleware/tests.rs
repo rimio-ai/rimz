@@ -1231,13 +1231,852 @@ fn per_attempt_memo_shares_facts_across_seats_and_next_calls_and_refreshes_on_ne
     assert_eq!(empty_calls.get(), 0);
 }
 
+fn install_claude_home(root: &Path, dir_name: &str) -> PathBuf {
+    let home = root.join(dir_name);
+    std::fs::create_dir_all(&home).unwrap();
+    let login = crate::agents::ProviderLogin::named(
+        AgentKind::new_unchecked("claude"),
+        "work".parse().unwrap(),
+        home.clone(),
+    )
+    .unwrap();
+    let base_env = BTreeMap::from([
+        ("HOME".to_owned(), root.to_string_lossy().into_owned()),
+        ("RIMZ_HOME".to_owned(), root.to_string_lossy().into_owned()),
+    ]);
+    let login_env = login.env(&base_env);
+    crate::agents::find_definition("claude")
+        .unwrap()
+        .install_hooks(&login_env, Default::default())
+        .unwrap();
+    home
+}
+
 #[test]
-fn reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing() {
+fn ctx_accounts_exposes_declared_cached_rows_frozen_memoized_and_traced() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let mw_dir = dir.path().join("mw");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&mw_dir).unwrap();
+
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    runtime.ensure_shared_dirs().unwrap();
+
+    let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+    let now_ms = now.as_millisecond() as u64;
+    let work_home = install_claude_home(dir.path(), "claude-work");
+    let no_home = dir.path().join("claude-no-home");
+    let no_hooks = dir.path().join("claude-no-hooks");
+    std::fs::create_dir_all(&no_hooks).unwrap();
+    let config_toml = format!(
+        r#"
+[accounts.claude.work]
+home = {work_home:?}
+history = "standalone"
+budget = "25/day"
+
+[accounts.claude.no_home]
+home = {no_home:?}
+
+[accounts.claude.no_hooks]
+home = {no_hooks:?}
+
+[accounts.use]
+claude = "missing"
+"#
+    );
+    let mut machine =
+        MachineConfig::parse_text(&dir.path().join("config.toml"), &config_toml, dir.path())
+            .unwrap();
+    machine.accounts.codex.insert(
+        "bad".parse().unwrap(),
+        crate::config::NamedAccount {
+            home: Some(PathBuf::from("relative")),
+            ..Default::default()
+        },
+    );
+
+    let work_key: crate::ids::LoginKey = "claude@work".parse().unwrap();
+    let mut accounts = crate::agents::account::AccountsCache::default();
+    accounts.logins.insert(
+        work_key.clone(),
+        crate::agents::account::ProviderRecord {
+            ok: true,
+            probed_at_ms: now_ms,
+            login: Some(crate::agents::account::RecordedLogin::LoggedIn),
+            account: Some(crate::agents::AgentAccount {
+                plan: Some("max_5x".to_owned()),
+                plan_name: Some("Max 5x".to_owned()),
+                metered: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(&runtime.shared_accounts_path(), &accounts)
+        .unwrap();
+
+    let observed = now - jiff::SignedDuration::from_mins(5);
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+        &crate::agents::account::RateLimitsCache {
+            entries: [(
+                work_key.clone().into(),
+                crate::agents::RateLimitCacheEntry {
+                    limits: crate::agents::AgentRateLimits {
+                        windows: vec![
+                            crate::agents::RateLimitWindow {
+                                duration_mins: Some(300),
+                                used_percentage: Some(30),
+                                observed_at: Some(observed),
+                                resets_at: Some(now + jiff::SignedDuration::from_hours(2)),
+                                ..Default::default()
+                            },
+                            crate::agents::RateLimitWindow {
+                                duration_mins: Some(10_080),
+                                used_percentage: Some(45),
+                                observed_at: Some(observed),
+                                resets_at: Some(now + jiff::SignedDuration::from_hours(48)),
+                                ..Default::default()
+                            },
+                        ],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut credits = crate::agents::credits::CreditsCache::default();
+    credits.logins.insert(
+        work_key.clone(),
+        crate::agents::credits::ProviderCreditsEntry {
+            ok: true,
+            observed_at_ms: now_ms.saturating_sub(30_000),
+            extra_credits: Some(crate::agents::ExtraCredits::known(
+                Some(3.0),
+                Some(17.0),
+                Some(20.0),
+            )),
+            reset_credits: Some(crate::agents::ResetCredits {
+                count: 1,
+                soonest_expiry: Some(now + jiff::SignedDuration::from_hours(6)),
+                expiries: vec![now + jiff::SignedDuration::from_hours(6)],
+                effect: crate::agents::RedeemEffect::KeepsSchedule,
+                grants: Vec::new(),
+            }),
+            ..Default::default()
+        },
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(&runtime.shared_credits_path(), &credits)
+        .unwrap();
+
+    let day_cutoff_secs = now
+        .to_zoned_datetime(machine.time_zone())
+        .start_of_day()
+        .unwrap()
+        .timestamp()
+        .as_second() as u64;
+    let day_spend = crate::agents::SpendWindow {
+        usd: 4.5,
+        ..Default::default()
+    };
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &runtime.shared_provider_spending_path(),
+        &crate::agents::spending::ProviderSpendingCache {
+            day_cutoff_secs,
+            day_by_login: [(work_key.clone(), day_spend.clone())]
+                .into_iter()
+                .collect(),
+            spending: crate::agents::spending::Spending {
+                by_login: [(
+                    work_key.clone(),
+                    crate::agents::SpendTally {
+                        headline: day_spend,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    std::fs::write(
+        mw_dir.join("untouched.js"),
+        r#"
+        export default function (req, ctx, next) {
+            if (Object.keys(ctx).includes("accounts") || JSON.stringify(ctx).includes("accounts")) {
+                throw new Error("accounts must stay non-enumerable");
+            }
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        mw_dir.join("accounts.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const first = ctx.accounts;
+            if (!Array.isArray(first) || !Object.isFrozen(first)) {
+                throw new Error("accounts must be a frozen array");
+            }
+            const work = first.find(row => row.account === "claude@work");
+            if (!work || !Object.isFrozen(work)) throw new Error("missing frozen claude@work");
+            const expectedKeys = [
+                "account", "capacity", "day_budget", "extra_credits", "kind", "login",
+                "month_budget", "plan", "plan_key", "plan_label", "reset_credits",
+                "spend_step", "status", "window_readings", "windows"
+            ];
+            const gotKeys = Object.keys(work).sort();
+            if (JSON.stringify(gotKeys) !== JSON.stringify(expectedKeys)) {
+                throw new Error("unexpected keys: " + JSON.stringify(gotKeys));
+            }
+            if (work.kind !== "claude" || work.status !== "ready" || work.login !== "logged_in") {
+                throw new Error("unexpected identity/status: " + JSON.stringify(work));
+            }
+            if (work.plan !== "max_5x" || work.plan_label !== "Claude Max 5x" || work.plan_key !== "max") {
+                throw new Error("unexpected plan: " + JSON.stringify(work));
+            }
+            if (!work.capacity || work.capacity.unit !== "claude_pro_week_percent") {
+                throw new Error("unexpected capacity: " + JSON.stringify(work.capacity));
+            }
+            if (work.window_readings["5h"].remaining_percentage !== 70
+                || work.window_readings["7d"].remaining_percentage !== 55) {
+                throw new Error("unexpected window_readings: " + JSON.stringify(work.window_readings));
+            }
+            if (work.windows.length !== 2 || work.windows[0].state !== "active" || !work.windows[0].observed_at) {
+                throw new Error("unexpected windows: " + JSON.stringify(work.windows));
+            }
+            if (work.spend_step !== "subscription" || !work.extra_credits || !work.reset_credits) {
+                throw new Error("unexpected credits/step: " + JSON.stringify(work));
+            }
+            if (!work.day_budget || work.day_budget.cap_usd !== 25 || work.day_budget.spend_usd !== 4.5 || work.month_budget !== null) {
+                throw new Error("unexpected budgets: " + JSON.stringify(work));
+            }
+            const noHome = first.find(row => row.account === "claude@no_home");
+            const noHooks = first.find(row => row.account === "claude@no_hooks");
+            if (!noHome || noHome.status !== "home_missing") {
+                throw new Error("expected home_missing for claude@no_home: " + JSON.stringify(noHome));
+            }
+            if (!noHooks || noHooks.status !== "hooks_missing") {
+                throw new Error("expected hooks_missing for claude@no_hooks: " + JSON.stringify(noHooks));
+            }
+            if (first.some(row => row.account === "claude@missing" || row.kind === "codex")) {
+                throw new Error("invalid kinds and undeclared selections must be excluded");
+            }
+            next(req);
+            if (ctx.accounts !== first) throw new Error("ctx.accounts identity changed across next");
+            log(work.login + ":" + String(work.window_readings["5h"].remaining_percentage));
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+    let base = SeatRequest::for_profile("claude");
+    let ok_plan = |_: &SeatRequest| {
+        Ok::<_, String>(ResolvedPlan {
+            fields: plan_fields_with_posture(Some("ask"), "host"),
+            handle: (),
+        })
+    };
+
+    let loads_before = crate::testkit::WORK_COUNTERS
+        .machine_config_loads
+        .load(Relaxed);
+
+    let untouched_chain = Chain::load(&mw_dir, &["untouched".to_owned()]).unwrap();
+    let mut untouched_reader = LaunchFactReader::new(
+        scope,
+        project_root.clone(),
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    );
+    let EvalOutcome::Plan(untouched) = untouched_chain
+        .evaluate(&base, &json!({}), &mut untouched_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert!(untouched.facts.is_empty());
+
+    let chain = Chain::load(&mw_dir, &["accounts".to_owned()]).unwrap();
+    let attempt1_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    let mut seat0_reader =
+        LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo));
+    let EvalOutcome::Plan(seat0) = chain
+        .evaluate(&base, &json!({}), &mut seat0_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan for seat 0");
+    };
+    assert_eq!(seat0.facts, vec![FactKey::Property("accounts".to_owned())]);
+    assert_eq!(seat0.logs[0].message, "logged_in:70");
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+        &crate::agents::account::RateLimitsCache {
+            entries: [(
+                work_key.clone().into(),
+                crate::agents::RateLimitCacheEntry {
+                    limits: crate::agents::AgentRateLimits {
+                        windows: vec![
+                            crate::agents::RateLimitWindow {
+                                duration_mins: Some(300),
+                                used_percentage: Some(80),
+                                observed_at: Some(observed),
+                                resets_at: Some(now + jiff::SignedDuration::from_hours(2)),
+                                ..Default::default()
+                            },
+                            crate::agents::RateLimitWindow {
+                                duration_mins: Some(10_080),
+                                used_percentage: Some(45),
+                                observed_at: Some(observed),
+                                resets_at: Some(now + jiff::SignedDuration::from_hours(48)),
+                                ..Default::default()
+                            },
+                        ],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut seat1_reader = LaunchFactReader::new(
+        scope,
+        project_root.join("other-checkout"),
+        now,
+        Rc::clone(&attempt1_memo),
+    );
+    let EvalOutcome::Plan(seat1) = chain
+        .evaluate(&base, &json!({}), &mut seat1_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan for seat 1");
+    };
+    assert_eq!(
+        seat1.logs[0].message, "logged_in:70",
+        "seat 1 in same attempt must reuse memoized ctx.accounts"
+    );
+
+    std::fs::write(
+        mw_dir.join("accounts_retry.js"),
+        r#"
+        export default function (req, ctx, next) {
+            const work = ctx.accounts.find(row => row.account === "claude@work");
+            log(String(work.window_readings["5h"].remaining_percentage));
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    let retry_chain = Chain::load(&mw_dir, &["accounts_retry".to_owned()]).unwrap();
+    let mut retry_reader = LaunchFactReader::new(
+        scope,
+        project_root,
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    );
+    let EvalOutcome::Plan(retry) = retry_chain
+        .evaluate(&base, &json!({}), &mut retry_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan for retry");
+    };
+    assert_eq!(retry.logs[0].message, "20");
+    assert_eq!(
+        crate::testkit::WORK_COUNTERS
+            .machine_config_loads
+            .load(Relaxed)
+            - loads_before,
+        0
+    );
+}
+
+#[test]
+fn ctx_agents_exposes_list_json_rows_without_content_fields() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let mw_dir = dir.path().join("mw");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&mw_dir).unwrap();
+
+    let workspace = dir_workspace(&project_root);
+    let mut state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    state.ensure_dirs().unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    runtime.ensure_dirs().unwrap();
+    state.bind_runtime_checkpoint(&runtime);
+
+    let machine = MachineConfig::default();
+    let now = jiff::Timestamp::now();
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+    let base = SeatRequest::for_profile("claude");
+    let ok_plan = |_: &SeatRequest| {
+        Ok::<_, String>(ResolvedPlan {
+            fields: plan_fields_with_posture(Some("ask"), "host"),
+            handle: (),
+        })
+    };
+
+    std::fs::write(
+        mw_dir.join("empty_agents.js"),
+        r#"
+        export default function (req, ctx, next) {
+            if (!Array.isArray(ctx.agents) || ctx.agents.length !== 0 || !Object.isFrozen(ctx.agents)) {
+                throw new Error("expected empty frozen ctx.agents");
+            }
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    let empty_chain = Chain::load(&mw_dir, &["empty_agents".to_owned()]).unwrap();
+    let mut empty_reader = LaunchFactReader::new(
+        scope,
+        project_root.clone(),
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    );
+    let EvalOutcome::Plan(empty_plan) = empty_chain
+        .evaluate(&base, &json!({}), &mut empty_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert_eq!(
+        empty_plan.facts,
+        vec![FactKey::Property("agents".to_owned())]
+    );
+
+    let pane_id: crate::ids::PaneId = "tmux:%7".parse().unwrap();
+    let mut pane_ref = crate::pane::PaneRef::from_id(pane_id.clone());
+    pane_ref.session_name = workspace.session_name.clone();
+    pane_ref.pane_pid = Some(std::process::id());
+    pane_ref.title = Some("claude".to_owned());
+    pane_ref.command = Some("claude".to_owned());
+    pane_ref.cwd = Some(project_root.to_string_lossy().into_owned());
+    let mut root_agent = crate::testkit::agent_state(
+        "claude",
+        "sess-live-root",
+        now - jiff::SignedDuration::from_secs(45),
+    );
+    root_agent.name = Some("bright-fox".to_owned());
+    root_agent.name_explicit = true;
+    root_agent.profile = Some("coder".to_owned());
+    root_agent.login = Some("work".parse().unwrap());
+    root_agent.model = Some("claude-opus-4-6".to_owned());
+    root_agent.effort = Some("high".to_owned());
+    root_agent.team = Some("forge".to_owned());
+    root_agent.role = Some("coder".to_owned());
+    root_agent.mode = Some(crate::agents::PermissionMode::Auto);
+    root_agent.status = crate::agents::AgentStatus::Running;
+    root_agent.phase = crate::agents::TurnPhase::Acting;
+    root_agent.worktree_path = Some(project_root.to_string_lossy().into_owned());
+    root_agent.worktree_branch = Some("feat/mw-ctx".to_owned());
+    root_agent.budget = Some("10/day".to_owned());
+    root_agent.pane = Some(pane_ref.clone());
+    root_agent.launch_warnings = vec!["secret warning".to_owned()];
+    root_agent.background_shells = vec![crate::agents::BackgroundShell {
+        id: "sh-1".to_owned(),
+        command: Some("secret-cmd --token=xyz".to_owned()),
+        description: Some("secret shell desc".to_owned()),
+        started_at: now - jiff::SignedDuration::from_secs(10),
+    }];
+    root_agent.open_ask = Some(crate::agents::OpenAsk {
+        id: "ask_0123456789abcdef".parse().unwrap(),
+        kind: crate::agents::AskKind::Question,
+        detail: Some("secret question text".to_owned()),
+        native_key: None,
+        granted_mode: None,
+        since: now - jiff::SignedDuration::from_secs(15),
+        extra_questions: 0,
+    });
+    root_agent.pending_waits = vec![crate::agents::state::PendingWait {
+        name: "secret-wait".to_owned(),
+        trigger: crate::agents::state::PendingWaitTrigger::Command {
+            command: "secret-cmd --token=xyz".to_owned(),
+            label: Some("secret wait label".to_owned()),
+        },
+        armed_at: Some(now - jiff::SignedDuration::from_secs(12)),
+        class: crate::agents::state::PendingWaitClass::Sleeping,
+    }];
+
+    let child_pane_id: crate::ids::PaneId = "tmux:%8".parse().unwrap();
+    let mut child_pane_ref = crate::pane::PaneRef::from_id(child_pane_id);
+    child_pane_ref.session_name = workspace.session_name.clone();
+    child_pane_ref.pane_pid = Some(std::process::id());
+    child_pane_ref.title = Some("claude".to_owned());
+    child_pane_ref.command = Some("claude".to_owned());
+    child_pane_ref.cwd = Some(project_root.to_string_lossy().into_owned());
+    let mut child_agent = crate::testkit::agent_state(
+        "claude",
+        "sess-live-child",
+        now - jiff::SignedDuration::from_secs(10),
+    );
+    child_agent.parent_agent_id = Some(root_agent.agent_id.clone());
+    child_agent.launch_depth = Some(1);
+    child_agent.status = crate::agents::AgentStatus::Running;
+    child_agent.pane = Some(child_pane_ref.clone());
+
+    let other_lane_root = dir.path().join("other-lane");
+    std::fs::create_dir_all(&other_lane_root).unwrap();
+    let other_pane_id: crate::ids::PaneId = "tmux:%9".parse().unwrap();
+    let mut other_pane_ref = crate::pane::PaneRef::from_id(other_pane_id);
+    other_pane_ref.session_name = workspace.session_name.clone();
+    other_pane_ref.pane_pid = Some(std::process::id());
+    other_pane_ref.title = Some("codex".to_owned());
+    other_pane_ref.command = Some("codex".to_owned());
+    other_pane_ref.cwd = Some(other_lane_root.to_string_lossy().into_owned());
+    let mut other_lane_agent = crate::testkit::agent_state(
+        "codex",
+        "sess-other-lane",
+        now - jiff::SignedDuration::from_secs(20),
+    );
+    other_lane_agent.name = Some("quiet-owl".to_owned());
+    other_lane_agent.name_explicit = true;
+    other_lane_agent.status = crate::agents::AgentStatus::Idle;
+    other_lane_agent.worktree_path = Some(other_lane_root.to_string_lossy().into_owned());
+    other_lane_agent.pane = Some(other_pane_ref.clone());
+
+    let mut ended_agent = crate::testkit::agent_state(
+        "codex",
+        "sess-ended",
+        now - jiff::SignedDuration::from_secs(120),
+    );
+    ended_agent.ended_at = Some(now - jiff::SignedDuration::from_secs(60));
+
+    let write_published = |agents: Vec<AgentState>| {
+        let mut snap = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+            state.workspace_id.clone(),
+            agents,
+            now,
+        )
+        .with_project_root(Some(project_root.clone()));
+        snap.reflects_log = Some(crate::store::event_log::LogExtent {
+            generation: 0,
+            offset: 0,
+        });
+        crate::disk::atomic::write_temp_then_rename(&state.latest_snapshot().unwrap(), &snap)
+            .unwrap();
+    };
+    write_published(vec![
+        root_agent.clone(),
+        child_agent,
+        other_lane_agent,
+        ended_agent,
+    ]);
+
+    let frame = crate::sidebar::frame::assemble_frame(
+        vec![pane_ref, child_pane_ref, other_pane_ref],
+        crate::utils::time::unix_now_ms(),
+        &workspace.session_name,
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &frame).unwrap();
+
+    std::fs::write(
+        mw_dir.join("agents.js"),
+        r#"
+        export default function (req, ctx, next) {
+            if (Object.keys(ctx).includes("agents") || JSON.stringify(ctx).includes("agents")) {
+                throw new Error("agents must stay non-enumerable");
+            }
+            const rows = ctx.agents;
+            if (!Array.isArray(rows) || !Object.isFrozen(rows)) {
+                throw new Error("ctx.agents must be a frozen array");
+            }
+            if (rows.length !== 2) {
+                throw new Error("expected 2 live top-level agents across lanes, got: " + JSON.stringify(rows));
+            }
+            const a = rows.find(row => row.name === "bright-fox");
+            const other = rows.find(row => row.name === "quiet-owl");
+            if (!a || !other || !Object.isFrozen(a) || !Object.isFrozen(other)) {
+                throw new Error("missing frozen top-level agents: " + JSON.stringify(rows));
+            }
+            for (const forbidden of ["description", "background_shells", "ask", "pending_waits", "turn_error", "launch_warnings", "me", "sub_agents"]) {
+                if (forbidden in a) throw new Error("forbidden field present: " + forbidden);
+            }
+            if (a.id !== "sess-live-root" || a.name !== "bright-fox" || a.name_explicit !== true
+                || a.kind !== "claude" || a.account !== "work" || a.login !== "claude@work"
+                || a.profile !== "coder" || a.model !== "claude-opus-4-6" || a.effort !== "high"
+                || a.team !== "forge" || a.role !== "coder" || a.mode !== "auto"
+                || a.status !== "running" || a.phase !== "acting"
+                || a.live !== true || a.age !== 45
+                || a.unread !== false || typeof a.attention_score !== "number" || a.attention_score <= 0) {
+                throw new Error("unexpected agent values: " + JSON.stringify(a));
+            }
+            if (!Object.isFrozen(a.model_detail) || a.model_detail.id !== "claude-opus-4-6" || a.model_detail.effort !== "high") {
+                throw new Error("unexpected model_detail: " + JSON.stringify(a.model_detail));
+            }
+            if (!Object.isFrozen(a.context) || a.context.compactions !== 0 || a.context.compacting !== false) {
+                throw new Error("unexpected context: " + JSON.stringify(a.context));
+            }
+            if (!Object.isFrozen(a.stats) || typeof a.stats.tool_calls !== "object") {
+                throw new Error("unexpected stats: " + JSON.stringify(a.stats));
+            }
+            if (!Object.isFrozen(a.timeline) || typeof a.timeline.last_seen !== "string" || typeof a.timeline.idle_since !== "string") {
+                throw new Error("unexpected timeline: " + JSON.stringify(a.timeline));
+            }
+            if (!Object.isFrozen(a.placement) || a.placement.branch !== "feat/mw-ctx" || a.placement.pane !== "tmux:%7") {
+                throw new Error("unexpected placement: " + JSON.stringify(a.placement));
+            }
+            if (!Object.isFrozen(a.budget) || a.budget.cap !== "$10.00/day" || a.budget.parked !== false) {
+                throw new Error("unexpected budget: " + JSON.stringify(a.budget));
+            }
+            next(req);
+            if (ctx.agents !== rows) throw new Error("ctx.agents identity changed across next");
+            log(a.name + ":" + a.status);
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let loads_before = crate::testkit::WORK_COUNTERS
+        .machine_config_loads
+        .load(Relaxed);
+
+    let chain = Chain::load(&mw_dir, &["agents".to_owned()]).unwrap();
+    let attempt1_memo = Rc::new(RefCell::new(AttemptFactMemo::default()));
+    let mut seat0_reader =
+        LaunchFactReader::new(scope, project_root.clone(), now, Rc::clone(&attempt1_memo));
+    let EvalOutcome::Plan(seat0) = chain
+        .evaluate(&base, &json!({}), &mut seat0_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan for seat 0");
+    };
+    assert_eq!(seat0.facts, vec![FactKey::Property("agents".to_owned())]);
+    assert_eq!(seat0.logs[0].message, "bright-fox:running");
+
+    let (_, ctx_agents_json) = seat0_reader
+        .read(&FactKey::Property("agents".to_owned()))
+        .unwrap();
+    let mut snapshot_reader = crate::sidebar::consumer::PublishedSnapshotReader::new(
+        runtime.clone(),
+        workspace.session_name.clone(),
+        None,
+    );
+    let expected_snapshot = snapshot_reader
+        .read_with_config(&state, std::sync::Arc::new(machine.clone()))
+        .unwrap();
+    let expected_demotion = crate::harness::auto_continue::park_demotion(
+        None,
+        &state,
+        &runtime,
+        &machine,
+        &expected_snapshot.agents,
+        expected_snapshot
+            .resume_outcomes
+            .as_deref()
+            .unwrap_or_default(),
+        now,
+    );
+    let expected_addr = crate::address::AddressContext {
+        channel: None,
+        origin: crate::address::ChannelOrigin::Stamped,
+    };
+    let expected_rows = crate::address::selector::rows_in_scope(
+        &expected_snapshot,
+        None,
+        crate::address::selector::LaneScope::Room,
+        &crate::address::selector::Query::default(),
+        &expected_demotion,
+        &expected_addr,
+        now,
+    );
+    let expected_row_refs: Vec<_> = expected_rows.iter().collect();
+    let expected_report = crate::sidebar::enrich::agents::build_list_report(
+        &expected_demotion,
+        &expected_snapshot,
+        &expected_row_refs,
+        now,
+        Some(&runtime),
+        &[],
+        &Default::default(),
+        None,
+    );
+    let mut expected_list_json = serde_json::to_value(
+        crate::sidebar::enrich::agents::AgentListJson::new(&expected_report).unwrap(),
+    )
+    .unwrap();
+    let expected_entries = expected_list_json["agents"].as_array_mut().unwrap();
+    for entry in expected_entries.iter_mut() {
+        let obj = entry.as_object_mut().unwrap();
+        for dropped in [
+            "description",
+            "background_shells",
+            "ask",
+            "pending_waits",
+            "turn_error",
+            "launch_warnings",
+            "me",
+        ] {
+            assert!(
+                obj.remove(dropped).is_some(),
+                "expected {dropped} in list json"
+            );
+        }
+    }
+    assert_eq!(
+        ctx_agents_json,
+        serde_json::Value::Array(expected_entries.clone())
+    );
+
+    let mut updated_agent = root_agent;
+    updated_agent.background_shells.clear();
+    updated_agent.status = crate::agents::AgentStatus::Idle;
+    write_published(vec![updated_agent]);
+
+    let mut seat1_reader = LaunchFactReader::new(
+        scope,
+        project_root.join("other-checkout"),
+        now,
+        Rc::clone(&attempt1_memo),
+    );
+    let EvalOutcome::Plan(seat1) = chain
+        .evaluate(&base, &json!({}), &mut seat1_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan for seat 1");
+    };
+    assert_eq!(
+        seat1.logs[0].message, "bright-fox:running",
+        "seat 1 in same attempt must reuse memoized ctx.agents"
+    );
+
+    std::fs::write(
+        mw_dir.join("agents_retry.js"),
+        r#"
+        export default function (req, ctx, next) {
+            log(ctx.agents[0].status);
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+    let retry_chain = Chain::load(&mw_dir, &["agents_retry".to_owned()]).unwrap();
+    let mut retry_reader = LaunchFactReader::new(
+        scope,
+        project_root,
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    );
+    let EvalOutcome::Plan(retry) = retry_chain
+        .evaluate(&base, &json!({}), &mut retry_reader, ok_plan)
+        .unwrap()
+    else {
+        panic!("expected plan for retry");
+    };
+    assert_eq!(retry.logs[0].message, "idle");
+    assert_eq!(
+        crate::testkit::WORK_COUNTERS
+            .machine_config_loads
+            .load(Relaxed)
+            - loads_before,
+        0
+    );
+}
+
+#[test]
+fn ctx_agents_returns_null_when_snapshot_is_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let mw_dir = dir.path().join("mw");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&mw_dir).unwrap();
+
+    let workspace = dir_workspace(&project_root);
+    let mut state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    state.ensure_dirs().unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    runtime.ensure_dirs().unwrap();
+    state.bind_runtime_checkpoint(&runtime);
+
+    std::fs::create_dir_all(&state.events_log).unwrap();
+
+    std::fs::write(
+        mw_dir.join("unreadable_agents.js"),
+        r#"
+        export default function (req, ctx, next) {
+            if (ctx.agents !== null) {
+                throw new Error("expected null ctx.agents on unreadable snapshot, got: " + JSON.stringify(ctx.agents));
+            }
+            return next(req);
+        }
+        "#,
+    )
+    .unwrap();
+
+    let machine = MachineConfig::default();
+    let now = jiff::Timestamp::now();
+    let scope = LaunchFactScope {
+        runtime: &runtime,
+        state: &state,
+        workspace: &workspace,
+        machine: &machine,
+    };
+    let chain = Chain::load(&mw_dir, &["unreadable_agents".to_owned()]).unwrap();
+    let mut reader = LaunchFactReader::new(
+        scope,
+        project_root,
+        now,
+        Rc::new(RefCell::new(AttemptFactMemo::default())),
+    );
+    let base = SeatRequest::for_profile("claude");
+    let EvalOutcome::Plan(plan) = chain
+        .evaluate(&base, &json!({}), &mut reader, |_| {
+            Ok::<_, String>(ResolvedPlan {
+                fields: plan_fields_with_posture(Some("ask"), "host"),
+                handle: (),
+            })
+        })
+        .unwrap()
+    else {
+        panic!("expected plan");
+    };
+    assert_eq!(plan.facts, vec![FactKey::Property("agents".to_owned())]);
+}
+
+#[test]
+fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
     use std::sync::atomic::Ordering::Relaxed;
 
     crate::testkit::read_only::run_in_sandbox(
         "RIMZ_TEST_MW_CONTEXT_READ_ONLY",
-        "launcher::middleware::tests::reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing",
+        "launcher::middleware::tests::reading_all_ctx_facts_writes_nothing_and_starts_nothing",
         |env| {
             let project_root = env.home.join("repo");
             let mw_dir = env.rimz_home.join("middleware");
@@ -1265,21 +2104,25 @@ fn reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing() {
 
             let workspace = dir_workspace(&project_root);
             let runtime = crate::RuntimePaths::for_project_root(&project_root).unwrap();
-            let state = crate::StatePaths::for_project_root(&project_root).unwrap();
+            let mut state = crate::StatePaths::for_project_root(&project_root).unwrap();
+            runtime.ensure_dirs().unwrap();
+            state.ensure_dirs().unwrap();
+            state.bind_runtime_checkpoint(&runtime);
 
+            let work_home = install_claude_home(&env.home, "claude-work");
             let config_toml = format!(
-                "[accounts.claude.work]\nhome = {:?}\n[accounts.use]\nclaude = \"work\"\n",
-                env.home.join("claude-work")
+                "[accounts.claude.work]\nhome = {work_home:?}\nhistory = \"standalone\"\nbudget = \"25/day\"\n[accounts.use]\nclaude = \"work\"\n",
             );
             let config_path = env.rimz_home.join("config.toml");
             std::fs::write(&config_path, &config_toml).unwrap();
             let machine =
                 MachineConfig::parse_text(&config_path, &config_toml, &env.rimz_home).unwrap();
 
-            let now = jiff::Timestamp::from_second(2_000_000_000).unwrap();
+            let now = jiff::Timestamp::now();
+            let now_ms = now.as_millisecond() as u64;
             let pr_cache = json!({
                 "path_repos": { project_root.to_string_lossy().to_string(): "org/repo" },
-                "repos": { "org/repo": { "ok": true, "refreshed_at_ms": 2_000_000_000_000u64 } },
+                "repos": { "org/repo": { "ok": true, "refreshed_at_ms": now_ms } },
                 "states": {
                     project_root.to_string_lossy().to_string(): {
                         "state": "open",
@@ -1309,11 +2152,33 @@ fn reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing() {
             .unwrap();
 
             let claude_work: crate::ids::LoginKey = "claude@work".parse().unwrap();
+            let mut accounts = crate::agents::account::AccountsCache::default();
+            accounts.logins.insert(
+                claude_work.clone(),
+                crate::agents::account::ProviderRecord {
+                    ok: true,
+                    probed_at_ms: now_ms,
+                    login: Some(crate::agents::account::RecordedLogin::LoggedIn),
+                    account: Some(crate::agents::AgentAccount {
+                        plan: Some("max_5x".to_owned()),
+                        plan_name: Some("Max 5x".to_owned()),
+                        metered: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &runtime.shared_accounts_path(),
+                &accounts,
+            )
+            .unwrap();
+
             crate::disk::atomic::write_temp_then_rename_cache(
                 &crate::agents::account::RateLimitsCache::shared_path(&runtime),
                 &crate::agents::account::RateLimitsCache {
                     entries: [(
-                        claude_work.into(),
+                        claude_work.clone().into(),
                         crate::agents::RateLimitCacheEntry {
                             limits: crate::agents::AgentRateLimits {
                                 windows: vec![
@@ -1343,6 +2208,82 @@ fn reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing() {
             )
             .unwrap();
 
+            let mut credits = crate::agents::credits::CreditsCache::default();
+            credits.logins.insert(
+                claude_work.clone(),
+                crate::agents::credits::ProviderCreditsEntry {
+                    ok: true,
+                    observed_at_ms: now_ms.saturating_sub(30_000),
+                    extra_credits: Some(crate::agents::ExtraCredits::known(
+                        Some(2.0),
+                        Some(18.0),
+                        Some(20.0),
+                    )),
+                    ..Default::default()
+                },
+            );
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &runtime.shared_credits_path(),
+                &credits,
+            )
+            .unwrap();
+
+            let pane_id: crate::ids::PaneId = "tmux:%11".parse().unwrap();
+            let mut pane_ref = crate::pane::PaneRef::from_id(pane_id.clone());
+            pane_ref.session_name = workspace.session_name.clone();
+            pane_ref.pane_pid = Some(std::process::id());
+            pane_ref.title = Some("claude".to_owned());
+            pane_ref.command = Some("claude".to_owned());
+            pane_ref.cwd = Some(project_root.to_string_lossy().into_owned());
+            let mut live_agent = crate::testkit::agent_state(
+                "claude",
+                "sess-sandbox-agent",
+                now - jiff::SignedDuration::from_secs(30),
+            );
+            live_agent.name = Some("calm-lynx".to_owned());
+            live_agent.name_explicit = true;
+            live_agent.status = crate::agents::AgentStatus::Idle;
+            live_agent.worktree_path = Some(project_root.to_string_lossy().into_owned());
+            live_agent.pane = Some(pane_ref.clone());
+
+            let mut snap = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+                state.workspace_id.clone(),
+                vec![live_agent.clone()],
+                now,
+            )
+            .with_project_root(Some(project_root.clone()));
+            snap.reflects_log = Some(crate::store::event_log::LogExtent {
+                generation: 0,
+                offset: 0,
+            });
+            crate::disk::atomic::write_temp_then_rename(&state.latest_snapshot().unwrap(), &snap)
+                .unwrap();
+
+            let frame = crate::sidebar::frame::assemble_frame(
+                vec![pane_ref],
+                now_ms,
+                &workspace.session_name,
+            );
+            crate::disk::atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &frame)
+                .unwrap();
+
+            let stale_wake_path = runtime.live_path("hibernate-resuming").join(format!(
+                "{}.json",
+                crate::store::sidecar::digest("pane", &pane_id.to_string())
+            ));
+            let stale_wake = json!({
+                "kind": "claude",
+                "agent_id": "sess-sandbox-agent",
+                "pane_id": pane_id.to_string(),
+                "requested_at": (now - jiff::SignedDuration::from_secs(600)).to_string(),
+            });
+            std::fs::create_dir_all(stale_wake_path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &stale_wake_path,
+                serde_json::to_string(&stale_wake).unwrap(),
+            )
+            .unwrap();
+
             std::fs::write(
                 mw_dir.join("read_all.js"),
                 r#"
@@ -1356,6 +2297,19 @@ fn reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing() {
                     }
                     if (m.disk_free_bytes !== 987654) {
                         throw new Error("unexpected disk_free_bytes: " + m.disk_free_bytes);
+                    }
+                    const work = ctx.accounts.find(row => row.account === "claude@work");
+                    if (!work || work.status !== "ready" || work.window_readings["5h"].remaining_percentage !== 75) {
+                        throw new Error("unexpected ctx.accounts: " + JSON.stringify(work));
+                    }
+                    if (ctx.agents.length !== 1 || ctx.agents[0].name !== "calm-lynx"
+                        || ctx.agents[0].id !== "sess-sandbox-agent"
+                        || ctx.agents[0].placement.pr === null
+                        || ctx.agents[0].placement.pr.number !== 7
+                        || ctx.agents[0].placement.pr.state !== "open"
+                        || ctx.agents[0].placement.pr.ci !== "passing"
+                        || "description" in ctx.agents[0] || "me" in ctx.agents[0]) {
+                        throw new Error("unexpected ctx.agents: " + JSON.stringify(ctx.agents));
                     }
                     if (ctx.reading("team.stage") !== "Review") throw new Error("bad team.stage");
                     if (ctx.reading("team.stage[feat]") !== null) throw new Error("cold team.stage[feat] must be null");
@@ -1479,6 +2433,10 @@ fn reading_ctx_machine_and_ctx_reading_writes_nothing_and_starts_nothing() {
                     EvalOutcome::Plan(_)
                 ));
 
+                assert!(
+                    stale_wake_path.exists(),
+                    "reading ctx.agents must leave stale hibernate wake marker in place"
+                );
                 let after = crate::testkit::read_only::snapshot_tree(&roots);
                 assert_eq!(before, after, "reading ctx facts must write nothing");
                 assert!(

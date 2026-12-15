@@ -17,14 +17,12 @@ use super::super::spinner::Spinner;
 use super::{ListArgs, in_live_room, start_command};
 use rimz::RuntimePaths;
 use rimz::agents::account::{
-    AccountsCache, ProjectedWindows, ProviderRecord, ProviderStatus, RateLimitsCache,
-    read_rate_limits_cache,
+    AccountsCache, ProjectedWindows, ProviderStatus, RateLimitsCache, read_rate_limits_cache,
 };
 use rimz::agents::spending::{ProviderSpendingCache, read_provider_spending_cache};
 use rimz::agents::{
-    AccountStatus, BirthLoginErr, Entitlement, ExtraCredits, PlanCapacitySource,
-    ProviderAccountScope, ProviderCapacity, RateLimitWindow, ResetCredits, SpendWindow,
-    SpendWindowMode, WalletBalance,
+    AccountStatus, BirthLoginErr, Entitlement, ExtraCredits, ProviderAccountScope, RateLimitWindow,
+    ResetCredits, WalletBalance,
 };
 use rimz::agents::{LoginCatalog, ProviderLogin, RoomLoginSet};
 use rimz::config::{AccountHistory, AutoRedeemConfig, MachineConfig, RedeemLevel, SpendOrder};
@@ -33,11 +31,16 @@ use rimz::ids::{AgentKind, LoginKey, LoginName};
 use rimz::room::{
     AccountStanding, AgentStateCounts, AwakeAgent, Deciding, LoginLiveAgents, Scope, Scopes,
 };
-use rimz::sidebar::enrich::{provider_panel_for_login, provider_panels_from_caches};
+#[cfg(test)]
+use rimz::sidebar::enrich::accounts::build_report;
+use rimz::sidebar::enrich::accounts::{
+    AccountWindowView, PlanCapacityView, ProviderReport, ProviderSpend, ReportContext, WindowState,
+    assemble_reports, fold_account_status, panels_for_logins,
+};
 use rimz::sidebar::refresh::{
     query_provider_accounts, read_provider_accounts, refresh_logins_usage,
 };
-use rimz::store::snapshot::{DailyBudgetView, ProviderPlan, SidebarProviderPanel};
+use rimz::store::snapshot::DailyBudgetView;
 
 const SPINNER_MIN_AGE: Duration = Duration::from_millis(150);
 
@@ -120,26 +123,7 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
 
     let provider_spending = read_provider_spending_cache(&runtime.shared_provider_spending_path());
     let rate_limits = read_rate_limits_cache(&RateLimitsCache::shared_path(&runtime));
-    let account_facts: BTreeMap<_, _> = logins
-        .iter()
-        .filter(|login| login.name().is_default())
-        .filter_map(|login| {
-            accounts
-                .logins
-                .get(&login.key())?
-                .display_account()
-                .map(|account| (login.key(), account))
-        })
-        .collect();
     let now = Timestamp::now();
-    let native_panels = provider_panels_from_caches(
-        &runtime,
-        &RoomLoginSet::native(),
-        &config,
-        account_facts,
-        &provider_spending,
-        now,
-    );
     // Configured kinds lead, then cached 30-day use across all accounts. Stable
     // ties keep registry order and each kind's default-then-named accounts.
     let mut logins = logins;
@@ -150,32 +134,15 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
             &provider_spending,
         )
     });
-    let mut panels: BTreeMap<_, _> = native_panels
-        .into_iter()
-        .map(|panel| {
-            (
-                LoginKey::default_for(AgentKind::new_unchecked(&panel.kind)),
-                panel,
-            )
-        })
-        .collect();
-    for login in logins.iter().filter(|login| !login.name().is_default()) {
-        let account = accounts
-            .logins
-            .get(&login.key())
-            .and_then(ProviderRecord::display_account);
-        if let Some(panel) = provider_panel_for_login(
-            &runtime,
-            login,
-            Some(&catalog),
-            &config,
-            account,
-            &provider_spending,
-            now,
-        ) {
-            panels.insert(login.key(), panel);
-        }
-    }
+    let panels = panels_for_logins(
+        &runtime,
+        &logins,
+        &catalog,
+        &config,
+        &accounts,
+        &provider_spending,
+        now,
+    );
     let agents = match rimz::room::live_agents_by_login() {
         Ok(agents) => Some(agents),
         Err(error) => {
@@ -368,226 +335,6 @@ fn validate_kind(kind: &str) -> Result<()> {
     )
 }
 
-struct ProviderReport {
-    account: LoginKey,
-    pool: LoginKey,
-    product_name: String,
-    status: ProviderStatus,
-    login_at: Option<Timestamp>,
-    check_failed: bool,
-    entitlement: Entitlement,
-    probed_at: Option<Timestamp>,
-    probe_error: Option<String>,
-    installed: bool,
-    plan: Option<String>,
-    plan_label: Option<String>,
-    plan_key: Option<&'static str>,
-    capacity: Option<PlanCapacityView>,
-    account_id: Option<String>,
-    sub_provider: Option<String>,
-    account_scope: Option<ProviderAccountScope>,
-    metered: Option<bool>,
-    version: Option<String>,
-    windows: Vec<RateLimitWindow>,
-    window_readings: ProjectedWindows,
-    extra_credits: Option<ExtraCredits>,
-    reset_credits: Option<ResetCredits>,
-    balance: Option<Vec<WalletBalance>>,
-    spend_step: SpendStep,
-    spending: Option<ProviderSpend>,
-    day_budget: Option<DailyBudgetView>,
-    month_budget: Option<DailyBudgetView>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-struct ProviderSpend {
-    today: Option<SpendWindow>,
-    headline: SpendWindow,
-    window: SpendWindowMode,
-    week: SpendWindow,
-    month: SpendWindow,
-    year: SpendWindow,
-}
-
-struct ReportContext<'a> {
-    now: Timestamp,
-    day_cutoff_secs: Option<u64>,
-    config: &'a MachineConfig,
-    installed: &'a BTreeSet<String>,
-    rate_limits: &'a RateLimitsCache,
-    spend_step: &'a dyn Fn(&LoginKey) -> SpendStep,
-}
-
-fn assemble_reports(
-    logins: &[ProviderLogin],
-    accounts: &AccountsCache,
-    panels: BTreeMap<LoginKey, SidebarProviderPanel>,
-    provider_spending: &ProviderSpendingCache,
-    filter: Option<&str>,
-    context: &ReportContext<'_>,
-) -> Vec<ProviderReport> {
-    let mut reports = Vec::new();
-    for login in logins {
-        let kind = login.kind().as_str();
-        if filter.is_some_and(|filter| filter != kind) {
-            continue;
-        }
-        let report = build_report(
-            login,
-            accounts.logins.get(&login.key()),
-            panels.get(&login.key()),
-            provider_spending,
-            context,
-        );
-        reports.push(report);
-    }
-    reports
-}
-
-fn build_report(
-    login: &ProviderLogin,
-    record: Option<&ProviderRecord>,
-    panel: Option<&SidebarProviderPanel>,
-    provider_spending: &ProviderSpendingCache,
-    context: &ReportContext<'_>,
-) -> ProviderReport {
-    let kind = login.kind().as_str();
-    let definition = rimz::agents::spec_by_kind(kind)
-        .expect("reports are assembled only for registered provider kinds");
-    let account = record.and_then(|record| record.account.as_ref());
-    let known = record.and_then(ProviderRecord::known_login);
-    let undecided = panel.is_some_and(|panel| panel.undecided)
-        || account.is_some_and(|account| account.is_undecided());
-    let entitlement = panel.map_or(Entitlement::Ok, |panel| panel.entitlement);
-    let reading = if undecided || matches!(entitlement, Entitlement::Lapsed { .. }) {
-        None
-    } else {
-        panel.and_then(|panel| panel.plan.clone()).or_else(|| {
-            let account = account?;
-            Some(ProviderPlan {
-                tier: account.plan.clone()?,
-                name: account.plan_name.clone(),
-            })
-        })
-    };
-    let time_zone = context.config.time_zone();
-    let sized = reading.as_ref().and_then(|reading| {
-        let resolved = rimz::agents::resolve_plan_capacity(
-            kind,
-            &reading.tier,
-            &context.config.accounts.capacity,
-            context.now,
-            &time_zone,
-        )?;
-        Some((
-            resolved.key,
-            PlanCapacityView {
-                units: resolved.units,
-                unit: resolved.unit,
-                source: resolved.source,
-                until: resolved.until,
-            },
-        ))
-    });
-    let status = known.map_or(ProviderStatus::Unavailable, |known| known.login.into());
-    let window_readings = if undecided
-        || matches!(entitlement, Entitlement::Lapsed { .. })
-        || status == ProviderStatus::LoggedOut
-    {
-        ProjectedWindows::default()
-    } else if let Some(panel) = panel.filter(|panel| panel.metered) {
-        let floor_ms = record.and_then(|record| record.stamps.floor_at_ms);
-        let capacity = ProviderCapacity::from_rate_limits_cache(
-            context.rate_limits,
-            &login.key(),
-            &panel.account_scope,
-            floor_ms,
-        )
-        .unwrap_or_else(|| ProviderCapacity::from_windows(panel.windows.clone()));
-        capacity.window_readings(context.now)
-    } else {
-        ProjectedWindows::default()
-    };
-    ProviderReport {
-        account: login.key(),
-        pool: login.pool(),
-        product_name: panel
-            .map(|panel| panel.product_name.clone())
-            .unwrap_or_else(|| {
-                let identity =
-                    rimz::theme::resolve_provider_identity(kind, &context.config.theme.providers);
-                context
-                    .config
-                    .accounts
-                    .provider_title(&identity.product_name, &login.key())
-            }),
-        status,
-        login_at: known.and_then(|known| timestamp_from_millis(known.at_ms)),
-        check_failed: record.is_some_and(|record| !record.ok),
-        entitlement,
-        probed_at: record.and_then(|record| timestamp_from_millis(record.probed_at_ms)),
-        probe_error: record.and_then(|record| record.probe_error.as_ref().map(ToString::to_string)),
-        installed: context.installed.contains(kind),
-        plan_label: reading.as_ref().map(|reading| {
-            definition
-                .plan_label
-                .format(&reading.tier, reading.name.as_deref())
-        }),
-        plan_key: sized.as_ref().map(|(key, _)| *key),
-        capacity: sized.map(|(_, capacity)| capacity),
-        plan: reading.map(|reading| reading.tier),
-        account_id: account.and_then(|account| account.account_id.clone()),
-        sub_provider: account.and_then(|account| account.sub_provider.clone()),
-        account_scope: account
-            .map(|account| account.scope.clone())
-            .or_else(|| panel.map(|panel| panel.account_scope.clone())),
-        metered: panel
-            .map(|panel| panel.metered)
-            .or_else(|| account.and_then(|account| account.metered))
-            .filter(|_| !undecided),
-        version: panel
-            .and_then(|panel| panel.version.clone())
-            .or_else(|| account.and_then(|account| account.version.clone())),
-        windows: panel.map_or_else(Vec::new, |panel| panel.windows.clone()),
-        window_readings,
-        extra_credits: panel.and_then(|panel| panel.extra_credits.clone()),
-        reset_credits: panel.and_then(|panel| panel.reset_credits.clone()),
-        balance: panel.and_then(|panel| panel.balance.clone()),
-        spend_step: (context.spend_step)(&login.key()),
-        spending: panel
-            .and_then(|panel| panel.spending.as_deref())
-            .or_else(|| provider_spending.spending.by_login.get(&login.pool()))
-            .map(|tally| ProviderSpend {
-                today: (context.day_cutoff_secs == Some(provider_spending.day_cutoff_secs)).then(
-                    || {
-                        provider_spending
-                            .day_by_login
-                            .get(&login.pool())
-                            .cloned()
-                            .unwrap_or_default()
-                    },
-                ),
-                headline: tally.headline.clone(),
-                window: context.config.sidebar.spend_window,
-                week: tally.week.clone(),
-                month: tally.month.clone(),
-                year: tally.year.clone(),
-            }),
-        day_budget: panel.and_then(|panel| panel.day_budget),
-        month_budget: panel.and_then(|panel| panel.month_budget),
-    }
-}
-
-/// A plan's weekly capacity in its provider's unit.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-struct PlanCapacityView {
-    units: u32,
-    unit: &'static str,
-    source: PlanCapacitySource,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    until: Option<jiff::civil::Date>,
-}
-
 /// Effective automatic-redemption policy for one provider kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 struct AutoRedeemPolicyView {
@@ -607,61 +354,6 @@ impl AutoRedeemPolicyView {
             min_gain_secs: policy.min_gain.as_secs(),
             spend_order: policy.spend_order,
         })
-    }
-}
-
-/// Clock-relative state of a serialized account window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WindowState {
-    Lifted,
-    Unknown,
-    Ready,
-    Spent,
-    Active,
-}
-
-/// CLI JSON view of a [`RateLimitWindow`] with clock-relative state and remainder.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-struct AccountWindowView {
-    #[serde(flatten)]
-    window: RateLimitWindow,
-    state: WindowState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    remaining_percentage: Option<u8>,
-}
-
-impl AccountWindowView {
-    fn new(window: RateLimitWindow, now: Timestamp) -> Self {
-        let (state, remaining_percentage) = if window.lifted {
-            (WindowState::Lifted, None)
-        } else if window.used_percentage.is_none()
-            || window.resets_at.is_some_and(|reset| reset <= now)
-        {
-            (WindowState::Unknown, None)
-        } else {
-            let state = if window.clock_not_begun(now) {
-                WindowState::Ready
-            } else if window.is_spent() {
-                WindowState::Spent
-            } else {
-                WindowState::Active
-            };
-            (state, window.remaining_percentage(now))
-        };
-        Self {
-            window,
-            state,
-            remaining_percentage,
-        }
-    }
-}
-
-impl std::ops::Deref for AccountWindowView {
-    type Target = RateLimitWindow;
-
-    fn deref(&self) -> &Self::Target {
-        &self.window
     }
 }
 
@@ -918,14 +610,9 @@ impl AccountRow {
         if self.status == AccountStatus::HooksUntrusted {
             self.start_command = Some(start_command());
         }
-        if self.status == AccountStatus::Ready
-            && !matches!(
-                self.login,
-                Some(ProviderStatus::LoggedIn | ProviderStatus::LoggedOut)
-            )
-        {
-            self.status = AccountStatus::LoginUnknown;
-        }
+        let setup_status = self.status;
+        let entitlement = reading.map_or(self.entitlement, |reading| reading.entitlement);
+        self.status = fold_account_status(&self.kind, setup_status, entitlement, self.login);
         let Some(reading) = reading else {
             return;
         };
@@ -942,7 +629,9 @@ impl AccountRow {
         self.reset_credits.clone_from(&reading.reset_credits);
         self.balance.clone_from(&reading.balance);
         self.spend_step = Some(reading.spend_step);
-        if !setup_problem(self) && matches!(self.entitlement, Entitlement::Lapsed { .. }) {
+        if !status_is_setup_problem(setup_status)
+            && matches!(self.entitlement, Entitlement::Lapsed { .. })
+        {
             self.problem = Some(format!(
                 "plan lapsed: no {} access",
                 render::palette::identity_name(self.kind.as_str())
@@ -950,13 +639,10 @@ impl AccountRow {
             return;
         }
         if matches!(
-            self.status,
+            setup_status,
             AccountStatus::Ready | AccountStatus::HooksUntrusted
-        ) && reading.status == ProviderStatus::LoggedOut
-            && rimz::agents::spec_by_kind(self.kind.as_str())
-                .is_some_and(|spec| spec.capabilities.account_login_surface)
+        ) && self.status == AccountStatus::LoggedOut
         {
-            self.status = AccountStatus::LoggedOut;
             self.setup_error = None;
             let command = start_command();
             self.problem = Some(format!(
@@ -1660,12 +1346,6 @@ fn credits_cell(reset: Option<&ResetCredits>, now: Timestamp) -> render::Cell {
     }
 }
 
-fn timestamp_from_millis(millis: u64) -> Option<Timestamp> {
-    i64::try_from(millis)
-        .ok()
-        .and_then(|millis| Timestamp::from_millisecond(millis).ok())
-}
-
 fn write_pretty(
     out: &mut impl Write,
     reports: &[AccountRow],
@@ -1859,11 +1539,15 @@ fn write_pretty(
     write_problems(out, reports.iter())
 }
 
-fn setup_problem(report: &AccountRow) -> bool {
+fn status_is_setup_problem(status: AccountStatus) -> bool {
     !matches!(
-        report.status,
+        status,
         AccountStatus::Ready | AccountStatus::LoggedOut | AccountStatus::LoginUnknown
     )
+}
+
+fn setup_problem(report: &AccountRow) -> bool {
+    status_is_setup_problem(report.status)
 }
 
 fn plan_tone(report: &AccountRow) -> anstyle::Style {

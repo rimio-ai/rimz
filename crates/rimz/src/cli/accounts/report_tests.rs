@@ -1,6 +1,7 @@
 use super::super::*;
 use jiff::SignedDuration;
 use jiff::tz::TimeZone;
+use rimz::agents::account::ProviderRecord;
 use rimz::agents::{AgentAccount, ResetGrant, SpendTally, SpendWindow};
 use rimz::config::MachineConfig;
 use rimz::ids::LoginName;

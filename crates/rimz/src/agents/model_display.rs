@@ -316,6 +316,14 @@ impl ParsedModel {
         self.window.as_deref()
     }
 
+    pub(crate) fn display_with_window(&self, kind: Option<&str>) -> String {
+        let name = self.render(kind.and_then(home_series)).full();
+        match self.window.as_deref() {
+            Some(window) => format!("{name}[{window}]"),
+            None => name,
+        }
+    }
+
     pub(super) fn series(&self) -> Option<&str> {
         self.series.as_deref()
     }
@@ -372,7 +380,7 @@ impl ParsedModel {
 }
 
 /// The home series declared for `kind`, if the adapter implies one.
-pub fn home_series(kind: &str) -> Option<&'static str> {
+fn home_series(kind: &str) -> Option<&'static str> {
     super::registry::spec_by_kind(kind)?
         .launch
         .definitions

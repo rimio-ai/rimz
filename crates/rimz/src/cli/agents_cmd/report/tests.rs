@@ -156,6 +156,7 @@ fn permission_ask_visibility_uses_the_list_snapshot_clock() {
             None,
             &[],
             &Default::default(),
+            None,
         );
         assert_eq!(report.agents.len(), 1);
         let entry = &report.agents[0];
@@ -982,6 +983,7 @@ fn budget_projection_uses_effective_ledger_cap_and_live_spend() {
         Some(&runtime),
         &[],
         &Default::default(),
+        None,
     );
     assert_eq!(list.agents[0].budget.cap.as_deref(), Some("$6.00/day"));
     assert_eq!(list.agents[0].budget.spent_usd, Some(5.25));
@@ -1066,6 +1068,7 @@ fn repo_profile_strips_internal_prefix_in_list_json() {
         None,
         &[],
         &Default::default(),
+        None,
     );
     let json = serde_json::to_value(AgentListJson::new(&report).unwrap()).unwrap();
     assert_eq!(json["agents"][0]["profile"], "reviewer", "{json}");

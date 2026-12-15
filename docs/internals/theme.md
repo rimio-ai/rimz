@@ -194,7 +194,7 @@ The held dashboard passes a ranked model union through `crates/rimz/src/cli/rend
 
 Readability cannot assume scheme hues or provider brand colors clear `MIN_READABLE_CONTRAST` against a scheme's background, because many bundled schemes and brands miss that floor. Rules promising readable or distinct colors are tested over `config::scheme_swatches()` at both depths. `crates/rimz/src/theme/palette.rs::emitted_rgb` reads ANSI indices 0 to 15 as their xterm default RGB, so a terminal's custom ANSI palette can change their actual contrast or separation.
 
-Identity depends only on the provider kind and the theme config, never on whether the dashboard shows that provider's panel. Human-facing provider names, agent handles, tabs, emblems, and the logo's brand color all resolve through it, and JSON fields keep the definition's own values. One field breaks that rule: `rimz accounts --json` serializes `product_name` from the resolved identity, so it carries a `[theme.providers.<kind>] product_name` override (`crates/rimz/src/cli/accounts/report.rs::ProviderReport`).
+Identity depends only on the provider kind and the theme config, never on whether the dashboard shows that provider's panel. Human-facing provider names, agent handles, tabs, emblems, and the logo's brand color all resolve through it, and JSON fields keep the definition's own values. One field breaks that rule: `rimz accounts --json` serializes `product_name` from the resolved identity, so it carries a `[theme.providers.<kind>] product_name` override (`crates/rimz/src/sidebar/enrich/accounts.rs::ProviderReport`).
 
 ## Interface language
 

@@ -31,7 +31,7 @@ use serde::Serialize;
 use super::frame::{PaneFrame, PaneMetrics};
 use super::refresh::accounts::cached_accounts_for_snapshot;
 use super::refresh::cohort_spend::{CohortSpendCache, read_cohort_spend_cache};
-use super::refresh::credits::apply_credits_cache;
+use super::refresh::credits::{apply_credits_cache, apply_credits_cache_at};
 use super::refresh::daemon_reap::{DaemonReap, read_daemon_reap};
 use super::refresh::git_stats::{
     DiffStatsCache, DiffStatsCacheEntry, is_trunk_branch, read_diff_stats_cache,
@@ -42,6 +42,8 @@ use super::refresh::rate_limits::apply_cached_rate_limits;
 use super::timing::LINK_STATS_STALE;
 use crate::remote::link::LINK_STATS_EXPIRE;
 
+pub mod accounts;
+pub mod agents;
 mod awaited;
 mod bookings;
 mod launched;
@@ -1293,7 +1295,13 @@ pub fn provider_panels_from_caches(
         PanelScope::Current,
     );
     apply_cached_rate_limits(&mut snapshot, runtime, logins);
-    apply_credits_cache(&mut snapshot, runtime, &config.accounts, logins);
+    apply_credits_cache_at(
+        &mut snapshot,
+        runtime,
+        &config.accounts,
+        logins,
+        now.as_millisecond().max(0) as u64,
+    );
     crate::harness::budget::project_budget_views(
         &mut snapshot,
         runtime,
@@ -1313,7 +1321,7 @@ pub fn provider_panels_from_caches(
 
 /// One login's panel from the published caches at `now`: its kind's panel under
 /// the native selection for `default`, under a selection naming it otherwise.
-pub fn provider_panel_for_login(
+fn provider_panel_for_login(
     runtime: &RuntimePaths,
     login: &crate::agents::ProviderLogin,
     catalog: Option<&crate::agents::LoginCatalog>,
