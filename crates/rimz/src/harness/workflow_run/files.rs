@@ -39,6 +39,7 @@ pub(super) fn seal_root(
     origin: &Origin,
     checkout: &Path,
     room: &dyn Room,
+    allow_repo: bool,
 ) -> Result<()> {
     let dir = at.join("root");
     let (from, origin_dir, directory, from_repo, tier) = match origin {
@@ -51,7 +52,7 @@ pub(super) fn seal_root(
         ),
         Origin::Name(name) => {
             let (found, from_repo) = room
-                .installed(name, true)
+                .installed(name, allow_repo)
                 .map_err(anyhow::Error::msg)?
                 .ok_or_else(|| anyhow!("no installed workflow is named `{name}`"))?;
             crate::packs::refuse_embedded_trees(&found, Some(name)).map_err(anyhow::Error::msg)?;

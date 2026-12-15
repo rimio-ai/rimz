@@ -57,6 +57,7 @@ pub fn task_starter(task: &str, fire: FireId) -> Starter {
         facts: serde_json::Value::Null,
         manual: false,
         booked_by: Vec::new(),
+        booked_tier: None,
         on: None,
     }
 }

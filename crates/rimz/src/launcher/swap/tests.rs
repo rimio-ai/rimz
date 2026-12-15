@@ -453,6 +453,7 @@ fn relaunch_request_replays_loop_sections_without_replaying_supervision() {
             system_prompt_file: posture.launch.system_prompt_file.clone(),
             append_system_prompt_files: posture.launch.append_system_prompt_files.clone(),
             team_prompt: posture.launch.team_prompt.clone(),
+            machine_teams: posture.launch.machine_teams,
             skills: posture.launch.skills.clone(),
             seat_consensus_skill: posture.launch.seat_consensus_skill,
             mcps: None,

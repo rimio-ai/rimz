@@ -1726,6 +1726,529 @@ fn home_workflow_booking_fires_home_profile_over_granted_repo_namesake() {
     assert_eq!(prompt.as_deref(), Some("run check"));
 }
 
+#[cfg(unix)]
+#[test]
+fn home_workflow_booking_fires_home_profile_for_stay_false_and_timed_agent_over_repo_namesake() {
+    use crate::common::CommandTimeoutExt;
+
+    let env = live_room();
+    assert!(init_git_repo(&env.project_root));
+    env.install_agent_hooks("claude");
+    env.install_agent_hooks("pi");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::write_failing_agent_shim(&env, "claude", 1);
+    let agent_bin = crate::common::write_failing_agent_shim(&env, "pi", 1);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let workspace = env.resolve_workspace(&env.project_root);
+
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Home worker\nharness: claude\nmodel: opus\neffort: low\ntools: []",
+        "Home work.",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Repo worker\nharness: pi\nmodel: sonnet\neffort: high\ntools: []",
+        "Repo work.",
+    );
+    loop_ok(&env, &["trust", "grant"]);
+
+    let wf_dir = env.rimz_home().join("workflows/book-home-supervised");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(
+        wf_dir.join("workflow.js"),
+        "export const meta = { name: 'book-home-supervised', description: 'books supervised agents' }\n\
+         export default async function () {\n\
+           await schedule({\n\
+             name: 'home-stay-false',\n\
+             trigger: 'cron',\n\
+             value: '0 * * * *',\n\
+             tool: 'agent',\n\
+             arguments: { profile: 'worker', prompt: 'run stay false', stay: false },\n\
+           })\n\
+           await schedule({\n\
+             name: 'home-timed',\n\
+             trigger: 'cron',\n\
+             value: '0 * * * *',\n\
+             tool: 'agent',\n\
+             arguments: { profile: 'worker', prompt: 'run timed', timeout: '20m' },\n\
+           })\n\
+           return 'booked'\n\
+         }\n",
+    )
+    .unwrap();
+
+    let started = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "run", "book-home-supervised"])
+        .output()
+        .unwrap();
+    assert!(
+        started.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&started.stdout),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let run_id = String::from_utf8_lossy(&started.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap()
+        .to_owned();
+    let waited = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "wait", &run_id, "--timeout", "60s"])
+        .output()
+        .unwrap();
+    assert!(
+        waited.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&waited.stdout),
+        String::from_utf8_lossy(&waited.stderr)
+    );
+    #[cfg(target_os = "linux")]
+    crate::common::wait::wait_for_workflow_run_to_exit(&env, &run_id);
+
+    let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(panes).unwrap(),
+    );
+
+    for task in ["home-stay-false", "home-timed"] {
+        let trace = env.home_root.join(format!("fire-{task}.log"));
+        let fired = env
+            .rimz()
+            .args(["--mux", "zellij", "loop", "run", task])
+            .env("SHELL", &shell)
+            .env("PATH", path_with_front(&agent_bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env("RIMZ_TEST_ZELLIJ_LOG_LAYOUTS", "1")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("ZELLIJ", "0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        assert!(
+            fired.status.success(),
+            "{task}: {}{}",
+            String::from_utf8_lossy(&fired.stdout),
+            String::from_utf8_lossy(&fired.stderr)
+        );
+        let request = super::row_tests::launched_pane_request_decoded(&env, task, &trace);
+        assert_eq!(
+            (
+                request.kind.as_str(),
+                request.identity.params.profile.as_deref(),
+                request.identity.params.model.as_deref(),
+                request.identity.params.effort.as_deref(),
+            ),
+            ("claude", Some("worker"), Some("opus"), Some("low")),
+            "{task}: {request:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn home_workflow_booking_fires_home_team_over_granted_repo_namesake() {
+    use crate::common::CommandTimeoutExt;
+
+    let env = live_room();
+    assert!(init_git_repo(&env.project_root));
+    env.install_agent_hooks("claude");
+    env.install_agent_hooks("codex");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    trust_codex_preflight_hooks(&env);
+    trust_codex_project(&env, &env.project_root);
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "claude_dev",
+        "description: Home claude dev\nharness: claude\ntools: []",
+        "",
+    );
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "codex_dev",
+        "description: Codex dev\nharness: codex\ntools: []",
+        "",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "pair",
+        "leader: home_lead\nstages: [Build]\nroles:\n  - {role: home_lead, profile: claude_dev, owns: [Build]}\n  - {role: home_helper, profile: claude_dev}",
+        "Home team.",
+    );
+    crate::common::write_repo_definition(
+        &env,
+        "teams",
+        "pair",
+        "leader: repo_lead\nstages: [Build]\nroles:\n  - {role: repo_lead, profile: codex_dev, owns: [Build]}\n  - {role: repo_helper, profile: codex_dev}",
+        "Repo team.",
+    );
+
+    let wf_dir = env.rimz_home().join("workflows/book-home-team");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(
+        wf_dir.join("workflow.js"),
+        "export const meta = { name: 'book-home-team', description: 'books a home team' }\n\
+         export default async function () {\n\
+           await schedule({\n\
+             name: 'home-pair-held',\n\
+             trigger: 'cron',\n\
+             value: '0 * * * *',\n\
+             worktree: 'home-pair-held',\n\
+             tool: 'team',\n\
+             arguments: { team: 'pair', prompt: 'go' },\n\
+           })\n\
+           return await schedule({\n\
+             name: 'home-pair-granted',\n\
+             trigger: 'cron',\n\
+             value: '0 * * * *',\n\
+             worktree: 'home-pair-granted',\n\
+             tool: 'team',\n\
+             arguments: { team: 'pair', prompt: 'go' },\n\
+           })\n\
+         }\n",
+    )
+    .unwrap();
+
+    let started = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "run", "book-home-team"])
+        .output()
+        .unwrap();
+    assert!(
+        started.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&started.stdout),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let run_id = String::from_utf8_lossy(&started.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap()
+        .to_owned();
+    let waited = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "wait", &run_id, "--timeout", "60s"])
+        .output()
+        .unwrap();
+    assert!(
+        waited.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&waited.stdout),
+        String::from_utf8_lossy(&waited.stderr)
+    );
+    #[cfg(target_os = "linux")]
+    crate::common::wait::wait_for_workflow_run_to_exit(&env, &run_id);
+
+    crate::common::write_failing_agent_shim(&env, "claude", 1);
+    let agent_bin = crate::common::write_failing_agent_shim(&env, "codex", 1);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(panes).unwrap(),
+    );
+
+    for (phase, task, grant) in [
+        ("held-repo", "home-pair-held", false),
+        ("granted-repo", "home-pair-granted", true),
+    ] {
+        if grant {
+            loop_ok(&env, &["trust", "grant"]);
+        }
+        let trace = env.home_root.join(format!("team-fire-{phase}.log"));
+        let fired = env
+            .rimz()
+            .args(["--mux", "zellij", "loop", "run", task])
+            .env("SHELL", &shell)
+            .env("PATH", path_with_front(&agent_bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+            .env("RIMZ_TEST_ZELLIJ_LOG_LAYOUTS", "1")
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("ZELLIJ", "0")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        assert!(
+            fired.status.success(),
+            "{phase}: {}{}",
+            String::from_utf8_lossy(&fired.stdout),
+            String::from_utf8_lossy(&fired.stderr)
+        );
+        let row = read_loop_run_records(&env).pop().unwrap();
+        assert_eq!(row.result, LoopRunResult::Launched, "{phase}: {row:?}");
+        let trace_text = std::fs::read_to_string(&trace).unwrap_or_else(|err| {
+            panic!(
+                "{phase}: missing trace ({err}); stdout={} stderr={}",
+                String::from_utf8_lossy(&fired.stdout),
+                String::from_utf8_lossy(&fired.stderr)
+            )
+        });
+        let requests: Vec<_> = trace_text
+            .split("--request-file")
+            .skip(1)
+            .filter_map(|tail| tail.split('"').find(|part| part.ends_with(".json")))
+            .map(|path| path.replace("\\\\", "\\"))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|path| {
+                let payload = std::fs::read_to_string(&path).unwrap();
+                let raw: serde_json::Value = serde_json::from_str(&payload).unwrap();
+                let kind = raw["kind"].as_str().unwrap_or("claude");
+                let worktree = raw["worktree_path"].as_str().map(std::path::Path::new);
+                rimz::harness::launch::decode_exec_request(kind, worktree, &payload).unwrap()
+            })
+            .collect();
+        assert_eq!(requests.len(), 2, "{phase}: {trace_text}");
+        let mut roles: Vec<_> = requests
+            .iter()
+            .map(|req| req.identity.params.role.as_deref().unwrap_or_default())
+            .collect();
+        roles.sort_unstable();
+        assert_eq!(roles, ["home_helper", "home_lead"], "{phase}: {requests:?}");
+        for req in &requests {
+            assert_eq!(req.kind.as_str(), "claude", "{phase}: {req:?}");
+            assert!(req.machine_teams, "{phase}: {req:?}");
+            assert_eq!(
+                req.identity.params.automation,
+                Some(rimz::agents::Automation::Loop),
+                "{phase}: {req:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn home_workflow_booking_fires_and_resumes_home_workflow_while_repo_workflow_booking_stays_repo_first()
+ {
+    let env = live_room();
+    let marker = env.home_root.join("resume-marker");
+
+    let home_target = env.rimz_home().join("workflows/target_wf");
+    std::fs::create_dir_all(&home_target).unwrap();
+    std::fs::write(
+        home_target.join("workflow.js"),
+        format!(
+            "export const meta = {{ name: 'target_wf', description: 'home target' }}\n\
+             export default async function () {{\n\
+               await shell({{ command: 'test -f {:?}' }})\n\
+               return 'home-target'\n\
+             }}\n",
+            marker.display().to_string()
+        ),
+    )
+    .unwrap();
+
+    let repo_target = env.project_root.join(".rimz/workflows/target_wf");
+    std::fs::create_dir_all(&repo_target).unwrap();
+    std::fs::write(
+        repo_target.join("workflow.js"),
+        "export const meta = { name: 'target_wf', description: 'repo target' }\n\
+         export default async function () { return 'repo-target' }\n",
+    )
+    .unwrap();
+
+    let home_booker = env.rimz_home().join("workflows/home_booker");
+    std::fs::create_dir_all(&home_booker).unwrap();
+    std::fs::write(
+        home_booker.join("workflow.js"),
+        "export const meta = { name: 'home_booker', description: 'home booker' }\n\
+         export default async function () {\n\
+           return await schedule({\n\
+             name: 'home-wf-task',\n\
+             trigger: 'cron',\n\
+             value: '0 * * * *',\n\
+             tool: 'workflow',\n\
+             arguments: { name: 'target_wf' },\n\
+           })\n\
+         }\n",
+    )
+    .unwrap();
+
+    let repo_booker = env.project_root.join(".rimz/workflows/repo_booker");
+    std::fs::create_dir_all(&repo_booker).unwrap();
+    std::fs::write(
+        repo_booker.join("workflow.js"),
+        "export const meta = { name: 'repo_booker', description: 'repo booker' }\n\
+         export default async function () {\n\
+           return await schedule({\n\
+             name: 'repo-wf-task',\n\
+             trigger: 'cron',\n\
+             value: '0 * * * *',\n\
+             tool: 'workflow',\n\
+             arguments: { name: 'target_wf' },\n\
+           })\n\
+         }\n",
+    )
+    .unwrap();
+
+    loop_ok(&env, &["trust", "grant"]);
+
+    for wf in ["home_booker", "repo_booker"] {
+        let started = env
+            .rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "run", wf])
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{wf}: {started:?}");
+        let run_id = String::from_utf8_lossy(&started.stdout)
+            .split_whitespace()
+            .find(|word| word.starts_with("wf_"))
+            .unwrap()
+            .to_owned();
+        let waited = env
+            .rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "wait", &run_id, "--timeout", "60s"])
+            .output()
+            .unwrap();
+        assert!(waited.status.success(), "{wf}: {waited:?}");
+        #[cfg(target_os = "linux")]
+        crate::common::wait::wait_for_workflow_run_to_exit(&env, &run_id);
+    }
+
+    let loop_toml = std::fs::read_to_string(env.rimz_home().join("loop.toml")).unwrap();
+    let parsed: rimz::config::LoopConfig = toml::from_str(&loop_toml).unwrap();
+    assert_eq!(
+        parsed.tasks.0["home-wf-task"].booked_tier,
+        Some(rimz::agents::WorkflowTier::Machine)
+    );
+    assert_eq!(parsed.tasks.0["repo-wf-task"].booked_tier, None);
+
+    let before_home = run_mark(&env, "home-wf-task");
+    loop_ok(&env, &["loop", "run", "home-wf-task"]);
+    let home_report = wait_for_loop_report_after(&env, "home-wf-task", before_home);
+    assert_eq!(home_report.result, LoopRunResult::Failed, "{home_report:?}");
+    let home_run_id = home_report.run_id.as_deref().unwrap();
+    #[cfg(target_os = "linux")]
+    crate::common::wait::wait_for_workflow_run_to_exit(&env, home_run_id);
+
+    let state = env.state_path_for(&env.project_root);
+    let read_tier = |run_id: &str| -> Option<rimz::agents::WorkflowTier> {
+        let id: rimz::ids::WorkflowRunId = run_id.parse().unwrap();
+        let paths = state.workflow_run(&id);
+        let record: rimz::store::workflow_run::Record =
+            serde_json::from_slice(&std::fs::read(&paths.record).unwrap()).unwrap();
+        let sealed: rimz::store::workflow_run::Sealed = serde_json::from_slice(
+            &std::fs::read(
+                paths
+                    .home
+                    .join("files")
+                    .join(record.files.to_string())
+                    .join("root")
+                    .join("read.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        sealed.tier
+    };
+    assert_eq!(
+        read_tier(home_run_id),
+        Some(rimz::agents::WorkflowTier::Machine)
+    );
+
+    std::fs::write(&marker, "ok").unwrap();
+    let resumed = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "resume", home_run_id])
+        .output()
+        .unwrap();
+    assert!(
+        resumed.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let waited = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "wait", home_run_id, "--timeout", "60s"])
+        .output()
+        .unwrap();
+    assert!(waited.status.success(), "{waited:?}");
+    #[cfg(target_os = "linux")]
+    crate::common::wait::wait_for_workflow_run_to_exit(&env, home_run_id);
+
+    let shown: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "show", home_run_id, "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        shown["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "home-target" }),
+        "{shown:#}"
+    );
+    assert_eq!(
+        read_tier(home_run_id),
+        Some(rimz::agents::WorkflowTier::Machine)
+    );
+
+    let before_repo = run_mark(&env, "repo-wf-task");
+    loop_ok(&env, &["loop", "run", "repo-wf-task"]);
+    let repo_report = wait_for_loop_report_after(&env, "repo-wf-task", before_repo);
+    assert_eq!(
+        repo_report.result,
+        LoopRunResult::Completed,
+        "{repo_report:?}"
+    );
+    let repo_run_id = repo_report.run_id.as_deref().unwrap();
+    let repo_shown: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "show", repo_run_id, "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        repo_shown["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": "repo-target" }),
+        "{repo_shown:#}"
+    );
+    assert_eq!(
+        read_tier(repo_run_id),
+        Some(rimz::agents::WorkflowTier::Repo)
+    );
+}
+
 /// An agent fire with `-p` returns once its supervised run is published and is recorded as any
 /// agent fire is: one `launched` row without a run id, written then. The run's own end, a
 /// failure included, changes neither the row nor the task's strikes.

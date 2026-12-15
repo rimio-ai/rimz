@@ -451,10 +451,14 @@ impl<'a> LaunchCompactPolicy<'a> {
             .iter()
             .filter(|(team, _)| team.as_deref().or(self.team) == seat.team)
             .map(|(_, profile)| profile.as_deref());
-        let teams = self.effective.teams_for_cohort(
-            seat.team,
-            std::iter::once(seat.profile).chain(cohort_profiles),
-        );
+        let teams = if cell.machine_teams {
+            &self.effective.machine_teams
+        } else {
+            self.effective.teams_for_cohort(
+                seat.team,
+                std::iter::once(seat.profile).chain(cohort_profiles),
+            )
+        };
         let Some(line) = seat.smart_compact(
             teams,
             &self.effective.profiles,
@@ -695,6 +699,7 @@ pub struct ResumeLaunchPosture {
     /// The relaunch degraded to a bare posture, so exec-time compilation skips the saved
     /// profile's env and applies only the final kind's harness base env.
     pub degraded_to_bare: bool,
+    pub machine_teams: bool,
 }
 
 impl ResumeLaunchPosture {
@@ -722,6 +727,7 @@ impl ResumeLaunchPosture {
             tools: self.tools,
             discarded_legacy_agent: self.discarded_legacy_agent,
             degraded_to_bare: self.degraded_to_bare,
+            machine_teams: self.machine_teams,
             tier_passes: Vec::new(),
             variant: None,
             launch: crate::agents::LaunchParams {
@@ -778,6 +784,7 @@ impl ResumeLaunchPosture {
             reminder_section,
             discarded_legacy_agent: self.discarded_legacy_agent.clone(),
             degraded_to_bare: self.degraded_to_bare,
+            machine_teams: self.machine_teams,
             ..crate::harness::launch::ExecRequest::bare_launch(kind, Vec::new())
         }
     }
@@ -813,6 +820,7 @@ impl From<&AgentCell> for ResumeLaunchPosture {
             budget: cell.launch.budget.clone(),
             discarded_legacy_agent: cell.discarded_legacy_agent.clone(),
             degraded_to_bare: cell.degraded_to_bare,
+            machine_teams: cell.machine_teams,
         }
     }
 }
@@ -1041,11 +1049,19 @@ impl<'a> EmbeddedAdmission<'a> {
         }
     }
 
-    fn allows_repo(self, launch: &crate::config::effective::LaunchAgents) -> bool {
+    pub(crate) fn allows_repo(self, launch: &crate::config::effective::LaunchAgents) -> bool {
         match self {
             Self::None | Self::Inspect => true,
             Self::Workflow(workflow) => launch.is_repo_workflow(workflow),
             Self::Machine | Self::Any => false,
+        }
+    }
+
+    fn uses_machine_teams(self, launch: &crate::config::effective::LaunchAgents) -> bool {
+        match self {
+            Self::Machine => true,
+            Self::Workflow(workflow) => !launch.is_repo_workflow(workflow),
+            Self::None | Self::Inspect | Self::Any => false,
         }
     }
 
@@ -1468,7 +1484,7 @@ fn resolve_launch_inner(
         launch.block_failed_team_with_repo(raw, include_repo)?;
     }
     let profiles = launch.profiles_for(scope);
-    let layout = match crate::harness::spec::resolve_spec_in_scope(
+    let mut layout = match crate::harness::spec::resolve_spec_in_scope(
         spec_ref,
         profiles,
         &launch.profiles,
@@ -1545,6 +1561,15 @@ fn resolve_launch_inner(
             spec.unwrap_or_default().trim()
         ))
         .into());
+    }
+    if embedded.uses_machine_teams(launch) {
+        for column in &mut layout.columns {
+            for cell in &mut column.rows {
+                if let Cell::Agent(agent) = cell {
+                    agent.machine_teams = true;
+                }
+            }
+        }
     }
     let team_name = spec_ref
         .and_then(|spec| crate::harness::spec::spec_team(spec, teams))

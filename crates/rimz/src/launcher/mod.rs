@@ -179,6 +179,7 @@ pub struct LayoutLaunch {
     pub loop_booked_by: Vec<crate::agents::LaunchedBy>,
     pub loop_on: Option<crate::config::CheckOn>,
     pub loop_fire: Option<crate::ids::FireId>,
+    pub loop_booked_tier: Option<crate::agents::WorkflowTier>,
     /// `--subagent-profile`: resolve the spec, one `subagents/` profile name, from that table
     /// and record the scope on the launched agent, which stays top-level.
     pub subagent_profile: bool,
@@ -562,6 +563,23 @@ pub fn prepare_layout(
     prepare_layout_with_clock(request, interaction, &start_gate::SystemClock)
 }
 
+pub(super) fn layout_embedded<'a>(
+    args: &'a LayoutRequest,
+    effective: &crate::config::effective::LaunchAgents,
+) -> Result<crate::harness::plan::EmbeddedAdmission<'a>> {
+    if args
+        .launch
+        .loop_booked_tier
+        .is_some_and(|tier| !tier.allows_repo())
+    {
+        return Ok(crate::harness::plan::EmbeddedAdmission::Machine);
+    }
+    Ok(workflow_host::step_admission(
+        &args.workflow_scope,
+        effective,
+    )?)
+}
+
 fn prepare_layout_with_clock(
     mut request: LayoutRequest,
     interaction: &mut dyn Interaction,
@@ -630,7 +648,7 @@ fn prepare_layout_with_clock(
         .as_deref()
         .map(LaneName::dashed)
         .or_else(|| default_lane.clone());
-    let embedded = workflow_host::step_admission(&args.workflow_scope, &effective)?;
+    let embedded = layout_embedded(&args, &effective)?;
     if args.launch.subagent_profile {
         crate::harness::plan::check_subagent_profile_spec(
             &effective,
@@ -1307,7 +1325,7 @@ fn resident_leader(request: &LayoutRequest, leader: &LeaderRun) -> bool {
     let Ok(effective) = crate::config::effective::load(&request.context.machine, root) else {
         return false;
     };
-    let Ok(embedded) = workflow_host::step_admission(&request.workflow_scope, &effective) else {
+    let Ok(embedded) = layout_embedded(request, &effective) else {
         return false;
     };
     crate::harness::plan::resolve_launch(
@@ -1923,6 +1941,7 @@ fn check_cell(
         .clone_from(&cell.rimz_capabilities);
     request.isolation_default = cell.isolation_default;
     request.degraded_to_bare = cell.degraded_to_bare;
+    request.machine_teams = cell.machine_teams;
     request.action = match start {
         CellStart::Pick => crate::harness::launch::ExecAction::Pick {
             extra_args: cell.args.clone(),
@@ -2264,7 +2283,7 @@ fn launch_resume_layout(
         let embedded = if cohort_machine_embedded {
             crate::harness::plan::EmbeddedAdmission::Machine
         } else {
-            workflow_host::step_admission(&args.workflow_scope, effective)?
+            layout_embedded(args, effective)?
         };
         let has_loop_fire = args.launch.loop_fire.is_some()
             || args

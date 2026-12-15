@@ -691,6 +691,7 @@ fn task_started_run_emits_workflow_start_on_the_launch_outcome_not_the_starting_
         facts: Value::Null,
         manual: false,
         booked_by: Vec::new(),
+        booked_tier: None,
         on: None,
     };
 
@@ -3911,4 +3912,275 @@ fn home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_rep
         },
         "doorway path caller must resolve granted repo w2_helper"
     );
+}
+
+#[test]
+fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let state = StatePaths::for_project_root(&project).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let _store = Store::open(state.clone(), runtime).unwrap();
+    let ws_record = crate::workspace::record::WorkspaceRecord {
+        layout: crate::disk::paths::WORKSPACE_LAYOUT,
+        workspace_id: state.workspace_id.clone(),
+        project_root: project.clone(),
+        worktree_root: Some(project.clone()),
+        session_name: "test-session".to_owned(),
+        root_class: crate::workspace::RootClass::Repo,
+        rimz_bin: None,
+        rimz_build: None,
+        host_pid_ns: None,
+        pins: Default::default(),
+        remote_control_off: Default::default(),
+        agent_shell: None,
+        terminal_path: None,
+        skipped: Vec::new(),
+        updated_at: Timestamp::now(),
+    };
+    crate::workspace::record::write(&state, &ws_record).unwrap();
+    let home = crate::disk::paths::rimz_home();
+    let _cleanup = PathCleanup(vec![
+        state.root.clone(),
+        home.join("agents/bt_worker.md"),
+        home.join("teams/bt_forge.md"),
+        home.join("workflows/bt_child"),
+        home.join("loop.toml"),
+    ]);
+
+    write_fixture_file(
+        &home,
+        "agents/bt_worker.md",
+        "---\ndescription: Home worker\nharness: claude\n---\nHome worker.\n",
+    );
+    write_fixture_file(
+        &home,
+        "teams/bt_forge.md",
+        "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: bt_worker\n    owns: [HomeStage]\n---\nHome forge.\n",
+    );
+    write_fixture_file(
+        &home,
+        "workflows/bt_child/workflow.js",
+        "export const meta = { name: 'bt_child', description: 'home child', args: '{ homeOnly: string }' }\n\
+         export default async function () { return 'home' }\n",
+    );
+
+    write_fixture_file(
+        &project,
+        ".rimz/agents/bt_worker.md",
+        "---\ndescription: Repo worker\nharness: codex\n---\nRepo worker.\n",
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/teams/bt_forge.md",
+        "---\ndescription: Repo forge\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: bt_worker\n    owns: [RepoStage]\n---\nRepo forge.\n",
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/bt_child/workflow.js",
+        "export const meta = { name: 'bt_child', description: 'repo child', args: '{ repoOnly: string }' }\n\
+         export default async function () { return 'repo' }\n",
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/agents/bt_repo_only_agent.md",
+        "---\ndescription: Repo only agent\nharness: codex\n---\nRepo only.\n",
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/teams/bt_repo_only_team.md",
+        "---\ndescription: Repo only team\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: bt_repo_only_agent\n    owns: [Build]\n---\nRepo only team.\n",
+    );
+    write_fixture_file(
+        &project,
+        ".rimz/workflows/bt_repo_only_wf/workflow.js",
+        "export const meta = { name: 'bt_repo_only_wf', description: 'repo only wf' }\n\
+         export default async function () { return 'repo-only' }\n",
+    );
+
+    let run_id = WorkflowRunId::new();
+    let run_paths = state.workflow_run(&run_id);
+    std::fs::create_dir_all(&run_paths.home).unwrap();
+    let record = Record::sample(run_id.clone(), &project);
+    std::fs::write(&run_paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
+    let room = WorkflowRoom::new(&state, &run_id);
+
+    let path_under_machine = StepScope::PathUnder {
+        name: "bt_owner".to_owned(),
+        tier: WorkflowTier::Machine,
+    };
+    let wf_machine = machine_scope("bt_owner");
+    let wf_repo = repo_scope("bt_repo_owner");
+
+    for (scope, prefix) in [(&wf_machine, "m-wf"), (&path_under_machine, "m-path")] {
+        let standing = serde_json::json!({
+            "name": format!("{prefix}-agent"),
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": { "profile": "bt_worker", "prompt": "go" },
+        });
+        let res = room.book(&run_id, &standing, &project, scope);
+        assert!(
+            res.is_ok(),
+            "held repo agent must not refuse machine booking ({prefix}): {res:?}"
+        );
+
+        let ephemeral_team = serde_json::json!({
+            "name": format!("{prefix}-team"),
+            "trigger": "at",
+            "value": "5m",
+            "worktree": "wt-team",
+            "tool": "team",
+            "arguments": { "team": "bt_forge", "prompt": "go" },
+        });
+        let res = room.book(&run_id, &ephemeral_team, &project, scope);
+        assert!(
+            res.is_ok(),
+            "held repo team must not refuse machine booking ({prefix}): {res:?}"
+        );
+
+        let wf_ok = serde_json::json!({
+            "name": format!("{prefix}-wf"),
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "workflow",
+            "arguments": { "name": "bt_child", "args": { "homeOnly": "yes" } },
+        });
+        let res = room.book(&run_id, &wf_ok, &project, scope);
+        assert!(
+            res.is_ok(),
+            "held repo workflow must not refuse machine booking ({prefix}): {res:?}"
+        );
+
+        let wf_bad_args = serde_json::json!({
+            "name": format!("{prefix}-wf-bad"),
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "workflow",
+            "arguments": { "name": "bt_child", "args": { "repoOnly": "wrong" } },
+        });
+        let err = room
+            .book(&run_id, &wf_bad_args, &project, scope)
+            .unwrap_err();
+        assert!(
+            err.contains("homeOnly"),
+            "machine booking must validate meta.args against home workflow: {err}"
+        );
+    }
+
+    let loop_toml = std::fs::read_to_string(home.join("loop.toml")).unwrap();
+    assert!(
+        loop_toml.contains("booked-tier = \"machine\""),
+        "{loop_toml}"
+    );
+    let instances_raw =
+        std::fs::read_to_string(state.root.join("records/loop-instances.json")).unwrap();
+    assert!(
+        instances_raw.contains("\"booked-tier\"") && instances_raw.contains("\"machine\""),
+        "{instances_raw}"
+    );
+    let initial_catalog =
+        crate::harness::schedule::catalog::TaskCatalog::load(Some(&project)).unwrap();
+    for key in ["m-wf-team", "m-path-team"] {
+        assert_eq!(
+            initial_catalog.visible()[key].entry().booked_tier,
+            Some(WorkflowTier::Machine),
+            "{key}"
+        );
+    }
+
+    for scope in [&wf_repo, &StepScope::Doorway] {
+        for obj in [
+            serde_json::json!({
+                "name": "held-agent",
+                "trigger": "cron",
+                "value": "0 * * * *",
+                "tool": "agent",
+                "arguments": { "profile": "bt_worker", "prompt": "go" },
+            }),
+            serde_json::json!({
+                "name": "held-team",
+                "trigger": "cron",
+                "value": "0 * * * *",
+                "worktree": "wt-team",
+                "tool": "team",
+                "arguments": { "team": "bt_forge", "prompt": "go" },
+            }),
+            serde_json::json!({
+                "name": "held-wf",
+                "trigger": "cron",
+                "value": "0 * * * *",
+                "tool": "workflow",
+                "arguments": { "name": "bt_child", "args": { "repoOnly": "yes" } },
+            }),
+        ] {
+            let err = room.book(&run_id, &obj, &project, scope).unwrap_err();
+            assert!(
+                err.contains("rimz trust grant"),
+                "repo/doorway booking must refuse held repo namesake ({scope:?}): {err}"
+            );
+        }
+    }
+
+    crate::trust::grant_with_roots(&project, &home).unwrap();
+
+    for (tool, worktree, arguments) in [
+        (
+            "agent",
+            None,
+            serde_json::json!({ "profile": "bt_repo_only_agent", "prompt": "go" }),
+        ),
+        (
+            "team",
+            Some("wt-team"),
+            serde_json::json!({ "team": "bt_repo_only_team", "prompt": "go" }),
+        ),
+        (
+            "workflow",
+            None,
+            serde_json::json!({ "name": "bt_repo_only_wf" }),
+        ),
+    ] {
+        let mut obj = serde_json::json!({
+            "name": format!("m-repo-only-{tool}"),
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": tool,
+            "arguments": arguments,
+        });
+        if let Some(worktree) = worktree {
+            obj["worktree"] = serde_json::json!(worktree);
+        }
+        assert!(
+            room.book(&run_id, &obj, &project, &wf_machine).is_err(),
+            "machine booking must fail on granted repo-only {tool}"
+        );
+    }
+
+    for (scope, name) in [
+        (&wf_repo, "repo-wf-ok"),
+        (&StepScope::Doorway, "doorway-wf-ok"),
+    ] {
+        let obj = serde_json::json!({
+            "name": name,
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "workflow",
+            "arguments": { "name": "bt_child", "args": { "repoOnly": "yes" } },
+        });
+        room.book(&run_id, &obj, &project, scope).unwrap();
+    }
+    let catalog = crate::harness::schedule::catalog::TaskCatalog::load(Some(&project)).unwrap();
+    for name in ["repo-wf-ok", "doorway-wf-ok"] {
+        assert_eq!(catalog.visible()[name].entry().booked_tier, None, "{name}");
+    }
+    for name in ["m-wf-agent", "m-wf-wf", "m-path-agent", "m-path-wf"] {
+        assert_eq!(
+            catalog.visible()[name].entry().booked_tier,
+            Some(WorkflowTier::Machine),
+            "{name}"
+        );
+    }
 }

@@ -497,6 +497,7 @@ fn drop_room_identity_removes_every_inherited_room_and_waker_key() {
         ("RIMZ_LOOP_FIRE", "fire_0190b8172c0070008000000000000009"),
         ("RIMZ_LOOP_TRIGGER", "foreign trigger"),
         ("RIMZ_LOOP_BOOKED_BY", "[]"),
+        ("RIMZ_LOOP_BOOKED_TIER", "machine"),
         ("RIMZ_LOOP_ON", "{}"),
         ("RIMZ_RUN_ID", "run_stale"),
         ("RIMZ_TEAM", "forge"),

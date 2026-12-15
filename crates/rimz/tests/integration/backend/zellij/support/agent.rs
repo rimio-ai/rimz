@@ -40,6 +40,7 @@ pub(in crate::backend::zellij) fn zellij_agent_exec_command(
         system_prompt_file: None,
         append_system_prompt_files: Vec::new(),
         team_prompt: None,
+        machine_teams: false,
         skills: None,
         seat_consensus_skill: false,
         mcps: None,

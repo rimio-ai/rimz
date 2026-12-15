@@ -24,12 +24,24 @@ use crate::{ResolvedWorkspace, StatePaths, Store};
 
 /// The refusal for a name no installed workflow holds.
 pub fn not_deployed(name: &Path) -> String {
+    not_deployed_with_repo(name, true)
+}
+
+fn not_deployed_with_repo(name: &Path, allow_repo: bool) -> String {
     let home = paths::workflows_dir_under(&paths::agents_home());
-    format!(
-        "{}: no workflow of that name in .rimz/workflows/, {}, or an installed pack",
-        name.display(),
-        home.display()
-    )
+    if allow_repo {
+        format!(
+            "{}: no workflow of that name in .rimz/workflows/, {}, or an installed pack",
+            name.display(),
+            home.display()
+        )
+    } else {
+        format!(
+            "{}: no workflow of that name in {} or an installed pack",
+            name.display(),
+            home.display()
+        )
+    }
 }
 
 pub fn refuse_unwritable_home(action: &str) -> Result<()> {
@@ -301,12 +313,24 @@ pub fn refuse_embedded_trees(dir: &Path, installed_name: Option<&str>) -> Result
 
 /// Check `args` against the installed workflow `name`'s `meta.args` schema at `project_root`
 /// without running QuickJS, for booking-time checks (`schedule` and `rimz loop add --workflow`).
-pub fn check_installed_args(name: &str, args: Option<&Value>, project_root: &Path) -> Result<()> {
+pub fn check_installed_args(
+    name: &str,
+    args: Option<&Value>,
+    project_root: &Path,
+    allow_repo: bool,
+) -> Result<()> {
     let target = Path::new(name);
     let lookup = crate::config::effective::installed_workflow_name(target)
-        .ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
-    let dir =
-        installed_dir(lookup, project_root)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
+        .ok_or_else(|| anyhow!("{}", not_deployed_with_repo(target, allow_repo)))?;
+    let dir = resolve_installed_name_with_roots(
+        lookup,
+        project_root,
+        &paths::rimz_home(),
+        &paths::agents_home(),
+        allow_repo,
+    )?
+    .map(|resolved| resolved.dir)
+    .ok_or_else(|| anyhow!("{}", not_deployed_with_repo(target, allow_repo)))?;
     let meta = read_dir_meta(&dir)?;
     if let Some(refusal) = meta.args_refusal(args) {
         bail!("{refusal}");
@@ -315,9 +339,23 @@ pub fn check_installed_args(name: &str, args: Option<&Value>, project_root: &Pat
 }
 
 pub fn resolve_target(target: &Path, project_root: &Path) -> Result<Origin> {
+    resolve_target_with_repo(target, project_root, true)
+}
+
+fn resolve_target_with_repo(
+    target: &Path,
+    project_root: &Path,
+    allow_repo: bool,
+) -> Result<Origin> {
     if let Some(name) = crate::config::effective::installed_workflow_name(target) {
-        let resolved = resolve_installed_name(name, project_root)?
-            .ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
+        let resolved = resolve_installed_name_with_roots(
+            name,
+            project_root,
+            &paths::rimz_home(),
+            &paths::agents_home(),
+            allow_repo,
+        )?
+        .ok_or_else(|| anyhow!("{}", not_deployed_with_repo(target, allow_repo)))?;
         require_script(&resolved.dir)?;
         return Ok(Origin::Name(name.to_owned()));
     }
@@ -346,6 +384,7 @@ pub enum StartBy {
         manual: bool,
         booked_by: Vec<crate::agents::LaunchedBy>,
         on: Option<crate::config::CheckOn>,
+        booked_tier: Option<crate::agents::WorkflowTier>,
     },
 }
 
@@ -389,7 +428,11 @@ pub fn start(
                      nothing was started"
                 );
             }
-            (parent.starter, depth, Some(run))
+            let mut starter = parent.starter;
+            if let Starter::Task { booked_tier, .. } = &mut starter {
+                *booked_tier = None;
+            }
+            (starter, depth, Some(run))
         }
         StartBy::Task {
             task,
@@ -399,6 +442,7 @@ pub fn start(
             manual,
             booked_by,
             on,
+            booked_tier,
         } => (
             Starter::Task {
                 task,
@@ -408,6 +452,7 @@ pub fn start(
                 manual,
                 booked_by,
                 on,
+                booked_tier: booked_tier.filter(|tier| !tier.allows_repo()),
             },
             0,
             None,
@@ -432,7 +477,11 @@ pub fn start(
             )
         }
     };
-    let origin = resolve_target(request.target, &request.workspace.project_root)?;
+    let origin = resolve_target_with_repo(
+        request.target,
+        &request.workspace.project_root,
+        starter.allows_repo(),
+    )?;
     if !matches!(starter, Starter::Hand) && !matches!(origin, Origin::Name(_)) {
         let who = if matches!(starter, Starter::Task { .. }) {
             "a loop task"

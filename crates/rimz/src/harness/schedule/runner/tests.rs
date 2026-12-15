@@ -1599,6 +1599,132 @@ fn hand_started_run_matches_symlink_alias_to_trusted_repo_workflow_only() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn machine_booked_workflow_task_matches_home_hand_run_and_ignores_repo_hand_run() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let state = StatePaths::for_project_root(&root).unwrap();
+    let home = crate::disk::paths::agents_home();
+    let home_dir = home.join("workflows/bt_overlap_deploy");
+    let home_alias = home.join("workflows/bt_overlap_alias");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::write(
+        home_dir.join("workflow.js"),
+        "export const meta = { name: 'bt_overlap_deploy', description: 'home' }\nexport default () => 1\n",
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&home_alias);
+    std::os::unix::fs::symlink(&home_dir, &home_alias).unwrap();
+
+    let repo_dir = root.join(".rimz/workflows/bt_overlap_deploy");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::write(
+        repo_dir.join("workflow.js"),
+        "export const meta = { name: 'bt_overlap_deploy', description: 'repo' }\nexport default () => 2\n",
+    )
+    .unwrap();
+    crate::trust::grant(&root).unwrap();
+
+    let repo_run = crate::store::workflow_run::Record {
+        origin: crate::store::workflow_run::Origin::Name("bt_overlap_deploy".to_owned()),
+        ..crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), &root)
+    };
+    let repo_paths = state.workflow_run(&repo_run.id);
+    let repo_sealed_dir = repo_paths.files(repo_run.files).join("root");
+    std::fs::create_dir_all(&repo_sealed_dir).unwrap();
+    std::fs::write(&repo_paths.record, serde_json::to_vec(&repo_run).unwrap()).unwrap();
+    let repo_sealed = crate::store::workflow_run::Sealed {
+        name: "bt_overlap_deploy".to_owned(),
+        origin_dir: Some(repo_dir.canonicalize().unwrap()),
+        directory: true,
+        sealed_root: Some("root".to_owned()),
+        sealed_rel: None,
+        tier: Some(crate::agents::WorkflowTier::Repo),
+        refusal: None,
+    };
+    std::fs::write(
+        repo_sealed_dir.join("read.json"),
+        serde_json::to_vec(&repo_sealed).unwrap(),
+    )
+    .unwrap();
+
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let machine_fire = launch_fire(
+        &root,
+        &catalog,
+        TaskEntry {
+            kind: Some(LaunchKind::Workflow),
+            target: Some("bt_overlap_deploy".to_owned()),
+            booked_tier: Some(crate::agents::WorkflowTier::Machine),
+            ..TaskEntry::default()
+        },
+        LoopRunMode::Scheduled,
+    );
+    let doorway_fire = launch_fire(
+        &root,
+        &catalog,
+        TaskEntry {
+            kind: Some(LaunchKind::Workflow),
+            target: Some("bt_overlap_deploy".to_owned()),
+            ..TaskEntry::default()
+        },
+        LoopRunMode::Scheduled,
+    );
+
+    assert_eq!(
+        machine_fire
+            .core
+            .hand_started_run(&state, "bt_overlap_deploy")
+            .unwrap()
+            .map(|found| found.id),
+        None
+    );
+    assert_eq!(
+        doorway_fire
+            .core
+            .hand_started_run(&state, "bt_overlap_deploy")
+            .unwrap()
+            .map(|found| found.id),
+        Some(repo_run.id)
+    );
+
+    let home_run = crate::store::workflow_run::Record {
+        origin: crate::store::workflow_run::Origin::Name("bt_overlap_alias".to_owned()),
+        ..crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), &root)
+    };
+    let home_paths = state.workflow_run(&home_run.id);
+    let home_sealed_dir = home_paths.files(home_run.files).join("root");
+    std::fs::create_dir_all(&home_sealed_dir).unwrap();
+    std::fs::write(&home_paths.record, serde_json::to_vec(&home_run).unwrap()).unwrap();
+    let home_sealed = crate::store::workflow_run::Sealed {
+        name: "bt_overlap_alias".to_owned(),
+        origin_dir: Some(home_dir.canonicalize().unwrap()),
+        directory: true,
+        sealed_root: None,
+        sealed_rel: None,
+        tier: Some(crate::agents::WorkflowTier::Machine),
+        refusal: None,
+    };
+    std::fs::write(
+        home_sealed_dir.join("read.json"),
+        serde_json::to_vec(&home_sealed).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        machine_fire
+            .core
+            .hand_started_run(&state, "bt_overlap_deploy")
+            .unwrap()
+            .map(|found| found.id),
+        Some(home_run.id)
+    );
+    let _ = std::fs::remove_file(&home_alias);
+    let _ = std::fs::remove_dir_all(&home_dir);
+}
+
 /// A delivery fire through `prepare`, its row a `wait` with `entry`'s triggers.
 fn delivery_fire<'a>(
     root: &Path,
@@ -2518,6 +2644,7 @@ fn dead_mark_with_live_workflow_run_backfills_run_and_holds_next_tick() {
         facts: serde_json::Value::Null,
         manual: false,
         booked_by: Vec::new(),
+        booked_tier: None,
         on: None,
     };
     run.report = true;

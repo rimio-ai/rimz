@@ -4325,6 +4325,7 @@ fn restore_resume_cell(
     cell.isolation_default = posture.isolation_default;
     cell.discarded_legacy_agent = posture.discarded_legacy_agent;
     cell.degraded_to_bare = posture.degraded_to_bare;
+    cell.machine_teams |= posture.machine_teams;
     cell.launch.model = posture.model;
     cell.launch.effort = posture.effort;
     cell.launch.fast = posture.fast;

@@ -528,7 +528,49 @@ subscribe = [{ signal = "ci.failed", match = { branch = "feature" }, prompt = "r
                 first.contains("booked-by") && first.contains("launch_user_shell"),
                 "{first}"
             );
+            assert!(!first.contains("booked-tier"), "{first}");
         }
+    }
+
+    #[test]
+    fn booked_tier_round_trips_machine_only_and_omits_default_tiers() {
+        use crate::agents::WorkflowTier;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = TaskEntry {
+            kind: Some(crate::config::LaunchKind::Agent),
+            target: Some("worker".to_owned()),
+            args: vec!["--prompt=go".to_owned()],
+            cron: Some("0 * * * *".to_owned()),
+            root: dir.path().to_path_buf(),
+            ..TaskEntry::default()
+        };
+        for tier in [None, Some(WorkflowTier::Doorway), Some(WorkflowTier::Repo)] {
+            let row = TaskEntry {
+                booked_tier: tier,
+                ..base.clone()
+            };
+            assert!(row.allows_repo(), "{tier:?}");
+            for (first, again) in rewritten(&row) {
+                assert_eq!(first, again);
+                assert!(!first.contains("booked-tier"), "{tier:?}: {first}");
+            }
+        }
+        let machine = TaskEntry {
+            booked_tier: Some(WorkflowTier::Machine),
+            ..base
+        };
+        assert!(!machine.allows_repo());
+        for (first, again) in rewritten(&machine) {
+            assert_eq!(first, again);
+            assert!(first.contains("booked-tier") && first.contains("machine"));
+        }
+        let table = task_entry_table(&machine, true).unwrap();
+        let toml_rt: TaskEntry = toml_edit::de::from_document(DocumentMut::from(table)).unwrap();
+        let json_rt: TaskEntry =
+            serde_json::from_str(&serde_json::to_string(&machine).unwrap()).unwrap();
+        assert_eq!(toml_rt.booked_tier, Some(WorkflowTier::Machine));
+        assert_eq!(json_rt.booked_tier, Some(WorkflowTier::Machine));
     }
 
     #[test]
@@ -569,6 +611,7 @@ subscribe = [{ signal = "ci.failed", match = { branch = "feature" }, prompt = "r
             overlap: None,
             overlap_limit: None,
             booked_by: Vec::new(),
+            booked_tier: None,
             refused: None,
         };
 

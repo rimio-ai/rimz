@@ -137,7 +137,13 @@ pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> R
     ));
     let checkout = input.checkout.clone();
     let first = files::generation(&staged, 1);
-    let root = files::seal_root(&first, &input.origin, &checkout, &**room);
+    let root = files::seal_root(
+        &first,
+        &input.origin,
+        &checkout,
+        &**room,
+        input.starter.allows_repo(),
+    );
     let root = root.and_then(|()| {
         if input.check_loads {
             files::check_loads(&first)?;
@@ -326,12 +332,18 @@ pub(crate) fn resume(
         ".{files}.{}.staging",
         uuid::Uuid::now_v7().simple()
     ));
-    let planned = files::seal_root(&staged, &record.origin, &record.checkout, &**room)
-        .and_then(|()| pass::kept_lines(&run, &record, &staged))
-        .and_then(|kept| {
-            crate::disk::atomic::sync_tree(&staged)?;
-            Ok(kept)
-        });
+    let planned = files::seal_root(
+        &staged,
+        &record.origin,
+        &record.checkout,
+        &**room,
+        record.starter.allows_repo(),
+    )
+    .and_then(|()| pass::kept_lines(&run, &record, &staged))
+    .and_then(|kept| {
+        crate::disk::atomic::sync_tree(&staged)?;
+        Ok(kept)
+    });
     let kept = match planned {
         Ok(kept) => kept,
         Err(error) => {

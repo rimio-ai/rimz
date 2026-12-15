@@ -908,12 +908,21 @@ impl Room for WorkflowRoom {
                 Ok((effective, machine.agents.commands.clone()))
             })?;
         }
+        let booked_tier = match scope {
+            StepScope::Workflow { tier, .. } | StepScope::PathUnder { tier, .. }
+                if !tier.allows_repo() =>
+            {
+                Some(*tier)
+            }
+            _ => None,
+        };
         crate::mcp_tools::book_for_run(
             &self.state,
             &record.checkout,
             base,
             &record.starter,
             object.clone(),
+            booked_tier,
         )
     }
 

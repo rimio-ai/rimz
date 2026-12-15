@@ -15,7 +15,8 @@ use anyhow::{Context, Result};
 use super::TaskLaunch;
 use crate::agents::LaunchedBy;
 use crate::harness::loop_task::{
-    LOOP_BOOKED_BY_ENV, LOOP_FIRE_ENV, LOOP_ON_ENV, LOOP_TASK_ENV, LOOP_TRIGGER_ENV,
+    LOOP_BOOKED_BY_ENV, LOOP_BOOKED_TIER_ENV, LOOP_FIRE_ENV, LOOP_ON_ENV, LOOP_TASK_ENV,
+    LOOP_TRIGGER_ENV,
 };
 use crate::ids::{FireId, RunId, WorkflowRunId};
 
@@ -41,6 +42,7 @@ pub(super) struct Request<'a> {
     pub(super) trigger: &'a str,
     pub(super) booked_by: &'a [LaunchedBy],
     pub(super) on: Option<crate::config::CheckOn>,
+    pub(super) booked_tier: Option<crate::agents::WorkflowTier>,
     /// A workflow fire's starter, handed over as `--loop-fire-json`.
     pub(super) start: Option<&'a crate::store::workflow_run::Starter>,
 }
@@ -108,6 +110,14 @@ pub(super) fn spawn(request: &Request<'_>) -> Result<Spawned> {
     match request.on.map(|on| serde_json::to_string(&on)) {
         Some(Ok(on)) => command.env(LOOP_ON_ENV, on),
         _ => command.env_remove(LOOP_ON_ENV),
+    };
+    match request
+        .booked_tier
+        .filter(|tier| !tier.allows_repo())
+        .map(|tier| serde_json::to_string(&tier))
+    {
+        Some(Ok(tier)) => command.env(LOOP_BOOKED_TIER_ENV, tier),
+        _ => command.env_remove(LOOP_BOOKED_TIER_ENV),
     };
     #[cfg(unix)]
     {

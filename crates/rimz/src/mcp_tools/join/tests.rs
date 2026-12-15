@@ -391,6 +391,7 @@ fn deadline_hint_predicates_cover_every_kind_and_edge_case() {
             kind: claude.clone(),
             agent_id: AgentSessionId::from(to),
         }],
+        booked_tier: None,
         on,
     };
     assert!(workflow_reports_to_caller(

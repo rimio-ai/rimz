@@ -107,6 +107,7 @@ fn resumed_child_reuses_newest_run_and_preserves_keep_and_lineage() {
                 system_prompt_file: posture.launch.system_prompt_file.clone(),
                 append_system_prompt_files: posture.launch.append_system_prompt_files.clone(),
                 team_prompt: posture.launch.team_prompt.clone(),
+                machine_teams: posture.launch.machine_teams,
                 skills: posture.launch.skills.clone(),
                 seat_consensus_skill: posture.launch.seat_consensus_skill,
                 mcps: None,

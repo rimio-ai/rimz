@@ -356,6 +356,7 @@ fn task_start(raw: &str) -> Result<StartBy> {
             manual,
             booked_by,
             on,
+            booked_tier,
         } => Ok(StartBy::Task {
             task,
             fire,
@@ -364,6 +365,7 @@ fn task_start(raw: &str) -> Result<StartBy> {
             manual,
             booked_by,
             on,
+            booked_tier,
         }),
         Starter::Hand | Starter::Agent { .. } => bail!("--loop-fire-json names no loop fire"),
     }
@@ -408,7 +410,7 @@ pub(super) fn check_loop_launch(
         );
     };
     let args = parse_args(args.as_deref())?;
-    workflow_start::check_installed_args(name, args.as_ref(), place.project_root)?;
+    workflow_start::check_installed_args(name, args.as_ref(), place.project_root, true)?;
     if worktree.is_some() && place.each_worktree {
         bail!("-w in the tail places the run, and --each-worktree places each fire");
     }

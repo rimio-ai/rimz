@@ -226,6 +226,7 @@ pub struct SupervisedRunRequest {
     /// The booking chain of the loop task whose check launched this run, stamped on its agent.
     pub loop_booked_by: Vec<crate::agents::LaunchedBy>,
     pub loop_on: Option<crate::config::CheckOn>,
+    pub loop_booked_tier: Option<crate::agents::WorkflowTier>,
     /// The step of a script's run this launch is made for, stamped on its run.
     pub workflow_step: Option<crate::store::workflow_run::Pin>,
     /// The composed or replayed reminder section every attempt's pane request carries.
@@ -285,6 +286,7 @@ impl SupervisedRunRequest {
             loop_fire: None,
             loop_booked_by: Vec::new(),
             loop_on: None,
+            loop_booked_tier: None,
             workflow_step: None,
             reminder_section: None,
             passthrough: Vec::new(),

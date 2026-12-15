@@ -1380,7 +1380,31 @@ impl LaunchAgents {
         self.check_target_runnable(scope, spec, commands, None)
     }
 
+    pub fn teams_with_repo(&self, include_repo: bool) -> &TeamsConfig {
+        if include_repo {
+            &self.teams
+        } else {
+            &self.machine_teams
+        }
+    }
+
     pub fn block_unavailable_team(&self, name: &str, commands: &CommandsConfig) -> Result<()> {
+        self.block_unavailable_team_with_repo(name, commands, true)
+    }
+
+    pub fn block_unavailable_team_with_repo(
+        &self,
+        name: &str,
+        commands: &CommandsConfig,
+        include_repo: bool,
+    ) -> Result<()> {
+        if !include_repo {
+            let team = name.split_once('.').map_or(name, |(team, _)| team);
+            if self.machine_teams.0.contains_key(team) {
+                return Ok(());
+            }
+            return self.block_failed_team_with_repo(name, false);
+        }
         self.check_team_runnable(name, commands, None)?;
         let team = name.split_once('.').map_or(name, |(team, _)| team);
         if self.teams.0.contains_key(team) {

@@ -2374,3 +2374,53 @@ return [zero.stdout, a.report, b.report]";
     drive(&h, world);
     assert_eq!(h.done(), json!(["zero\n", "L3 done", "L4 done"]));
 }
+
+#[test]
+fn machine_booked_task_starter_seals_machine_at_create_and_keeps_it_on_resume() {
+    use crate::agents::WorkflowTier;
+    use crate::store::workflow_run::{Sealed, Starter};
+
+    let h = Harness::new();
+    let home_dir = h.workflow("home-deploy", "throw new Error('from-home-once')");
+    let repo_dir = h.workflow("repo-deploy", "return 'from-repo'");
+    h.fake.install("deploy", &home_dir);
+    h.fake.install_repo("deploy", &repo_dir);
+
+    let mut input = h.input(Origin::Name("deploy".to_owned()));
+    input.starter = Starter::Task {
+        task: "nightly".to_owned(),
+        fire: crate::ids::FireId::new(&crate::ids::TaskId::new()),
+        evidence: None,
+        facts: serde_json::Value::Null,
+        manual: false,
+        booked_by: Vec::new(),
+        booked_tier: Some(WorkflowTier::Machine),
+        on: None,
+    };
+    h.start_with(input);
+    let (reason, _, _) = h.failed();
+    assert!(reason.contains("from-home-once"), "{reason}");
+
+    let read_sealed = || -> Sealed {
+        let rec = h.record();
+        let bytes = std::fs::read(
+            h.state
+                .workflow_run(&h.id)
+                .files(rec.files)
+                .join("root")
+                .join("read.json"),
+        )
+        .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    assert_eq!(read_sealed().tier, Some(WorkflowTier::Machine));
+
+    std::fs::write(
+        home_dir.join("workflow.js"),
+        module("return 'from-home-resumed'"),
+    )
+    .unwrap();
+    resumed(&h);
+    assert_eq!(h.done(), json!("from-home-resumed"));
+    assert_eq!(read_sealed().tier, Some(WorkflowTier::Machine));
+}

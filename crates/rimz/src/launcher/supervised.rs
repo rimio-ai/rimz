@@ -37,6 +37,7 @@ pub(super) fn prepare_run_layout(
     supervised.loop_task.clone_from(&leader.loop_task);
     supervised.loop_fire.clone_from(&leader.loop_fire);
     supervised.loop_booked_by.clone_from(&leader.loop_booked_by);
+    supervised.loop_booked_tier = request.launch.loop_booked_tier;
     supervised.loop_on = leader.loop_on;
     supervised
         .reminder_section
@@ -321,7 +322,7 @@ pub(super) fn prepare(
             &projection.agents,
             request.worktree.as_deref(),
         )?;
-        let run_embedded = super::workflow_host::step_admission(&args.workflow_scope, &effective)?;
+        let run_embedded = super::layout_embedded(args, &effective)?;
         let overrides = args.launch.ask.resolve_overrides();
         let finalized = super::resolve::resolve_finalized_layout(
             snapshot.as_ref(),
@@ -419,7 +420,7 @@ pub(super) fn prepare(
         let LayoutAsk::Fresh { seat, knobs } = &args.launch.ask else {
             bail!("a run-bearing layout requires a fresh launch");
         };
-        let run_embedded = super::workflow_host::step_admission(&args.workflow_scope, &effective)?;
+        let run_embedded = super::layout_embedded(args, &effective)?;
         let pass_request = seat_resolver::LayoutPassRequest {
             seat,
             knobs,
@@ -639,6 +640,14 @@ pub(super) fn prepare(
                 );
                 let team_lane = super::resolve::lane_team_context(snapshot.as_ref(), lane.as_ref());
                 let plan_caller = hydrated_caller.as_ref().or(caller.as_ref());
+                let fire_embedded = if request
+                    .loop_booked_tier
+                    .is_some_and(|tier| !tier.allows_repo())
+                {
+                    crate::harness::plan::EmbeddedAdmission::Machine
+                } else {
+                    crate::harness::plan::EmbeddedAdmission::None
+                };
                 let (seat_team, seat_role) = if chain.is_empty() || request.subagent {
                     (None, None)
                 } else {
@@ -649,6 +658,7 @@ pub(super) fn prepare(
                         scope,
                         &machine_config.agents.commands,
                         request.subagent_profile,
+                        fire_embedded,
                     )
                 };
                 let ctx_input = middleware::build_launch_ctx_input(
@@ -725,10 +735,7 @@ pub(super) fn prepare(
                             }
                             (std::borrow::Cow::Owned(next_req), sub.embedded)
                         } else {
-                            (
-                                std::borrow::Cow::Borrowed(seat_req),
-                                crate::harness::plan::EmbeddedAdmission::None,
-                            )
+                            (std::borrow::Cow::Borrowed(seat_req), fire_embedded)
                         };
                         let seat = seat_resolver::resolve_seat(
                             &effective_req,
@@ -1387,27 +1394,28 @@ fn standalone_seat_team_role(
     scope: crate::config::effective::ProfileScope,
     commands: &crate::config::CommandsConfig,
     subagent_profile: bool,
+    embedded: crate::harness::plan::EmbeddedAdmission<'_>,
 ) -> (Option<String>, Option<String>) {
     let spec: std::borrow::Cow<'_, str> = if let Some(lane_ctx) =
         lane_ctx.filter(|_| !subagent_profile)
         && let Ok((qualified, _, _)) = crate::harness::plan::qualify_spec_in_lane(
-            raw_spec,
-            lane_ctx,
-            effective,
-            scope,
-            commands,
-            crate::harness::plan::EmbeddedAdmission::None,
+            raw_spec, lane_ctx, effective, scope, commands, embedded,
         ) {
         qualified
     } else {
         std::borrow::Cow::Borrowed(raw_spec)
     };
+    let teams = if embedded.allows_repo(effective) {
+        &effective.teams
+    } else {
+        &effective.machine_teams
+    };
     let trimmed = spec.trim();
-    if let Some((team, role)) = effective.teams.role_spec(trimmed) {
+    if let Some((team, role)) = teams.role_spec(trimmed) {
         return (Some(team.to_owned()), Some(role.to_owned()));
     }
     let team_key = trimmed.split_once('#').map_or(trimmed, |(team, _)| team);
-    if effective.teams.0.contains_key(team_key) {
+    if teams.0.contains_key(team_key) {
         return (Some(team_key.to_owned()), None);
     }
     let (_, inline_role) =

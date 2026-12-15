@@ -259,6 +259,7 @@ impl Lane<'_> {
         };
         let policy = load_policy();
         let teams = policy.teams();
+        let machine_teams = policy.machine_teams();
         let runs = crate::store::run::listing(&state.runs_dir).unwrap_or_default();
         let records = RoomRecords {
             source: CiSource::read(runtime),
@@ -268,7 +269,15 @@ impl Lane<'_> {
         };
         let mut facts = Vec::new();
         if booked {
-            facts = collect(catalog.visible(), &readings, teams, &records, prior, root);
+            facts = collect_with_machine(
+                catalog.visible(),
+                &readings,
+                teams,
+                machine_teams,
+                &records,
+                prior,
+                root,
+            );
             carry(prior, &mut facts);
             reread_prs(&records.source, root, &mut facts);
         }
@@ -424,10 +433,23 @@ fn booked_fire(mark: &FireMark) -> Option<Booked> {
     Booked::new(mark.kind?, mark.target.as_deref()?)
 }
 
+#[cfg(test)]
 pub(super) fn collect(
     tasks: &BTreeMap<String, LoadedTask>,
     readings: &BTreeMap<String, TaskReading>,
     teams: &TeamsConfig,
+    records: &RoomRecords,
+    prior: &BookingsCache,
+    root: &Path,
+) -> Vec<BookingFacts> {
+    collect_with_machine(tasks, readings, teams, teams, records, prior, root)
+}
+
+pub(super) fn collect_with_machine(
+    tasks: &BTreeMap<String, LoadedTask>,
+    readings: &BTreeMap<String, TaskReading>,
+    teams: &TeamsConfig,
+    machine_teams: &TeamsConfig,
     records: &RoomRecords,
     prior: &BookingsCache,
     root: &Path,
@@ -439,7 +461,12 @@ pub(super) fn collect(
             let reading = readings.get(name)?;
             let entry = task.entry();
             let booked = booked_launch(task)?;
-            let team = teams.0.get(&booked.target);
+            let team_table = if entry.allows_repo() {
+                teams
+            } else {
+                machine_teams
+            };
+            let team = team_table.0.get(&booked.target);
             let fired = reading
                 .launch
                 .as_ref()

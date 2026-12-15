@@ -2092,6 +2092,7 @@ impl Fixture {
             system_prompt_file: None,
             append_system_prompt_files: Vec::new(),
             team_prompt: None,
+            machine_teams: false,
             continue_session: false,
             no_continue,
             follow_up_message: None,

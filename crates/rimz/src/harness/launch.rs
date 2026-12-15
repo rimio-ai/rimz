@@ -827,6 +827,8 @@ pub struct ExecRequest {
     /// when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub degraded_to_bare: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub machine_teams: bool,
     #[serde(default)]
     pub identity: ExecIdentity,
 }
@@ -1195,6 +1197,7 @@ impl ExecRequest {
             isolation_default: cell.isolation_default,
             discarded_legacy_agent: cell.discarded_legacy_agent.clone(),
             degraded_to_bare: cell.degraded_to_bare,
+            machine_teams: cell.machine_teams,
             identity,
             worktree_path,
             close_pane_on_exit,
@@ -1234,6 +1237,7 @@ impl ExecRequest {
             unload_wake: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
+            machine_teams: false,
             identity: ExecIdentity::default(),
         }
     }

@@ -424,16 +424,14 @@ pub fn run(args: TeamsArgs, globals: &GlobalFlags) -> Result<()> {
         None => match args.name.filter(|name| !name.trim().is_empty()) {
             Some(name) => {
                 crate::cli::machine_config().require_readable_core_for_launch()?;
+                let allow_repo =
+                    rimz::harness::loop_task::read_fire_env().is_none_or(|fire| fire.allows_repo());
                 let (effective, commands) = list::effective_catalog(globals)?;
                 effective.block_set_failure()?;
                 let team = name.split_once('#').map_or(name.as_str(), |(team, _)| team);
-                effective.block_unavailable_team(team, &commands)?;
-                guard_launch(
-                    &name,
-                    args.prompt.as_deref(),
-                    &effective.teams,
-                    &effective.profiles,
-                )?;
+                effective.block_unavailable_team_with_repo(team, &commands, allow_repo)?;
+                let teams = effective.teams_with_repo(allow_repo);
+                guard_launch(&name, args.prompt.as_deref(), teams, &effective.profiles)?;
                 if args.json {
                     bail!(
                         "--json is only supported with `rimz teams list`; use `rimz teams show {name} --json` for one team"
@@ -522,7 +520,9 @@ fn launch_team(
     crate::cli::machine_config().require_readable_core_for_launch()?;
     let (name, worktree) = launch_place(name, &launch)?;
     launch.worktree = worktree;
-    ensure_launch_defined(&name, globals)?;
+    let allow_repo =
+        rimz::harness::loop_task::read_fire_env().is_none_or(|fire| fire.allows_repo());
+    ensure_launch_defined(&name, allow_repo, globals)?;
     agents_cmd::run(
         agents_cmd::AgentsArgs::launch_verb(team_launch_args(
             name, prompt, launch, isolation, timeout,
@@ -668,7 +668,7 @@ pub(super) fn check_loop_launch(
         root: Some(place.project_root.to_path_buf()),
         color: super::ColorWhen::Auto,
     };
-    ensure_launch_defined(&team, &globals)?;
+    ensure_launch_defined(&team, true, &globals)?;
     Ok(crate::cli::loop_launch::LoopLaunch {
         worktree,
         prompt: launch
@@ -680,12 +680,13 @@ pub(super) fn check_loop_launch(
     })
 }
 
-fn ensure_launch_defined(name: &str, globals: &GlobalFlags) -> Result<rimz::config::TeamsConfig> {
+fn ensure_launch_defined(name: &str, allow_repo: bool, globals: &GlobalFlags) -> Result<()> {
     let (effective, commands) = list::effective_catalog(globals)?;
     effective.block_set_failure()?;
-    effective.block_unavailable_team(name, &commands)?;
-    validate_team_name(name, &effective.teams, &effective.profiles)?;
-    Ok(effective.teams)
+    effective.block_unavailable_team_with_repo(name, &commands, allow_repo)?;
+    let teams = effective.teams_with_repo(allow_repo);
+    validate_team_name(name, teams, &effective.profiles)?;
+    Ok(())
 }
 
 fn validate_team_name(

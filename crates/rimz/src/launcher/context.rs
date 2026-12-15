@@ -712,6 +712,7 @@ mod tests {
                 facts: serde_json::Value::Null,
                 manual: false,
                 booked_by: Vec::new(),
+                booked_tier: None,
                 on: None,
             },
             0,

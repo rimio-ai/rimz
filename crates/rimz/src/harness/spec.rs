@@ -135,6 +135,7 @@ pub struct AgentCell {
     /// Relaunch posture degraded to bare: exec-time compilation applies only the final kind's
     /// harness base env, not the saved profile's env.
     pub degraded_to_bare: bool,
+    pub machine_teams: bool,
     pub(crate) tier_passes: Vec<crate::config::tiers::TierWalkPass>,
     pub(crate) variant: Option<&'static crate::agents::Variant>,
     /// Canonical shared launch identity selected by profiles, roles, and CLI overlays.
@@ -177,6 +178,7 @@ impl Cell {
             isolation_default: None,
             discarded_legacy_agent: None,
             degraded_to_bare: false,
+            machine_teams: false,
             tier_passes: Vec::new(),
             variant: None,
             launch: crate::agents::LaunchParams::default(),
@@ -3013,6 +3015,7 @@ fn agent_cell_from(
         tools: resolved.tools.as_ref().map(|tools| tools.bases().to_vec()),
         discarded_legacy_agent: None,
         degraded_to_bare: false,
+        machine_teams: false,
         tier_passes: resolved.tier_passes.clone(),
         variant: resolved.variant,
         launch: crate::agents::LaunchParams {
