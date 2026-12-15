@@ -7322,3 +7322,324 @@ fn pid_changed_pre_plan_return_keeps_live_latch_and_backs_off_stale_latch() {
         "backed-off stale latch must not re-queue on the next producer pass"
     );
 }
+
+#[test]
+fn project_hibernation_leaves_stale_wake_marker_and_producer_prunes_it() {
+    let (_dir, store, base_agent, _config, _scope) = decision_fixture();
+    let runtime = store.runtime_paths();
+    let now = jiff::Timestamp::now();
+
+    let pane_stale: PaneId = "tmux:%91".parse().unwrap();
+    let pane_active: PaneId = "tmux:%92".parse().unwrap();
+
+    let mut agent_stale = base_agent.clone();
+    agent_stale.agent_id = "sess-stale-wake".into();
+    agent_stale.pane = Some(crate::pane::PaneRef::from_id(pane_stale.clone()));
+
+    let mut agent_active = base_agent;
+    agent_active.agent_id = "sess-active-wake".into();
+    agent_active.pane = Some(crate::pane::PaneRef::from_id(pane_active.clone()));
+
+    let stale_marker = UnloadWakePending {
+        kind: agent_stale.kind.clone(),
+        agent_id: agent_stale.agent_id.clone(),
+        pane_id: pane_stale.clone(),
+        requested_at: now - UNLOAD_WAKE_HOLD_LIMIT - std::time::Duration::from_secs(60),
+        stamped_at: None,
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let active_marker = UnloadWakePending {
+        kind: agent_active.kind.clone(),
+        agent_id: agent_active.agent_id.clone(),
+        pane_id: pane_active.clone(),
+        requested_at: now,
+        stamped_at: None,
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let stale_path = unload_wake_pending_path(runtime, &pane_stale);
+    let active_path = unload_wake_pending_path(runtime, &pane_active);
+    crate::disk::atomic::write_temp_then_rename_cache(&stale_path, &stale_marker).unwrap();
+    crate::disk::atomic::write_temp_then_rename_cache(&active_path, &active_marker).unwrap();
+
+    let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        store.paths().workspace_id.clone(),
+        vec![agent_stale.clone(), agent_active.clone()],
+        now,
+    );
+    project_hibernation(&mut snapshot, store.paths(), runtime);
+
+    assert!(!snapshot.agents[0].unload_transition);
+    assert!(snapshot.agents[1].unload_transition);
+    assert!(
+        stale_path.exists(),
+        "project_hibernation must leave stale wake marker in place"
+    );
+    assert!(active_path.exists());
+    assert!(active_unload_wake_pending(runtime, &pane_stale, Some(&agent_stale), now).is_none());
+    assert!(
+        stale_path.exists(),
+        "active_unload_wake_pending must leave stale wake marker in place"
+    );
+
+    hibernate_idle_agents_with(
+        &snapshot,
+        store.paths(),
+        runtime,
+        &MachineConfig::default(),
+        &SeatPolicy::default(),
+        None,
+        |_| false,
+        |_| {},
+    );
+
+    assert!(
+        !stale_path.exists(),
+        "producer-side hibernate_idle_agents_with must prune stale wake marker"
+    );
+    assert!(
+        active_path.exists(),
+        "producer-side hibernate_idle_agents_with must keep active wake marker"
+    );
+}
+
+#[test]
+fn prune_stale_unload_wake_pending_pairs_by_pane_not_session_id() {
+    let (_dir, store, base_agent, _config, _scope) = decision_fixture();
+    let runtime = store.runtime_paths();
+    let now = jiff::Timestamp::now();
+    let stamped_at = now - std::time::Duration::from_secs(5);
+
+    let pane_active: PaneId = "tmux:%93".parse().unwrap();
+    let pane_ended_same_session: PaneId = "tmux:%94".parse().unwrap();
+    let pane_replaced: PaneId = "tmux:%95".parse().unwrap();
+
+    let mut ended_same_session = base_agent.clone();
+    ended_same_session.agent_id = "sess-shared".into();
+    ended_same_session.pane = Some(crate::pane::PaneRef::from_id(pane_ended_same_session));
+    ended_same_session.ended_at = Some(now - std::time::Duration::from_secs(1));
+
+    let mut live_same_session = base_agent.clone();
+    live_same_session.agent_id = "sess-shared".into();
+    live_same_session.pane = Some(crate::pane::PaneRef::from_id(pane_active.clone()));
+    live_same_session.resumed_at = Some(stamped_at);
+    live_same_session.last_seen = now;
+
+    let mut replacement_occupant = base_agent;
+    replacement_occupant.agent_id = "sess-replacement".into();
+    replacement_occupant.pane = Some(crate::pane::PaneRef::from_id(pane_replaced.clone()));
+    replacement_occupant.resumed_at = None;
+    replacement_occupant.last_seen = now;
+
+    let active_marker = UnloadWakePending {
+        kind: live_same_session.kind.clone(),
+        agent_id: live_same_session.agent_id.clone(),
+        pane_id: pane_active.clone(),
+        requested_at: stamped_at,
+        stamped_at: Some(stamped_at),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let stale_replaced_marker = UnloadWakePending {
+        kind: replacement_occupant.kind.clone(),
+        agent_id: "sess-old".into(),
+        pane_id: pane_replaced.clone(),
+        requested_at: stamped_at,
+        stamped_at: Some(stamped_at),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let active_path = unload_wake_pending_path(runtime, &pane_active);
+    let replaced_path = unload_wake_pending_path(runtime, &pane_replaced);
+    crate::disk::atomic::write_temp_then_rename_cache(&active_path, &active_marker).unwrap();
+    crate::disk::atomic::write_temp_then_rename_cache(&replaced_path, &stale_replaced_marker)
+        .unwrap();
+
+    assert!(
+        active_unload_wake_pending(runtime, &pane_active, Some(&live_same_session), now).is_some()
+    );
+    assert!(
+        active_unload_wake_pending(runtime, &pane_replaced, Some(&replacement_occupant), now)
+            .is_none()
+    );
+
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        store.paths().workspace_id.clone(),
+        vec![ended_same_session, live_same_session, replacement_occupant],
+        now,
+    );
+    hibernate_idle_agents_with(
+        &snapshot,
+        store.paths(),
+        runtime,
+        &MachineConfig::default(),
+        &SeatPolicy::default(),
+        None,
+        |_| false,
+        |_| {},
+    );
+
+    assert!(
+        active_path.exists(),
+        "ended row sharing (kind, agent_id) on another pane must not prune active marker on pane_active"
+    );
+    assert!(
+        !replaced_path.exists(),
+        "stale marker must be pruned using the agent occupying pending.pane_id"
+    );
+}
+
+#[test]
+fn prune_stale_unload_wake_pending_resolves_agent_panes_without_agent_pane_stamp() {
+    let (_dir, store, base_agent, _config, _scope) = decision_fixture();
+    let runtime = store.runtime_paths();
+    let now = jiff::Timestamp::now();
+    let stamped_at = now - std::time::Duration::from_secs(5);
+
+    let pane_resumed: PaneId = "tmux:%96".parse().unwrap();
+    let pane_rebound: PaneId = "tmux:%97".parse().unwrap();
+
+    let mut resumed_via_agent_panes = base_agent.clone();
+    resumed_via_agent_panes.agent_id = "sess-resumed-pane-map".into();
+    resumed_via_agent_panes.pane = None;
+    resumed_via_agent_panes.resumed_at = None;
+    resumed_via_agent_panes.last_seen = now;
+
+    let mut ended_on_rebound = base_agent.clone();
+    ended_on_rebound.agent_id = "sess-ended-old".into();
+    ended_on_rebound.pane = Some(crate::pane::PaneRef::from_id(pane_rebound.clone()));
+    ended_on_rebound.ended_at = Some(now - std::time::Duration::from_secs(20));
+    ended_on_rebound.last_seen = now - std::time::Duration::from_secs(20);
+
+    let mut live_via_agent_panes = base_agent;
+    live_via_agent_panes.agent_id = "sess-live-rebound".into();
+    live_via_agent_panes.pane = None;
+    live_via_agent_panes.resumed_at = Some(stamped_at);
+    live_via_agent_panes.last_seen = now;
+
+    let resumed_marker = UnloadWakePending {
+        kind: resumed_via_agent_panes.kind.clone(),
+        agent_id: resumed_via_agent_panes.agent_id.clone(),
+        pane_id: pane_resumed.clone(),
+        requested_at: stamped_at,
+        stamped_at: Some(stamped_at),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let rebound_marker = UnloadWakePending {
+        kind: live_via_agent_panes.kind.clone(),
+        agent_id: live_via_agent_panes.agent_id.clone(),
+        pane_id: pane_rebound.clone(),
+        requested_at: stamped_at,
+        stamped_at: Some(stamped_at),
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let resumed_path = unload_wake_pending_path(runtime, &pane_resumed);
+    let rebound_path = unload_wake_pending_path(runtime, &pane_rebound);
+    crate::disk::atomic::write_temp_then_rename_cache(&resumed_path, &resumed_marker).unwrap();
+    crate::disk::atomic::write_temp_then_rename_cache(&rebound_path, &rebound_marker).unwrap();
+
+    let mut snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        store.paths().workspace_id.clone(),
+        vec![
+            resumed_via_agent_panes.clone(),
+            ended_on_rebound,
+            live_via_agent_panes.clone(),
+        ],
+        now,
+    );
+    snapshot.agent_panes = std::sync::Arc::new(vec![
+        crate::store::snapshot::PaneAgent {
+            checkout: None,
+            kind: resumed_via_agent_panes.kind.clone(),
+            kind_ordinal: None,
+            name: None,
+            name_explicit: false,
+            profile: None,
+            role: None,
+            channel: None,
+            root_lane: false,
+            lane: None,
+            agent_id: Some(resumed_via_agent_panes.agent_id.clone()),
+            pane_id: pane_resumed,
+            pane_pid: None,
+            worktree_path: None,
+            worktree_branch: None,
+        },
+        crate::store::snapshot::PaneAgent {
+            checkout: None,
+            kind: live_via_agent_panes.kind.clone(),
+            kind_ordinal: None,
+            name: None,
+            name_explicit: false,
+            profile: None,
+            role: None,
+            channel: None,
+            root_lane: false,
+            lane: None,
+            agent_id: Some(live_via_agent_panes.agent_id.clone()),
+            pane_id: pane_rebound,
+            pane_pid: None,
+            worktree_path: None,
+            worktree_branch: None,
+        },
+    ]);
+
+    hibernate_idle_agents_with(
+        &snapshot,
+        store.paths(),
+        runtime,
+        &MachineConfig::default(),
+        &SeatPolicy::default(),
+        None,
+        |_| false,
+        |_| {},
+    );
+
+    assert!(
+        !resumed_path.exists(),
+        "stale marker for agent bound only via snapshot.agent_panes must be pruned"
+    );
+    assert!(
+        rebound_path.exists(),
+        "live agent bound via snapshot.agent_panes must keep its marker even when an ended agent still carries agent.pane"
+    );
+
+    let pane_race: PaneId = "tmux:%98".parse().unwrap();
+    let stale_race_marker = UnloadWakePending {
+        kind: live_via_agent_panes.kind.clone(),
+        agent_id: live_via_agent_panes.agent_id.clone(),
+        pane_id: pane_race.clone(),
+        requested_at: now - UNLOAD_WAKE_HOLD_LIMIT - std::time::Duration::from_secs(60),
+        stamped_at: None,
+        wrapper_pid: Some(std::process::id()),
+        wrapper_start: crate::proc::process_start_token(std::process::id()),
+    };
+    let fresh_race_marker = UnloadWakePending {
+        requested_at: now,
+        ..stale_race_marker.clone()
+    };
+    let race_path = unload_wake_pending_path(runtime, &pane_race);
+    crate::disk::atomic::write_temp_then_rename_cache(&race_path, &stale_race_marker).unwrap();
+
+    prune_stale_unload_wake_pending_with(
+        runtime,
+        &snapshot.agents,
+        &snapshot.agent_panes,
+        now,
+        |path| {
+            if path == race_path {
+                crate::disk::atomic::write_temp_then_rename_cache(path, &fresh_race_marker)
+                    .unwrap();
+            }
+        },
+    );
+
+    assert_eq!(
+        read_unload_wake_pending(runtime, &pane_race),
+        Some(fresh_race_marker),
+        "republished marker must not be unlinked by a concurrent stale-marker prune"
+    );
+}
