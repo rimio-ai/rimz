@@ -84,6 +84,9 @@ pub(super) fn add(args: AddArgs) -> Result<()> {
     if let Some(note) = idle_note(&args, &launch) {
         writeln!(out, "{note}")?;
     }
+    if let Some(note) = middleware_note(kind, &launch, &MachineConfig::load_lenient()) {
+        writeln!(out, "{note}")?;
+    }
     write_linked_add_note(
         &mut out,
         &workspace,
@@ -668,6 +671,28 @@ const AGENT_IDLE_NOTE: &str = "note: an agent left idle holds later fires; add `
 const TEAM_IDLE_NOTE: &str = "note: an agent left idle holds later fires; add `-p` or \
                               `--stay false` for a run that ends itself, or `--overlap replace` \
                               to stop the old agent at each fire";
+const MIDDLEWARE_BOOKING_NOTE: &str = "note: booking check describes the launch before middleware; \
+                                       launch middleware may change the target at fire time";
+
+fn middleware_note(
+    kind: rimz::config::LaunchKind,
+    launch: &LoopLaunch,
+    machine: &MachineConfig,
+) -> Option<&'static str> {
+    let seat_launch = match kind {
+        rimz::config::LaunchKind::Agent => !launch.kinds.is_empty() && !launch.resumes_session,
+        rimz::config::LaunchKind::Team => true,
+        rimz::config::LaunchKind::Shell | rimz::config::LaunchKind::Workflow => false,
+    };
+    if seat_launch
+        && machine.require_readable_core_for_launch().is_ok()
+        && !machine.middleware.launch.is_empty()
+    {
+        Some(MIDDLEWARE_BOOKING_NOTE)
+    } else {
+        None
+    }
+}
 
 /// The note owed by a repeating agent or team task whose launch is no `-p` or `--stay false` run
 /// and that chose no overlap policy, since an idle agent holds its later fires; a team task

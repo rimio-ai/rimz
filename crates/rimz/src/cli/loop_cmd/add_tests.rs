@@ -817,3 +817,58 @@ fn finish_project_mutation_reports_reach_hold_instead_of_ready_to_fire() {
         "trust: granted — task enabled and ready to fire\n"
     );
 }
+
+#[test]
+fn middleware_note_requires_non_resume_seat_launch_and_readable_non_empty_chain() {
+    use rimz::config::LaunchKind;
+
+    let mut enabled = MachineConfig::default();
+    enabled.middleware.launch = vec!["route".to_owned()];
+    assert!(enabled.require_readable_core_for_launch().is_ok());
+
+    let mut unreadable = enabled.clone();
+    unreadable
+        .notices
+        .unreadable_files
+        .insert(MachineConfig::config_path(), "parse error".to_owned());
+    assert!(unreadable.require_readable_core_for_launch().is_err());
+
+    let empty = MachineConfig::default();
+
+    let seat = LoopLaunch {
+        kinds: vec!["claude".to_owned()],
+        ..Default::default()
+    };
+    let resume = LoopLaunch {
+        kinds: vec!["claude".to_owned()],
+        resumes_session: true,
+        ..Default::default()
+    };
+    let command_only = LoopLaunch::default();
+
+    assert_eq!(
+        middleware_note(LaunchKind::Agent, &seat, &enabled),
+        Some(MIDDLEWARE_BOOKING_NOTE)
+    );
+    assert_eq!(
+        middleware_note(LaunchKind::Team, &command_only, &enabled),
+        Some(MIDDLEWARE_BOOKING_NOTE)
+    );
+    assert_eq!(middleware_note(LaunchKind::Agent, &resume, &enabled), None);
+    assert_eq!(
+        middleware_note(LaunchKind::Agent, &command_only, &enabled),
+        None
+    );
+    assert_eq!(middleware_note(LaunchKind::Shell, &seat, &enabled), None);
+    assert_eq!(middleware_note(LaunchKind::Workflow, &seat, &enabled), None);
+    assert_eq!(middleware_note(LaunchKind::Agent, &seat, &unreadable), None);
+    assert_eq!(
+        middleware_note(LaunchKind::Team, &command_only, &unreadable),
+        None
+    );
+    assert_eq!(middleware_note(LaunchKind::Agent, &seat, &empty), None);
+    assert_eq!(
+        middleware_note(LaunchKind::Team, &command_only, &empty),
+        None
+    );
+}
