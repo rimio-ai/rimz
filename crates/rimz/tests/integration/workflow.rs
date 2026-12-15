@@ -3964,6 +3964,15 @@ fn home_and_pack_workflow_name_calls_isolate_from_repo_across_run_and_try() {
                          return [direct, viaScript]",
                     ),
                 ),
+                (
+                    "pack_booker",
+                    &workflow_script(
+                        "pack_booker",
+                        "Pack booker",
+                        None,
+                        "return (await schedule({ name: 'pack-wf-task', trigger: 'cron', value: '0 * * * *', tool: 'workflow', arguments: { name: 'pack_helper' } })).id",
+                    ),
+                ),
             ],
         )],
     );
@@ -4082,6 +4091,14 @@ fn home_and_pack_workflow_name_calls_isolate_from_repo_across_run_and_try() {
         run_done("pack_outer"),
         json!(["home-helper", "home-helper", "home-helper"])
     );
+    assert_eq!(run_done("pack_booker"), json!("schedule:pack-wf-task"));
+    let loop_toml = fs::read_to_string(env.rimz_home().join("loop.toml")).unwrap();
+    let parsed_loop: rimz::config::LoopConfig = toml::from_str(&loop_toml).unwrap();
+    assert_eq!(
+        parsed_loop.tasks.0["pack-wf-task"].booked_tier,
+        Some(rimz::agents::WorkflowTier::Machine),
+        "{loop_toml}"
+    );
 
     let missing_id = start(&env, "home_repo_only");
     let (code, waited) = wait(&env, &missing_id, "60s");
@@ -4167,6 +4184,40 @@ fn home_and_pack_workflow_name_calls_isolate_from_repo_across_run_and_try() {
 
     assert_eq!(run_done("repo_outer"), json!("repo-helper"));
     assert_eq!(run_done(&doorway.to_string_lossy()), json!("repo-helper"));
+    assert_eq!(run_done("pack_helper"), json!("repo-pack-helper"));
+
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        rimz::ids::MuxName::Zellij,
+        &env.resolve_workspace(&env.project_root).session_name,
+        "workflow",
+    );
+    let fired_pack = command(&env, &["loop", "run", "pack-wf-task"]);
+    assert!(fired_pack.status.success(), "{}", text(&fired_pack));
+    let state = env.state_path_for(&env.project_root);
+    let pack_run = rimz::store::workflow_run::list(&state)
+        .unwrap()
+        .into_iter()
+        .find(|run| {
+            matches!(
+                &run.starter,
+                rimz::store::workflow_run::Starter::Task { task, .. } if task == "pack-wf-task"
+            )
+        })
+        .expect("pack-wf-task fire must start a workflow run");
+    let (code, waited) = wait(&env, pack_run.id.as_str(), "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    let pack_shown = show(&env, pack_run.id.as_str());
+    assert_eq!(
+        pack_shown["run"]["ending"]["returned"],
+        json!("pack-helper"),
+        "{pack_shown:#}"
+    );
+    assert_eq!(
+        pack_shown["record"]["booked_tier"],
+        json!("machine"),
+        "{pack_shown:#}"
+    );
 
     let try_home_granted = command(
         &env,
