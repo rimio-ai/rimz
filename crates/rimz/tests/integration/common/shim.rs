@@ -460,13 +460,6 @@ fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// A fake in-pane `codex` carrying the room's pin: a sleeper script whose
-/// kernel `comm` is the script name `codex`, parked at `cwd` with the pin in
-/// its environment — the sibling process a daemon-routed hook recovers from, or with
-/// `app-server` the shared daemon a hook names as its owner.
-/// Killed on drop so a failing assertion never leaks the sleeper. Each
-/// sibling owns its script directory: a shared path would let the next
-/// spawn's write truncate a script `sh` has exec'd but not yet read.
 #[cfg(target_os = "linux")]
 pub(crate) const SHIM_MCP_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -492,6 +485,13 @@ pub(crate) const SHIM_MCP_CALL_FN: &str = r#"mcp_call() {
   rm -f "$fifo"
 }"#;
 
+/// A fake in-pane `codex` carrying the room's pin: a sleeper script whose
+/// kernel `comm` is the script name `codex`, parked at `cwd` with the pin in
+/// its environment — the sibling process a daemon-routed hook recovers from, or with
+/// `app-server` the shared daemon a hook names as its owner.
+/// Killed on drop so a failing assertion never leaks the sleeper. Each
+/// sibling owns its script directory: a shared path would let the next
+/// spawn's write truncate a script `sh` has exec'd but not yet read.
 #[cfg(target_os = "linux")]
 pub struct SiblingAgent {
     pub child: std::process::Child,
