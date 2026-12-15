@@ -7194,29 +7194,18 @@ fn scoped_caller_launches_host_profile_listing_rewritten_skill_via_cli_and_mcp()
     crate::common::write_path_shim(
         &shims,
         "claude",
-        r#"
+        &format!(
+            r#"
 if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+{mcp_call}
 cat "$HOME/.claude/skills/issue/SKILL.md" > "$RIMZ_TEST_VIEW_SKILL"
 "$RIMZ_TEST_BIN" --mux zellij agents target-host "work from cli" > "$RIMZ_TEST_CLI_OUT" 2> "$RIMZ_TEST_CLI_ERR"
 printf '%s' "$?" > "$RIMZ_TEST_CLI_CODE"
-fifo="/tmp/mcp-in-$$.fifo"
-rm -f "$fifo"; mkfifo "$fifo"
-"$RIMZ_TEST_BIN" mcp serve < "$fifo" > "$RIMZ_TEST_MCP_OUT" 2> "$RIMZ_TEST_MCP_ERR" &
-srv=$!
-exec 3> "$fifo"
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' >&3
-printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent","arguments":{"profile":"target-host","prompt":"work from mcp"}}}' >&3
-i=0
-while [ "$i" -lt 200 ]; do
-  grep -q '"id":2' "$RIMZ_TEST_MCP_OUT" 2>/dev/null && break
-  sleep 0.05
-  i=$((i + 1))
-done
-exec 3>&-
-wait "$srv"
-rm -f "$fifo"
+mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
+  '{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"agent","arguments":{{"profile":"target-host","prompt":"work from mcp"}}}}}}'
 "#,
+            mcp_call = crate::common::SHIM_MCP_CALL_FN,
+        ),
     );
 
     let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
@@ -7235,7 +7224,9 @@ rm -f "$fifo"
         .env("RIMZ_TEST_MCP_ERR", &mcp_err)
         .env("RIMZ_MUX", "zellij");
     host_launch_zellij_env(&env, &mut command, &shims);
-    let output = command.bounded_output().unwrap();
+    let output = command
+        .bounded_output_within(crate::common::SHIM_MCP_COMMAND_TIMEOUT)
+        .unwrap();
     assert!(
         output.status.success(),
         "wrapper failed: stdout={} stderr={}",
@@ -7443,31 +7434,20 @@ fn scoped_workflow_start_and_wake_run_step_commands_on_the_host() {
     crate::common::write_path_shim(
         &shims,
         "claude",
-        r#"
+        &format!(
+            r#"
 if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
+{mcp_call}
 cat "$HOME/.claude/skills/issue/SKILL.md" > "$RIMZ_TEST_VIEW_SKILL"
 "$RIMZ_TEST_BIN" workflow run host-probe --detach > "$RIMZ_TEST_CLI_OUT" 2> "$RIMZ_TEST_CLI_ERR"
 printf '%s' "$?" > "$RIMZ_TEST_CLI_CODE"
-fifo="/tmp/mcp-wf-$$.fifo"
-rm -f "$fifo"; mkfifo "$fifo"
-"$RIMZ_TEST_BIN" mcp serve < "$fifo" > "$RIMZ_TEST_MCP_OUT" 2> "$RIMZ_TEST_MCP_ERR" &
-srv=$!
-exec 3> "$fifo"
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' >&3
-printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workflow","arguments":{"name":"host-probe","detach":true}}}' >&3
-i=0
-while [ "$i" -lt 200 ]; do
-  grep -q '"id":2' "$RIMZ_TEST_MCP_OUT" 2>/dev/null && break
-  sleep 0.05
-  i=$((i + 1))
-done
-exec 3>&-
-wait "$srv"
-rm -f "$fifo"
+mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
+  '{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"workflow","arguments":{{"name":"host-probe","detach":true}}}}}}'
 "$RIMZ_TEST_BIN" workflow advance "$RIMZ_TEST_WAKE_ID" > "$RIMZ_TEST_WAKE_OUT" 2> "$RIMZ_TEST_WAKE_ERR"
 printf '%s' "$?" > "$RIMZ_TEST_WAKE_CODE"
 "#,
+            mcp_call = crate::common::SHIM_MCP_CALL_FN,
+        ),
     );
 
     let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
@@ -7507,7 +7487,9 @@ printf '%s' "$?" > "$RIMZ_TEST_WAKE_CODE"
         .env("RIMZ_LOOP_ON", "{}")
         .env("ZELLIJ_PANE_ID", "7")
         .env("TMUX_PANE", "%7");
-    let output = command.bounded_output().unwrap();
+    let output = command
+        .bounded_output_within(crate::common::SHIM_MCP_COMMAND_TIMEOUT)
+        .unwrap();
     assert!(
         output.status.success(),
         "wrapper failed: stdout={} stderr={}",

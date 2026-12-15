@@ -54,6 +54,8 @@ pub use payloads::{
 pub(crate) use shim::codex_appserver_stub;
 #[cfg(target_os = "linux")]
 pub use shim::spawn_sibling_codex;
+#[cfg(target_os = "linux")]
+pub(crate) use shim::{SHIM_MCP_CALL_FN, SHIM_MCP_COMMAND_TIMEOUT};
 #[cfg(unix)]
 pub use shim::{cargo_bin, resumed_pane, zellij_trace_shim};
 pub use shim::{hermetic_providers, provider_bin};

@@ -11712,34 +11712,18 @@ fn a_scoped_callers_schedule_cwd_stores_the_host_temp_unit() {
     crate::common::write_path_shim(
         &shims,
         "claude",
-        r#"
+        &format!(
+            r#"
 if [ "$1" = --version ]; then echo 'claude 9.0.0'; exit 0; fi
-mcp_call() {
-  out="$1"; err="$2"; req="$3"; shift 3
-  fifo="/tmp/mcp-in-$$.fifo"
-  rm -f "$fifo"; mkfifo "$fifo"
-  "$@" "$RIMZ_TEST_BIN" mcp serve < "$fifo" > "$out" 2> "$err" &
-  srv=$!
-  exec 3> "$fifo"
-  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' >&3
-  printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
-  printf '%s\n' "$req" >&3
-  i=0
-  while [ "$i" -lt 200 ]; do
-    grep -q '"id":2' "$out" 2>/dev/null && break
-    sleep 0.05
-    i=$((i + 1))
-  done
-  exec 3>&-
-  wait "$srv"
-  rm -f "$fifo"
-}
+{mcp_call}
 mcp_call "$RIMZ_TEST_MCP_OUT" "$RIMZ_TEST_MCP_ERR" \
-  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"schedule","arguments":{"name":"scoped-cwd","trigger":"at","value":"10m","tool":"agent","arguments":{"profile":"worker","prompt":"go","cwd":"/tmp"}}}}'
+  '{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"schedule","arguments":{{"name":"scoped-cwd","trigger":"at","value":"10m","tool":"agent","arguments":{{"profile":"worker","prompt":"go","cwd":"/tmp"}}}}}}}}'
 mcp_call "$RIMZ_TEST_MCP_REFUSAL" /dev/null \
-  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent","arguments":{"profile":"worker","prompt":"go"}}}' \
+  '{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"agent","arguments":{{"profile":"worker","prompt":"go"}}}}}}' \
   env -u RIMZ_HOST_RELAY
 "#,
+            mcp_call = crate::common::SHIM_MCP_CALL_FN,
+        ),
     );
 
     let mut request = rimz::harness::launch::ExecRequest::bare_launch(
@@ -11772,7 +11756,9 @@ mcp_call "$RIMZ_TEST_MCP_REFUSAL" /dev/null \
                 std::env::var("PATH").unwrap_or_default()
             ),
         );
-    let output = command.bounded_output().unwrap();
+    let output = command
+        .bounded_output_within(crate::common::SHIM_MCP_COMMAND_TIMEOUT)
+        .unwrap();
     assert!(
         output.status.success(),
         "scoped exec wrapper failed: stdout={} stderr={}",
