@@ -91,6 +91,14 @@ impl<'a> TeamStageKey<'a> {
         };
         crate::harness::scratch::board_stage(&checkout).map(|stage| stage.name)
     }
+
+    fn read_cached(self, scope: &Path) -> Option<String> {
+        let checkout = match self.branch {
+            None => scope.to_path_buf(),
+            Some(branch) => crate::worktree::checkout_on_branch_if_cached(scope, branch)?,
+        };
+        crate::harness::scratch::board_stage(&checkout).map(|stage| stage.name)
+    }
 }
 
 /// The condition keys read from the room's forge cache. This is the one place
@@ -446,11 +454,21 @@ fn is_ancestor(path: &Path, commit: &str, tip: &str) -> Option<bool> {
     }
 }
 
+enum WindowLoginSource<'a> {
+    Runtime,
+    Room {
+        state: &'a crate::StatePaths,
+        project_root: Option<&'a Path>,
+        machine: &'a crate::config::MachineConfig,
+    },
+}
+
 /// The stored kind-wide provider windows of every account, with the room's
 /// account selection, read at most once and only when a `window.*` term asks
 /// for one.
 pub struct WindowReadings<'a> {
     runtime: Option<&'a crate::RuntimePaths>,
+    login_source: WindowLoginSource<'a>,
     now: Timestamp,
     capacities: std::cell::OnceCell<(RoomLoginSet, BTreeMap<LoginKey, ProviderCapacity>)>,
 }
@@ -459,6 +477,26 @@ impl<'a> WindowReadings<'a> {
     pub fn new(runtime: Option<&'a crate::RuntimePaths>, now: Timestamp) -> Self {
         Self {
             runtime,
+            login_source: WindowLoginSource::Runtime,
+            now,
+            capacities: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub fn with_config(
+        runtime: Option<&'a crate::RuntimePaths>,
+        state: &'a crate::StatePaths,
+        project_root: Option<&'a Path>,
+        machine: &'a crate::config::MachineConfig,
+        now: Timestamp,
+    ) -> Self {
+        Self {
+            runtime,
+            login_source: WindowLoginSource::Room {
+                state,
+                project_root,
+                machine,
+            },
             now,
             capacities: std::cell::OnceCell::new(),
         }
@@ -468,6 +506,7 @@ impl<'a> WindowReadings<'a> {
     pub(crate) fn fixed(now: Timestamp, capacities: BTreeMap<LoginKey, ProviderCapacity>) -> Self {
         Self {
             runtime: None,
+            login_source: WindowLoginSource::Runtime,
             now,
             capacities: std::cell::OnceCell::from((RoomLoginSet::native(), capacities)),
         }
@@ -553,7 +592,15 @@ impl<'a> WindowReadings<'a> {
                 (key.login, ProviderCapacity::from_windows(windows))
             })
             .collect();
-        (RoomLoginSet::for_runtime(runtime), capacities)
+        let room = match self.login_source {
+            WindowLoginSource::Runtime => RoomLoginSet::for_runtime(runtime),
+            WindowLoginSource::Room {
+                state,
+                project_root,
+                machine,
+            } => RoomLoginSet::resolve(&state.workspace_record, project_root, machine),
+        };
+        (room, capacities)
     }
 }
 
@@ -677,6 +724,35 @@ pub struct ConditionEvidence {
     pub readings: BTreeMap<String, Option<String>>,
 }
 
+fn read_key(
+    raw_key: &str,
+    scope: &Path,
+    ci_source: Option<&CiSource>,
+    provider: Option<&AgentKind>,
+    account: Option<&LoginName>,
+    windows: &WindowReadings<'_>,
+    allow_git: bool,
+) -> Option<String> {
+    if let Some(key) = TeamStageKey::parse(raw_key) {
+        return if allow_git {
+            key.read(scope)
+        } else {
+            key.read_cached(scope)
+        };
+    }
+    if let Some(key) = ForgeKey::parse(raw_key) {
+        let source = ci_source?;
+        if !allow_git && matches!(key, ForgeKey::Ci(None)) && source.ci_commits(scope).is_some() {
+            return None;
+        }
+        return source.reading(key, scope).map(str::to_owned);
+    }
+    // WhenExpr and WhenKey can only be constructed through the key-validating parser.
+    let span =
+        window_span(raw_key).expect("the parser admits only team.stage, forge, and window keys");
+    provider.and_then(|kind| windows.left(kind, account, span))
+}
+
 pub fn evaluate(
     expr: &WhenExpr,
     scope: &Path,
@@ -688,18 +764,9 @@ pub fn evaluate(
     let mut readings = BTreeMap::new();
     for term in expr.terms() {
         readings.entry(term.key.clone()).or_insert_with(|| {
-            if let Some(key) = TeamStageKey::parse(&term.key) {
-                return key.read(scope);
-            }
-            if let Some(key) = ForgeKey::parse(&term.key) {
-                return ci_source
-                    .and_then(|source| source.reading(key, scope))
-                    .map(str::to_owned);
-            }
-            // WhenExpr can only be constructed through the key-validating parser.
-            let span = window_span(&term.key)
-                .expect("the parser admits only team.stage, forge, and window keys");
-            provider.and_then(|kind| windows.left(kind, account, span))
+            read_key(
+                &term.key, scope, ci_source, provider, account, windows, true,
+            )
         });
     }
     Verdict {
@@ -707,6 +774,53 @@ pub fn evaluate(
         readings,
         unread: BTreeMap::new(),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WhenKey(String);
+
+impl WhenKey {
+    pub fn parse(raw: &str) -> Result<Self, WhenError> {
+        if raw.trim() != raw {
+            return Err(WhenError {
+                clause: 1,
+                position: 1,
+                fix: "reading key must not contain leading or trailing whitespace".to_owned(),
+            });
+        }
+        let mut parser = Parser {
+            input: raw,
+            pos: 0,
+            clause: 1,
+            depth: 0,
+            nodes: 0,
+            stages: None,
+        };
+        let key = parser.key()?;
+        if parser.pos != raw.len() {
+            return Err(parser.error("unexpected trailing text after reading key"));
+        }
+        Ok(Self(key))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn reads_forge(&self) -> bool {
+        ForgeKey::parse(&self.0).is_some()
+    }
+}
+
+pub fn read_key_cached(
+    key: &WhenKey,
+    scope: &Path,
+    ci_source: Option<&CiSource>,
+    provider: Option<&AgentKind>,
+    account: Option<&LoginName>,
+    windows: &WindowReadings<'_>,
+) -> Option<String> {
+    read_key(&key.0, scope, ci_source, provider, account, windows, false)
 }
 
 /// Every key a condition term reads, without a `[branch]`.
@@ -839,6 +953,12 @@ pub struct WhenError {
     clause: usize,
     position: usize,
     fix: String,
+}
+
+impl WhenError {
+    pub fn fix(&self) -> &str {
+        &self.fix
+    }
 }
 
 impl WhenExpr {

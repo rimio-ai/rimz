@@ -4006,3 +4006,62 @@ fn landed_proof_and_landing_plan_ignore_tag_named_like_trunk() {
     assert_eq!(child_st.ahead, Some(1));
     assert_eq!(child_st.landed, LandedVerdict::Unlanded);
 }
+
+#[test]
+fn checkout_on_branch_if_cached_reads_only_warm_rows_without_spawning_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init_test_repo(dir.path());
+    let created = create(
+        &repo,
+        &test_worktree_config(dir.path()),
+        Some("feat"),
+        None,
+        None,
+        false,
+        LaunchBase::Configured,
+    )
+    .unwrap();
+    let now = Instant::now();
+
+    let before_cold = crate::proc::testkit::spawn_count();
+    assert_eq!(
+        checkout_on_branch_if_cached_at(&repo, "feat", now),
+        None,
+        "cold cache must return None without spawning git"
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - before_cold,
+        0,
+        "cold cache must not spawn git"
+    );
+
+    let _ = worktree_rows_cached_at(&repo, now).unwrap();
+
+    let before_warm = crate::proc::testkit::spawn_count();
+    assert_eq!(
+        checkout_on_branch_if_cached_at(&repo, "feat", now),
+        Some(created.marker.worktree_path.clone()),
+        "warm cache must return the matching branch checkout"
+    );
+    assert_eq!(
+        checkout_on_branch_if_cached_at(&repo, "missing-branch", now),
+        None
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - before_warm,
+        0,
+        "warm cache read must not spawn git"
+    );
+
+    let before_expired = crate::proc::testkit::spawn_count();
+    assert_eq!(
+        checkout_on_branch_if_cached_at(&repo, "feat", now + OWNED_WORKTREE_ROWS_TTL),
+        None,
+        "expired cache must return None without spawning git"
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - before_expired,
+        0,
+        "expired cache read must not spawn git"
+    );
+}

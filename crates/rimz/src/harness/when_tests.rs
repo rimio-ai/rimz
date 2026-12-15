@@ -2003,3 +2003,296 @@ fn the_conditions_guide_names_every_key_the_evaluator_reads() {
         .unwrap_or_default();
     assert!(schedule.contains("`conditions`"), "{schedule}");
 }
+
+#[test]
+fn when_key_parse_covers_every_condition_key_and_rejects_bad_forms() {
+    for key in condition_keys() {
+        let parsed =
+            WhenKey::parse(key).unwrap_or_else(|err| panic!("failed to parse {key}: {err}"));
+        assert_eq!(parsed.as_str(), key);
+        let expected_forge = !matches!(key, "team.stage" | "window.5h.left" | "window.7d.left");
+        assert_eq!(
+            parsed.reads_forge(),
+            expected_forge,
+            "reads_forge for {key}"
+        );
+    }
+    for branch_key in [
+        "team.stage[feat]",
+        "ci[main]",
+        "pr[release/1]",
+        "pr.queue[main]",
+        "pr.mergeable[feat]",
+        "pr.review[feat]",
+    ] {
+        let parsed = WhenKey::parse(branch_key)
+            .unwrap_or_else(|err| panic!("failed to parse {branch_key}: {err}"));
+        assert_eq!(parsed.as_str(), branch_key);
+    }
+    for (spaced, canonical) in [
+        ("ci [main]", "ci[main]"),
+        ("team.stage  [feat]", "team.stage[feat]"),
+        ("pr.review [release/1]", "pr.review[release/1]"),
+    ] {
+        let parsed = WhenKey::parse(spaced)
+            .unwrap_or_else(|err| panic!("failed to parse `{spaced}`: {err}"));
+        assert_eq!(parsed.as_str(), canonical);
+    }
+    for bad in [
+        "",
+        " ",
+        "bogus",
+        "ci=passed",
+        "ci ",
+        " ci",
+        "ci[]",
+        "ci[a b]",
+        "ci[main",
+        "window.5h.left[main]",
+        "window.5h.left>=40",
+    ] {
+        let err = WhenKey::parse(bad).expect_err(&format!("must reject `{bad}`"));
+        assert!(!err.fix().is_empty(), "missing fix for `{bad}`");
+    }
+}
+
+#[test]
+fn read_key_cached_enforces_no_git_fence_and_reads_all_key_families() {
+    let dir = tempfile::tempdir().unwrap();
+    let scope = dir.path().join("checkout");
+    std::fs::create_dir_all(scope.join(".rimz/team")).unwrap();
+    std::fs::write(
+        crate::harness::scratch::board_path(&scope),
+        "Stage: Review (@reviewer)\n",
+    )
+    .unwrap();
+    let scope_str = scope.to_string_lossy().into_owned();
+    let merged_scope = dir.path().join("merged");
+    let merged_str = merged_scope.to_string_lossy().into_owned();
+    let branch_ci_scope = dir.path().join("branch-ci");
+    let branch_ci_str = branch_ci_scope.to_string_lossy().into_owned();
+    let source = ci_source(
+        serde_json::from_value(serde_json::json!({
+            "path_repos": {
+                scope_str.clone(): "org/repo",
+                merged_str.clone(): "org/repo",
+                branch_ci_str.clone(): "org/repo",
+            },
+            "repos": {
+                "org/repo": { "ok": true, "refreshed_at_ms": 1_700_000_000_000u64 }
+            },
+            "states": {
+                scope_str.clone(): {
+                    "state": "open",
+                    "number": 12,
+                    "ci": "passing",
+                    "ci_sha": "abc1234",
+                    "open": {
+                        "head": "abc1234",
+                        "auto_merge": true,
+                        "mergeability": { "state": "mergeable", "head": "abc1234" },
+                        "review": "approved",
+                    }
+                },
+                merged_str.clone(): {
+                    "state": "merged",
+                    "number": 13,
+                    "ci": "passing",
+                },
+            },
+            "branch_ci": {
+                branch_ci_str.clone(): "failing",
+            },
+            "branches": {
+                "org/repo": {
+                    "main": {
+                        "pr": { "state": "open", "number": 99, "ci": "passing" },
+                        "ci": "passing"
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    );
+    let now = Timestamp::from_second(2_000_000_000).unwrap();
+    let claude = AgentKind::new_unchecked("claude");
+    let windows = WindowReadings::fixed(
+        now,
+        BTreeMap::from([(
+            LoginKey::default_for(claude.clone()),
+            ProviderCapacity::from_windows(vec![
+                RateLimitWindow {
+                    duration_mins: Some(300),
+                    used_percentage: Some(30),
+                    observed_at: Some(now - jiff::SignedDuration::from_mins(5)),
+                    resets_at: Some(now + jiff::SignedDuration::from_hours(4)),
+                    ..Default::default()
+                },
+                RateLimitWindow {
+                    duration_mins: Some(10_080),
+                    used_percentage: Some(45),
+                    observed_at: Some(now - jiff::SignedDuration::from_mins(5)),
+                    resets_at: Some(now + jiff::SignedDuration::from_hours(24)),
+                    ..Default::default()
+                },
+            ]),
+        )]),
+    );
+
+    let read = |key: &str, path: &Path, provider: Option<&AgentKind>| {
+        let parsed = WhenKey::parse(key).unwrap();
+        read_key_cached(&parsed, path, Some(&source), provider, None, &windows)
+    };
+
+    let spawns_before = crate::proc::testkit::spawn_count();
+    assert_eq!(read("team.stage", &scope, None).as_deref(), Some("Review"));
+    assert_eq!(read("team.stage[feat]", &scope, None), None);
+    assert_eq!(
+        read("ci", &scope, None),
+        None,
+        "bare ci on an open PR with known head must return None where the git fence would apply"
+    );
+    assert_eq!(
+        read("ci", &merged_scope, None).as_deref(),
+        Some("passed"),
+        "bare ci on a merged PR does not trigger the git fence"
+    );
+    assert_eq!(
+        read("ci", &branch_ci_scope, None).as_deref(),
+        Some("failed"),
+        "bare ci on branch head without open PR does not trigger the git fence"
+    );
+    assert_eq!(read("ci[main]", &scope, None).as_deref(), Some("passed"));
+    assert_eq!(read("pr", &scope, None).as_deref(), Some("open"));
+    assert_eq!(read("pr[main]", &scope, None).as_deref(), Some("open"));
+    assert_eq!(read("pr.queue", &scope, None).as_deref(), Some("armed"));
+    assert_eq!(
+        read("pr.mergeable", &scope, None).as_deref(),
+        Some("mergeable")
+    );
+    assert_eq!(read("pr.review", &scope, None).as_deref(), Some("approved"));
+    assert_eq!(read("window.5h.left", &scope, None), None);
+    assert_eq!(
+        read("window.5h.left", &scope, Some(&claude)).as_deref(),
+        Some("70")
+    );
+    assert_eq!(
+        read("window.7d.left", &scope, Some(&claude)).as_deref(),
+        Some("55")
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - spawns_before,
+        0,
+        "read_key_cached must never spawn a process"
+    );
+}
+
+#[test]
+fn window_readings_with_config_uses_launch_config_and_clock_without_reloading_machine_config() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let config_home = dir.path().join("home");
+    let claude_work_home = dir.path().join("claude-work");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&config_home).unwrap();
+    std::fs::create_dir_all(&claude_work_home).unwrap();
+
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+
+    let toml = format!(
+        "[accounts.claude.work]\nhome = {:?}\n[accounts.use]\nclaude = \"work\"\n",
+        claude_work_home
+    );
+    let machine = crate::config::MachineConfig::parse_text(
+        &config_home.join("config.toml"),
+        &toml,
+        &config_home,
+    )
+    .unwrap();
+
+    let now = Timestamp::from_second(2_000_000_000).unwrap();
+    let claude = AgentKind::new_unchecked("claude");
+    let work_key: LoginKey = "claude@work".parse().unwrap();
+    let default_key = LoginKey::default_for(claude.clone());
+
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &RateLimitsCache::shared_path(&runtime),
+        &RateLimitsCache {
+            entries: [
+                (
+                    work_key.into(),
+                    crate::agents::RateLimitCacheEntry {
+                        limits: crate::agents::AgentRateLimits {
+                            windows: vec![RateLimitWindow {
+                                duration_mins: Some(300),
+                                used_percentage: Some(80),
+                                observed_at: Some(now - jiff::SignedDuration::from_mins(10)),
+                                resets_at: Some(now + jiff::SignedDuration::from_hours(1)),
+                                ..Default::default()
+                            }],
+                        },
+                        ..Default::default()
+                    },
+                ),
+                (
+                    default_key.into(),
+                    crate::agents::RateLimitCacheEntry {
+                        limits: crate::agents::AgentRateLimits {
+                            windows: vec![RateLimitWindow {
+                                duration_mins: Some(300),
+                                used_percentage: Some(10),
+                                observed_at: Some(now - jiff::SignedDuration::from_mins(10)),
+                                resets_at: Some(now + jiff::SignedDuration::from_hours(1)),
+                                ..Default::default()
+                            }],
+                        },
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let loads_before = crate::testkit::WORK_COUNTERS
+        .machine_config_loads
+        .load(Relaxed);
+    let windows =
+        WindowReadings::with_config(Some(&runtime), &state, Some(&project_root), &machine, now);
+    let key = WhenKey::parse("window.5h.left").unwrap();
+    assert_eq!(
+        read_key_cached(&key, &project_root, None, Some(&claude), None, &windows).as_deref(),
+        Some("20"),
+        "must resolve room account from injected MachineConfig"
+    );
+    let later = now + jiff::SignedDuration::from_hours(2);
+    let windows_later =
+        WindowReadings::with_config(Some(&runtime), &state, Some(&project_root), &machine, later);
+    assert_eq!(
+        read_key_cached(
+            &key,
+            &project_root,
+            None,
+            Some(&claude),
+            None,
+            &windows_later
+        )
+        .as_deref(),
+        Some("100"),
+        "must project resets against injected ctx.now, not Timestamp::now()"
+    );
+    assert_eq!(
+        crate::testkit::WORK_COUNTERS
+            .machine_config_loads
+            .load(Relaxed)
+            - loads_before,
+        0,
+        "WindowReadings::with_config must not call MachineConfig::load_lenient()"
+    );
+}
