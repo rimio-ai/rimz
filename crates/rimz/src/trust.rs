@@ -557,6 +557,7 @@ fn capture_pre_grant_items(
         config_root,
         scanned.config_doc.as_ref(),
         &scanned.workflow_folders,
+        &scanned.refused_workflows,
         &mut items,
     );
     Ok(items.into_iter().filter(include).collect())
@@ -969,6 +970,7 @@ fn assemble_report(
         config_root,
         scanned.config_doc.as_ref(),
         &scanned.workflow_folders,
+        &scanned.refused_workflows,
         &mut items,
     );
     let granted_at = items.iter().filter_map(|item| item.granted_at).max();

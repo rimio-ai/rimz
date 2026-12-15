@@ -4508,6 +4508,80 @@ fn workflow_task_privilege_preserves_account_and_tail_args() {
     assert_eq!(priv_.tail_flags.isolation.as_deref(), Some("host"));
 }
 
+#[cfg(unix)]
+#[test]
+fn workflow_task_targeting_refused_repo_workflow_reports_repo_origin_over_home_namesake() {
+    use std::os::unix::fs::symlink;
+
+    let outer = tempdir().expect("outer");
+    let project = outer.path().join("project");
+    let home = outer.path().join("home");
+    let outside_js = outer.path().join("outside.js");
+    std::fs::create_dir_all(&project).expect("mkdir project");
+    std::fs::create_dir_all(&home).expect("mkdir home");
+    std::fs::write(&outside_js, "export default () => 'outside';\n").expect("write outside");
+
+    for name in ["ship", "home_only"] {
+        let dir = home.join("workflows").join(name);
+        std::fs::create_dir_all(&dir).expect("mkdir home workflow");
+        std::fs::write(dir.join("workflow.js"), "export default () => 1;\n")
+            .expect("write home workflow");
+    }
+
+    let repo_ship = project.join(".rimz/workflows/ship");
+    std::fs::create_dir_all(&repo_ship).expect("mkdir repo ship");
+    symlink(&outside_js, repo_ship.join("workflow.js")).expect("escaping workflow.js");
+
+    write_definition_file(
+        &project,
+        "config.toml",
+        concat!(
+            "[tasks.deploy]\n",
+            "cron = '0 * * * *'\n",
+            "kind = 'workflow'\n",
+            "target = 'ship'\n",
+            "\n",
+            "[tasks.home_job]\n",
+            "cron = '0 * * * *'\n",
+            "kind = 'workflow'\n",
+            "target = 'home_only'\n",
+        ),
+    );
+
+    let origin_of = |items: &[ItemReport], name: &str| {
+        let id = ItemId::new(ItemKind::Task, name);
+        let item = items
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap_or_else(|| panic!("missing task item {name} in {items:?}"));
+        match &item.privilege {
+            Some(ItemPrivilege::Task(priv_)) => priv_.workflow_origin.clone(),
+            other => panic!("expected Task privilege for {name}, got {other:?}"),
+        }
+    };
+
+    let status = status_with_roots(&project, &home).expect("status");
+    let granted = grant_with_roots(&project, &home).expect("grant");
+
+    assert_eq!(
+        vec![
+            ("status_deploy", origin_of(&status.items, "deploy")),
+            ("status_home_job", origin_of(&status.items, "home_job")),
+            ("grant_deploy", origin_of(&granted.granted_items, "deploy")),
+            (
+                "grant_home_job",
+                origin_of(&granted.granted_items, "home_job"),
+            ),
+        ],
+        vec![
+            ("status_deploy", Some("repo".to_owned())),
+            ("status_home_job", Some("home".to_owned())),
+            ("grant_deploy", Some("repo".to_owned())),
+            ("grant_home_job", Some("home".to_owned())),
+        ]
+    );
+}
+
 #[test]
 fn held_item_refusal_unreadable_without_reason_still_names_readability_remedy() {
     let direct = HeldItemRefusal::direct(

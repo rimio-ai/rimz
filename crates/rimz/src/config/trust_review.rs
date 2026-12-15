@@ -44,6 +44,7 @@ struct ReviewContext {
     workflow_failed_agents: BTreeMap<String, Vec<(String, String)>>,
     workflow_failed_subagents: BTreeMap<String, Vec<(String, String)>>,
     workflow_folders: BTreeMap<String, PathBuf>,
+    refused_workflows: BTreeSet<String>,
     installed_workflows: Option<InstalledWorkflows>,
     repo_env_keys: BTreeMap<String, BTreeSet<String>>,
     repo_claimed_profiles: BTreeSet<String>,
@@ -54,6 +55,7 @@ pub(crate) fn attach_item_privileges(
     config_root: &Path,
     config_doc: Option<&toml::Value>,
     workflow_folders: &BTreeMap<String, PathBuf>,
+    refused_workflows: &BTreeMap<String, String>,
     items: &mut [ItemReport],
 ) {
     let repo_env_keys = collect_repo_env_keys(config_doc);
@@ -145,6 +147,7 @@ pub(crate) fn attach_item_privileges(
         config_root,
         config_doc,
         workflow_folders,
+        refused_workflows,
         items,
         repo_env_keys,
     );
@@ -178,6 +181,7 @@ fn build_review_context(
     config_root: &Path,
     config_doc: Option<&toml::Value>,
     workflow_folders: &BTreeMap<String, PathBuf>,
+    refused_workflows: &BTreeMap<String, String>,
     items: &[ItemReport],
     repo_env_keys: BTreeMap<String, BTreeSet<String>>,
 ) -> ReviewContext {
@@ -379,6 +383,7 @@ fn build_review_context(
         workflow_failed_agents,
         workflow_failed_subagents,
         workflow_folders: workflow_folders.clone(),
+        refused_workflows: refused_workflows.keys().cloned().collect(),
         installed_workflows,
         repo_env_keys,
         repo_claimed_profiles,
@@ -1064,7 +1069,7 @@ fn extract_task_launch(
 }
 
 fn resolve_workflow_origin(ctx: &ReviewContext, target: &str) -> String {
-    if ctx.workflow_folders.contains_key(target) {
+    if ctx.workflow_folders.contains_key(target) || ctx.refused_workflows.contains(target) {
         return "repo".to_owned();
     }
     let Some(installed) = &ctx.installed_workflows else {
@@ -1576,6 +1581,7 @@ mod tests {
             home.path(),
             None,
             &BTreeMap::new(),
+            &BTreeMap::new(),
             &[],
             BTreeMap::new(),
         );
@@ -1684,6 +1690,7 @@ mod tests {
             home.path(),
             None,
             &BTreeMap::new(),
+            &BTreeMap::new(),
             &mut items,
         );
 
@@ -1716,6 +1723,7 @@ mod tests {
             project.path(),
             home.path(),
             None,
+            &BTreeMap::new(),
             &BTreeMap::new(),
             &items,
             BTreeMap::new(),
@@ -1800,6 +1808,7 @@ mod tests {
             home.path(),
             Some(&config_doc),
             &BTreeMap::new(),
+            &BTreeMap::new(),
             &mut items,
         );
 
@@ -1873,7 +1882,14 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        attach_item_privileges(&project, &home, None, &workflow_folders, &mut items);
+        attach_item_privileges(
+            &project,
+            &home,
+            None,
+            &workflow_folders,
+            &BTreeMap::new(),
+            &mut items,
+        );
 
         let scripts: Vec<(&str, Option<&str>)> = items
             .iter()
