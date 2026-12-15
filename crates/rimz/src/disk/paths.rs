@@ -244,7 +244,6 @@ impl WorkflowRunPaths {
         self.home.join(format!("calls.{generation}.jsonl"))
     }
 
-    #[cfg(test)]
     pub(crate) fn files(&self, generation: u32) -> PathBuf {
         self.home.join("files").join(generation.to_string())
     }
