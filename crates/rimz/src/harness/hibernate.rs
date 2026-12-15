@@ -943,6 +943,12 @@ fn hibernate_idle_agents_with(
             wake,
         );
     }
+    prune_stale_unload_wake_pending(
+        runtime,
+        &snapshot.agents,
+        &snapshot.agent_panes,
+        snapshot.now,
+    );
     let admission = Admission::read(runtime);
     if !config.agents.hibernate.enabled() || !admission.any_available() {
         return;
@@ -1351,24 +1357,11 @@ pub(crate) fn project_hibernation(
             && !hibernation
                 .as_ref()
                 .is_some_and(crate::agents::state::Hibernation::is_unloaded)
-            && agent
-                .pane
-                .as_ref()
-                .map(|pane| &pane.pane_id)
-                .or_else(|| {
-                    agent_panes
-                        .iter()
-                        .find(|pane| {
-                            pane.kind == agent.kind
-                                && pane.agent_id.as_ref() == Some(&agent.agent_id)
-                        })
-                        .map(|pane| &pane.pane_id)
+            && agent_pane_id(agent, agent_panes).is_some_and(|pane| {
+                active_unload_wake_pending(runtime, pane, Some(agent), now).is_some_and(|pending| {
+                    pending.kind == agent.kind && pending.agent_id == agent.agent_id
                 })
-                .is_some_and(|pane| {
-                    active_unload_wake_pending(runtime, pane, Some(agent), now).is_some_and(
-                        |pending| pending.kind == agent.kind && pending.agent_id == agent.agent_id,
-                    )
-                });
+            });
         (hibernation, unloading || resuming)
     };
     if snapshot.agents.iter().all(|agent| {
@@ -1587,8 +1580,127 @@ pub(crate) fn read_unload_wake_pending(
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
-/// Return `pane`'s active wake-in-progress marker, pruning expired, dead-wrapper, or already-ready
-/// markers on read.
+fn unload_wake_pending_is_active(
+    pending: &UnloadWakePending,
+    agent: Option<&AgentState>,
+    now: jiff::Timestamp,
+) -> bool {
+    if now.duration_since(pending.requested_at).as_nanos()
+        >= UNLOAD_WAKE_HOLD_LIMIT.as_nanos() as i128
+    {
+        return false;
+    }
+    if let Some(pid) = pending.wrapper_pid
+        && crate::proc::process_liveness(pid, pending.wrapper_start.as_deref())
+            == crate::proc::ProcessLiveness::Dead
+    {
+        return false;
+    }
+    if let Some(stamped_at) = pending.stamped_at {
+        let reports_start = crate::agents::spec_by_kind(pending.kind.as_str())
+            .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
+        if let Some(agent) = agent {
+            if agent.ended_at.is_some() {
+                return false;
+            }
+            if agent.resumed_at.is_none() && agent.last_seen >= stamped_at {
+                return false;
+            }
+        }
+        if !reports_start
+            && now >= stamped_at + crate::store::message::MessageBody::Prompt.delivery_window()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn agent_pane_id<'a>(
+    agent: &'a AgentState,
+    agent_panes: &'a [crate::store::snapshot::PaneAgent],
+) -> Option<&'a PaneId> {
+    agent.pane.as_ref().map(|pane| &pane.pane_id).or_else(|| {
+        agent_panes
+            .iter()
+            .find(|pane| pane.kind == agent.kind && pane.agent_id.as_ref() == Some(&agent.agent_id))
+            .map(|pane| &pane.pane_id)
+    })
+}
+
+struct MarkerSnapshot {
+    identity: Option<(u64, u64)>,
+    bytes: Vec<u8>,
+}
+
+#[cfg(unix)]
+fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+fn read_file_with_identity(path: &Path) -> Option<MarkerSnapshot> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let identity = file.metadata().ok().and_then(|meta| file_identity(&meta));
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(MarkerSnapshot { identity, bytes })
+}
+
+fn file_unchanged(path: &Path, expected: &MarkerSnapshot) -> bool {
+    let Some(current) = read_file_with_identity(path) else {
+        return false;
+    };
+    current.identity == expected.identity && current.bytes == expected.bytes
+}
+
+fn prune_stale_unload_wake_pending(
+    runtime: &crate::RuntimePaths,
+    agents: &[AgentState],
+    agent_panes: &[crate::store::snapshot::PaneAgent],
+    now: jiff::Timestamp,
+) {
+    prune_stale_unload_wake_pending_with(runtime, agents, agent_panes, now, |_| {});
+}
+
+fn prune_stale_unload_wake_pending_with(
+    runtime: &crate::RuntimePaths,
+    agents: &[AgentState],
+    agent_panes: &[crate::store::snapshot::PaneAgent],
+    now: jiff::Timestamp,
+    mut before_unlink: impl FnMut(&Path),
+) {
+    let dir = unload_wake_pending_dir(runtime);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(snapshot) = read_file_with_identity(&path) else {
+            continue;
+        };
+        let Ok(pending) = serde_json::from_slice::<UnloadWakePending>(&snapshot.bytes) else {
+            continue;
+        };
+        let agent = agents
+            .iter()
+            .filter(|agent| agent_pane_id(agent, agent_panes) == Some(&pending.pane_id))
+            .max_by_key(|agent| (agent.ended_at.is_none(), agent.last_seen));
+        if !unload_wake_pending_is_active(&pending, agent, now) {
+            before_unlink(&path);
+            if file_unchanged(&path, &snapshot) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 pub(crate) fn active_unload_wake_pending(
     runtime: &crate::RuntimePaths,
     pane: &PaneId,
@@ -1596,40 +1708,7 @@ pub(crate) fn active_unload_wake_pending(
     now: jiff::Timestamp,
 ) -> Option<UnloadWakePending> {
     let pending = read_unload_wake_pending(runtime, pane)?;
-    if now.duration_since(pending.requested_at).as_nanos()
-        >= UNLOAD_WAKE_HOLD_LIMIT.as_nanos() as i128
-    {
-        clear_unload_wake_pending(runtime, pane);
-        return None;
-    }
-    if let Some(pid) = pending.wrapper_pid
-        && crate::proc::process_liveness(pid, pending.wrapper_start.as_deref())
-            == crate::proc::ProcessLiveness::Dead
-    {
-        clear_unload_wake_pending(runtime, pane);
-        return None;
-    }
-    if let Some(stamped_at) = pending.stamped_at {
-        let reports_start = crate::agents::spec_by_kind(pending.kind.as_str())
-            .is_some_and(|spec| spec.capabilities.reports_start_on_resume);
-        if let Some(agent) = agent {
-            if agent.ended_at.is_some() {
-                clear_unload_wake_pending(runtime, pane);
-                return None;
-            }
-            if agent.resumed_at.is_none() && agent.last_seen >= stamped_at {
-                clear_unload_wake_pending(runtime, pane);
-                return None;
-            }
-        }
-        if !reports_start
-            && now >= stamped_at + crate::store::message::MessageBody::Prompt.delivery_window()
-        {
-            clear_unload_wake_pending(runtime, pane);
-            return None;
-        }
-    }
-    Some(pending)
+    unload_wake_pending_is_active(&pending, agent, now).then_some(pending)
 }
 
 /// Whether `pane` is currently in or waking from the unloaded hibernation stage.
