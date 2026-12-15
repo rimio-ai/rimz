@@ -17,4 +17,4 @@ Local contract for `crates/rimz/src/sidebar/`, the view-model the renderer draws
 
 ## Tests
 
-Fold, fusion, cadence, and launch-orchestration tests stay in-module beside the file they cover. As a scoped exception to the repository unit-test default, launch tests may use isolated tempdirs for heartbeat files, but they spawn no process and contact no live mux.
+As a scoped exception to the repository unit-test default, launch tests may use isolated tempdirs for heartbeat files, but they spawn no process and contact no live mux.
