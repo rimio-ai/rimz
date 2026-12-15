@@ -847,15 +847,20 @@ pub(super) fn effective_run_for_args(entry: &CatalogEntry, args: &[String]) -> R
     entry.effective_run(&set_ids)
 }
 
+pub(super) fn destructive_verb_for_path(path: &[&str]) -> String {
+    match path.last().copied() {
+        Some("rm") => "remove".to_owned(),
+        Some("revoke-all") => "revoke".to_owned(),
+        Some(other) => other.to_owned(),
+        None => "run".to_owned(),
+    }
+}
+
 pub(super) fn destructive_verb(entry: Option<&CatalogEntry>, label: &str) -> String {
     if let Some(entry) = entry
         && let Some(last) = entry.path.last()
     {
-        return match last.as_str() {
-            "rm" => "remove".to_owned(),
-            "revoke-all" => "revoke".to_owned(),
-            other => other.to_owned(),
-        };
+        return destructive_verb_for_path(&[last.as_str()]);
     }
     label.split_whitespace().last().unwrap_or("run").to_owned()
 }

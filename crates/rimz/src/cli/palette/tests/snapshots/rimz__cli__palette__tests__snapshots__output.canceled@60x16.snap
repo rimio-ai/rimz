@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
  │ Milestone 2 (the one-screen launch) is now building.
  │ When it lands, you'll be able to press Alt+n then       ↓
 
- $ rimz agents logs @level-kernel#main -n 40 -f     ⏎ rerun
+ $ rimz agents logs …kernel#main -n 40 -f  esc back  ⏎ rerun

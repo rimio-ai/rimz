@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  → coder · 2h ago · 4 lines
- $ rimz agents launch brai…--model astra --prompt '…'  ⏎ use
+ $ rimz agents launch brai…-model astra --prompt '…'  ⏎ pick

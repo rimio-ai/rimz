@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
    delayed press and no yolo transport) and stays manual;
    launching in auto mode                                  ↓
 
- $ rimz agents launch brainstormer --model astra   ⏎ launch
+ $ rimz agents launc…ormer --model astra  esc back  ⏎ launch

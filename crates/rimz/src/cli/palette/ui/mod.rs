@@ -26,8 +26,8 @@ use super::commands::{CommandRowKind, destructive_verb};
 use super::keys::KeyRowKind;
 use super::launch::ContinueSeatOutcome;
 use super::model::{
-    Entry, InputMode, LaunchAskState, LaunchingStatus, ListMessage, NewRowRef, NoticeTone,
-    PaletteState, RefusalOption, RowStatusHead,
+    Entry, InputMode, LaunchAskState, ListMessage, NewRowRef, NoticeTone, PaletteState,
+    RefusalOption, RowStatusHead,
 };
 use super::new_draft::{NewDraftView, PREVIEW_FAILED_TAIL, PreviewRequest, PreviewViewState};
 use super::picker::{FormField, PickerView};
@@ -1056,6 +1056,16 @@ enum NoticeFit<'a> {
     KeepTail(&'a str),
 }
 
+fn split_exit_code_tail(text: &str) -> Option<(&str, &str)> {
+    let (head, code) = text.rsplit_once(" · exit ")?;
+    if !code.is_empty() && code.parse::<i32>().is_ok() {
+        let tail_start = head.len();
+        Some((head, &text[tail_start..]))
+    } else {
+        None
+    }
+}
+
 fn render_notice(
     buf: &mut Buffer,
     x: u16,
@@ -1065,12 +1075,35 @@ fn render_notice(
     fit: NoticeFit<'_>,
     theme: &PaletteTheme,
 ) {
+    let max_w = usize::from(width.saturating_sub(1));
+    if notice.tone == NoticeTone::Alarm
+        && matches!(fit, NoticeFit::TruncateEnd)
+        && let Some((head, tail)) = split_exit_code_tail(&notice.text)
+    {
+        let prefix_head = format!("✗ {head}");
+        let tail_w = UnicodeWidthStr::width(tail);
+        let head_w = UnicodeWidthStr::width(prefix_head.as_str());
+        let fitted_head = if head_w + tail_w <= max_w {
+            Cow::Borrowed(prefix_head.as_str())
+        } else if max_w > tail_w + 2 {
+            let head_budget = max_w - tail_w - 1;
+            let cut = cut_to_width(prefix_head.chars(), head_budget);
+            Cow::Owned(format!("{}…", cut.trim_end()))
+        } else {
+            Cow::Borrowed(prefix_head.as_str())
+        };
+        let segs = [
+            StyledSeg::plain(fitted_head.as_ref(), theme.alarm()),
+            StyledSeg::plain(tail, theme.muted()),
+        ];
+        put_styled_segments(buf, x + 1, y, max_w, &segs, theme.muted());
+        return;
+    }
     let (prefix, style) = match notice.tone {
         NoticeTone::Muted => ("", theme.muted()),
         NoticeTone::Warn => ("⚠ ", theme.warn()),
         NoticeTone::Alarm => ("✗ ", theme.alarm()),
         NoticeTone::Success => {
-            let max_w = usize::from(width.saturating_sub(1));
             if max_w < 2 {
                 return;
             }
@@ -1082,7 +1115,6 @@ fn render_notice(
             return;
         }
     };
-    let max_w = usize::from(width.saturating_sub(1));
     let full = format!("{prefix}{}", notice.text);
     let text = if UnicodeWidthStr::width(full.as_str()) > max_w {
         match fit {
@@ -1118,18 +1150,60 @@ fn render_footer(
 ) {
     if state.launch_ask().is_none()
         && let Some(status) = state.launching_status()
+        && status.is_visible()
     {
-        render_launching_footer(buf, x, y, width, status, theme);
+        let full = status.summary.footer_text(false);
+        let short = status.summary.footer_text(true);
+        render_running_footer(
+            buf,
+            x,
+            y,
+            width,
+            status.frame,
+            status.elapsed,
+            false,
+            false,
+            &full,
+            Some(&short),
+            theme,
+        );
         return;
     }
-    if let Some(checking) = state.checking_status() {
-        render_checking_footer(buf, x, y, width, &checking, theme);
+    if let Some(checking) = state.checking_status()
+        && checking.is_visible()
+    {
+        let text = checking.footer_text();
+        render_running_footer(
+            buf,
+            x,
+            y,
+            width,
+            checking.frame,
+            checking.elapsed,
+            false,
+            true,
+            &text,
+            None,
+            theme,
+        );
         return;
     }
     if let Some(act) = state.act_running()
         && act.is_visible()
     {
-        super::output::render_act_footer(buf, x, y, width, act, theme);
+        render_running_footer(
+            buf,
+            x,
+            y,
+            width,
+            act.frame,
+            act.elapsed,
+            act.canceling,
+            true,
+            &act.display_command,
+            None,
+            theme,
+        );
         return;
     }
     let footer = state.footer_display_with_draft(view.entries, view.new_draft, view.command_parsed);
@@ -1138,7 +1212,7 @@ fn render_footer(
     } else {
         theme.muted()
     };
-    let all_hints = footer_hints(
+    let (all_hints, protected_hints) = footer_hints(
         state,
         view.entries,
         view.new_draft,
@@ -1159,7 +1233,8 @@ fn render_footer(
     } else {
         usize::from(width)
     };
-    let (fitted, hints, right_pad) = fit_footer(&footer.text, prompt, all_hints, fit_w);
+    let (fitted, hints, right_pad) =
+        fit_footer_protected(&footer.text, prompt, all_hints, fit_w, protected_hints);
     let cmd_end = put_str(buf, x + 1, y, x + width, &fitted, cmd_style);
     if show_suffix && let Some(suffix) = suffix {
         put_str(buf, cmd_end + 2, y, x + width, suffix, theme.muted());
@@ -1180,80 +1255,92 @@ fn render_footer(
     }
 }
 
-fn render_checking_footer(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared running-footer renderer for launches, revalidation checks, and acts"
+)]
+fn render_running_footer(
     buf: &mut Buffer,
     x: u16,
     y: u16,
     width: u16,
-    status: &super::model::CheckingStatus,
-    theme: &PaletteTheme,
-) {
-    let total_w = usize::from(width);
-    if total_w < 3 {
-        return;
-    }
-    let spinner = SPINNER_FRAMES[status.frame % SPINNER_FRAMES.len()];
-    put_char(buf, x + 1, y, spinner, theme.accent());
-    put_char(buf, x + 2, y, ' ', theme.body());
-    let text = status.footer_text();
-    put_truncated(
-        buf,
-        x + 3,
-        y,
-        total_w.saturating_sub(4),
-        &text,
-        theme.body(),
-    );
-}
-
-fn render_launching_footer(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    width: u16,
-    status: &LaunchingStatus,
+    frame: usize,
+    elapsed: Duration,
+    canceling: bool,
+    show_cancel_hint: bool,
+    full_text: &str,
+    short_text: Option<&str>,
     theme: &PaletteTheme,
 ) {
     const ELAPSED_AFTER: Duration = Duration::from_secs(2);
+    const CANCEL_HINT_WIDTH: usize = 10;
 
     let total_w = usize::from(width);
     if total_w < 3 {
         return;
     }
-    let spinner = SPINNER_FRAMES[status.frame % SPINNER_FRAMES.len()];
+    let spinner = SPINNER_FRAMES[frame % SPINNER_FRAMES.len()];
     put_char(buf, x + 1, y, spinner, theme.accent());
     put_char(buf, x + 2, y, ' ', theme.body());
 
-    let elapsed_text = (status.elapsed >= ELAPSED_AFTER).then(|| format_elapsed(status.elapsed));
-    let elapsed_w = elapsed_text.as_deref().map_or(0, UnicodeWidthStr::width);
-    let show_elapsed = elapsed_w > 0 && total_w >= elapsed_w + 6;
-    let msg_budget = if show_elapsed {
-        total_w.saturating_sub(elapsed_w + 6)
+    let show_hint = show_cancel_hint && total_w >= 16;
+    let right_edge = x + width - 1;
+    if show_hint {
+        let mut hx = right_edge.saturating_sub(CANCEL_HINT_WIDTH as u16);
+        hx = put_str(buf, hx, y, x + width, "esc", theme.body());
+        hx += 1;
+        put_str(buf, hx, y, x + width, "cancel", theme.muted());
+    }
+    let msg_limit = if show_hint {
+        right_edge.saturating_sub((CANCEL_HINT_WIDTH + 2) as u16)
     } else {
-        total_w.saturating_sub(4)
+        right_edge
     };
-    let full = status.summary.footer_text(false);
-    let text = if UnicodeWidthStr::width(full.as_str()) <= msg_budget {
-        full
+    let avail = usize::from(msg_limit.saturating_sub(x + 3));
+    if avail == 0 {
+        return;
+    }
+    let suffix = if canceling {
+        Some(" · canceling".to_owned())
+    } else if elapsed >= ELAPSED_AFTER {
+        Some(format!(" · {}", format_elapsed(elapsed)))
     } else {
-        status.summary.footer_text(true)
+        None
     };
-    put_truncated(buf, x + 3, y, msg_budget, &text, theme.body());
-
-    if show_elapsed && let Some(elapsed) = elapsed_text.as_deref() {
-        let ex = x + width - (elapsed_w + 1) as u16;
-        put_str(buf, ex, y, x + width, elapsed, theme.muted());
+    let suffix_w = suffix.as_deref().map_or(0, UnicodeWidthStr::width);
+    let show_suffix = suffix_w > 0 && avail > suffix_w + 4;
+    let text_budget = if show_suffix { avail - suffix_w } else { avail };
+    let text = if UnicodeWidthStr::width(full_text) <= text_budget {
+        full_text
+    } else {
+        short_text.unwrap_or(full_text)
+    };
+    let end_x = put_truncated(buf, x + 3, y, text_budget, text, theme.body());
+    if show_suffix && let Some(suffix) = suffix.as_deref() {
+        put_str(buf, end_x, y, msg_limit, suffix, theme.muted());
     }
 }
 
+#[cfg(test)]
 pub(super) fn fit_footer<K: AsRef<str>, V: AsRef<str>>(
+    cmd: &str,
+    prompt: Option<(&str, &str)>,
+    all_hints: Vec<(K, V)>,
+    total_w: usize,
+) -> (String, Vec<(K, V)>, usize) {
+    fit_footer_protected(cmd, prompt, all_hints, total_w, 1)
+}
+
+fn fit_footer_protected<K: AsRef<str>, V: AsRef<str>>(
     cmd: &str,
     prompt: Option<(&str, &str)>,
     mut all_hints: Vec<(K, V)>,
     total_w: usize,
+    min_protected: usize,
 ) -> (String, Vec<(K, V)>, usize) {
     let cmd_w = UnicodeWidthStr::width(cmd);
-    for count in (1..=all_hints.len()).rev() {
+    let protected = min_protected.max(1).min(all_hints.len());
+    for count in (protected..=all_hints.len()).rev() {
         let hints = &all_hints[..count];
         let hints_w = hints_display_width(hints);
         for right_pad in [1usize, 0] {
@@ -1274,19 +1361,40 @@ pub(super) fn fit_footer<K: AsRef<str>, V: AsRef<str>>(
         }
     }
 
-    if !all_hints.is_empty() {
-        let first_w = hints_display_width(&all_hints[..1]);
-        if let Some(budget) = total_w.checked_sub(1 + 2 + first_w)
+    for count in (1..=protected).rev() {
+        let hints_w = hints_display_width(&all_hints[..count]);
+        if let Some(budget) = total_w.checked_sub(1 + 2 + hints_w)
             && budget >= MIN_FOOTER_CMD_WIDTH
         {
             let fitted = fit_footer_command(cmd, prompt, budget);
-            all_hints.truncate(1);
+            all_hints.truncate(count);
             return (fitted, all_hints, 0);
         }
     }
 
     let fitted = fit_footer_command(cmd, prompt, total_w.saturating_sub(1));
     (fitted, Vec::new(), 0)
+}
+
+fn enter_hint_for_run(
+    run: RunKind,
+    danger: bool,
+    verb: impl FnOnce() -> String,
+) -> (&'static str, Cow<'static, str>) {
+    match run {
+        RunKind::OpenNew | RunKind::OpenKeys => ("⏎", Cow::Borrowed("open")),
+        _ if danger => ("⏎", Cow::Owned(verb())),
+        RunKind::Act => ("⏎", Cow::Borrowed("run")),
+        RunKind::Output | RunKind::Stream => ("⏎", Cow::Borrowed("show output")),
+        RunKind::Terminal { .. } => ("⏎", Cow::Borrowed("run in terminal")),
+    }
+}
+
+fn enter_hint_for_key_argv(argv: &[String]) -> (&'static str, Cow<'static, str>) {
+    match super::keys::classify_key_argv(argv, false) {
+        Some(class) => enter_hint_for_run(class.run, class.danger, || class.destructive_verb()),
+        None => ("⏎", Cow::Borrowed("run")),
+    }
 }
 
 fn footer_hints(
@@ -1297,22 +1405,23 @@ fn footer_hints(
     command_parsed: Option<&ParsedCommandLine>,
     command_picker: Option<&CommandPickerView>,
     setting_picker: Option<&SettingPickerView>,
-) -> Vec<(&'static str, Cow<'static, str>)> {
+) -> (Vec<(&'static str, Cow<'static, str>)>, usize) {
     let hint = |key: &'static str, word: &'static str| (key, Cow::Borrowed(word));
+    let one = |hints| (hints, 1usize);
     if state.launch_ask().is_some() {
-        return vec![hint("⏎", "choose"), hint("y", "yes"), hint("n", "no")];
+        return one(vec![hint("⏎", "answer"), hint("y", "yes"), hint("n", "no")]);
     }
     if let Some(refused) = state.launch_refused() {
         let verb = refused
             .selected_option()
             .map_or("back", RefusalOption::enter_verb);
-        return vec![hint("⏎", verb), hint("esc", "back")];
+        return one(vec![hint("⏎", verb), hint("esc", "back")]);
     }
     if let Some(outcome) = state.continue_outcome() {
         let focusable = outcome
             .selected_seat()
             .is_some_and(ContinueSeatOutcome::is_focusable);
-        return if focusable {
+        return one(if focusable {
             vec![
                 hint("⏎", "go to pane"),
                 hint("esc", "back"),
@@ -1320,79 +1429,84 @@ fn footer_hints(
             ]
         } else {
             vec![hint("esc", "back"), hint("↑↓", "move")]
-        };
+        });
     }
     if let Some(output) = state.output_view() {
         if output.find_active {
-            return vec![hint("⏎", "next"), hint("esc", "clear")];
+            return one(vec![hint("⏎", "next"), hint("esc", "clear")]);
         }
         if output.status.is_running() {
             if output.wrap {
-                return vec![hint("esc", "cancel"), hint("/", "find")];
+                return one(vec![hint("esc", "cancel"), hint("/", "find")]);
             }
-            return vec![
+            return one(vec![
                 hint("esc", "cancel"),
                 hint("← →", "scroll"),
                 hint("w", "wrap"),
-            ];
+            ]);
         }
         if output.status.is_failed() && output.can_open_form() {
             if output.wrap {
-                return vec![
+                return (
+                    vec![
+                        hint("esc", "back"),
+                        hint("⏎", "rerun"),
+                        hint("⇥", "arguments"),
+                    ],
+                    2,
+                );
+            }
+            return (
+                vec![
+                    hint("esc", "back"),
                     hint("⏎", "rerun"),
                     hint("⇥", "arguments"),
-                    hint("esc", "back"),
-                ];
-            }
-            return vec![
-                hint("⏎", "rerun"),
-                hint("⇥", "arguments"),
-                hint("w", "wrap"),
-                hint("← →", "scroll"),
-                hint("esc", "back"),
-            ];
+                    hint("w", "wrap"),
+                    hint("← →", "scroll"),
+                ],
+                2,
+            );
         }
         if output.wrap {
-            return vec![
+            return (
+                vec![
+                    hint("esc", "back"),
+                    hint("⏎", "rerun"),
+                    hint("/", "find"),
+                    hint("w", "no wrap"),
+                ],
+                2,
+            );
+        }
+        return (
+            vec![
+                hint("esc", "back"),
                 hint("⏎", "rerun"),
                 hint("/", "find"),
-                hint("w", "no wrap"),
-                hint("esc", "back"),
-            ];
-        }
-        return vec![
-            hint("⏎", "rerun"),
-            hint("/", "find"),
-            hint("w", "wrap"),
-            hint("← →", "scroll"),
-            hint("esc", "back"),
-        ];
+                hint("w", "wrap"),
+                hint("← →", "scroll"),
+            ],
+            2,
+        );
     }
     if let Some(actions) = state.card_actions() {
-        return match actions.selected_footer_hint() {
+        return one(match actions.selected_footer_hint() {
             Some(verb) => vec![hint("⏎", verb), hint("esc", "back")],
             None => vec![hint("esc", "back")],
-        };
+        });
     }
     if let Some(plan) = state.plan_view() {
         if plan.is_loading() {
-            return vec![hint("esc", "back")];
+            return one(vec![hint("esc", "back")]);
         }
-        if plan.is_error() {
-            return vec![hint("⏎", "launch"), hint("esc", "back")];
-        }
-        return vec![
-            hint("⏎", "launch"),
-            hint("esc", "back"),
-            hint("↑↓", "scroll"),
-        ];
+        return (vec![hint("esc", "back"), hint("⏎", "launch")], 2);
     }
     if state.prompt_editor().is_some() {
         if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {
-            return vec![
+            return one(vec![
                 ("", Cow::Owned(block.hint().to_owned())),
                 hint("esc", "done"),
-            ];
+            ]);
         }
         let (use_zellij_chord, history_enabled) =
             state.launch_setup().map_or((false, true), |setup| {
@@ -1407,55 +1521,63 @@ fn footer_hints(
         if history_enabled {
             hints.push(hint("^r", "history"));
         }
-        return hints;
+        return one(hints);
     }
     if let Some(history) = state.prompt_history() {
         if state.selected_prompt_history_entry().is_some() {
-            return vec![hint("⏎", "use"), hint("^x", "forget"), hint("esc", "back")];
+            return one(vec![
+                hint("⏎", "pick"),
+                hint("^x", "forget"),
+                hint("esc", "back"),
+            ]);
         }
         if !history.filter.is_empty() {
-            return vec![hint("⌫", "erase"), hint("esc", "back")];
+            return one(vec![hint("⌫", "erase"), hint("esc", "back")]);
         }
-        return vec![hint("esc", "back")];
+        return one(vec![hint("esc", "back")]);
     }
     if state.is_direct_esc_close() {
-        return vec![hint("esc", "close")];
+        return one(vec![hint("esc", "close")]);
     }
     if state.setting_picker().is_some() {
         let empty = setting_picker.is_some_and(|sp| sp.rows.is_empty());
         if state.input_mode == InputMode::Navigating {
-            return if empty {
+            return one(if empty {
                 vec![hint("esc", "cancel"), hint("⌫", "erase")]
             } else {
                 vec![hint("esc", "cancel"), hint("⏎", "set"), hint("j k", "move")]
-            };
+            });
         }
-        return if empty {
+        return one(if empty {
             vec![hint("⌫", "erase"), hint("esc", "for j/k")]
         } else {
             vec![hint("⏎", "set"), hint("esc", "for j/k")]
-        };
+        });
     }
     if let Some(cmd_field) = state.command_field() {
         if cmd_field.is_text_editor() {
-            return vec![hint("⏎", "done"), hint("⇥", "next"), hint("esc", "done")];
+            return one(vec![
+                hint("⏎", "done"),
+                hint("⇥", "next"),
+                hint("esc", "done"),
+            ]);
         }
         if matches!(cmd_field.kind, CommandPickerKind::Flags) {
             if state.input_mode == InputMode::Navigating {
-                return vec![
+                return one(vec![
                     hint("esc", "cancel"),
                     hint("␣", "toggle"),
                     hint("⏎", "done"),
                     hint("⇥", "next"),
                     hint("j k", "move"),
-                ];
+                ]);
             }
-            return vec![
+            return one(vec![
                 hint("␣", "toggle"),
                 hint("⏎", "done"),
                 hint("⇥", "next"),
                 hint("esc", "for j/k"),
-            ];
+            ]);
         }
         let empty = command_picker.is_some_and(|p| p.rows.is_empty());
         let loading = matches!(
@@ -1464,41 +1586,45 @@ fn footer_hints(
         );
         if state.input_mode == InputMode::Navigating {
             if loading {
-                return vec![hint("esc", "cancel")];
+                return one(vec![hint("esc", "cancel")]);
             }
             if empty {
-                return vec![hint("esc", "cancel"), hint("⌫", "erase")];
+                return one(vec![hint("esc", "cancel"), hint("⌫", "erase")]);
             }
-            return vec![
+            return one(vec![
                 hint("esc", "cancel"),
                 hint("⏎", "pick"),
                 hint("⇥", "next"),
                 hint("j k", "move"),
-            ];
+            ]);
         }
         if loading {
-            return vec![hint("esc", "for j/k")];
+            return one(vec![hint("esc", "for j/k")]);
         }
         if empty {
-            return vec![hint("⌫", "erase"), hint("esc", "for j/k")];
+            return one(vec![hint("⌫", "erase"), hint("esc", "for j/k")]);
         }
-        return vec![
+        return one(vec![
             hint("⏎", "pick"),
             hint("⇥", "next"),
             hint("⇧⇥", "back"),
             hint("esc", "for j/k"),
-        ];
+        ]);
     }
     if let Some(active) = state.field.as_ref() {
         match active.kind {
             FormField::Name => {
                 if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {
-                    return vec![
+                    return one(vec![
                         ("", Cow::Owned(block.hint().to_owned())),
                         hint("esc", "done"),
-                    ];
+                    ]);
                 }
-                return vec![hint("⏎", "done"), hint("⇥", "next"), hint("esc", "done")];
+                return one(vec![
+                    hint("⏎", "done"),
+                    hint("⇥", "next"),
+                    hint("esc", "done"),
+                ]);
             }
             _ => {
                 let invalid_where =
@@ -1506,44 +1632,50 @@ fn footer_hints(
                 let empty = picker_view.is_some_and(|p| p.selectable_count() == 0);
                 if state.input_mode == InputMode::Navigating {
                     if invalid_where {
-                        return vec![hint("esc", "cancel"), ("", Cow::Borrowed("fix the name"))];
+                        return one(vec![
+                            hint("esc", "cancel"),
+                            ("", Cow::Borrowed("fix the name")),
+                        ]);
                     }
                     if empty {
-                        return vec![hint("esc", "cancel"), hint("⌫", "erase")];
+                        return one(vec![hint("esc", "cancel"), hint("⌫", "erase")]);
                     }
-                    return vec![
+                    return one(vec![
                         hint("esc", "cancel"),
                         hint("⏎", "pick"),
                         hint("⇥", "next"),
                         hint("j k", "move"),
-                    ];
+                    ]);
                 }
                 if invalid_where {
-                    return vec![("", Cow::Borrowed("fix the name")), hint("esc", "for j/k")];
+                    return one(vec![
+                        ("", Cow::Borrowed("fix the name")),
+                        hint("esc", "for j/k"),
+                    ]);
                 }
                 if empty {
-                    return vec![hint("⌫", "erase"), hint("esc", "for j/k")];
+                    return one(vec![hint("⌫", "erase"), hint("esc", "for j/k")]);
                 }
-                return vec![
+                return one(vec![
                     hint("⏎", "pick"),
                     hint("⇥", "next"),
                     hint("⇧⇥", "back"),
                     hint("esc", "for j/k"),
-                ];
+                ]);
             }
         }
     }
     if entries.is_empty() {
-        return if state.input_mode == InputMode::Navigating {
+        return one(if state.input_mode == InputMode::Navigating {
             vec![hint("esc", "close"), hint("⌫", "erase"), hint("/", "type")]
         } else {
             vec![hint("⌫", "erase"), hint("esc", "for j/k")]
-        };
+        });
     }
     if state.mode() == Mode::New {
         if let Some(block) = new_draft.and_then(|draft| draft.block.as_ref()) {
             let block_hint = ("", Cow::Owned(block.hint().to_owned()));
-            return if state.input_mode == InputMode::Navigating {
+            return one(if state.input_mode == InputMode::Navigating {
                 vec![
                     hint("esc", "close"),
                     block_hint,
@@ -1552,11 +1684,11 @@ fn footer_hints(
                 ]
             } else {
                 vec![block_hint, hint("esc", "for j/k")]
-            };
+            });
         }
         if let Some(failure) = state.launch_failure() {
             let allow_retry = !failure.is_work_in_progress_refusal();
-            return if state.input_mode == InputMode::Navigating {
+            return one(if state.input_mode == InputMode::Navigating {
                 let mut hints = vec![hint("esc", "close")];
                 if allow_retry {
                     hints.push(hint("⏎", "retry"));
@@ -1573,13 +1705,13 @@ fn footer_hints(
                 ]
             } else {
                 vec![hint("esc", "for j/k")]
-            };
+            });
         }
         if state
             .new_warning_ack_for(new_draft.and_then(|draft| draft.preview_key.as_ref()))
             .is_some()
         {
-            return if state.input_mode == InputMode::Navigating {
+            return one(if state.input_mode == InputMode::Navigating {
                 vec![
                     hint("esc", "close"),
                     hint("⏎", "launch anyway"),
@@ -1588,7 +1720,7 @@ fn footer_hints(
                 ]
             } else {
                 vec![hint("⏎", "launch anyway"), hint("esc", "for j/k")]
-            };
+            });
         }
         let has_plan = new_draft.is_some_and(|draft| {
             matches!(
@@ -1607,7 +1739,7 @@ fn footer_hints(
             }
             hints.push(hint("/", "type"));
             hints.push(hint("j k", "move"));
-            return hints;
+            return one(hints);
         }
         let pin_word = if state.is_selected_pinned_with_draft(new_draft) {
             "unpin"
@@ -1638,7 +1770,7 @@ fn footer_hints(
         if is_recent {
             hints.push(hint("^x", "forget"));
         }
-        return hints;
+        return one(hints);
     }
     if state.mode() == Mode::Commands {
         let entry = entries.get(state.selected);
@@ -1650,19 +1782,19 @@ fn footer_hints(
             match &parsed.status {
                 CommandParseStatus::Pending { hint: pending } => {
                     let pending_hint = ("", Cow::Owned(pending.clone()));
-                    return if state.input_mode == InputMode::Navigating {
+                    return one(if state.input_mode == InputMode::Navigating {
                         vec![hint("esc", "close"), pending_hint, hint("/", "type")]
                     } else {
                         vec![pending_hint, hint("esc", "for j/k")]
-                    };
+                    });
                 }
                 CommandParseStatus::Error { .. } => {
                     let err_hint = ("", Cow::Borrowed("fix the arguments"));
-                    return if state.input_mode == InputMode::Navigating {
+                    return one(if state.input_mode == InputMode::Navigating {
                         vec![hint("esc", "close"), err_hint, hint("/", "type")]
                     } else {
                         vec![err_hint, hint("esc", "for j/k")]
-                    };
+                    });
                 }
                 CommandParseStatus::Ready | CommandParseStatus::MissingRequired { .. } => {}
             }
@@ -1689,21 +1821,9 @@ fn footer_hints(
                     hint("⏎", "run")
                 } else {
                     let run = command_parsed.map_or(row.run, |parsed| parsed.effective_run);
-                    if matches!(run, RunKind::OpenNew | RunKind::OpenKeys) {
-                        hint("⏎", "open")
-                    } else if row.danger {
-                        (
-                            "⏎",
-                            Cow::Owned(destructive_verb(row.entry, &row.path_display)),
-                        )
-                    } else {
-                        match run {
-                            RunKind::Act => hint("⏎", "run"),
-                            RunKind::Output | RunKind::Stream => hint("⏎", "show output"),
-                            RunKind::Terminal { .. } => hint("⏎", "run in terminal"),
-                            RunKind::OpenNew | RunKind::OpenKeys => hint("⏎", "open"),
-                        }
-                    }
+                    enter_hint_for_run(run, row.danger, || {
+                        destructive_verb(row.entry, &row.path_display)
+                    })
                 }
             } else {
                 hint("⏎", "run")
@@ -1718,7 +1838,7 @@ fn footer_hints(
             if is_recent {
                 hints.push(hint("^x", "forget"));
             }
-            return hints;
+            return one(hints);
         }
         let mut hints = vec![enter];
         if has_args {
@@ -1728,16 +1848,17 @@ fn footer_hints(
         if is_recent {
             hints.push(hint("^x", "forget"));
         }
-        return hints;
+        return one(hints);
     }
     if state.mode() == Mode::Keys {
         let enter = entries
             .get(state.selected)
             .and_then(|entry| entry.key_row.as_deref())
             .and_then(|row| match &row.kind {
-                KeyRowKind::ReloadRow
-                | KeyRowKind::RimzCommand { .. }
-                | KeyRowKind::CustomRun { .. } => Some(hint("⏎", "run")),
+                KeyRowKind::ReloadRow => Some(hint("⏎", "run")),
+                KeyRowKind::RimzCommand { argv } | KeyRowKind::CustomRun { argv } => {
+                    Some(enter_hint_for_key_argv(argv))
+                }
                 KeyRowKind::NativeRoomStyle => Some(hint("⏎", "choose")),
                 KeyRowKind::PaletteTab { .. } => Some(hint("⏎", "open")),
                 KeyRowKind::KeysHelp
@@ -1747,7 +1868,7 @@ fn footer_hints(
                 | KeyRowKind::CustomExcluded(_)
                 | KeyRowKind::Family { .. } => None,
             });
-        return if state.input_mode == InputMode::Navigating {
+        return one(if state.input_mode == InputMode::Navigating {
             let mut hints = vec![hint("esc", "close")];
             if let Some(enter) = enter {
                 hints.push(enter);
@@ -1762,7 +1883,7 @@ fn footer_hints(
             }
             hints.push(hint("esc", "for j/k"));
             hints
-        };
+        });
     }
     let closed_row = (state.mode() == Mode::Cards)
         .then(|| {
@@ -1780,13 +1901,13 @@ fn footer_hints(
             Some(mute) => ("", Cow::Borrowed(mute.footer_hint())),
             None => hint("⏎", "reopen"),
         },
-        Mode::Cards if is_rowless_group => hint("⏎", "new agent here"),
+        Mode::Cards if is_rowless_group => hint("⏎", "open"),
         Mode::Cards => hint("⏎", "go to pane"),
         Mode::Commands => hint("⏎", "run"),
         Mode::New => hint("⏎", "launch"),
         Mode::Keys => hint("⏎", "run"),
     };
-    if state.input_mode == InputMode::Navigating {
+    one(if state.input_mode == InputMode::Navigating {
         let mut hints = vec![hint("esc", "close"), enter];
         if state.mode() == Mode::Cards {
             hints.push(hint("⇥", "actions"));
@@ -1798,7 +1919,7 @@ fn footer_hints(
         vec![enter, hint("⇥", "actions"), hint("esc", "for j/k")]
     } else {
         vec![enter, hint("esc", "for j/k")]
-    }
+    })
 }
 
 fn hints_display_width<K: AsRef<str>, V: AsRef<str>>(hints: &[(K, V)]) -> usize {

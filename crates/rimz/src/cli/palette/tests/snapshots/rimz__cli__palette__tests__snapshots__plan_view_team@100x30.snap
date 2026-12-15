@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
    target        forge.scout                     harness       claude
    account       claude@hooloovoo                isolation     host (machine policy)               ↓
 ────────────────────────────────────────────────────────────────────────────────────────────────────
- $ rimz teams launch forge                                            ⏎ launch  esc back  ↑↓ scroll
+ $ rimz teams launch forge                                                       esc back  ⏎ launch

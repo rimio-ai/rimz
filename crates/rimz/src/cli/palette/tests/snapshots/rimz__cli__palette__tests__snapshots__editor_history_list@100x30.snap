@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer --model astra --prompt 'Read the h…'  ⏎ use  ^x forget  esc back
+ $ rimz agents launch brainstormer --model astra --prompt 'Read the …'  ⏎ pick  ^x forget  esc back

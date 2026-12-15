@@ -585,6 +585,39 @@ fn is_message_parent_send(cmd: &clap::Command, matches: &clap::ArgMatches) -> bo
     })
 }
 
+pub(crate) fn effective_run_for_ids(
+    base: RunKind,
+    flag_overrides: &[FlagOverride],
+    set_arg_ids: &[&str],
+) -> RunKind {
+    flag_overrides
+        .iter()
+        .rfind(|override_rule| set_arg_ids.contains(&override_rule.arg_id))
+        .map_or(base, |override_rule| override_rule.run)
+}
+
+pub(crate) fn effective_run_for_long_flags(
+    base: RunKind,
+    flag_overrides: &[FlagOverride],
+    tail_args: &[String],
+) -> RunKind {
+    if flag_overrides.is_empty() {
+        return base;
+    }
+    let mut set_ids: Vec<&str> = Vec::new();
+    for token in tail_args.iter().take_while(|tok| tok.as_str() != "--") {
+        if let Some(long_part) = token.strip_prefix("--") {
+            let name = long_part
+                .split_once('=')
+                .map_or(long_part, |(name, _)| name);
+            if let Some(ov) = flag_overrides.iter().find(|ov| ov.long == name) {
+                set_ids.push(ov.arg_id);
+            }
+        }
+    }
+    effective_run_for_ids(base, flag_overrides, &set_ids)
+}
+
 pub(crate) fn classify(path: &[&str]) -> Option<LeafClass> {
     if let Some(entry) = ADMITTED.iter().find(|entry| entry.path == path) {
         return Some(LeafClass::Admitted {

@@ -797,33 +797,17 @@ fn poll_into_locked<'a>(
     (changed, false)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ActFailureFormat {
-    Standard,
-    RawFirstLine,
-}
-
 pub(super) struct RunningAct {
     child: StreamChild,
     command_path: String,
-    failure_format: ActFailureFormat,
 }
 
 impl RunningAct {
     pub(super) fn spawn(command: Command, command_path: String) -> io::Result<Self> {
-        Self::spawn_with_format(command, command_path, ActFailureFormat::Standard)
-    }
-
-    pub(super) fn spawn_with_format(
-        command: Command,
-        command_path: String,
-        failure_format: ActFailureFormat,
-    ) -> io::Result<Self> {
         let child = StreamChild::spawn(command)?;
         Ok(Self {
             child,
             command_path,
-            failure_format,
         })
     }
 
@@ -862,16 +846,8 @@ impl RunningAct {
                         }
                         joined.push_str(line);
                     }
-                    let notice = match self.failure_format {
-                        ActFailureFormat::Standard => {
-                            format_act_failure_notice(&self.command_path, status.code(), &joined)
-                        }
-                        ActFailureFormat::RawFirstLine => format_setting_failure_notice(
-                            &self.command_path,
-                            status.code(),
-                            &joined,
-                        ),
-                    };
+                    let notice =
+                        format_act_failure_notice(&self.command_path, status.code(), &joined);
                     ActOutcome::Failed { notice }
                 }
                 EndKind::Canceled => ActOutcome::Canceled {
@@ -934,19 +910,6 @@ pub(super) fn format_act_failure_notice(
     match (reason, exit_code) {
         (Some(reason), Some(code)) => format!("{reason} · exit {code}"),
         (Some(reason), None) => reason,
-        (None, Some(code)) => format!("{command_path} exited {code}"),
-        (None, None) => format!("{command_path} terminated by signal"),
-    }
-}
-
-pub(super) fn format_setting_failure_notice(
-    command_path: &str,
-    exit_code: Option<i32>,
-    output_text: &str,
-) -> String {
-    let stripped = anstream::adapter::strip_str(output_text).to_string();
-    match (extract_error_line(&stripped), exit_code) {
-        (Some(reason), _) => reason,
         (None, Some(code)) => format!("{command_path} exited {code}"),
         (None, None) => format!("{command_path} terminated by signal"),
     }
@@ -1112,7 +1075,7 @@ fn build_input_status_spans(
             if let Some(prefix) = count_prefix {
                 spans.push((prefix, theme.muted()));
             }
-            spans.push(("✓".to_owned(), theme.body()));
+            spans.push(("✓".to_owned(), theme.accent()));
             spans.push((
                 format!(" exit 0 · {}", format_output_elapsed(*elapsed)),
                 theme.muted(),
@@ -1397,66 +1360,6 @@ fn line_matches_slice(matches: &[FindMatch], line_idx: usize) -> &[FindMatch] {
     let start = matches.partition_point(|m| m.line_idx < line_idx);
     let end = matches[start..].partition_point(|m| m.line_idx == line_idx) + start;
     &matches[start..end]
-}
-
-pub(super) fn render_act_footer(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    width: u16,
-    act: &ActRunningState,
-    theme: &PaletteTheme,
-) {
-    let total_w = usize::from(width);
-    if total_w < 3 {
-        return;
-    }
-    let spinner = SPINNER_FRAMES[act.frame % SPINNER_FRAMES.len()];
-    put_char(buf, x + 1, y, spinner, theme.accent());
-    put_char(buf, x + 2, y, ' ', theme.body());
-
-    let show_hint = total_w >= 16;
-    let hint_w = 10usize;
-    let right_edge = x + width - 1;
-    if show_hint {
-        let mut hx = right_edge.saturating_sub(hint_w as u16);
-        hx = put_str(buf, hx, y, x + width, "esc", theme.body());
-        hx += 1;
-        put_str(buf, hx, y, x + width, "cancel", theme.muted());
-    }
-    let msg_limit = if show_hint {
-        right_edge.saturating_sub((hint_w + 2) as u16)
-    } else {
-        right_edge
-    };
-    let avail = usize::from(msg_limit.saturating_sub(x + 3));
-    if avail == 0 {
-        return;
-    }
-    let suffix = if act.canceling {
-        Some(" · canceling".to_owned())
-    } else if act.elapsed >= Duration::from_secs(1) {
-        Some(format!(" · {}", format_elapsed(act.elapsed)))
-    } else {
-        None
-    };
-    if let Some(suffix) = suffix {
-        let suffix_w = UnicodeWidthStr::width(suffix.as_str());
-        if avail > suffix_w + 4 {
-            let cmd_budget = avail - suffix_w;
-            let end_x = put_truncated(
-                buf,
-                x + 3,
-                y,
-                cmd_budget,
-                &act.display_command,
-                theme.body(),
-            );
-            put_str(buf, end_x, y, msg_limit, &suffix, theme.muted());
-            return;
-        }
-    }
-    put_truncated(buf, x + 3, y, avail, &act.display_command, theme.body());
 }
 
 fn sanitize_output_line(raw: &str) -> String {

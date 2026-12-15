@@ -297,7 +297,7 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
     },
     PaletteFixture {
         name: "agents.inbox",
-        sizes: &[FixtureSize::L, FixtureSize::S],
+        sizes: &[FixtureSize::L, FixtureSize::S, FixtureSize::B80],
         isolated_home: false,
         build: build_agents_inbox,
     },
@@ -3964,6 +3964,7 @@ fn build_agents_closed_reopening() -> PaletteState {
         panic!("agents.closed-reopening must dispatch reopen launch");
     };
     state.begin_launch(pending.summary);
+    state.tick_launch(Duration::from_millis(200), 0);
     state
 }
 
@@ -5109,7 +5110,11 @@ fn build_settings_refused() -> PaletteState {
     finish_setting_picker_enter(
         &mut state,
         ActOutcome::Failed {
-            notice: "cannot set theme.scheme: the existing config is invalid".to_owned(),
+            notice: format_act_failure_notice(
+                "config set theme.scheme",
+                Some(1),
+                "error: cannot set theme.scheme: the existing config is invalid\n",
+            ),
         },
     );
     state
@@ -6236,6 +6241,7 @@ fn build_enter_checking() -> PaletteState {
         matches!(decision, RevalidationDecision::Check(_)),
         "enter_checking fixture must enter checking state"
     );
+    let _ = state.tick_revalidation(stale_now + Duration::from_millis(200));
     state
 }
 
