@@ -4740,6 +4740,21 @@ fn middleware_launch_parses_valid_and_refuses_malformed_with_key_and_file() {
             "middleware.launch",
         ),
         (
+            "dot",
+            "[middleware]\nlaunch = [\".\"]\n",
+            "middleware.launch",
+        ),
+        (
+            "dot-dot",
+            "[middleware]\nlaunch = [\"..\"]\n",
+            "middleware.launch",
+        ),
+        (
+            "nul byte",
+            "[middleware]\nlaunch = [\"bad\\u0000name\"]\n",
+            "middleware.launch",
+        ),
+        (
             "unknown key",
             "[middleware]\nrun = [\"audit\"]\n",
             "middleware.run",

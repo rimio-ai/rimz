@@ -953,9 +953,11 @@ surface-budget = 32
 [[module]]
 path = "crates/rimz/src/harness/middleware"
 # The launch middleware evaluator loads and runs per-seat JS chains over a caller-supplied
-# resolver callback and starts nothing: it reads only `harness::seat` and `harness::workflow_script`,
-# so `launcher`, `store`, `mux`, and `sidebar` stay off this list.
+# resolver callback and starts nothing: it reads only `config`, `harness::seat`, and
+# `harness::workflow_script`, so `launcher`, `store`, `mux`, and `sidebar` stay off this list.
 allowed-dependencies = [
+    # Shares `middleware.launch` stem validation with `config::middleware`.
+    "config",
     # Decodes and diffs `SeatRequest` across `next` calls.
     "harness::seat",
     # Reuses QuickJS capped heap, JSON bridge, relative import resolution, and stack frame lookup.

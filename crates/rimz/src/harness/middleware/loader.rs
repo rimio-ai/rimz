@@ -503,15 +503,6 @@ fn canonical_relative(canonical_file: &Path, canonical_dir: &Path) -> Option<Str
     Some(parts.join("/"))
 }
 
-fn valid_stem(stem: &str) -> bool {
-    !stem.trim().is_empty()
-        && !stem.contains('/')
-        && !stem.contains('\\')
-        && !stem.contains('\0')
-        && stem != "."
-        && stem != ".."
-}
-
 fn install_load_prelude<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<LoadState>>,
@@ -564,7 +555,7 @@ fn load_one_stem(
         location,
         message,
     };
-    if !valid_stem(stem) {
+    if !crate::config::MiddlewareConfig::is_valid_stem(stem) {
         return Err(make_err(format!("invalid middleware name `{stem}`"), None));
     }
     let canonical_dir = match &snapshot.canonical_dir {

@@ -15,7 +15,7 @@ launch = ["first", "second"]
 
 - Each entry in `middleware.launch` is a non-empty file stem containing no `/`, `\`, or NUL byte, and cannot be `.` or `..`. Each stem `<stem>` resolves to `~/.rimz/middleware/<stem>.js` (`$RIMZ_HOME/middleware/<stem>.js` when `RIMZ_HOME` is set).
 - An absent `[middleware]` table, an absent `launch` key, or `launch = []` leaves the chain empty. An empty chain reads no files and creates no QuickJS runtime.
-- A non-list `launch` value, a non-string, empty, or separator-containing entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads. A `[middleware]` table in project `.rimz/config.toml` warns as a machine-only key and is ignored.
+- A non-list `launch` value, a non-string, empty, separator- or NUL-containing, or `.`/`..` entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads. A `[middleware]` table in project `.rimz/config.toml` warns as a machine-only key and is ignored.
 - Each module must be a regular UTF-8 file inside the canonical `~/.rimz/middleware` directory (a symlink whose target leaves that directory is refused) and must fit within the 32 MiB memory limit.
 - Each module must export a default function: `export default function (req, ctx, next) { ... }`. Top-level `await` is refused.
 - Static relative imports starting with `./` or `../` are allowed when the target resolves canonically to a regular UTF-8 file inside the canonical `~/.rimz/middleware` directory. Import attributes (`with { ... }`) and dynamic `import()` are refused.
