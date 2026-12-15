@@ -6,7 +6,7 @@ use crate::agents::{
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
-use super::reading::ReadingUpdate;
+use super::reading::{ReadingUpdate, ReadingUpdateOutcome};
 use super::{AgentAccount, AgentContext, FieldPatch};
 
 #[cfg(any(test, feature = "testkit"))]
@@ -224,24 +224,31 @@ impl AgentContextRecord {
         if !self.mod_readings.owns_reading()
             && let Some(stored_tokens) = self.context.tokens.as_ref()
         {
-            let clear_at = context
+            let explicit_clear = context
                 .tokens
                 .as_ref()
-                .and_then(AgentTokenUsage::explicit_clear_at)
-                .unwrap_or(context.observed_at);
-            let update =
-                incoming_reading.map_or(ReadingUpdate::ClearAt(clear_at), ReadingUpdate::Replace);
-            if stored_tokens.reading_rejected(update, fallback_at) {
+                .and_then(AgentTokenUsage::explicit_clear_at);
+            let update = match incoming_reading {
+                Some(reading) => Some(ReadingUpdate::Replace(reading)),
+                None => explicit_clear
+                    .or_else(|| {
+                        (stored_tokens.has_reading()
+                            || stored_tokens.reading_observed_at().is_some())
+                        .then_some(context.observed_at)
+                    })
+                    .map(ReadingUpdate::ClearAt),
+            };
+            if let Some(update) = update {
+                let mut resolved = stored_tokens.clone();
+                let outcome = resolved.apply_reading_update(update, fallback_at);
                 let tokens = context.tokens.get_or_insert_with(AgentTokenUsage::default);
-                tokens.copy_reading_from(stored_tokens);
-                tokens.context_window_size = stored_tokens.context_window_size;
-            } else if incoming_reading.is_none()
-                && (stored_tokens.has_reading() || stored_tokens.reading_observed_at().is_some())
-            {
-                context
-                    .tokens
-                    .get_or_insert_with(AgentTokenUsage::default)
-                    .clear_reading_at(clear_at);
+                tokens.copy_reading_from(&resolved);
+                if matches!(
+                    outcome,
+                    ReadingUpdateOutcome::Rejected | ReadingUpdateOutcome::Enriched
+                ) {
+                    tokens.context_window_size = stored_tokens.context_window_size;
+                }
             }
         }
         self.stamp_incoming_windows(&mut context, owner_started_at);
@@ -385,7 +392,10 @@ impl AgentContextRecord {
             .as_ref()
             .and_then(AgentTokenUsage::explicit_clear_at)
             && self.context.tokens.as_ref().is_some_and(|stored| {
-                stored.reading_rejected(ReadingUpdate::ClearAt(clear_at), fallback_at)
+                stored
+                    .clone()
+                    .apply_reading_update(ReadingUpdate::ClearAt(clear_at), fallback_at)
+                    == ReadingUpdateOutcome::Rejected
             })
         {
             context.tokens = None;
@@ -529,7 +539,7 @@ impl AgentContextRecord {
         }
         if changed {
             self.context.source = kind.to_owned();
-            self.context.observed_at = observed_at;
+            self.context.observed_at = self.context.observed_at.max(observed_at);
         }
         changed
     }
@@ -551,18 +561,18 @@ fn merge_observed_tokens(
             .explicit_clear_at()
             .map_or(ReadingUpdate::Keep, ReadingUpdate::ClearAt),
     };
-    if let Some(existing) = prior.as_ref()
-        && existing.reading_rejected(update, fallback_at)
-    {
-        return false;
-    }
     let target = prior.get_or_insert_with(AgentTokenUsage::default);
     let before = target.clone();
-    if incoming.context_window_size.is_some() {
-        target.context_window_size = incoming.context_window_size;
+    match target.apply_reading_update(update, fallback_at) {
+        ReadingUpdateOutcome::Rejected => return false,
+        ReadingUpdateOutcome::Enriched => {}
+        ReadingUpdateOutcome::Applied | ReadingUpdateOutcome::Unchanged => {
+            if incoming.context_window_size.is_some() {
+                target.context_window_size = incoming.context_window_size;
+            }
+            super::merge_session_usage(&mut target.session_usage, incoming.session_usage);
+        }
     }
-    target.apply_reading_update(update, fallback_at);
-    super::merge_session_usage(&mut target.session_usage, incoming.session_usage);
     *target != before
 }
 

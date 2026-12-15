@@ -1199,12 +1199,13 @@ fn claude_count_only_mod_report_joins_d_call_only_on_equal_input_sum() {
     let t0 = Timestamp::from_second(1_000).unwrap();
     let t1 = Timestamp::from_second(1_010).unwrap();
     let t2 = Timestamp::from_second(1_020).unwrap();
+    let prior_split = CallSplit::new(Some(1_000), Some(500), Some(6_500), Some(200)).unwrap();
     let split = CallSplit::new(Some(1_500), Some(500), Some(8_000), Some(400)).unwrap();
 
     let mut sidecar = AgentContextRecord::new("claude", "s-mod", AgentContext::new("claude", t0));
     let mut push = AgentContext::new("claude", t0);
     push.tokens = Some(
-        crate::agents::AgentTokenUsage::from_reading(ContextReading::from_call(split, t0))
+        crate::agents::AgentTokenUsage::from_reading(ContextReading::from_call(prior_split, t0))
             .with_context_window(Some(200_000)),
     );
     assert!(sidecar.apply_context_refresh("claude", "s-mod", push, None, false));
@@ -1217,8 +1218,8 @@ fn claude_count_only_mod_report_joins_d_call_only_on_equal_input_sum() {
     let initial = agent
         .joined_context_reading()
         .expect("initial split-carrying reading joins");
-    assert_eq!(initial.occupancy_tokens(), Some(10_000));
-    assert_eq!(initial.call(), Some(split));
+    assert_eq!(initial.occupancy_tokens(), Some(8_000));
+    assert_eq!(initial.call(), Some(prior_split));
     assert_eq!(initial.basis(), ReadingBasis::Measured);
 
     let mut mod_same = AgentContext::new("claude", t1);
@@ -1269,6 +1270,65 @@ fn claude_count_only_mod_report_joins_d_call_only_on_equal_input_sum() {
     let diff_card = AgentCard::from_agent(&agent, t2);
     assert_eq!(diff_card.context_reading(), Some(diff_sum));
     assert_eq!(diff_card.call_split(), None);
+}
+
+#[test]
+fn claude_joined_mod_reading_keeps_card_split_and_retires_on_compaction() {
+    use crate::agents::context::reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, RetiredReading, RetiredReadings,
+    };
+    use crate::agents::context::record::AgentContextRecord;
+    use crate::store::snapshot::AgentCard;
+
+    let t0 = Timestamp::from_second(1_000).unwrap();
+    let t1 = Timestamp::from_second(1_010).unwrap();
+    let split = CallSplit::new(Some(1_500), Some(500), Some(8_000), Some(400)).unwrap();
+
+    let mut sidecar = AgentContextRecord::new("claude", "s-join", AgentContext::new("claude", t0));
+    let mut step = AgentContext::new("claude", t0);
+    step.tokens = Some(
+        crate::agents::AgentTokenUsage::from_reading(ContextReading::provider_and_call(
+            Occupancy::tokens(10_000),
+            split,
+            t0,
+        ))
+        .with_context_window(Some(200_000)),
+    );
+    assert!(sidecar.merge_mod_reading("claude", step, None));
+
+    let mut complete = AgentContext::new("claude", t1);
+    complete.tokens = Some(
+        crate::agents::AgentTokenUsage::from_reading(ContextReading::occupancy_only(
+            Occupancy::tokens(10_000),
+            OccupancyMeasure::CallInput,
+            t1,
+        ))
+        .with_context_window(Some(200_000)),
+    );
+    assert!(sidecar.merge_mod_reading("claude", complete, None));
+
+    let stored_reading = sidecar
+        .context
+        .tokens
+        .as_ref()
+        .and_then(|tokens| tokens.reading())
+        .unwrap();
+    assert_eq!(stored_reading.call(), Some(split));
+
+    let mut agent = AgentState::stub("claude", "s-join", AgentStatus::Idle);
+    agent.attach_context(Some(sidecar.context.clone()));
+    let card = AgentCard::from_agent(&agent, t1);
+    assert_eq!(card.call_split().map(|s| s.filled()), Some(10_000));
+    assert_eq!(
+        card.context_reading().and_then(|reading| reading.call()),
+        Some(split)
+    );
+
+    agent.retired_reading =
+        RetiredReadings::from_one(RetiredReading::from_reading(stored_reading).unwrap());
+    let retired_card = AgentCard::from_agent(&agent, t1);
+    assert_eq!(retired_card.context_reading(), None);
+    assert_eq!(retired_card.call_split(), None);
 }
 
 #[test]

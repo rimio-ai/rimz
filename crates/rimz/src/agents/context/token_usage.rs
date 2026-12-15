@@ -196,16 +196,6 @@ impl AgentTokenUsage {
         Some(reading)
     }
 
-    pub(super) fn reading_rejected(
-        &self,
-        update: reading::ReadingUpdate,
-        fallback_observed_at: Timestamp,
-    ) -> bool {
-        let mut stored = self.decode_reading(fallback_observed_at).reading;
-        let mut fence = self.reading_observed_at;
-        update.apply(&mut stored, &mut fence) == reading::ReadingUpdateOutcome::Rejected
-    }
-
     pub(super) fn apply_reading_update(
         &mut self,
         update: reading::ReadingUpdate,
@@ -215,21 +205,23 @@ impl AgentTokenUsage {
         let mut fence = self.reading_observed_at;
         let outcome = update.apply(&mut current, &mut fence);
         match outcome {
-            reading::ReadingUpdateOutcome::Rejected => reading::ReadingUpdateOutcome::Rejected,
-            reading::ReadingUpdateOutcome::Unchanged => match update {
-                reading::ReadingUpdate::ClearAt(observed_at)
-                    if current.is_none() && self.has_reading_payload_fields() =>
+            reading::ReadingUpdateOutcome::Rejected => outcome,
+            reading::ReadingUpdateOutcome::Unchanged => match (update, current) {
+                (reading::ReadingUpdate::ClearAt(observed_at), None)
+                    if self.has_reading_payload_fields() =>
                 {
                     self.clear_reading_at(observed_at);
                     reading::ReadingUpdateOutcome::Applied
                 }
-                reading::ReadingUpdate::Replace(reading) if self.reading_shape.is_none() => {
+                (reading::ReadingUpdate::Replace(_), Some(reading))
+                    if self.reading_shape.is_none() =>
+                {
                     self.write_reading(reading);
                     reading::ReadingUpdateOutcome::Applied
                 }
-                _ => reading::ReadingUpdateOutcome::Unchanged,
+                _ => outcome,
             },
-            reading::ReadingUpdateOutcome::Applied => {
+            reading::ReadingUpdateOutcome::Applied | reading::ReadingUpdateOutcome::Enriched => {
                 match current {
                     Some(reading) => {
                         self.write_reading(reading);
@@ -239,7 +231,7 @@ impl AgentTokenUsage {
                         None => self.clear_reading(),
                     },
                 }
-                reading::ReadingUpdateOutcome::Applied
+                outcome
             }
         }
     }
