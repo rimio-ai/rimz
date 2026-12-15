@@ -1772,3 +1772,360 @@ fn palette_suspends_and_resumes_mouse_capture_around_terminal_and_editor_handoff
         "editor handoff",
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn in_terminal_palette_does_not_bind_tab_select_socket() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let runtime = env.runtime_paths();
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.env("ZELLIJ_PANE_ID", "3");
+    command.args([
+        "palette",
+        "--mode",
+        "commands",
+        "--session-name",
+        &session,
+        "--mux",
+        "zellij",
+    ]);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(24).unwrap(),
+            NonZeroU16::new(100).unwrap(),
+            0,
+        );
+        parser.process(&terminal.output());
+        let screen = parser.screen().contents();
+        if screen.contains("[> Commands]") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "commands ready timed out:\n{screen}"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let palette_sockets: Vec<_> = std::fs::read_dir(&runtime.sock_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("palette") && name.ends_with(".sock"))
+        .collect();
+    terminal.write(b"\x03");
+    assert!(child.wait().unwrap().success());
+    terminal.finish();
+    assert!(
+        palette_sockets.is_empty(),
+        "in-terminal palette must not bind a tab-select socket: {palette_sockets:?}"
+    );
+
+    let popup_pane = rimz::ids::PaneId::from_parts(rimz::ids::MuxName::Zellij, "terminal_3");
+    let expected_sock = runtime.palette_socket_path(&popup_pane);
+    let pair2 = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut popup_cmd = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut popup_cmd);
+    popup_cmd.cwd(&env.project_root);
+    popup_cmd.env("ZELLIJ_PANE_ID", "3");
+    popup_cmd.args([
+        "palette",
+        "--mode",
+        "commands",
+        "--session-name",
+        &session,
+        "--mux",
+        "zellij",
+        "--popup-child",
+    ]);
+    let mut popup_child = pair2.slave.spawn_command(popup_cmd).unwrap();
+    drop(pair2.slave);
+    let popup_term = FakeTerminal::new(pair2.master, Duration::ZERO, Answers::StatusOnly);
+    let deadline2 = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(24).unwrap(),
+            NonZeroU16::new(100).unwrap(),
+            0,
+        );
+        parser.process(&popup_term.output());
+        let screen = parser.screen().contents();
+        if screen.contains("[> Commands]") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline2,
+            "popup child commands ready timed out:\n{screen}"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        expected_sock.exists(),
+        "popup child must bind its per-pane tab-select socket at {}",
+        expected_sock.display()
+    );
+    popup_term.write(b"\x03");
+    assert!(popup_child.wait().unwrap().success());
+    popup_term.finish();
+    assert!(
+        !expected_sock.exists(),
+        "popup child must unlink its per-pane socket on exit"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn tab_select_queued_during_editor_and_terminal_handoffs_is_discarded_on_return() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixDatagram;
+
+    let send_tab = |sock: &std::path::Path, tab: &str| {
+        let sender = UnixDatagram::unbound().expect("unbound sender");
+        let payload = format!(r#"{{"tab":"{tab}"}}"#);
+        sender
+            .send_to(payload.as_bytes(), sock)
+            .expect("send tab-select datagram");
+    };
+    let wait_screen = |term: &FakeTerminal, rows: u16, label: &str, pred: &dyn Fn(&str) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(rows).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&term.output());
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "{label} timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let wait_raw = |term: &FakeTerminal, label: &str, needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let raw = String::from_utf8_lossy(&term.output()).into_owned();
+            if raw.contains(needle) {
+                return raw;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label} timed out waiting for {needle:?}:\n{raw}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let runtime = env.runtime_paths();
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.env("ZELLIJ_PANE_ID", "7");
+    command.args([
+        "palette",
+        "--mode",
+        "commands",
+        "--session-name",
+        &session,
+        "--mux",
+        "zellij",
+        "--popup-child",
+    ]);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+    wait_screen(&terminal, 24, "commands ready", &|screen| {
+        screen.contains("[> Commands]")
+    });
+    let term_pane = rimz::ids::PaneId::from_parts(rimz::ids::MuxName::Zellij, "terminal_7");
+    let term_sock = runtime.palette_socket_path(&term_pane);
+    assert!(term_sock.exists(), "palette socket must exist while open");
+
+    terminal.write(b"notes add handoff b4-drop");
+    wait_screen(&terminal, 24, "notes add selected", &|screen| {
+        screen.contains("> notes add handoff b4-drop")
+            && screen.contains("$ rimz notes add handoff b4-drop")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+    wait_screen(&terminal, 24, "handoff header", &|screen| {
+        !screen.contains("[> Commands]") && screen.contains("$ rimz notes add handoff b4-drop")
+    });
+    send_tab(&term_sock, "cards");
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"handoff body\n\x04");
+    wait_raw(
+        &terminal,
+        "handoff exit banner",
+        "any key returns to the palette",
+    );
+    terminal.write(b" ");
+    wait_screen(&terminal, 24, "returned to commands", &|screen| {
+        screen.contains("> notes add handoff b4-drop")
+            && !screen.contains("any key returns to the palette")
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let mut parser = vt100::Parser::new(
+        NonZeroU16::new(24).unwrap(),
+        NonZeroU16::new(100).unwrap(),
+        0,
+    );
+    parser.process(&terminal.output());
+    let after_term = parser.screen().contents();
+    terminal.write(b"\x03");
+    assert!(child.wait().unwrap().success());
+    terminal.finish();
+    assert!(
+        after_term.contains("[> Commands]") && !after_term.contains("[Agents]"),
+        "datagram queued during terminal handoff must be discarded on return:\n{after_term}"
+    );
+
+    let editor_env = crate::agent_launch::team_worktree_launch_env();
+    std::fs::write(
+        editor_env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[mux]\ndefault = 'zellij'\n",
+    )
+    .unwrap();
+    let started_flag = editor_env.home_root.join("editor-started");
+    let release_flag = editor_env.home_root.join("editor-release");
+    let editor_script = editor_env.home_root.join("fake-editor-b4.sh");
+    std::fs::write(
+        &editor_script,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nprintf 'edited from handoff\\n' > \"$1\"\n",
+            started_flag.display(),
+            release_flag.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let shim = crate::common::write_env_dump_shim(&editor_env, "claude");
+    let workspace = editor_env.resolve_workspace(&editor_env.project_root);
+    let editor_runtime = editor_env.runtime_paths();
+    crate::common::room::seed_live_zellij_room(
+        &editor_runtime,
+        &workspace.session_name,
+        serde_json::from_str(crate::common::room::MATERIALIZED_ROOM_PANES).unwrap(),
+    );
+    let editor_pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut editor_cmd = CommandBuilder::new(editor_env.rimz_bin());
+    editor_env.pin_pty_command(&mut editor_cmd);
+    editor_cmd.cwd(&editor_env.project_root);
+    editor_cmd.env(
+        "SHELL",
+        crate::common::write_fake_login_shell(&editor_env, "rimz-test-sh", &[]),
+    );
+    editor_cmd.env("VISUAL", &editor_script);
+    editor_cmd.env("EDITOR", &editor_script);
+    editor_cmd.env("ZELLIJ_SESSION_NAME", &workspace.session_name);
+    editor_cmd.env("ZELLIJ_PANE_ID", "8");
+    editor_cmd.env("PATH", crate::common::path_with_front(&shim));
+    editor_cmd.env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim());
+    editor_cmd.env("RIMZ_TEST_ZELLIJ_LOG", editor_env.home_root.join("mux.log"));
+    editor_cmd.env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1");
+    editor_cmd.env(
+        "RIMZ_TEST_ZELLIJ_LIST_CLIENTS",
+        "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_3 claude\n",
+    );
+    editor_cmd.env(
+        "RIMZ_TEST_ZELLIJ_LIST_PANES",
+        r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"sh"},{"id":3,"is_plugin":false,"tab_id":2,"title":"claude","pane_command":"claude"}]"#,
+    );
+    editor_cmd.env(
+        "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+        format!("{} [Created 1s ago]\n", workspace.session_name),
+    );
+    editor_cmd.args([
+        "palette",
+        "--mode",
+        "new",
+        "--session-name",
+        &workspace.session_name,
+        "--mux",
+        "zellij",
+        "--popup-child",
+    ]);
+    let mut editor_child = editor_pair.slave.spawn_command(editor_cmd).unwrap();
+    drop(editor_pair.slave);
+    let editor_term = FakeTerminal::new(editor_pair.master, Duration::ZERO, Answers::StatusOnly);
+
+    wait_screen(&editor_term, 30, "new mode ready", &|screen| {
+        screen.contains("worker") && screen.contains("$ rimz agents launch")
+    });
+    let editor_pane = rimz::ids::PaneId::from_parts(rimz::ids::MuxName::Zellij, "terminal_8");
+    let editor_sock = editor_runtime.palette_socket_path(&editor_pane);
+    assert!(editor_sock.exists(), "editor palette socket must exist");
+
+    editor_term.write(b"\x1b[Z");
+    wait_screen(&editor_term, 30, "prompt editor open", &|screen| {
+        screen.contains("› prompt") && screen.contains("PROMPT")
+    });
+    editor_term.write(b"\x07");
+    let flag_deadline = Instant::now() + Duration::from_secs(15);
+    while !started_flag.exists() {
+        assert!(Instant::now() < flag_deadline, "fake editor never started");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    send_tab(&editor_sock, "cards");
+    std::fs::write(&release_flag, b"go").unwrap();
+    wait_screen(&editor_term, 30, "editor text applied", &|screen| {
+        screen.contains("edited from handoff")
+    });
+    std::thread::sleep(Duration::from_millis(400));
+    let mut parser = vt100::Parser::new(
+        NonZeroU16::new(30).unwrap(),
+        NonZeroU16::new(100).unwrap(),
+        0,
+    );
+    parser.process(&editor_term.output());
+    let after_editor = parser.screen().contents();
+    editor_term.write(b"\x03");
+    assert!(editor_child.wait().unwrap().success());
+    editor_term.finish();
+    assert!(
+        after_editor.contains("[+ New]")
+            && after_editor.contains("edited from handoff")
+            && !after_editor.contains("[Agents]"),
+        "datagram queued during editor handoff must be discarded on return:\n{after_editor}"
+    );
+}

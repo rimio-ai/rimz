@@ -14,6 +14,7 @@ mod plan;
 mod prompt_editor;
 mod score;
 mod settings;
+mod tab_select;
 mod ui;
 
 #[cfg(test)]
@@ -42,7 +43,7 @@ use rimz::agents::login::RoomLoginSet;
 use rimz::config::{MachineConfig, ThemeConfig, ThemeMode};
 use rimz::ids::{MuxClientId, MuxName, PaneId};
 use rimz::launcher::answer_channel::LAUNCH_ANSWERS_ENV;
-use rimz::mux::{ClientFocusOptions, ClientView, PopupRequest};
+use rimz::mux::{ClientFocusOptions, ClientView, PopupOutcome, PopupRequest};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, published_frame_exists};
 use rimz::store::snapshot::SidebarSnapshot;
 use rimz::tui::{BracketedPaste, MouseCapture, Screen, TerminalModeGuard};
@@ -67,7 +68,7 @@ use launch::{
 use model::{
     Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, CatalogLoadApply, ChildOutcome, ClosedRow,
     ClosedState, ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone,
-    PaletteState, RevalidationDecision, RevalidationTick, RoomRoster, command_line,
+    PaletteEvent, PaletteState, RevalidationDecision, RevalidationTick, RoomRoster, command_line,
     room_roster_with_root_at,
 };
 use new_draft::{LaunchingSummary, PreviewEnv, PreviewRequest, PreviewWorker, has_extra_flag};
@@ -77,6 +78,7 @@ use output::{
 };
 use plan::{ExplainChildOutcome, RunningExplain};
 use settings::PendingSettingWrite;
+use tab_select::TabSelectEndpoint;
 use ui::{PaletteTheme, RenderOutcome, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
@@ -504,7 +506,8 @@ impl SeedMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Mode {
     #[default]
     Cards,
@@ -549,6 +552,8 @@ pub(super) struct PaletteArgs {
     /// Open in a centred multiplexer popup.
     #[arg(long)]
     popup: bool,
+    #[arg(long, hide = true)]
+    popup_child: bool,
     /// Attached tmux client to open on (tmux only).
     #[arg(long, requires = "popup")]
     client: Option<String>,
@@ -707,7 +712,15 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
         } else {
             args.mode
         };
-        return run_terminal(&ctx, mode, mux, opener, args.new_worktree, args.repeat);
+        return run_terminal(
+            &ctx,
+            mode,
+            mux,
+            opener,
+            args.new_worktree,
+            args.repeat,
+            args.popup_child,
+        );
     }
     let backend = rimz::mux::backend_for(mux);
     let mut typing_pane = None;
@@ -763,7 +776,12 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
     if let Some(pane) = &typing_pane {
         rimz::mux::exclude_pane_input(ctx.store.runtime_paths(), pane);
     }
-    let _outcome = result?;
+    let outcome = result?;
+    if let PopupOutcome::Revealed(pane) = outcome
+        && let Some(tab) = reopen_tab(&args)
+    {
+        tab_select::send(ctx.store.runtime_paths(), &pane, tab);
+    }
     Ok(())
 }
 
@@ -831,6 +849,7 @@ fn popup_args(
         session.to_owned(),
         "--mux".to_owned(),
         mux.to_string(),
+        "--popup-child".to_owned(),
     ]);
     if let Some(opener) = opener {
         argv.extend(["--from-pane".to_owned(), opener.to_string()]);
@@ -868,6 +887,10 @@ fn spawn_launch_in_frame(
     }
 }
 
+fn reopen_tab(args: &PaletteArgs) -> Option<Mode> {
+    (!args.repeat).then(|| args.mode.mode())
+}
+
 const MAX_COALESCED_WHEEL_EVENTS: usize = 64;
 
 fn is_wheel_event(event: &Event) -> bool {
@@ -892,6 +915,7 @@ struct LoopDriver {
     defer_first_refresh: bool,
     next_refresh: Instant,
     pending_event: Option<Event>,
+    was_dropping_tab_select: bool,
 }
 
 impl LoopDriver {
@@ -905,7 +929,12 @@ impl LoopDriver {
             defer_first_refresh,
             next_refresh,
             pending_event: None,
+            was_dropping_tab_select: false,
         }
+    }
+
+    fn record_tab_select_gate(&mut self, state: &PaletteState) {
+        self.was_dropping_tab_select |= state.drops_tab_select();
     }
 
     fn mark_dirty(&mut self, changed: bool) {
@@ -1100,6 +1129,32 @@ impl LoopDriver {
         self.pending_event.take()
     }
 
+    fn next_palette_event<E>(
+        &mut self,
+        dropping_tab_select: bool,
+        mut take_tab_select: impl FnMut() -> Option<Mode>,
+        mut poll_terminal: impl FnMut() -> std::result::Result<bool, E>,
+        mut read_terminal: impl FnMut() -> std::result::Result<Event, E>,
+    ) -> std::result::Result<Option<PaletteEvent>, E> {
+        if self.was_dropping_tab_select && !dropping_tab_select {
+            let _ = take_tab_select();
+        }
+        self.was_dropping_tab_select = dropping_tab_select;
+        if let Some(tab) = take_tab_select() {
+            return Ok(Some(PaletteEvent::SelectTab(tab)));
+        }
+        if let Some(pending) = self.take_pending_event() {
+            return Ok(Some(PaletteEvent::Terminal(pending)));
+        }
+        if !poll_terminal()? {
+            return Ok(take_tab_select().map(PaletteEvent::SelectTab));
+        }
+        if let Some(tab) = take_tab_select() {
+            return Ok(Some(PaletteEvent::SelectTab(tab)));
+        }
+        Ok(Some(PaletteEvent::Terminal(read_terminal()?)))
+    }
+
     fn apply_event_with_coalescing<E>(
         &mut self,
         first: Option<Event>,
@@ -1147,8 +1202,17 @@ impl LoopDriver {
         now: Option<Instant>,
     ) -> Option<KeyOutcome> {
         let event = event?;
-        let is_resize = matches!(event, Event::Resize(_, _));
-        let is_paste = matches!(event, Event::Paste(_));
+        self.apply_palette_event_at(event.into(), state, now)
+    }
+
+    fn apply_palette_event_at(
+        &mut self,
+        event: PaletteEvent,
+        state: &mut PaletteState,
+        now: Option<Instant>,
+    ) -> Option<KeyOutcome> {
+        let is_resize = matches!(event, PaletteEvent::Terminal(Event::Resize(_, _)));
+        let is_paste = matches!(event, PaletteEvent::Terminal(Event::Paste(_)));
         let ignore_paste_dirty =
             is_paste && (state.is_busy_without_ask() || state.launch_ask().is_some());
         let outcome = state.handle_event(event, self.page_size, now);
@@ -1199,6 +1263,7 @@ fn run_terminal(
     opener: Option<PaneId>,
     new_worktree: bool,
     repeat: bool,
+    popup_child: bool,
 ) -> Result<()> {
     let mut guard = Some(TerminalModeGuard::enable_with_paste(
         MouseCapture::Stdout,
@@ -1221,6 +1286,10 @@ fn run_terminal(
     let mut preview_theme_cache: Option<(String, PaletteTheme)> = None;
     let mut state = open_palette_state(mode, opener, &ctx.workspace.session_name).with_mux(mux);
     let last_launch = ctx.runtime().palette_last_launch_path();
+    let tab_select_endpoint = popup_child
+        .then(|| rimz::mux::own_pane_id(mux))
+        .flatten()
+        .and_then(|pane| TabSelectEndpoint::bind(ctx.runtime(), &pane));
     let mut running_launch: Option<RunningLaunch> = None;
     let mut running_explain: Option<RunningExplain> = None;
     let mut running_output: Option<RunningOutput> = None;
@@ -1278,6 +1347,7 @@ fn run_terminal(
         next_refresh,
     );
     loop {
+        driver.record_tab_select_gate(&state);
         let now = Instant::now();
         driver.poll_launch_at(&mut running_launch, &last_launch, &mut state, Some(now));
         driver.poll_continue_focus(now, &mut state, |action| run_focus_child(ctx, mux, action));
@@ -1532,22 +1602,31 @@ fn run_terminal(
                 timeout = timeout.min(wait);
             }
         }
-        let event = if let Some(pending) = driver.take_pending_event() {
-            Some(pending)
-        } else if event::poll(timeout)? {
-            Some(event::read()?)
-        } else {
-            None
-        };
-        let Some(outcome) =
-            driver.apply_event_with_coalescing(event, &mut state, Instant::now, || {
-                if event::poll(Duration::ZERO)? {
-                    Ok::<Option<Event>, io::Error>(Some(event::read()?))
-                } else {
-                    Ok(None)
-                }
-            })?
-        else {
+        let next_event = driver.next_palette_event(
+            state.drops_tab_select(),
+            || {
+                tab_select_endpoint
+                    .as_ref()
+                    .and_then(TabSelectEndpoint::take_latest)
+            },
+            || event::poll(timeout),
+            event::read,
+        )?;
+        let Some(outcome) = (match next_event {
+            Some(PaletteEvent::Terminal(event)) => {
+                driver.apply_event_with_coalescing(Some(event), &mut state, Instant::now, || {
+                    if event::poll(Duration::ZERO)? {
+                        Ok::<Option<Event>, io::Error>(Some(event::read()?))
+                    } else {
+                        Ok(None)
+                    }
+                })?
+            }
+            Some(event @ PaletteEvent::SelectTab(_)) => {
+                driver.apply_palette_event_at(event, &mut state, Some(Instant::now()))
+            }
+            None => None,
+        }) else {
             continue;
         };
         match outcome {
@@ -1578,6 +1657,9 @@ fn run_terminal(
                     )?;
                     terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
                     state.apply_external_editor_outcome(edit_outcome);
+                    if let Some(endpoint) = tab_select_endpoint.as_ref() {
+                        let _ = endpoint.take_latest();
+                    }
                     driver.mark_dirty(true);
                 }
             }
@@ -1778,6 +1860,9 @@ fn run_terminal(
                             )?;
                             if should_close {
                                 return Ok(());
+                            }
+                            if let Some(endpoint) = tab_select_endpoint.as_ref() {
+                                let _ = endpoint.take_latest();
                             }
                             driver.next_refresh = Instant::now();
                             driver.mark_dirty(true);

@@ -2185,6 +2185,18 @@ pub(super) enum InputMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PaletteEvent {
+    Terminal(Event),
+    SelectTab(Mode),
+}
+
+impl From<Event> for PaletteEvent {
+    fn from(event: Event) -> Self {
+        Self::Terminal(event)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum KeyOutcome {
     Continue,
     Close,
@@ -2823,20 +2835,21 @@ impl PaletteState {
 
     pub(super) fn handle_event(
         &mut self,
-        event: Event,
+        event: impl Into<PaletteEvent>,
         page_size: usize,
         now: Option<Instant>,
     ) -> Option<KeyOutcome> {
-        match event {
-            Event::Resize(_, _) => {
+        match event.into() {
+            PaletteEvent::SelectTab(mode) => self.switch_tab(mode).then_some(KeyOutcome::Continue),
+            PaletteEvent::Terminal(Event::Resize(_, _)) => {
                 self.clear_frame_hits();
                 None
             }
-            Event::Paste(text) => {
+            PaletteEvent::Terminal(Event::Paste(text)) => {
                 self.handle_paste(&text);
                 None
             }
-            Event::Key(key) if key.kind != KeyEventKind::Release => {
+            PaletteEvent::Terminal(Event::Key(key)) if key.kind != KeyEventKind::Release => {
                 let busy_without_ask = self.is_busy_without_ask();
                 let was_checking = self.is_checking();
                 let ask_before = self
@@ -2857,8 +2870,10 @@ impl PaletteState {
                 }
                 Some(outcome)
             }
-            Event::Mouse(mouse) => self.handle_mouse_at(mouse, page_size, now),
-            _ => None,
+            PaletteEvent::Terminal(Event::Mouse(mouse)) => {
+                self.handle_mouse_at(mouse, page_size, now)
+            }
+            PaletteEvent::Terminal(_) => None,
         }
     }
 
@@ -3920,7 +3935,7 @@ impl PaletteState {
     }
 
     fn switch_tab(&mut self, target: Mode) -> bool {
-        if self.mode() == target || self.launch_ask().is_some() {
+        if self.mode() == target || self.drops_tab_select() {
             return false;
         }
         self.save_current_tab_snapshot();
@@ -5217,6 +5232,10 @@ impl PaletteState {
             || self
                 .output_view()
                 .is_some_and(|view| view.status.is_running())
+    }
+
+    pub(super) fn drops_tab_select(&self) -> bool {
+        self.launch_ask().is_some() || self.ignores_non_wheel_mouse()
     }
 
     pub(super) fn is_waiting_continue_focus(&self) -> bool {

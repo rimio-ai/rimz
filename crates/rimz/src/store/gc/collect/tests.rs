@@ -265,6 +265,28 @@ fn gc_sweeps_dead_host_relay_socket_and_keeps_live_one() {
 }
 
 #[test]
+fn gc_sweeps_dead_palette_socket_and_keeps_live_one() {
+    let temp = tempdir().unwrap();
+    let rt = RuntimePaths::under(WorkspaceId::from_project_root(temp.path()), temp.path()).unwrap();
+    rt.ensure_dirs().unwrap();
+    let dead = rt.palette_socket_path(&crate::ids::PaneId::from_parts(
+        MuxName::Zellij,
+        "terminal_9",
+    ));
+    drop(std::os::unix::net::UnixDatagram::bind(&dead).unwrap());
+    age_socket(&dead);
+    let live = rt.palette_socket_path(&crate::ids::PaneId::from_parts(
+        MuxName::Zellij,
+        "terminal_10",
+    ));
+    let _listener = std::os::unix::net::UnixDatagram::bind(&live).unwrap();
+    age_socket(&live);
+    collect_claims(&rt).unwrap();
+    assert!(!dead.exists(), "dead palette socket must be swept by gc");
+    assert!(live.exists(), "listening palette socket must survive gc");
+}
+
+#[test]
 fn lock_sweep_keeps_held_files_and_previews_unheld_files() {
     let temp = tempdir().unwrap();
     let paths =

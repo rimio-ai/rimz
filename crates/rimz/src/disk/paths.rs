@@ -1029,6 +1029,11 @@ impl RuntimePaths {
             .join(format!("wrap.{}.sock", pane_socket_key(pane)))
     }
 
+    pub fn palette_socket_path(&self, pane: &crate::ids::PaneId) -> PathBuf {
+        self.sock_dir
+            .join(format!("palette.{}.sock", pane_socket_key(pane)))
+    }
+
     pub(crate) fn sidebar_host_lock(&self, mux: MuxName, session_name: &str) -> PathBuf {
         self.lock_path(format!(
             "sidebar-host.{}.lock",

@@ -251,6 +251,7 @@ impl RuntimePaths {
             self.sidebar_host_wake_socket_path(MuxName::Tmux, "session"),
             self.host_relay_socket_path("relay"),
             self.wrapper_control_socket_path(&PaneId::from_parts(MuxName::Tmux, "%1")),
+            self.palette_socket_path(&PaneId::from_parts(MuxName::Zellij, "terminal_1")),
             self.hook_drainer_socket_path(),
             self.hook_drainer_lock(),
             self.hook_drainer_spawn_lock(),
@@ -1858,4 +1859,25 @@ fn temp_and_upload_units_harden_tmp_dir_and_reject_dangling_symlink() {
         ensure_private_runtime_dir(&file),
         Err(PathErr::RuntimePathNotDirectory { ref path }) if path == &file
     ));
+}
+
+#[test]
+fn palette_socket_path_is_keyed_by_pane_and_within_socket_budget() {
+    let runtime = RuntimePaths::under(
+        WorkspaceId::from_project_root(Path::new("/tmp/project-a")),
+        Path::new("/tmp/rimz-runtime-test"),
+    )
+    .unwrap();
+    let pane_a = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let pane_b = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let pane_tmux = PaneId::from_parts(MuxName::Tmux, "%1");
+    let sock_a = runtime.palette_socket_path(&pane_a);
+    let sock_b = runtime.palette_socket_path(&pane_b);
+    let sock_tmux = runtime.palette_socket_path(&pane_tmux);
+    let name = sock_a.file_name().and_then(|n| n.to_str()).unwrap();
+    assert_eq!(name, format!("palette.{}.sock", pane_socket_key(&pane_a)));
+    assert_eq!(name.len(), 25);
+    assert_ne!(sock_a, sock_b);
+    assert_ne!(sock_a, sock_tmux);
+    assert!(crate::sock::validate_socket_path(&sock_a).is_ok());
 }
