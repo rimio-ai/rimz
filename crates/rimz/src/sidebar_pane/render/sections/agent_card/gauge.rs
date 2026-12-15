@@ -1,5 +1,6 @@
 use super::*;
 use crate::agents::context::reading::ContextFill;
+use crate::agents::{CardValue, ValueState};
 use crate::sidebar_pane::pixel::meter::{MeterPixels, MeterRaster};
 use crate::sidebar_pane::pixel::{
     image_id_color, placeholder_cluster, placeholder_columns_supported,
@@ -14,24 +15,6 @@ pub(super) fn ctx(row: &SidebarRow) -> Option<&AgentContext> {
 /// The most specific observed or carried model name; never synthesized.
 pub(super) fn display_model(row: &SidebarRow) -> Option<RenderedModel> {
     row.display_model()
-}
-
-/// Reasoning configuration: the session's observed live effort is preferred;
-/// the hook/store scalar falls back before the first observation, then an
-/// explicit live thinking flag supplies the provider-neutral fallback token.
-pub(super) fn display_reasoning(row: &SidebarRow) -> Option<&str> {
-    ctx(row)
-        .and_then(|context| context.effort.as_deref())
-        .filter(|effort| !effort.is_empty())
-        .or_else(|| {
-            row.as_agent()
-                .and_then(|agent| agent.effort.as_deref())
-                .filter(|effort| !effort.is_empty())
-        })
-        .or_else(|| {
-            (ctx(row).and_then(|context| context.thinking_enabled) == Some(true))
-                .then_some("thinking")
-        })
 }
 
 /// Column widths for the per-row context meter: a one-cell lead-glyph label
@@ -51,10 +34,10 @@ const BAR_VALUE_WIDTH: usize = 5;
 /// math. The value column reads at the dim chrome weight, matching the token
 /// figures below it — the bar's fill carries the urgency.
 pub(super) fn bar_row(
-    theme: &Theme,
     label: &str,
     label_style: Style,
     value: &str,
+    value_style: Style,
     make_bar: impl FnOnce(usize) -> Vec<Span<'static>>,
     width: usize,
 ) -> Line<'static> {
@@ -69,11 +52,16 @@ pub(super) fn bar_row(
     ];
     spans.extend(make_bar(bar_width));
     spans.push(Span::raw(" "));
+    let value_padding = BAR_VALUE_WIDTH.saturating_sub(text_width(value));
     spans.push(Span::styled(
-        format!("{value:>BAR_VALUE_WIDTH$}"),
-        theme.muted(),
+        format!("{}{value}", " ".repeat(value_padding)),
+        value_style,
     ));
     Line::from(trim_spans_to_width(spans, width))
+}
+
+fn unsupported_value_style(theme: &Theme) -> Style {
+    theme.styled(Component::ValueUnsupported, theme.faint().add_modifier)
 }
 
 /// Space after the percentage: a separator and five-cell age cluster at L2.
@@ -156,11 +144,17 @@ pub(super) fn gauge_line(
         .map(|_| theme.component(Component::CompactionPoint));
     let percent = meter.percent;
     let compacted_empty = compacted_unmeasured && percent.is_none();
+    let unsupported = !compacted_empty
+        && row.card_value_state(CardValue::ContextGauge, meter.has_percent())
+            == ValueState::Unsupported;
+    let unsupported_style = unsupported_value_style(theme);
     let percent = percent.unwrap_or(0);
     let precise = meter.precise_percent;
     let estimate = meter.estimated_percent;
     let value = if compacted_empty {
         String::new()
+    } else if unsupported {
+        theme.glyph(GlyphRole::ValueUnsupported).to_owned()
     } else {
         pct_label(precise.or(estimate), percent)
     };
@@ -193,7 +187,7 @@ pub(super) fn gauge_line(
     };
     let glyph = if compacted_unmeasured {
         theme.glyph(GlyphRole::MeterCompacted)
-    } else if empty_context_meter(row, bands) {
+    } else if meter.is_empty() {
         theme.glyph(GlyphRole::MeterContextEmpty)
     } else {
         theme.glyph(GlyphRole::MeterContextFull)
@@ -208,16 +202,32 @@ pub(super) fn gauge_line(
         .as_ref()
         .map(|segments| &segments[..])
         .unwrap_or(&[]);
+    let label_style = if unsupported {
+        unsupported_style
+    } else {
+        theme.style(glyph_color, Modifier::empty())
+    };
+    let value_style = if unsupported {
+        unsupported_style
+    } else {
+        theme.muted()
+    };
     let mut line = bar_row(
-        theme,
         glyph,
-        theme.style(glyph_color, Modifier::empty()),
+        label_style,
         &value,
+        value_style,
         |bar_width| {
             if closing {
                 return vec![Span::styled(
                     theme.glyph(GlyphRole::MeterBarTrack).repeat(bar_width),
                     theme.faint(),
+                )];
+            }
+            if unsupported {
+                return vec![Span::styled(
+                    theme.glyph(GlyphRole::MeterBarTrack).repeat(bar_width),
+                    unsupported_style,
                 )];
             }
             if (!compacted_empty || wall.is_some())
@@ -479,26 +489,11 @@ impl CachePhase {
     }
 }
 
-fn empty_context_meter(row: &SidebarRow, bands: &ContextMeterConfig) -> bool {
-    if row.as_agent().is_some_and(|card| card.compacted_unmeasured) {
-        return false;
-    }
-    let meter = row.context_meter(bands.scale);
-    meter
-        .precise_percent
-        .or(meter.estimated_percent)
-        .unwrap_or_else(|| f64::from(meter.percent.unwrap_or(0)))
-        == 0.0
-}
-
 fn cache_age(ctx: &RowCtx<'_>, row: &SidebarRow) -> CacheAge {
-    let agent = row.as_agent();
-    if agent.is_some_and(|agent| agent.compacted_since_prompt)
-        || empty_context_meter(row, ctx.bands)
-    {
+    if !row.has_active_cache(ctx.bands.scale) {
         return CacheAge::NoCache;
     }
-    let cache = agent.and_then(|agent| agent.cache);
+    let cache = row.as_agent().and_then(|agent| agent.cache);
     if let Some(clock) = cache {
         if clock.assumed {
             return CacheAge::Assumed {
@@ -675,7 +670,20 @@ pub(super) fn context_tokens_line(row_ctx: &RowCtx<'_>, row: &SidebarRow) -> Opt
                     &TokenColumns::default(),
                 ));
             } else if fill.is_none() {
-                left.extend(context_total_spans(theme, severity, 0, compact_count));
+                if row.card_value_state(CardValue::ContextTokens, false) == ValueState::Unsupported
+                {
+                    let style = unsupported_value_style(theme);
+                    left.push(Span::styled(
+                        theme.glyph(GlyphRole::TokensFilled).to_owned(),
+                        style,
+                    ));
+                    left.push(Span::styled(
+                        format!(" {}", theme.glyph(GlyphRole::ValueUnsupported)),
+                        style,
+                    ));
+                } else {
+                    left.extend(context_total_spans(theme, severity, 0, compact_count));
+                }
             } else {
                 has_lead = false;
             }

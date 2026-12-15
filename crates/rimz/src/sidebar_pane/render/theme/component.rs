@@ -265,6 +265,7 @@ pub(crate) enum Component {
     UploadProgress,
     /// The share of a paste upload's progress bar still to arrive.
     UploadTrack,
+    ValueUnsupported,
 }
 
 #[cfg(test)]
@@ -378,6 +379,7 @@ impl Component {
         Component::StallOverflow,
         Component::UploadProgress,
         Component::UploadTrack,
+        Component::ValueUnsupported,
     ];
 }
 
@@ -425,7 +427,7 @@ impl Component {
                 palette.body
             }
             WindowSmall | StallSeparator | NoticeSeparator | BudgetSpent | UploadTrack
-            | EntryParkedBg | SubagentInert | LaunchedInert => palette.faint,
+            | EntryParkedBg | SubagentInert | LaunchedInert | ValueUnsupported => palette.faint,
             StallLeadActive | StallFigure | RoomModeMark | NoticeLead | NoticeKeyFailed
             | NoticeUploadFailed | NoticeDrainerDown | NoticeDrainLag | NoticePanesStale
             | NoticeUpdatesHeld | NoticeStartsHeld => palette.caution,

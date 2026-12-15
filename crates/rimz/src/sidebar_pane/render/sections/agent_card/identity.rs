@@ -258,7 +258,7 @@ fn identity_capability_spans(
         ));
     }
     if row_ctx.tier == Tier::L2
-        && let Some(reasoning) = display_reasoning(row)
+        && let Some(reasoning) = row.display_reasoning()
     {
         cluster.push(Span::styled(value_seam(theme), theme.muted()));
         cluster.push(Span::styled(reasoning.to_owned(), theme.muted()));

@@ -1598,3 +1598,156 @@ fn render_provider_dashboard_shows_version_placeholder_when_unknown() {
         "unknown plan stays absent:\n{rendered}"
     );
 }
+
+#[test]
+fn equal_provider_panel_inputs_render_alike_across_kinds_including_plan_unsupported() {
+    use crate::agents::{ProviderPanelValue, ValueState};
+    let now = jiff::Timestamp::UNIX_EPOCH;
+
+    let theme = Theme::fixed(false);
+    let make_panel = |kind: &str, reported: bool, plan: Option<(&str, Option<&str>)>| {
+        let mut panel = provider_panel(
+            kind,
+            "Provider",
+            173,
+            true,
+            false,
+            reported.then_some((25, 40)),
+        );
+        panel.art.clear();
+        panel.art_tints.clear();
+        if !reported {
+            panel.version = None;
+            panel.plan = None;
+            panel.spending = None;
+            panel.window_placeholders = vec!["5h".to_owned(), "7d".to_owned()];
+        } else {
+            panel.version = Some("2.0.0".to_owned());
+            panel.plan = plan.map(|(tier, name)| crate::store::snapshot::ProviderPlan {
+                tier: tier.to_owned(),
+                name: name.map(ToOwned::to_owned),
+            });
+        }
+        panel
+    };
+
+    let pending_claude = make_panel("claude", false, None);
+    let pending_codex = make_panel("codex", false, None);
+    let pending_opencode = make_panel("opencode", false, None);
+    let pending_droid = make_panel("droid", false, None);
+    for (label, left, right, left_plan_state, right_plan_state) in [
+        (
+            "claude vs codex pending",
+            &pending_claude,
+            &pending_codex,
+            ValueState::Pending,
+            ValueState::Pending,
+        ),
+        (
+            "claude vs opencode pending",
+            &pending_claude,
+            &pending_opencode,
+            ValueState::Pending,
+            ValueState::Pending,
+        ),
+        (
+            "codex vs opencode pending",
+            &pending_codex,
+            &pending_opencode,
+            ValueState::Pending,
+            ValueState::Pending,
+        ),
+        (
+            "claude vs droid pending",
+            &pending_claude,
+            &pending_droid,
+            ValueState::Pending,
+            ValueState::Unsupported,
+        ),
+        (
+            "codex vs droid pending",
+            &pending_codex,
+            &pending_droid,
+            ValueState::Pending,
+            ValueState::Unsupported,
+        ),
+    ] {
+        assert_eq!(left.plan_label(), None, "{label} left");
+        assert_eq!(right.plan_label(), None, "{label} right");
+        assert_eq!(
+            left.value_state(ProviderPanelValue::Plan, now),
+            left_plan_state,
+            "{label} left plan state"
+        );
+        assert_eq!(
+            right.value_state(ProviderPanelValue::Plan, now),
+            right_plan_state,
+            "{label} right plan state"
+        );
+        assert_eq!(
+            Dashboard::stacked(&theme, std::slice::from_ref(left)).texts(),
+            Dashboard::stacked(&theme, std::slice::from_ref(right)).texts(),
+            "{label}"
+        );
+    }
+
+    let reported_claude = make_panel("claude", true, Some(("max", None)));
+    let reported_opencode_claude = make_panel("opencode", true, Some(("max", Some("Claude Max"))));
+    let reported_droid_claude = make_panel("droid", true, Some(("max", Some("Claude Max"))));
+    let reported_codex = make_panel("codex", true, Some(("pro", None)));
+    let reported_opencode_codex =
+        make_panel("opencode", true, Some(("pro", Some("ChatGPT Pro 200"))));
+    let reported_droid_codex = make_panel("droid", true, Some(("pro", Some("ChatGPT Pro 200"))));
+    for (label, left, right, expected_label) in [
+        (
+            "claude vs opencode reported",
+            &reported_claude,
+            &reported_opencode_claude,
+            "Claude Max",
+        ),
+        (
+            "claude vs droid reported",
+            &reported_claude,
+            &reported_droid_claude,
+            "Claude Max",
+        ),
+        (
+            "codex vs opencode reported",
+            &reported_codex,
+            &reported_opencode_codex,
+            "ChatGPT Pro 200",
+        ),
+        (
+            "codex vs droid reported",
+            &reported_codex,
+            &reported_droid_codex,
+            "ChatGPT Pro 200",
+        ),
+    ] {
+        assert_eq!(
+            left.plan_label().as_deref(),
+            Some(expected_label),
+            "{label} left"
+        );
+        assert_eq!(
+            right.plan_label().as_deref(),
+            Some(expected_label),
+            "{label} right"
+        );
+        assert_eq!(
+            left.value_state(ProviderPanelValue::Plan, now),
+            ValueState::Reported,
+            "{label} left state"
+        );
+        assert_eq!(
+            right.value_state(ProviderPanelValue::Plan, now),
+            ValueState::Reported,
+            "{label} right state"
+        );
+        assert_eq!(
+            Dashboard::stacked(&theme, std::slice::from_ref(left)).texts(),
+            Dashboard::stacked(&theme, std::slice::from_ref(right)).texts(),
+            "{label}"
+        );
+    }
+}

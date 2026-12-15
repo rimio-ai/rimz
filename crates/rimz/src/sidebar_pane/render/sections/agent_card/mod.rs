@@ -69,25 +69,11 @@ impl From<Line<'static>> for CardLine {
 /// pushing the model/effort tokens off the line.
 const NAME_MAX: usize = 18;
 
-fn card_cost_usd(row: &SidebarRow) -> Option<f64> {
-    row.as_agent().and_then(AgentCard::cost_usd)
-}
-
 pub(in crate::sidebar_pane) fn agent_card_cost_usd(
     group: &SidebarWorktreeGroup,
     row: &SidebarRow,
 ) -> Option<f64> {
-    let session = card_cost_usd(row);
-    if group.collapses() {
-        group
-            .cohort_effort
-            .as_ref()
-            .and_then(|effort| effort.seats.get(row.id.as_str()))
-            .and_then(|seat| seat.cost_usd)
-            .or(session)
-    } else {
-        session
-    }
+    group.row_cost_usd(row)
 }
 
 /// Whether this card's delegation entries are on screen with something in
@@ -942,7 +928,7 @@ fn sub_agent_metadata_line(
     let left_width = content_width(ctx.width)
         .saturating_sub(clock.as_ref().map_or(0, |clock| clock.width() + 1));
     let model = sub.model.as_deref();
-    let effort = sub.effort.as_deref();
+    let effort = sub.display_effort();
     if tokens.is_none()
         && model.is_none()
         && effort.is_none()
@@ -1087,7 +1073,7 @@ fn append_sub_agent_model(
             // hold wide characters, and `{:<N}` pads by char count.
             let pad = model_col.saturating_sub(spans_width(&spans));
             left.extend(spans);
-            let bolt_width = if sub.effort.is_none() {
+            let bolt_width = if sub.display_effort().is_none() {
                 append_sub_agent_bolt(theme, left, sub, left_width)
             } else {
                 0

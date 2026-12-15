@@ -210,6 +210,7 @@
 [theme.glyphs.unicode.value]
 ## approx = "≈"
 ## seam = "·"
+## unsupported = "–"
 
 [theme.glyphs.unicode.worktree]
 ## branch = "⑂"
@@ -362,6 +363,7 @@
 [theme.glyphs.nerd_font.value]
 ## approx = "≈"
 ## seam = "·"
+## unsupported = "–"
 
 [theme.glyphs.nerd_font.worktree]
 ## branch = ""

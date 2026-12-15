@@ -96,6 +96,7 @@ glyph_roles! {
     "value" {
         ValueApprox => "approx",
         Seam => "seam",
+        ValueUnsupported => "unsupported",
     }
     "worktree" {
         WorktreeBranch => "branch",
