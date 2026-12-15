@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands   ? Keys                                                    rimz-7552
+ █                                                                                               17
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NEEDS YOU                                             4  │ @witty-lens · claude
+ ? @fresh-ask      claude  Bash: git status          15m  │ ! failed 9m ago
+ ? @tidy-valley    claude  @explore-3: waiting for… ~11m  │   API Error: 529 overloaded
+ ? @level-kernel   claude  Bash: cargo xtask check…   4m  │ ───────────────────────────────────────
+▶! @witty-lens     claude  API Error: 529 overload…   9m  │ triage hooks
+ UNREAD                                                3  │ ───────────────────────────────────────
+ ✓ @sure-vista     codex   m2 anchors                18m  │   where   #main · branch main
+ ✓ @even-glyph     codex   m1 anchors                25m  │   ci      ✓ passing on main
+ ⏸︎ @kind-cloud     claude  usage limit; resets 14:…   6m  │   model   Opus 5.5 · high
+ ⑂ main ✓                                                 │   active  9m ago
+ ⢿ @ux-palette-r4  claude  palette UX round 4             │   started 30m ago
+ ✓ @early-flare    claude  palette pop-up brief       1h  │
+ ○ @open-river     claude  stage the file split       2h  │
+ ☾ @stable-module  claude  wakes when pr[target-pr…  49m  │
+ ○ sh                                                     │
+ ⑂ engine-dedup                                  1 above  │
+ ⑂ stage-file ✓ #2146                             ⑃ open  │
+ ○ @deft-forge     codex   ralph schema               3h  │
+ ⑂ palette-seams · forge ◌ #2231                  ⑃ open  │
+ ⢿ @coder          claude  m2 palette seams               │
+ ○ @scout          claude  map draft.rs callers      12m  │
+ ⑂ compact-strand ✕ #2149                     ↯ conflict  │
+   no agents · ⏎ new agent here                           │
+ INACTIVE                                                 │
+ ↩ account-facts ✓ #2140                        ✓ merged ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz pane focus @witty-lens                                 ⏎ go to pane  ⇥ actions  esc for j/k

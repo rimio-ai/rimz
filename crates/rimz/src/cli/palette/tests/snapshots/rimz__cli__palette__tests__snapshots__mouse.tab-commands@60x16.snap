@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys            rimz-7552
+ > █                                                    207
+ FOR @witty-lens · claude  ! failed 9m
+▶ agents logs -n 40    Show the messages to and from one …
+  agents show          Show one agent card
+  agents restart       Stop an agent and relaunch it in p…
+  pane focus           Jump to a pane
+  pane capture         Print what a pane shows right now
+  agents compact       Compact an agent's context at its …
+  agents stop          Stop a supervised run or close an …
+ RECENT
+  worktree list        List RimZ-owned worktrees
+  stats --window week  Spend, token activity, and agent a…
+  doctor               Environment and backend report      ↓
+ @witty-lens · shows its output here
+ $ rimz agents logs @witty-lens -n 40         ⏎ show output

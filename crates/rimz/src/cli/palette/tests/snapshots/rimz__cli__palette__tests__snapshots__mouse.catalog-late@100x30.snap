@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > █                                                                                            200
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ RECENT                                                   │ Theme style · theme.style
+  worktree list        List RimZ-owned worktrees          │ Glyph and colour preset for every
+  stats --window week  Spend, token activity, and agent…  │ sidebar and this palette.
+  doctor               Environment and backend report     │ ───────────────────────────────────────
+ SETTINGS                                                 │   now     default
+  Theme                TokyoNight Night · default         │ ───────────────────────────────────────
+▶ Theme style          default                            │   then    every sidebar repaints within
+  Colour depth         auto · default                     │           2 s; this palette repaints
+  Sidebar width        auto · default                     │           now
+  Card density         auto · default                     │   undo    pick default, or rimz config
+  Pets                 off · default                      │           unset theme.style
+  Room style           native · default                   │
+  Keymap               rimz · unused under native         │
+ OPEN AND CONNECT ROOMS                                   │
+  sessions             Full-screen picker: live rooms, …  │
+  remote ports         Show automatic port forwards for…  │
+  remote add …         Save a named remote target         │
+  remote update …      Change a saved remote target or …  │
+  remote setup …       Install rimz on a remote alias, …  │
+  remote rm …          Delete a saved remote alias        │
+  remote rename …      Rename a saved remote alias        │
+  remote list          List saved remote aliases          │
+  web open             Open the current workspace's web…  │
+  web url              Print the current workspace's we…  │
+  web share            Share one live room as an unauth… ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz config set theme.style ‹style›                                        ⏎ choose  esc for j/k
