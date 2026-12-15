@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #matchers-and-tool-names, #transcripts-agent-transcripts); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, bypassPermissions mode; read_file followed by search_replace on seeded file; statusline deduplicated to state transitions).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "359a86c17261c05f",
+  "trim_stamp": "0ed8175eb62327aa",
   "steps": [
     {
       "kind": "input",
@@ -154,6 +154,7 @@
       "tool_calls": {
         "read_file": 1
       },
+      "permission_mode": "yolo",
       "last_activity_offset_ms": 10794
     },
     {

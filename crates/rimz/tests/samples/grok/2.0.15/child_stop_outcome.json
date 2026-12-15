@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#event-catalog, #turn-end-reports-and-notifications); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, auto mode; two foreground subagents in one session: general-purpose completes via SubagentStop while project agent bad-child on claude-haiku-5-5 fails via child StopFailure error=rate_limit).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "11f38706b57079a4",
+  "trim_stamp": "f55266adf496e406",
   "steps": [
     {
       "kind": "input",
@@ -417,6 +417,7 @@
     {
       "kind": "checkpoint",
       "status": "success",
+      "permission_mode": "auto",
       "sub_agents": [
         {
           "id": "00000000-0000-4000-8000-000000000039",

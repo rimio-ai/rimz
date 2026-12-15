@@ -778,6 +778,23 @@
       "not_replay_provable": null
     },
     {
+      "id": "state.live_permission_mode",
+      "row": "S71",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card live permission mode (AgentCard::live_permission_mode) reports the active mode reported in AgentContext::permission_mode.",
+      "check": {
+        "scenario": "turn_ends",
+        "witnesses": [
+          {
+            "permission_mode": true
+          }
+        ]
+      },
+      "not_replay_provable": null
+    },
+    {
       "id": "live_figures.context_fill",
       "row": "F1",
       "area": "live_figures",
@@ -3235,6 +3252,11 @@
               "scenario": "side_question",
               "provenance": "captured"
             },
+            "state.live_permission_mode": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
+            },
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
@@ -4011,6 +4033,10 @@
             },
             "state.side_question_isolated": {
               "state": "untested"
+            },
+            "state.live_permission_mode": {
+              "state": "unsupported",
+              "reason": "no_live_permission_mode"
             },
             "live_figures.context_fill": {
               "state": "observed",
@@ -5529,6 +5555,10 @@
             "state.side_question_isolated": {
               "state": "untested"
             },
+            "state.live_permission_mode": {
+              "state": "unsupported",
+              "reason": "no_live_permission_mode"
+            },
             "live_figures.context_fill": {
               "state": "untested"
             },
@@ -6418,6 +6448,10 @@
             "state.side_question_isolated": {
               "state": "untested"
             },
+            "state.live_permission_mode": {
+              "state": "unsupported",
+              "reason": "no_live_permission_mode"
+            },
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
@@ -6782,7 +6816,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 17,
+          "supplied": 18,
           "applicable": 39
         },
         "live_figures": {
@@ -7149,6 +7183,11 @@
             },
             "state.side_question_isolated": {
               "state": "untested"
+            },
+            "state.live_permission_mode": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
             },
             "live_figures.context_fill": {
               "state": "observed",
@@ -7791,6 +7830,11 @@
             },
             "state.side_question_isolated": {
               "state": "untested"
+            },
+            "state.live_permission_mode": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
             },
             "live_figures.context_fill": {
               "state": "observed",
@@ -8919,7 +8963,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 20,
+          "supplied": 21,
           "applicable": 40
         },
         "live_figures": {
@@ -9468,6 +9512,11 @@
             },
             "state.side_question_isolated": {
               "state": "untested"
+            },
+            "state.live_permission_mode": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "captured"
             },
             "live_figures.context_fill": {
               "state": "observed",
@@ -11122,7 +11171,7 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 21,
+          "supplied": 22,
           "applicable": 40
         },
         "live_figures": {
@@ -11688,6 +11737,10 @@
             },
             "state.side_question_isolated": {
               "state": "untested"
+            },
+            "state.live_permission_mode": {
+              "state": "unsupported",
+              "reason": "no_live_permission_mode"
             },
             "live_figures.context_fill": {
               "state": "observed",

@@ -116,7 +116,8 @@
     },
     {
       "kind": "checkpoint",
-      "status": "running"
+      "status": "running",
+      "permission_mode": "plan"
     },
     {
       "kind": "input",

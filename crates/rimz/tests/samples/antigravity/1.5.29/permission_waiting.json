@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #decisions, #payload, #agent-state-in-1515, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (accept-edits run_command confirmation declined with option 4 No, cancel, emitting the two-frame working-then-idle cancel sequence; SessionStart and PreToolUse omitted as uninstalled by RimZ; statusline minimized to state and confirmation transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "14fea64f39cb78c6",
+  "trim_stamp": "c2f1ade1d6f4e745",
   "steps": [
     {
       "kind": "input",
@@ -269,7 +269,8 @@
     },
     {
       "kind": "checkpoint",
-      "status": "idle"
+      "status": "idle",
+      "permission_mode": "accept-edits"
     }
   ]
 }

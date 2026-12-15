@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/antigravity-reference.md (#human-waits, #execution-modes, #agent-state-in-1515, #common-input, #events, #payload, #transcripts); Antigravity CLI 1.5.29 live capture dated 2026-12-11 (SessionStart omitted as uninstalled by RimZ; statusline minimized to state and usage transitions with email and transcript_path stripped).",
   "clock_epoch": "2026-12-11T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "bcc7f2ff2de984d6",
+  "trim_stamp": "73fd5524fa97b62b",
   "steps": [
     {
       "kind": "input",
@@ -319,6 +319,7 @@
     {
       "kind": "checkpoint",
       "status": "success",
+      "permission_mode": "plan",
       "open_ask": {
         "state": "absent"
       },

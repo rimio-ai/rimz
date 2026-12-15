@@ -2226,6 +2226,52 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                 }
             ]),
         },
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.345",
+            scenario: "turn_ends",
+            expected_observed: &["state.live_permission_mode"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001071",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup",
+                    "permission_mode": "default"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "permission_mode": "ask"
+                },
+                claude_hook(500, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001071",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Switch live mode.",
+                    "permission_mode": "plan"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "permission_mode": "plan"
+                },
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001071",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "permission_mode": "acceptEdits"
+                })),
+                claude_statusline(1500, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001071",
+                    "cwd": "/workspace/sample",
+                    "model": { "id": "claude-haiku-5-5" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "permission_mode": "accept-edits"
+                }
+            ]),
+        },
         // S47: ActivityDescription from session_name
         WitnessFixtureCase {
             adapter: "claude",

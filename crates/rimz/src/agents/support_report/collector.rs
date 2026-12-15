@@ -399,6 +399,7 @@ pub(super) struct CheckpointProjected {
     pub(super) effort: Option<String>,
     pub(super) thinking_enabled: Option<bool>,
     pub(super) fast: Option<bool>,
+    pub(super) permission_mode: Option<crate::agents::LivePermissionMode>,
     pub(super) last_activity_offset_ms: Option<i64>,
     pub(super) registered_at_offset_ms: Option<i64>,
     pub(super) reported_context_window: Option<CheckpointReportedContextWindow>,
@@ -2173,6 +2174,7 @@ fn project_checkpoint(
         thinking_enabled: card
             .and_then(|card| card.context.as_ref().and_then(|ctx| ctx.thinking_enabled)),
         fast: card.map(|card| card.fast),
+        permission_mode: card.and_then(AgentCard::live_permission_mode),
         last_activity_offset_ms: row
             .map(|row| row.last_activity.as_millisecond() - clock_epoch.as_millisecond()),
         registered_at_offset_ms: card
@@ -4082,6 +4084,9 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
         && checkpoint
             .fast
             .is_none_or(|expected| projected.fast == Some(expected))
+        && checkpoint
+            .permission_mode
+            .is_none_or(|expected| projected.permission_mode == Some(expected))
         && checkpoint
             .last_activity_offset_ms
             .is_none_or(|expected| projected.last_activity_offset_ms == Some(expected))
