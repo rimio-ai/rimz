@@ -41,10 +41,14 @@ pub(super) fn run(
         || script.parent().map(Path::to_path_buf),
         |dir| Some(dir.to_path_buf()),
     );
-    let name = script
-        .file_name()
-        .map_or_else(|| "workflow.js".into(), |name| name.to_string_lossy());
-    let root_tier = rimz::launcher::workflow_start::try_root_tier(&script);
+    let name = if dir.is_some() {
+        std::borrow::Cow::Borrowed("workflow.js")
+    } else {
+        script
+            .file_name()
+            .map_or_else(|| "workflow.js".into(), |name| name.to_string_lossy())
+    };
+    let root_tier = rimz::launcher::workflow_start::try_root_tier(dir.unwrap_or(&script));
     let replay = workflow_script::replay(&Pass {
         name: &name,
         text: &text,

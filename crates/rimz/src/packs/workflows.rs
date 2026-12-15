@@ -155,13 +155,73 @@ impl InstalledWorkflows {
     }
 }
 
-pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
-    let script = dir.join(SCRIPT);
-    if script.is_file() {
-        return Ok(script);
+enum EntryFile {
+    Absent,
+    File(PathBuf),
+    NonFile,
+}
+
+fn check_entry_file(
+    dir: &Path,
+    canon_dir: &mut Option<PathBuf>,
+    path: &Path,
+) -> Result<EntryFile, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(EntryFile::Absent),
+        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+    };
+    if !meta.file_type().is_symlink() {
+        return Ok(if meta.is_file() {
+            EntryFile::File(path.to_path_buf())
+        } else {
+            EntryFile::NonFile
+        });
     }
+    let root = match canon_dir {
+        Some(root) => root,
+        None => match dir.canonicalize() {
+            Ok(root) => canon_dir.insert(root),
+            Err(error) => return Err(format!("reading {}: {error}", dir.display())),
+        },
+    };
+    let target = match path.canonicalize() {
+        Ok(target) if target.starts_with(root) => target,
+        Ok(_) => {
+            return Err(format!(
+                "{} links outside the workflow's directory",
+                path.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "{} links outside the workflow's directory",
+                path.display()
+            ));
+        }
+        Err(error) => return Err(format!("reading {}: {error}", path.display())),
+    };
+    match std::fs::metadata(&target) {
+        Ok(target_meta) if target_meta.is_file() => Ok(EntryFile::File(target)),
+        Ok(_) => Ok(EntryFile::NonFile),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "{} links outside the workflow's directory",
+            path.display()
+        )),
+        Err(error) => Err(format!("reading {}: {error}", path.display())),
+    }
+}
+
+pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
+    let mut canon_dir = None;
+    let script = dir.join(SCRIPT);
     let table = crate::disk::paths::workflow_spec_file(dir);
-    if table.is_file() {
+    let script_entry = check_entry_file(dir, &mut canon_dir, &script)?;
+    let table_entry = check_entry_file(dir, &mut canon_dir, &table)?;
+    if let EntryFile::File(resolved) = script_entry {
+        return Ok(resolved);
+    }
+    if matches!(table_entry, EntryFile::File(_)) {
         return Err(format!(
             "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
              script in {} (`rimz workflow types` prints the globals a script calls)",
@@ -428,6 +488,172 @@ mod tests {
                 ("override-two".into(), "home".into(), vec!["crew", "tools"]),
                 ("ship".into(), "pack:crew".into(), vec![]),
             ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn require_script_refuses_escaping_and_dangling_entry_symlinks_and_resolves_contained_target() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::tempdir().unwrap();
+        let outside_js = outer.path().join("outside.js");
+        let outside_toml = outer.path().join("outside.toml");
+        std::fs::write(&outside_js, "export default () => 'outside';\n").unwrap();
+        std::fs::write(&outside_toml, "name = 'outside'\n").unwrap();
+
+        let make_dir = |name: &str| {
+            let dir = outer.path().join("workflows").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+
+        let escaping_js = make_dir("escaping_js");
+        symlink(&outside_js, escaping_js.join("workflow.js")).unwrap();
+
+        let dangling_outside = make_dir("dangling_outside");
+        symlink(
+            outer.path().join("missing.js"),
+            dangling_outside.join("workflow.js"),
+        )
+        .unwrap();
+
+        let dangling_rel = make_dir("dangling_rel");
+        symlink("missing.js", dangling_rel.join("workflow.js")).unwrap();
+
+        let escaping_toml = make_dir("escaping_toml");
+        symlink(&outside_toml, escaping_toml.join("workflow.toml")).unwrap();
+
+        let escaping_toml_beside_js = make_dir("escaping_toml_beside_js");
+        std::fs::write(
+            escaping_toml_beside_js.join("workflow.js"),
+            "export default () => 1;\n",
+        )
+        .unwrap();
+        symlink(&outside_toml, escaping_toml_beside_js.join("workflow.toml")).unwrap();
+
+        let dangling_toml_beside_js = make_dir("dangling_toml_beside_js");
+        std::fs::write(
+            dangling_toml_beside_js.join("workflow.js"),
+            "export default () => 1;\n",
+        )
+        .unwrap();
+        symlink(
+            "missing.toml",
+            dangling_toml_beside_js.join("workflow.toml"),
+        )
+        .unwrap();
+
+        let escaping_js_beside_toml = make_dir("escaping_js_beside_toml");
+        std::fs::write(
+            escaping_js_beside_toml.join("workflow.toml"),
+            "name = 'x'\n",
+        )
+        .unwrap();
+        symlink(&outside_js, escaping_js_beside_toml.join("workflow.js")).unwrap();
+
+        let contained_file = make_dir("contained_file");
+        std::fs::create_dir_all(contained_file.join("scripts")).unwrap();
+        let target_js = contained_file.join("scripts/main.js");
+        std::fs::write(&target_js, "export default () => 'ok';\n").unwrap();
+        symlink("scripts/main.js", contained_file.join("workflow.js")).unwrap();
+
+        let contained_non_file = make_dir("contained_non_file");
+        std::fs::create_dir_all(contained_non_file.join("sub")).unwrap();
+        symlink("sub", contained_non_file.join("workflow.js")).unwrap();
+
+        let self_loop = make_dir("self_loop");
+        symlink("workflow.js", self_loop.join("workflow.js")).unwrap();
+
+        let actual = vec![
+            ("escaping_js", require_script(&escaping_js)),
+            ("dangling_outside", require_script(&dangling_outside)),
+            ("dangling_rel", require_script(&dangling_rel)),
+            ("escaping_toml", require_script(&escaping_toml)),
+            (
+                "escaping_toml_beside_js",
+                require_script(&escaping_toml_beside_js),
+            ),
+            (
+                "dangling_toml_beside_js",
+                require_script(&dangling_toml_beside_js),
+            ),
+            (
+                "escaping_js_beside_toml",
+                require_script(&escaping_js_beside_toml),
+            ),
+            ("contained_file", require_script(&contained_file)),
+            ("contained_non_file", require_script(&contained_non_file)),
+        ];
+        let expected = vec![
+            (
+                "escaping_js",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    escaping_js.join("workflow.js").display()
+                )),
+            ),
+            (
+                "dangling_outside",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    dangling_outside.join("workflow.js").display()
+                )),
+            ),
+            (
+                "dangling_rel",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    dangling_rel.join("workflow.js").display()
+                )),
+            ),
+            (
+                "escaping_toml",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    escaping_toml.join("workflow.toml").display()
+                )),
+            ),
+            (
+                "escaping_toml_beside_js",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    escaping_toml_beside_js.join("workflow.toml").display()
+                )),
+            ),
+            (
+                "dangling_toml_beside_js",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    dangling_toml_beside_js.join("workflow.toml").display()
+                )),
+            ),
+            (
+                "escaping_js_beside_toml",
+                Err(format!(
+                    "{} links outside the workflow's directory",
+                    escaping_js_beside_toml.join("workflow.js").display()
+                )),
+            ),
+            ("contained_file", Ok(target_js.canonicalize().unwrap())),
+            (
+                "contained_non_file",
+                Err(format!(
+                    "{}: no workflow.js here",
+                    contained_non_file.display()
+                )),
+            ),
+        ];
+        assert_eq!(actual, expected);
+
+        let loop_err =
+            require_script(&self_loop).expect_err("self-looping workflow.js must refuse");
+        assert!(
+            loop_err.starts_with(&format!(
+                "reading {}: ",
+                self_loop.join("workflow.js").display()
+            )),
+            "{loop_err}"
         );
     }
 }

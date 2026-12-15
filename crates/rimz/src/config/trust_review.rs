@@ -923,15 +923,37 @@ fn extract_layout_seats(
     (seats, commands)
 }
 
+fn has_contained_entry_file(dir: &Path, path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_symlink() {
+        return meta.is_file();
+    }
+    let Ok(root) = dir.canonicalize() else {
+        return false;
+    };
+    matches!(
+        crate::config::definitions::contained_symlink(
+            path,
+            &root,
+            crate::config::definitions::SymlinkTarget::File,
+            "the workflow's directory",
+            "repository workflows",
+        ),
+        Ok(crate::config::definitions::ContainedSymlink::Contained { .. })
+    )
+}
+
 fn extract_workflow_item(ctx: &ReviewContext, item: &ItemReport) -> ItemPrivilege {
     let workflow = &item.id.name;
     let script = ctx
         .workflow_folders
         .get(workflow)
         .map(|dir| {
-            if dir.join("workflow.js").is_file() {
+            if has_contained_entry_file(dir, &dir.join("workflow.js")) {
                 "workflow.js".to_owned()
-            } else if dir.join("workflow.toml").is_file() {
+            } else if has_contained_entry_file(dir, &paths::workflow_spec_file(dir)) {
                 "workflow.toml".to_owned()
             } else {
                 "workflow.js".to_owned()
@@ -1796,6 +1818,80 @@ mod tests {
                 runs_with_profile_powers_and_env: true,
             }],
             "agent task targeting a repo team seat must report team_seat relation"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_workflow_item_does_not_follow_escaping_workflow_toml_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let outer = tempfile::tempdir().expect("outer");
+        let project = outer.path().join("project");
+        let home = outer.path().join("home");
+        let outside_toml = outer.path().join("outside.toml");
+        std::fs::create_dir_all(&project).expect("mkdir project");
+        std::fs::create_dir_all(&home).expect("mkdir home");
+        std::fs::write(&outside_toml, "name = 'outside'\n").expect("write outside toml");
+
+        let legacy_evil = project.join(".rimz/workflows/legacy_evil");
+        std::fs::create_dir_all(&legacy_evil).expect("mkdir legacy_evil");
+        symlink(&outside_toml, legacy_evil.join("workflow.toml")).expect("escaping workflow.toml");
+
+        let legacy_ok = project.join(".rimz/workflows/legacy_ok");
+        std::fs::create_dir_all(legacy_ok.join("spec")).expect("mkdir legacy_ok");
+        std::fs::write(legacy_ok.join("spec/main.toml"), "name = 'ok'\n").expect("write main.toml");
+        symlink("spec/main.toml", legacy_ok.join("workflow.toml"))
+            .expect("in-folder workflow.toml");
+
+        let script_ok = project.join(".rimz/workflows/script_ok");
+        std::fs::create_dir_all(script_ok.join("scripts")).expect("mkdir script_ok");
+        std::fs::write(
+            script_ok.join("scripts/main.js"),
+            "export default () => 1;\n",
+        )
+        .expect("write main.js");
+        symlink("scripts/main.js", script_ok.join("workflow.js")).expect("in-folder workflow.js");
+
+        let workflow_folders = BTreeMap::from([
+            ("legacy_evil".to_owned(), legacy_evil.clone()),
+            ("legacy_ok".to_owned(), legacy_ok.clone()),
+            ("script_ok".to_owned(), script_ok.clone()),
+        ]);
+        let mut items = ["legacy_evil", "legacy_ok", "script_ok"]
+            .into_iter()
+            .map(|name| ItemReport {
+                id: ItemId::new(ItemKind::Workflow, name),
+                state: ItemState::New,
+                current_digest: Some(format!("sha256:{name}")),
+                granted_digest: None,
+                granted_at: None,
+                diff: None,
+                reason: None,
+                privilege: None,
+                source_path: workflow_folders.get(name).cloned(),
+            })
+            .collect::<Vec<_>>();
+
+        attach_item_privileges(&project, &home, None, &workflow_folders, &mut items);
+
+        let scripts: Vec<(&str, Option<&str>)> = items
+            .iter()
+            .map(|item| {
+                let script = match item.privilege.as_ref() {
+                    Some(ItemPrivilege::Workflow { script, .. }) => Some(script.as_str()),
+                    _ => None,
+                };
+                (item.id.name.as_str(), script)
+            })
+            .collect();
+        assert_eq!(
+            scripts,
+            vec![
+                ("legacy_evil", Some("workflow.js")),
+                ("legacy_ok", Some("workflow.toml")),
+                ("script_ok", Some("workflow.js")),
+            ]
         );
     }
 }
