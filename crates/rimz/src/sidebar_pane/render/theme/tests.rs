@@ -488,6 +488,10 @@ fn components_resolve_concretely_and_collapse_under_no_color() {
             theme.component(Component::CurrentTool),
             tone_color(theme.palette.muted)
         );
+        assert_eq!(
+            theme.component(Component::PermissionTool),
+            tone_color(theme.palette.warn)
+        );
         for &component in Component::ALL {
             let tone = theme.component(component);
             assert!(

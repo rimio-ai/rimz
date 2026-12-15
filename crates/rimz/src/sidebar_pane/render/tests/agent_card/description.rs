@@ -1131,3 +1131,260 @@ fn current_tool_equal_card_inputs_render_alike_across_kinds() {
     assert_eq!(desc_line(&claude_reported), desc_line(&deepseek_reported));
     assert_eq!(desc_line(&claude_reported), desc_line(&amp_reported));
 }
+
+fn waiting_permission_asker(
+    kind: &str,
+    detail: Option<&str>,
+    tool: Option<(&str, Option<&str>)>,
+) -> AgentState {
+    let mut asker = agent(
+        &format!("{kind}-perm"),
+        kind,
+        AgentStatus::Waiting,
+        Some("/repo/main"),
+        Some("main"),
+        Some("pricing cache"),
+    );
+    asker.context = Some(claude_context(fixed_now()));
+    asker.turn_started_at = Some(fixed_now() - Duration::from_secs(120));
+    asker.waiting_since = Some(fixed_now() - Duration::from_secs(60));
+    asker.last_activity = asker.waiting_since.unwrap();
+    asker.open_ask = Some(crate::agents::OpenAsk {
+        extra_questions: 0,
+        id: "ask_0123456789abcdef".parse().unwrap(),
+        kind: crate::agents::AskKind::Permission,
+        detail: detail.map(str::to_owned),
+        native_key: None,
+        since: asker.last_activity,
+        granted_mode: None,
+        permission_tool: tool.map(|(name, target)| crate::agent_activity::ToolUse {
+            name: name.to_owned(),
+            target: target.map(str::to_owned),
+        }),
+    });
+    asker
+}
+
+#[test]
+fn waiting_permission_card_leads_with_permission_tool_and_target_in_two_row_budget() {
+    use crate::sidebar_pane::render::theme::Component;
+
+    let theme = Theme::fixed(false);
+    let tool_color = Some(theme.component(Component::PermissionTool));
+
+    let with_target = snapshot_with(vec![waiting_permission_asker(
+        "claude",
+        Some("Bash: cargo test"),
+        Some(("Bash", Some("cargo test"))),
+    )]);
+    let lines = group_lines_at_width(&with_target, &theme, 0, 44);
+    let texts = line_texts(&lines);
+    let identity = texts.iter().position(|l| l.contains("? claude")).unwrap();
+    assert!(texts[identity + 1].contains("Bash cargo test"), "{texts:?}");
+    assert!(!texts[identity + 1].contains("Bash:"), "{texts:?}");
+    assert!(texts[identity + 2].contains('%'), "{texts:?}");
+    assert_eq!(span_for(&lines, "Bash").style.fg, tool_color);
+    assert_ne!(span_for(&lines, " cargo test").style.fg, tool_color);
+
+    let url_with_query = snapshot_with(vec![waiting_permission_asker(
+        "claude",
+        Some("WebFetch: https://example.com/?a=1"),
+        Some(("WebFetch", Some("https://example.com/?a=1"))),
+    )]);
+    let url_texts = line_texts(&group_lines_at_width(&url_with_query, &theme, 0, 56));
+    assert!(
+        url_texts
+            .iter()
+            .any(|line| line.contains("WebFetch https://example.com/?a=1")),
+        "{url_texts:?}"
+    );
+
+    let codex_no_detail = snapshot_with(vec![waiting_permission_asker(
+        "codex",
+        None,
+        Some(("Bash", Some("echo ok"))),
+    )]);
+    let codex_lines = group_lines_at_width(&codex_no_detail, &theme, 0, 44);
+    let codex_texts = line_texts(&codex_lines);
+    assert!(
+        codex_texts.iter().any(|l| l.contains("Bash echo ok")),
+        "{codex_texts:?}"
+    );
+    assert!(
+        !codex_texts.iter().any(|l| l.contains("store refactor")),
+        "{codex_texts:?}"
+    );
+    assert_eq!(span_for(&codex_lines, "Bash").style.fg, tool_color);
+
+    let name_only = snapshot_with(vec![waiting_permission_asker(
+        "deepseek",
+        Some("bash: Run shell command"),
+        Some(("bash", None)),
+    )]);
+    let name_only_lines = group_lines_at_width(&name_only, &theme, 0, 44);
+    let name_only_texts = line_texts(&name_only_lines);
+    assert!(
+        name_only_texts
+            .iter()
+            .any(|l| l.trim_matches(['▌', '▐', ' ']) == "bash"),
+        "{name_only_texts:?}"
+    );
+    assert!(
+        !name_only_texts
+            .iter()
+            .any(|l| l.contains("Run shell command")),
+        "{name_only_texts:?}"
+    );
+    assert_eq!(span_for(&name_only_lines, "bash").style.fg, tool_color);
+
+    let mut long_ask = waiting_permission_asker(
+        "opencode",
+        None,
+        Some((
+            "shell",
+            Some(
+                "cargo test --workspace --all-targets && cargo clippy --all-targets -- -D warnings && cargo xtask invariants",
+            ),
+        )),
+    );
+    long_ask.open_ask.as_mut().unwrap().extra_questions = 2;
+    let mut long_snap = snapshot_with(vec![long_ask]);
+    long_snap
+        .rows_mut()
+        .next()
+        .unwrap()
+        .as_agent_mut()
+        .unwrap()
+        .due_messages = 3;
+    let long_lines = group_lines_at_width(&long_snap, &theme, 0, 32);
+    let long_texts = line_texts(&long_lines);
+    let id_idx = long_texts
+        .iter()
+        .position(|l| l.contains("? opencode"))
+        .unwrap();
+    assert!(long_texts[id_idx + 1].contains("shell"), "{long_texts:?}");
+    assert!(long_texts[id_idx + 2].contains("… +2"), "{long_texts:?}");
+    assert!(long_texts[id_idx + 2].contains("↧ 3"), "{long_texts:?}");
+    assert!(long_texts[id_idx + 3].contains('%'), "{long_texts:?}");
+    assert_eq!(span_for(&long_lines, "shell").style.fg, tool_color);
+
+    let mut narrow_name = waiting_permission_asker("claude", None, Some(("WebFetch", None)));
+    narrow_name.open_ask.as_mut().unwrap().extra_questions = 2;
+    let narrow_snap = snapshot_with(vec![narrow_name]);
+    for width in 10..=24 {
+        let narrow_lines = group_lines_at_width(&narrow_snap, &theme, 0, width);
+        let narrow_texts = line_texts(&narrow_lines);
+        assert!(
+            narrow_texts.iter().all(|l| text_width(l) <= width),
+            "width {width}: {narrow_texts:?}"
+        );
+        let ask_row = &narrow_lines[2];
+        assert!(
+            ask_row.spans.iter().any(|span| span.style.fg == tool_color),
+            "width {width} should keep PermissionTool style: {ask_row:?}"
+        );
+    }
+}
+
+#[test]
+fn waiting_permission_tool_preserves_height_cache_and_equal_card_inputs_across_kinds() {
+    use crate::agents::{CardValue, ValueState};
+    use crate::config::CardDensityMode;
+
+    let theme = Theme::fixed(false);
+    let claude_no_tool = snapshot_with(vec![waiting_permission_asker(
+        "claude",
+        Some("Allow action?"),
+        None,
+    )]);
+    let grok_no_tool = snapshot_with(vec![waiting_permission_asker(
+        "grok",
+        Some("Allow action?"),
+        None,
+    )]);
+    assert_eq!(
+        claude_no_tool
+            .rows()
+            .next()
+            .unwrap()
+            .value_state(CardValue::PermissionTool, fixed_now()),
+        ValueState::Pending
+    );
+    assert_eq!(
+        grok_no_tool
+            .rows()
+            .next()
+            .unwrap()
+            .value_state(CardValue::PermissionTool, fixed_now()),
+        ValueState::Unsupported
+    );
+    let ask_row_plain =
+        |snap: &SidebarSnapshot| line_texts(&group_lines_at_width(snap, &theme, 0, 44))[2].clone();
+    assert_eq!(ask_row_plain(&claude_no_tool), ask_row_plain(&grok_no_tool));
+
+    let claude_tool = snapshot_with(vec![waiting_permission_asker(
+        "claude",
+        None,
+        Some(("Bash", Some("cargo test"))),
+    )]);
+    let codex_tool = snapshot_with(vec![waiting_permission_asker(
+        "codex",
+        None,
+        Some(("Bash", Some("cargo test"))),
+    )]);
+    let grok_tool = snapshot_with(vec![waiting_permission_asker(
+        "grok",
+        None,
+        Some(("Bash", Some("cargo test"))),
+    )]);
+    assert_eq!(ask_row_plain(&claude_tool), ask_row_plain(&codex_tool));
+    assert_eq!(ask_row_plain(&claude_tool), ask_row_plain(&grok_tool));
+
+    let short_ask = snapshot_with(vec![waiting_permission_asker(
+        "claude",
+        Some("Bash cargo test"),
+        None,
+    )]);
+    for density in [
+        CardDensityMode::Compact,
+        CardDensityMode::Auto,
+        CardDensityMode::Expanded,
+    ] {
+        let mut plain = short_ask.clone();
+        plain.theme.display.card_density = density;
+        let mut typed = claude_tool.clone();
+        typed.theme.display.card_density = density;
+        for width in 14..=64 {
+            assert_eq!(
+                group_lines_at_width(&plain, &theme, 0, width).len(),
+                group_lines_at_width(&typed, &theme, 0, width).len(),
+                "height mismatch at density={density:?} width={width}"
+            );
+        }
+    }
+
+    let view = selected_ui();
+    let mut ui = fixed_theme_ui(&claude_tool, &UiState::default());
+    let theme_rc = ui.theme(&claude_tool.theme);
+    let first = compose_lines(&claude_tool, None, &view, &ui, theme_rc.as_ref(), 44, 24);
+    let _ = draw_to_terminal(
+        &mut Terminal::new(TestBackend::new(44, 24)).unwrap(),
+        &claude_tool,
+        None,
+        &mut selected_ui(),
+        &mut ui,
+    );
+    let _ = draw_to_terminal(
+        &mut Terminal::new(TestBackend::new(44, 24)).unwrap(),
+        &claude_tool,
+        None,
+        &mut selected_ui(),
+        &mut ui,
+    );
+    assert!(
+        !ui.card_heights.hits.is_empty(),
+        "second draw must hit CardHeights cache"
+    );
+    let second = compose_lines(&claude_tool, None, &view, &ui, theme_rc.as_ref(), 44, 24);
+    assert_eq!(first.lines.len(), second.lines.len());
+}

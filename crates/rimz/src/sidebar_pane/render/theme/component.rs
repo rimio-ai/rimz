@@ -267,6 +267,7 @@ pub(crate) enum Component {
     UploadTrack,
     ValueUnsupported,
     CurrentTool,
+    PermissionTool,
 }
 
 #[cfg(test)]
@@ -382,6 +383,7 @@ impl Component {
         Component::UploadTrack,
         Component::ValueUnsupported,
         Component::CurrentTool,
+        Component::PermissionTool,
     ];
 }
 
@@ -434,7 +436,9 @@ impl Component {
             | NoticeUploadFailed | NoticeDrainerDown | NoticeDrainLag | NoticePanesStale
             | NoticeUpdatesHeld | NoticeStartsHeld => palette.caution,
             ProcMem | CacheRead | RemoteControl | PipelinePassed | LaunchedSuccess => palette.good,
-            Compaction | PipelineRevisited | WorkflowParked | BookingFix => palette.warn,
+            Compaction | PipelineRevisited | WorkflowParked | BookingFix | PermissionTool => {
+                palette.warn
+            }
             WorktreePrBadge | StoreLabel | TokenTotal | ProcCpu | WindowLarge | MessageQueued
             | CardUnloaded => palette.cool,
             TeamLabel | SubagentHeader | WaitHeader | BookedHeader | LaunchedHeader | ProcIo

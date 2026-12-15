@@ -69,9 +69,6 @@ fn phase0_provider_discovery_then_hook_wires_role() {
     );
 }
 
-/// Phases 1 → 3 — an onboarded agent registers idle, moves to running with the
-/// prompt, then waits on a permission request without rendering the raw
-/// question.
 #[test]
 fn phase1_to_3_agent_moves_from_idle_to_running_to_waiting() {
     let env = Env::new();
@@ -120,10 +117,10 @@ fn phase1_to_3_agent_moves_from_idle_to_running_to_waiting() {
         "the task descriptor is the prompt:\n{screen}"
     );
 
-    room.agent_hook("codex", &permission_request("sess-1", "DO_NOT_RENDER_ME"));
+    room.agent_hook("codex", &permission_request("sess-1", "cargo test"));
 
     let screen = room.wait_for(
-        |s| s.contains("? coder") && s.contains("fix auth flow"),
+        |s| s.contains("? coder") && s.contains("Bash cargo test"),
         SETTLE,
     );
     assert!(
@@ -135,16 +132,8 @@ fn phase1_to_3_agent_moves_from_idle_to_running_to_waiting() {
         "the attention line counts the waiting agent:\n{screen}"
     );
     assert!(
-        screen.contains("fix auth flow"),
-        "the waiting row keeps the task that led to the prompt:\n{screen}"
-    );
-    assert!(
-        !screen.contains("echo"),
-        "the sidebar must not reproduce the raw command:\n{screen}"
-    );
-    assert!(
-        !screen.contains("DO_NOT_RENDER_ME"),
-        "the sidebar notifies and navigates; it never reproduces the question:\n{screen}"
+        screen.contains("Bash cargo test"),
+        "the waiting row leads with the permission tool and target:\n{screen}"
     );
 }
 
@@ -201,12 +190,17 @@ fn phase4_fleet_groups_and_tallies() {
         "codex",
         &session_start("f1", "GPT-5.5", "low", "feature-migration"),
     );
-    room.agent_hook("codex", &permission_request("m1", "DO_NOT_RENDER_ME"));
+    room.agent_hook("codex", &permission_request("m1", "cargo test"));
 
     // The permission request is the last hook, so wait for its marker too:
     // the worktree groups can render a frame before the waiting state lands.
     let screen = room.wait_for(
-        |s| s.contains("feature-migration") && s.contains("? coder") && s.contains("? 1"),
+        |s| {
+            s.contains("feature-migration")
+                && s.contains("? coder")
+                && s.contains("Bash cargo test")
+                && s.contains("? 1")
+        },
         SETTLE,
     );
     assert!(
@@ -220,6 +214,10 @@ fn phase4_fleet_groups_and_tallies() {
     assert!(
         screen.contains("? coder"),
         "the waiting agent is marked:\n{screen}"
+    );
+    assert!(
+        screen.contains("Bash cargo test"),
+        "the waiting row leads with the permission tool and target:\n{screen}"
     );
     assert!(
         screen.contains("? 1"),
