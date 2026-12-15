@@ -13,6 +13,7 @@ Local contract for `crates/rimz/src/sidebar/`, the view-model the renderer draws
 - **The fold takes the room's state paths from its caller.** Enrichment and agent projection resolve no ambient room path, which keeps each tick out of the machine-wide workspace listing.
 - **Only [`produce/`](./produce/mod.rs) writes the published pane frame.** A realtime event never patches it.
 - **No spending walker is constructed here.** Spend comes from the elected spending service. A unit test may construct a walker only in a module's sibling `tests.rs`.
+- **No agent-kind decisions live here.** Non-test, non-testkit code under this tree and [`sidebar_pane/`](../sidebar_pane/AGENTS.md) decides through adapter capabilities and normalized values from `agents/`, never on built-in kind literals, provider-named identifiers, or direct model-series lookups outside the named remote-control and art allowlists in `xtask/src/invariants.rs` (whose entries fail when stale).
 
 ## Tests
 
