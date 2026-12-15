@@ -7306,10 +7306,7 @@ fn loop_poll_timeout_uses_spinner_tick_while_launching() {
         loop_poll_timeout(&idle, true, false),
         crate::cli::spinner::SPINNER_TICK
     );
-    assert_eq!(
-        loop_poll_timeout(&idle, true, true),
-        crate::cli::spinner::SPINNER_TICK
-    );
+    assert_eq!(loop_poll_timeout(&idle, true, true), LAUNCH_POLL_INTERVAL);
     assert_eq!(loop_poll_timeout(&idle, false, true), LAUNCH_POLL_INTERVAL);
 }
 
@@ -38782,5 +38779,180 @@ keymap = \"rimz\"
     assert!(
         !direct.entries().iter().any(|e| e.label == "doctor"),
         "stale finish_catalog_load must leave catalog unloaded for async retry"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn m5_digest_capped_output_stream_preserves_scroll_without_resanitizing() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let gate = tmp.path().join("burst.go");
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        "awk 'BEGIN{for(i=1;i<=10000;i++) printf \"line-%05d\\n\", i; fflush()}'; \
+         while [ ! -e \"$1\" ]; do sleep 0.005; done; \
+         awk 'BEGIN{for(i=10001;i<=10025;i++) printf \"line-%05d\\n\", i; fflush()}'",
+        "sh",
+        gate.to_str().expect("utf8 path"),
+    ]);
+    let mut running = super::output::RunningOutput::spawn(cmd).expect("spawn burst");
+    let mut view = super::output::OutputViewState::starting(
+        super::output::OutputOrigin::Commands {
+            entry: None,
+            form_args: Vec::new(),
+        },
+        "events".to_owned(),
+        vec!["events".to_owned(), "--follow".to_owned()],
+        false,
+        true,
+    );
+    view.wrap = false;
+    view.last_viewport_width = 80;
+    view.last_viewport_height = 20;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while view.lines.len() < 10_000 {
+        let (_, done) = running.poll_into(&mut view);
+        assert!(!done, "child exited before gate");
+        assert!(Instant::now() < deadline, "initial 10k lines timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(view.dropped_lines, 0);
+    view.follow = false;
+    view.scroll.offset = 500;
+    assert_eq!(view.lines[500], "line-00501");
+
+    std::fs::write(&gate, b"go").expect("release burst");
+    let done_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (_, done) = running.poll_into(&mut view);
+        if done {
+            break;
+        }
+        assert!(Instant::now() < done_deadline, "burst exit timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(view.dropped_lines, 25);
+    assert_eq!(view.lines.len(), 10_000);
+    let visible_line_idx = view.scroll.offset.checked_sub(1).expect("past drop marker");
+    assert_eq!(
+        view.lines[visible_line_idx], "line-00501",
+        "scroll offset must shift when earlier lines drop so the reader stays on line-00501 (offset={})",
+        view.scroll.offset
+    );
+
+    let mut wrapped = super::output::OutputViewState::starting(
+        super::output::OutputOrigin::Commands {
+            entry: None,
+            form_args: Vec::new(),
+        },
+        "events".to_owned(),
+        vec!["events".to_owned(), "--follow".to_owned()],
+        false,
+        false,
+    );
+    wrapped.wrap = true;
+    wrapped.last_viewport_width = 10;
+    wrapped.last_viewport_height = 5;
+    let initial: Vec<String> = vec![
+        "aaaaaaaaaaaaaaa".to_owned(),
+        "bbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+        "needle-keep-1".to_owned(),
+        "needle-keep-2".to_owned(),
+        "short-tail".to_owned(),
+    ];
+    let mut seen_total = 0u64;
+    let mut sanitize_calls = 0usize;
+    let changed = super::output::sync_output_lines(
+        &mut wrapped,
+        &mut seen_total,
+        0,
+        initial.len(),
+        |i| initial.get(i).map(String::as_str),
+        |raw| {
+            sanitize_calls += 1;
+            raw.to_owned()
+        },
+    );
+    assert!(changed);
+    assert_eq!(sanitize_calls, 5);
+    wrapped.find_active = true;
+    wrapped.find_query = "needle".to_owned();
+    wrapped.recompute_matches();
+    wrapped.current_match = 1;
+    wrapped.scroll.offset = 5;
+
+    let after_drop1: Vec<String> = vec![
+        "needle-keep-1".to_owned(),
+        "needle-keep-2".to_owned(),
+        "short-tail".to_owned(),
+        "new-a".to_owned(),
+        "new-b".to_owned(),
+    ];
+    sanitize_calls = 0;
+    let changed = super::output::sync_output_lines(
+        &mut wrapped,
+        &mut seen_total,
+        2,
+        after_drop1.len(),
+        |i| after_drop1.get(i).map(String::as_str),
+        |raw| {
+            sanitize_calls += 1;
+            raw.to_owned()
+        },
+    );
+    assert!(changed);
+    assert_eq!(
+        sanitize_calls, 2,
+        "incremental drop must sanitize only the 2 newly appended lines, not retained lines"
+    );
+    assert_eq!(
+        wrapped.scroll.offset, 1,
+        "dropping 2 wrapped lines (2+3=5 visual rows) while adding 1 drop-marker row must shift offset 5 -> 1"
+    );
+    assert_eq!(wrapped.matches.len(), 2);
+    assert_eq!(wrapped.matches[wrapped.current_match].line_idx, 1);
+
+    let after_drop2: Vec<String> = vec![
+        "needle-keep-2".to_owned(),
+        "short-tail".to_owned(),
+        "new-a".to_owned(),
+        "new-b".to_owned(),
+        "new-c".to_owned(),
+    ];
+    sanitize_calls = 0;
+    let changed = super::output::sync_output_lines(
+        &mut wrapped,
+        &mut seen_total,
+        3,
+        after_drop2.len(),
+        |i| after_drop2.get(i).map(String::as_str),
+        |raw| {
+            sanitize_calls += 1;
+            raw.to_owned()
+        },
+    );
+    assert!(changed);
+    assert_eq!(sanitize_calls, 1);
+    assert_eq!(wrapped.matches.len(), 1);
+    assert_eq!(wrapped.current_match, 0);
+    assert_eq!(wrapped.matches[0].line_idx, 0);
+
+    let full_evict: Vec<String> = vec!["fresh-1".to_owned(), "fresh-2".to_owned()];
+    wrapped.scroll.offset = 3;
+    let changed = super::output::sync_output_lines(
+        &mut wrapped,
+        &mut seen_total,
+        100,
+        full_evict.len(),
+        |i| full_evict.get(i).map(String::as_str),
+        str::to_owned,
+    );
+    assert!(changed);
+    assert_eq!(wrapped.dropped_lines, 100);
+    assert_eq!(
+        wrapped.scroll.offset, 0,
+        "full ring eviction when follow is off must reset scroll to top marker"
     );
 }
