@@ -91,7 +91,7 @@ tar = { version = "0.4", default-features = false }
 # OpenCode stores usage in a WAL SQLite database; its adapter opens it
 # read-only. `bundled` keeps RimZ independent of a system libsqlite3 at
 # install time.
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 # Format-preserving TOML edits for `rimz config set`; keeps the generated
 # config template's comments intact while changing one key.
 toml_edit = { version = "0.25", features = ["serde"] }
