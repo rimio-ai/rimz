@@ -2542,6 +2542,12 @@ enum CatalogLoadState {
     Ready,
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum CatalogLoadApply {
+    Applied { dirty: bool },
+    StaleKeymap(Arc<KeysData>),
+}
+
 #[derive(Clone)]
 pub(super) struct PaletteState {
     pub(super) query: String,
@@ -2551,6 +2557,7 @@ pub(super) struct PaletteState {
     pub(super) input_scroll: usize,
     pub(super) input_mode: InputMode,
     pub(super) notice: Option<Notice>,
+    notice_owner: Option<LaunchFailureOwner>,
     history_load_notice: Option<String>,
     prompt_history_notice: Option<Notice>,
     pub(super) closed: bool,
@@ -2573,6 +2580,7 @@ pub(super) struct PaletteState {
     command_completer_pending: Option<(u64, CompleterId)>,
     takeover: Option<BodyTakeover>,
     act_running: Option<ActRunningState>,
+    act_running_owner: Option<LaunchFailureOwner>,
     commands_team_load: Option<(String, TeamSeatLoadState)>,
     cards: Vec<Candidate>,
     groups: Vec<RoomGroup>,
@@ -2614,6 +2622,7 @@ impl PaletteState {
             input_scroll: 0,
             input_mode: InputMode::Typing,
             notice: None,
+            notice_owner: None,
             history_load_notice: None,
             prompt_history_notice: None,
             closed: false,
@@ -2636,6 +2645,7 @@ impl PaletteState {
             command_completer_pending: None,
             takeover: None,
             act_running: None,
+            act_running_owner: None,
             commands_team_load: None,
             cards: Vec::new(),
             groups: Vec::new(),
@@ -2662,7 +2672,7 @@ impl PaletteState {
             burst_anchor: None,
             burst_capture: None,
             now: Timestamp::now(),
-            initial_selection_pending: matches!(mode, Mode::Cards | Mode::Commands),
+            initial_selection_pending: matches!(mode, Mode::Cards | Mode::Commands | Mode::New),
         }
     }
 
@@ -2759,7 +2769,8 @@ impl PaletteState {
     }
 
     pub(super) fn begin_act_with_display(&mut self, display_command: String, command_path: String) {
-        self.notice = None;
+        self.clear_notice();
+        self.act_running_owner = Some(self.current_launch_owner());
         self.act_running = Some(ActRunningState::starting(display_command, command_path));
     }
 
@@ -2798,6 +2809,10 @@ impl PaletteState {
 
     pub(super) fn finish_act(&mut self, outcome: ActOutcome) {
         let finished_path = self.act_running.take().map(|running| running.command_path);
+        let act_owner = self
+            .act_running_owner
+            .take()
+            .unwrap_or_else(|| self.current_launch_owner());
         if let Some(pending) = self.pending_setting_write.take() {
             match outcome {
                 ActOutcome::Success => {
@@ -2833,7 +2848,7 @@ impl PaletteState {
                     let after = pending
                         .setting
                         .after_write(&pending.display_value, self.settings.effective_room_style());
-                    self.notice = Some(Notice {
+                    self.set_plain_notice(Notice {
                         tone: NoticeTone::Success,
                         text: after.sentence,
                     });
@@ -2855,20 +2870,30 @@ impl PaletteState {
                     }
                 }
                 ActOutcome::Failed { notice } => {
-                    self.notice = Some(Notice {
-                        tone: NoticeTone::Alarm,
-                        text: notice,
-                    });
+                    self.set_row_notice_for(
+                        Notice {
+                            tone: NoticeTone::Alarm,
+                            text: notice,
+                        },
+                        act_owner,
+                    );
+                    let entries = self.entries();
+                    self.clear_stale_row_notice(&entries);
                 }
                 ActOutcome::Canceled {
                     command_path,
                     killed,
                 } => {
                     let verb = if killed { "killed" } else { "canceled" };
-                    self.notice = Some(Notice {
-                        tone: NoticeTone::Muted,
-                        text: format!("{verb} {command_path}"),
-                    });
+                    self.set_row_notice_for(
+                        Notice {
+                            tone: NoticeTone::Muted,
+                            text: format!("{verb} {command_path}"),
+                        },
+                        act_owner,
+                    );
+                    let entries = self.entries();
+                    self.clear_stale_row_notice(&entries);
                 }
             }
             return;
@@ -2883,20 +2908,30 @@ impl PaletteState {
                 self.closed = true;
             }
             ActOutcome::Failed { notice } => {
-                self.notice = Some(Notice {
-                    tone: NoticeTone::Alarm,
-                    text: notice,
-                });
+                self.set_row_notice_for(
+                    Notice {
+                        tone: NoticeTone::Alarm,
+                        text: notice,
+                    },
+                    act_owner,
+                );
+                let entries = self.entries();
+                self.clear_stale_row_notice(&entries);
             }
             ActOutcome::Canceled {
                 command_path,
                 killed,
             } => {
                 let verb = if killed { "killed" } else { "canceled" };
-                self.notice = Some(Notice {
-                    tone: NoticeTone::Muted,
-                    text: format!("{verb} {command_path}"),
-                });
+                self.set_row_notice_for(
+                    Notice {
+                        tone: NoticeTone::Muted,
+                        text: format!("{verb} {command_path}"),
+                    },
+                    act_owner,
+                );
+                let entries = self.entries();
+                self.clear_stale_row_notice(&entries);
             }
         }
     }
@@ -2936,7 +2971,7 @@ impl PaletteState {
             records_history,
             stream_follow_default,
         );
-        self.notice = None;
+        self.clear_notice();
         self.command_field = None;
         self.takeover = Some(BodyTakeover::Output(Box::new(view)));
     }
@@ -2955,7 +2990,7 @@ impl PaletteState {
             records_history,
             stream_follow_default,
         );
-        self.notice = None;
+        self.clear_notice();
         self.command_field = None;
         self.takeover = Some(BodyTakeover::Output(Box::new(view)));
     }
@@ -2973,7 +3008,7 @@ impl PaletteState {
             }
         };
         let view = OutputViewState::starting(origin, command_path, args, false, false);
-        self.notice = None;
+        self.clear_notice();
         self.takeover = Some(BodyTakeover::Output(Box::new(view)));
     }
 
@@ -3119,6 +3154,8 @@ impl PaletteState {
             } else {
                 self.selected = self.selected.min(entries.len() - 1);
             }
+            self.clear_stale_launch_failure(&entries);
+            self.clear_stale_row_notice(&entries);
             return true;
         }
         false
@@ -3919,7 +3956,7 @@ impl PaletteState {
                 if let LaunchExecState::WaitingFocus(wait) = std::mem::take(&mut self.launch_exec) {
                     self.open_continue_outcome(wait.report, Some(notice));
                 } else {
-                    self.notice = Some(notice);
+                    self.set_row_notice(notice);
                 }
                 self.closed = false;
             }
@@ -3936,6 +3973,7 @@ impl PaletteState {
             None => LaunchExecState::ContinueResult(Box::new(report)),
         };
         self.notice = override_notice;
+        self.notice_owner = None;
         self.history_load_notice = None;
         self.prompt_history_notice = None;
         self.closed = false;
@@ -3959,6 +3997,39 @@ impl PaletteState {
             card_target: (mode == Mode::Commands)
                 .then(|| self.card_target.clone())
                 .flatten(),
+        }
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice = None;
+        self.notice_owner = None;
+    }
+
+    fn set_plain_notice(&mut self, notice: Notice) {
+        self.notice = Some(notice);
+        self.notice_owner = None;
+    }
+
+    fn set_row_notice(&mut self, notice: Notice) {
+        let owner = self.current_launch_owner();
+        self.set_row_notice_for(notice, owner);
+    }
+
+    fn set_row_notice_for(&mut self, notice: Notice, owner: LaunchFailureOwner) {
+        self.notice = Some(notice);
+        self.notice_owner = Some(owner);
+    }
+
+    fn clear_stale_row_notice(&mut self, entries: &[Entry]) {
+        let stale = self.notice_owner.as_ref().is_some_and(|owner| {
+            !owner.matches(
+                self.mode(),
+                entries.get(self.selected).map(|entry| entry.id.as_str()),
+                self.card_target.as_deref(),
+            )
+        });
+        if stale {
+            self.clear_notice();
         }
     }
 
@@ -3994,7 +4065,7 @@ impl PaletteState {
             frame: 0,
             owner,
         });
-        self.notice = None;
+        self.clear_notice();
         self.history_load_notice = None;
         self.prompt_history_notice = None;
         self.closed = false;
@@ -4005,6 +4076,7 @@ impl PaletteState {
         if self.mode() == Mode::Commands {
             self.command_history.mark_unreadable_noticed();
         }
+        self.notice_owner = None;
         if self.notice.take().is_none() {
             if in_new && self.history_load_notice.take().is_some() {
                 return;
@@ -4057,10 +4129,15 @@ impl PaletteState {
             LaunchChildOutcome::Declined => {
                 self.takeover = None;
                 self.launch_exec = LaunchExecState::Idle;
-                self.notice = Some(Notice {
-                    tone: NoticeTone::Muted,
-                    text: LaunchAskState::ABORTED_NOTICE.to_owned(),
-                });
+                self.set_row_notice_for(
+                    Notice {
+                        tone: NoticeTone::Muted,
+                        text: LaunchAskState::ABORTED_NOTICE.to_owned(),
+                    },
+                    launch_owner,
+                );
+                let entries = self.entries();
+                self.clear_stale_row_notice(&entries);
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
                 self.closed = false;
@@ -4071,7 +4148,7 @@ impl PaletteState {
                 self.takeover = Some(BodyTakeover::LaunchRefused(Box::new(
                     LaunchRefusedState::from_refusal(refusal, in_agents_mode, None, None),
                 )));
-                self.notice = None;
+                self.clear_notice();
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
                 self.closed = false;
@@ -4090,7 +4167,7 @@ impl PaletteState {
                         Some(*resume_plan),
                     ),
                 )));
-                self.notice = None;
+                self.clear_notice();
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
                 self.closed = false;
@@ -4109,7 +4186,7 @@ impl PaletteState {
                 });
                 let entries = self.entries();
                 self.clear_stale_launch_failure(&entries);
-                self.notice = None;
+                self.clear_notice();
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
                 self.closed = false;
@@ -4131,7 +4208,7 @@ impl PaletteState {
                 });
                 let entries = self.entries();
                 self.clear_stale_launch_failure(&entries);
-                self.notice = None;
+                self.clear_notice();
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
                 self.closed = false;
@@ -4154,7 +4231,7 @@ impl PaletteState {
                     }
                 });
                 self.takeover = None;
-                self.notice = None;
+                self.clear_notice();
                 self.history_load_notice = None;
                 self.prompt_history_notice = None;
                 if let Some(first) = report.first_reopened_seat() {
@@ -4179,6 +4256,7 @@ impl PaletteState {
                     self.takeover = None;
                     self.launch_exec = LaunchExecState::Idle;
                     self.notice = continue_report_notice(&report);
+                    self.notice_owner = None;
                     self.history_load_notice = None;
                     self.prompt_history_notice = None;
                     self.closed = false;
@@ -4192,7 +4270,7 @@ impl PaletteState {
                     };
                     let entries = self.entries();
                     self.clear_stale_launch_failure(&entries);
-                    self.notice = None;
+                    self.clear_notice();
                     self.history_load_notice = None;
                     self.prompt_history_notice = None;
                     self.closed = false;
@@ -4204,7 +4282,7 @@ impl PaletteState {
     }
 
     pub(super) fn set_repeat_none_notice(&mut self) {
-        self.notice = Some(Notice {
+        self.set_plain_notice(Notice {
             tone: NoticeTone::Warn,
             text: REPEAT_NONE_NOTICE.to_owned(),
         });
@@ -4419,6 +4497,16 @@ impl PaletteState {
     }
 
     pub(super) fn set_launch_state(&mut self, launch: LaunchDataState) {
+        let was_ready = matches!(self.launch, LaunchDataState::Ready(_));
+        let keep_selection =
+            was_ready && !self.initial_selection_pending && self.mode() == Mode::New;
+        let prev_selected_id = keep_selection
+            .then(|| {
+                self.entries()
+                    .get(self.selected)
+                    .map(|entry| entry.id.clone())
+            })
+            .flatten();
         let load_notice = launch
             .ready()
             .and_then(|setup| setup.history.load_notice.clone());
@@ -4432,21 +4520,32 @@ impl PaletteState {
         }
         self.preview_trigger = PreviewTrigger::ListSelection;
         if self.mode() == Mode::New {
+            let entries = self.entries();
             self.selected = if matches!(self.launch, LaunchDataState::Ready(_))
                 && let Some(replayed_args) = self.repeat_args.as_deref()
             {
                 self.select_repeat_row(replayed_args)
+            } else if let Some(prev_id) = prev_selected_id
+                && let Some(pos) = entries.iter().position(|entry| entry.id == prev_id)
+            {
+                pos
             } else {
                 0
             };
             self.select_first_team_if_preferred();
-            self.scroll = 0;
+            self.scroll = if was_ready {
+                self.scroll.min(entries.len().saturating_sub(1))
+            } else {
+                0
+            };
             if !matches!(self.launch, LaunchDataState::Ready(_)) {
                 self.field = None;
                 if self.prompt_editor().is_some() || self.prompt_history().is_some() {
                     self.takeover = None;
                 }
             }
+            self.clear_stale_launch_failure(&entries);
+            self.clear_stale_row_notice(&entries);
         }
         if self.is_direct_esc_close() {
             self.input_mode = InputMode::Typing;
@@ -4863,7 +4962,8 @@ impl PaletteState {
         if self.closed_state == closed_state {
             return false;
         }
-        let holds_a_choice = self.selected > 0 || self.has_agents_rows();
+        let holds_a_choice =
+            self.mode() != Mode::Cards || self.selected > 0 || self.has_agents_rows();
         let selected = self
             .entries()
             .get(self.selected)
@@ -4895,7 +4995,7 @@ impl PaletteState {
             self.initial_selection_pending = false;
         } else if self.initial_selection_pending && self.is_commands_empty_query() {
             self.selected = initial_command_selection(&entries);
-            if !self.is_catalog_pending() {
+            if self.can_settle_initial_commands_selection() {
                 self.initial_selection_pending = false;
             }
         } else {
@@ -4939,7 +5039,7 @@ impl PaletteState {
             Some(Err((label, return_input_mode))) => {
                 self.takeover = None;
                 self.input_mode = return_input_mode;
-                self.notice = Some(Notice {
+                self.set_plain_notice(Notice {
                     tone: NoticeTone::Warn,
                     text: format!("{label} left the room"),
                 });
@@ -4950,6 +5050,7 @@ impl PaletteState {
             self.input_mode = InputMode::Typing;
         }
         self.clear_stale_launch_failure(&entries);
+        self.clear_stale_row_notice(&entries);
         true
     }
 
@@ -5290,6 +5391,7 @@ impl PaletteState {
     }
 
     pub(super) fn handle_paste(&mut self, raw: &str) {
+        self.initial_selection_pending = false;
         self.burst_anchor = None;
         self.burst_capture = None;
         if let Some(ask) = self.launch_ask_mut() {
@@ -5408,7 +5510,7 @@ impl PaletteState {
                 self.takeover = Some(BodyTakeover::PromptEditor(Box::new(editor)));
                 self.preview_trigger = PreviewTrigger::QueryIdle;
                 let lines = trimmed.split('\n').count();
-                self.notice = Some(Notice {
+                self.set_plain_notice(Notice {
                     tone: NoticeTone::Muted,
                     text: format!("pasted {} into the prompt", line_count_label(lines)),
                 });
@@ -5437,6 +5539,7 @@ impl PaletteState {
         page_size: usize,
         now: Option<Instant>,
     ) -> KeyOutcome {
+        self.initial_selection_pending = false;
         self.skip_next_revalidation = false;
         let in_burst = match (now, self.last_key_at) {
             (Some(at), Some(prev)) => at.saturating_duration_since(prev) <= PASTE_BURST_WINDOW,
@@ -5706,13 +5809,13 @@ impl PaletteState {
                     if let Some(entry) = entries.get(self.selected) {
                         if let Some(row) = self.closed_entry_row(entry).cloned() {
                             if let Some(mute) = row.mute() {
-                                self.notice = Some(Notice {
+                                self.set_row_notice(Notice {
                                     tone: NoticeTone::Alarm,
                                     text: mute.notice(&row.agent.handle),
                                 });
                                 return KeyOutcome::Continue;
                             }
-                            self.notice = None;
+                            self.clear_notice();
                             return KeyOutcome::ResumeLaunch(Box::new(reopen_pending_launch(&row)));
                         }
                         if let Some(group_key) = entry.rowless_group.as_deref()
@@ -5729,7 +5832,7 @@ impl PaletteState {
                     let entries = self.entries();
                     if let Some(entry) = entries.get(self.selected) {
                         if let Some(pending) = entry.continue_launch.as_ref() {
-                            self.notice = None;
+                            self.clear_notice();
                             return KeyOutcome::ResumeLaunch(pending.clone());
                         }
                         let (parsed, _, _) = self.resolve_command_view(&entries);
@@ -5977,7 +6080,7 @@ impl PaletteState {
             pasted_lines: 2,
             started_from_list: true,
         });
-        self.notice = Some(Notice {
+        self.set_plain_notice(Notice {
             tone: NoticeTone::Muted,
             text: format!("pasted {} into the prompt", line_count_label(2)),
         });
@@ -6038,6 +6141,7 @@ impl PaletteState {
         let new_query = format!("+{updated_raw}");
         if new_query == self.query {
             self.notice = removal_notice;
+            self.notice_owner = None;
             return;
         }
         let prev_row_id = self.selected_entry_id();
@@ -6061,6 +6165,7 @@ impl PaletteState {
             self.selected = idx;
         }
         self.notice = removal_notice;
+        self.notice_owner = None;
     }
 
     fn commit_active_picker_choice(&mut self) -> bool {
@@ -6255,12 +6360,10 @@ impl PaletteState {
                         && capture.started_from_list
                     {
                         capture.pasted_lines += 1;
-                        self.notice = Some(Notice {
+                        let lines = capture.pasted_lines;
+                        self.set_plain_notice(Notice {
                             tone: NoticeTone::Muted,
-                            text: format!(
-                                "pasted {} into the prompt",
-                                line_count_label(capture.pasted_lines)
-                            ),
+                            text: format!("pasted {} into the prompt", line_count_label(lines)),
                         });
                     } else {
                         self.clear_transient_notice(true);
@@ -6338,7 +6441,7 @@ impl PaletteState {
                 ed.pending_ctrl_x = false;
                 let lines = ed.area.line_count();
                 self.preview_trigger = PreviewTrigger::QueryIdle;
-                self.notice = Some(Notice {
+                self.set_plain_notice(Notice {
                     tone: NoticeTone::Muted,
                     text: format!("prompt from {editor}: {}", line_count_label(lines)),
                 });
@@ -6348,13 +6451,13 @@ impl PaletteState {
                     Some(code) => format!("{editor} exited {code}; the prompt is unchanged"),
                     None => format!("{editor} exited abnormally; the prompt is unchanged"),
                 };
-                self.notice = Some(Notice {
+                self.set_plain_notice(Notice {
                     tone: NoticeTone::Warn,
                     text,
                 });
             }
             Err(error) => {
-                self.notice = Some(Notice {
+                self.set_plain_notice(Notice {
                     tone: NoticeTone::Alarm,
                     text: error.to_string(),
                 });
@@ -6563,7 +6666,7 @@ impl PaletteState {
             return;
         };
         if let Err(err) = rimz::prompt_history::forget(&text) {
-            self.notice = Some(Notice {
+            self.set_plain_notice(Notice {
                 tone: NoticeTone::Alarm,
                 text: format!("could not forget prompt: {err}"),
             });
@@ -6707,7 +6810,7 @@ impl PaletteState {
             return KeyOutcome::AnswerLaunch(false);
         }
         self.launch_exec = LaunchExecState::Idle;
-        self.notice = Some(Notice {
+        self.set_row_notice(Notice {
             tone: NoticeTone::Muted,
             text: LaunchAskState::ABORTED_NOTICE.to_owned(),
         });
@@ -6986,7 +7089,7 @@ impl PaletteState {
             };
             ActionTarget::LiveCard(Box::new(card))
         };
-        self.notice = None;
+        self.clear_notice();
         if self.has_launch_result() {
             self.launch_exec = LaunchExecState::Idle;
         }
@@ -7003,14 +7106,14 @@ impl PaletteState {
                 if let Some(BodyTakeover::CardActions(actions)) = self.takeover.take() {
                     self.input_mode = actions.return_input_mode;
                 }
-                self.notice = None;
+                self.clear_notice();
                 KeyOutcome::Continue
             }
             (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                 if let Some(actions) = self.card_actions_mut() {
                     actions.selected = actions.selected.saturating_sub(1);
                 }
-                self.notice = None;
+                self.clear_notice();
                 KeyOutcome::Continue
             }
             (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
@@ -7018,14 +7121,14 @@ impl PaletteState {
                     actions.selected =
                         (actions.selected + 1).min(actions.row_count().saturating_sub(1));
                 }
-                self.notice = None;
+                self.clear_notice();
                 KeyOutcome::Continue
             }
             (KeyCode::Char('p' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
                 if let Some(actions) = self.card_actions_mut() {
                     actions.selected = actions.selected.saturating_sub(1);
                 }
-                self.notice = None;
+                self.clear_notice();
                 KeyOutcome::Continue
             }
             (KeyCode::Char('n' | 'j'), mods) if mods.contains(KeyModifiers::CONTROL) => {
@@ -7033,7 +7136,7 @@ impl PaletteState {
                     actions.selected =
                         (actions.selected + 1).min(actions.row_count().saturating_sub(1));
                 }
-                self.notice = None;
+                self.clear_notice();
                 KeyOutcome::Continue
             }
             (KeyCode::Enter, _) => {
@@ -7050,12 +7153,12 @@ impl PaletteState {
                     }
                     CardActionInvoke::ContinueTeam(pending) => {
                         self.close_takeover();
-                        self.notice = None;
+                        self.clear_notice();
                         KeyOutcome::ResumeLaunch(Box::new(pending))
                     }
                     CardActionInvoke::RunAction(_) => KeyOutcome::Activate,
                     CardActionInvoke::Muted(text) => {
-                        self.notice = Some(Notice {
+                        self.set_row_notice(Notice {
                             tone: NoticeTone::Alarm,
                             text,
                         });
@@ -7078,7 +7181,7 @@ impl PaletteState {
         self.launch_exec = LaunchExecState::Idle;
         self.repeat_args = None;
         self.seeded_room_checkout = place.is_room_checkout();
-        self.notice = None;
+        self.clear_notice();
         self.query = query;
         self.cursor = 1;
         self.selected = 0;
@@ -7146,7 +7249,7 @@ impl PaletteState {
             }
             if let Some((label, return_mode)) = disappeared {
                 self.input_mode = return_mode;
-                self.notice = Some(Notice {
+                self.set_plain_notice(Notice {
                     tone: NoticeTone::Warn,
                     text: format!("{label} left the room"),
                 });
@@ -7263,7 +7366,7 @@ impl PaletteState {
                     .and_then(|seat| self.published_target_card(&seat.focus_target))
                     .map(|card| card.id.clone());
                 self.close_takeover();
-                self.notice = None;
+                self.clear_notice();
                 if let Some(id) = highlighted_id {
                     self.card_target = Some(id.clone());
                     if let Some(pos) = self.entries().iter().position(|entry| entry.id == id) {
@@ -7310,7 +7413,7 @@ impl PaletteState {
                 if self.published_target_pane(&seat.focus_target).is_some() {
                     KeyOutcome::Activate
                 } else {
-                    self.notice = Some(Notice {
+                    self.set_plain_notice(Notice {
                         tone: NoticeTone::Warn,
                         text: format!(
                             "{} is starting; try again in a moment",
@@ -7335,7 +7438,7 @@ impl PaletteState {
         let next = outcome.selected.saturating_add_signed(delta).min(len - 1);
         if next != outcome.selected {
             outcome.selected = next;
-            self.notice = None;
+            self.clear_notice();
         }
     }
 
@@ -7651,7 +7754,7 @@ impl PaletteState {
 
             for key in &keys {
                 if let Err(err) = rimz::launch_history::unpin(key) {
-                    self.notice = Some(Notice {
+                    self.set_row_notice(Notice {
                         tone: NoticeTone::Alarm,
                         text: format!("could not unpin: {err}"),
                     });
@@ -7678,7 +7781,7 @@ impl PaletteState {
             if self.selected_entry_id().as_deref() != Some(prev_row_id.as_str()) {
                 self.repeat_args = None;
             }
-            self.notice = Some(Notice {
+            self.set_plain_notice(Notice {
                 tone: NoticeTone::Muted,
                 text: format!("unpinned {combo}"),
             });
@@ -7696,7 +7799,7 @@ impl PaletteState {
         };
 
         if let Err(err) = rimz::launch_history::pin(&pin_key) {
-            self.notice = Some(Notice {
+            self.set_row_notice(Notice {
                 tone: NoticeTone::Alarm,
                 text: format!("could not pin: {err}"),
             });
@@ -7749,7 +7852,7 @@ impl PaletteState {
         if self.selected_entry_id().as_deref() != Some(prev_row_id.as_str()) {
             self.repeat_args = None;
         }
-        self.notice = Some(Notice {
+        self.set_plain_notice(Notice {
             tone: NoticeTone::Muted,
             text: format!("pinned {combo}"),
         });
@@ -7799,7 +7902,7 @@ impl PaletteState {
             match rimz::launch_history::forget(key) {
                 Ok(outcome) => removed_pin |= outcome.removed_pin,
                 Err(err) => {
-                    self.notice = Some(Notice {
+                    self.set_row_notice(Notice {
                         tone: NoticeTone::Alarm,
                         text: format!("could not forget: {err}"),
                     });
@@ -7823,7 +7926,7 @@ impl PaletteState {
         if self.has_launch_result() {
             self.launch_exec = LaunchExecState::Idle;
         }
-        self.notice = Some(Notice {
+        self.set_plain_notice(Notice {
             tone: NoticeTone::Muted,
             text: if removed_pin {
                 format!("forgot {combo} and removed its pin")
@@ -7912,12 +8015,22 @@ impl PaletteState {
         self.keys_generation
     }
 
+    fn can_settle_initial_commands_selection(&self) -> bool {
+        !self.is_catalog_pending() && (self.opener.is_none() || self.has_agents_rows())
+    }
+
     pub(super) fn finish_catalog_load(
         &mut self,
         cache: Arc<CommandCatalogCache>,
         keys: Arc<KeysData>,
         loaded_generation: u64,
-    ) -> bool {
+    ) -> CatalogLoadApply {
+        if self.commands_cache.is_none()
+            && loaded_generation != self.keys_generation
+            && let Some(current_keys) = self.keys_data.clone()
+        {
+            return CatalogLoadApply::StaleKeymap(current_keys);
+        }
         let prev_selected_id = (self.mode() == Mode::Commands)
             .then(|| {
                 self.entries()
@@ -7926,28 +8039,21 @@ impl PaletteState {
             })
             .flatten();
         if self.commands_cache.is_none() {
-            let resolved_cache = if loaded_generation != self.keys_generation
-                && let Some(current_keys) = self.keys_data.as_deref()
-            {
-                Arc::new(CommandCatalogCache::build(current_keys.room_keymap.clone()))
-            } else {
-                cache
-            };
-            self.commands_cache = Some(resolved_cache);
+            self.commands_cache = Some(cache);
         }
         if self.keys_data.is_none() {
             self.keys_data = Some(keys);
         }
         self.catalog_load = CatalogLoadState::Ready;
         if self.mode() != Mode::Commands {
-            return false;
+            return CatalogLoadApply::Applied { dirty: false };
         }
         let entries = self.entries();
         if self.initial_selection_pending && self.is_commands_empty_query() {
             self.selected = initial_command_selection(&entries);
-            self.initial_selection_pending = false;
-        } else if !self.is_commands_empty_query() && self.selected == 0 {
-            self.selected = 0;
+            if self.can_settle_initial_commands_selection() {
+                self.initial_selection_pending = false;
+            }
         } else if let Some(prev_id) = prev_selected_id {
             self.selected = entries
                 .iter()
@@ -7967,7 +8073,9 @@ impl PaletteState {
             };
         }
         self.scroll = self.scroll.min(entries.len().saturating_sub(1));
-        true
+        self.clear_stale_launch_failure(&entries);
+        self.clear_stale_row_notice(&entries);
+        CatalogLoadApply::Applied { dirty: true }
     }
 
     pub(super) fn fallback_catalog_load_sync(&mut self) -> bool {
@@ -7975,13 +8083,32 @@ impl PaletteState {
             self.catalog_load = CatalogLoadState::Ready;
             return false;
         }
-        let machine = MachineConfig::load_settings_lenient();
-        let cache = Arc::new(CommandCatalogCache::build(machine.room_keymap()));
-        let keys = Arc::new(KeysData::from_machine(&machine));
-        self.finish_catalog_load(cache, keys, self.keys_generation)
+        let (cache, keys) = if let Some(current_keys) = self.keys_data.clone() {
+            (
+                Arc::new(CommandCatalogCache::build(current_keys.room_keymap.clone())),
+                current_keys,
+            )
+        } else {
+            let machine = MachineConfig::load_settings_lenient();
+            (
+                Arc::new(CommandCatalogCache::build(machine.room_keymap())),
+                Arc::new(KeysData::from_machine(&machine)),
+            )
+        };
+        matches!(
+            self.finish_catalog_load(cache, keys, self.keys_generation),
+            CatalogLoadApply::Applied { dirty: true }
+        )
     }
 
     pub(super) fn ensure_commands_loaded(&mut self, now: Timestamp) -> bool {
+        let prev_selected_id = (self.mode() == Mode::Commands)
+            .then(|| {
+                self.entries()
+                    .get(self.selected)
+                    .map(|entry| entry.id.clone())
+            })
+            .flatten();
         let mut changed = false;
         if !self.is_catalog_pending() && (self.commands_cache.is_none() || self.keys_data.is_none())
         {
@@ -8005,11 +8132,23 @@ impl PaletteState {
             self.command_history = CommandHistoryState::load_from_disk(now);
             changed = true;
         }
-        if changed && self.initial_selection_pending && self.is_commands_empty_query() {
+        if changed && self.mode() == Mode::Commands {
             let entries = self.entries();
-            self.selected = initial_command_selection(&entries);
-            if !self.is_catalog_pending() {
-                self.initial_selection_pending = false;
+            if self.initial_selection_pending && self.is_commands_empty_query() {
+                self.selected = initial_command_selection(&entries);
+                if self.can_settle_initial_commands_selection() {
+                    self.initial_selection_pending = false;
+                }
+            } else if let Some(prev_id) = prev_selected_id
+                && let Some(pos) = entries.iter().position(|entry| entry.id == prev_id)
+            {
+                self.selected = pos;
+            } else {
+                self.selected = if self.is_commands_empty_query() {
+                    initial_command_selection(&entries)
+                } else {
+                    0
+                };
             }
         }
         changed
@@ -8141,7 +8280,7 @@ impl PaletteState {
                 if row.is_current {
                     self.setting_picker = None;
                     self.input_mode = active.return_input_mode;
-                    self.notice = Some(Notice {
+                    self.set_plain_notice(Notice {
                         tone: NoticeTone::Muted,
                         text: "unchanged".to_owned(),
                     });
@@ -8242,7 +8381,7 @@ impl PaletteState {
         if self.is_commands_empty_query() {
             let entries = self.entries();
             self.selected = initial_command_selection(&entries);
-            if !self.is_catalog_pending() {
+            if self.can_settle_initial_commands_selection() {
                 self.initial_selection_pending = false;
             }
         }
@@ -9124,14 +9263,14 @@ impl PaletteState {
                 } else {
                     self.selected = self.selected.min(updated.len() - 1);
                 }
-                self.notice = Some(Notice {
+                self.set_plain_notice(Notice {
                     tone: NoticeTone::Muted,
                     text: format!("forgot {display}"),
                 });
             }
             Ok(false) => {}
             Err(err) => {
-                self.notice = Some(Notice {
+                self.set_row_notice(Notice {
                     tone: NoticeTone::Alarm,
                     text: format!("could not forget command: {err}"),
                 });
@@ -9904,8 +10043,7 @@ impl PaletteState {
         self.command_field = None;
         self.command_completer_pending = None;
         self.setting_picker = None;
-        self.initial_selection_pending =
-            self.is_commands_empty_query() && self.is_catalog_pending();
+        self.initial_selection_pending = false;
         if !same_new_filter {
             self.selected = if self.is_commands_empty_query() {
                 initial_command_selection(&self.entries())
@@ -10195,8 +10333,7 @@ impl PaletteState {
         }
         self.cursor = query.len();
         self.query = query;
-        self.initial_selection_pending =
-            self.is_commands_empty_query() && self.is_catalog_pending();
+        self.initial_selection_pending = false;
         self.selected = if self.is_commands_empty_query() {
             initial_command_selection(&self.entries())
         } else {
@@ -10259,7 +10396,8 @@ impl PaletteState {
         {
             return false;
         }
-        let holds_a_choice = self.selected > 0 || self.has_agents_rows();
+        let holds_a_choice =
+            self.mode() != Mode::Cards || self.selected > 0 || self.has_agents_rows();
         let selected = self
             .entries()
             .get(self.selected)
@@ -10299,7 +10437,7 @@ impl PaletteState {
             self.initial_selection_pending = false;
         } else if self.initial_selection_pending && self.is_commands_empty_query() {
             self.selected = initial_command_selection(&entries);
-            if !self.is_catalog_pending() {
+            if self.can_settle_initial_commands_selection() {
                 self.initial_selection_pending = false;
             }
         } else {
@@ -10367,7 +10505,7 @@ impl PaletteState {
         if let Some((label, return_input_mode)) = disappeared {
             self.takeover = None;
             self.input_mode = return_input_mode;
-            self.notice = Some(Notice {
+            self.set_plain_notice(Notice {
                 tone: NoticeTone::Warn,
                 text: format!("{label} left the room"),
             });
@@ -10376,6 +10514,7 @@ impl PaletteState {
             self.input_mode = InputMode::Typing;
         }
         self.clear_stale_launch_failure(&entries);
+        self.clear_stale_row_notice(&entries);
         true
     }
 
@@ -10770,7 +10909,7 @@ impl PaletteState {
                     .map(str::trim_start)
                     .filter(|rest| !rest.is_empty())
                     .unwrap_or(first);
-                self.notice = Some(Notice {
+                self.set_row_notice(Notice {
                     tone: NoticeTone::Alarm,
                     text: stripped.to_owned(),
                 });

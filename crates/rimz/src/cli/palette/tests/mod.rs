@@ -37693,25 +37693,56 @@ keymap = \"rimz\"
     let new_machine: MachineConfig = toml::from_str(NEW_TOML).expect("new keymap");
 
     let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let mut catalog_loader = CatalogLoader::new();
     catalog_loader.start_with(&mut state, start, move || {
         let _ = gate_rx.recv();
-        (
+        let out = (
             Arc::new(super::commands::CommandCatalogCache::build(
                 old_machine.room_keymap(),
             )),
             Arc::new(super::keys::KeysData::from_machine(&old_machine)),
-        )
+        );
+        let _ = done_tx.send(());
+        out
     });
 
     state.with_keys_data(super::keys::KeysData::from_machine(&new_machine));
 
     gate_tx.send(()).unwrap();
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("stale worker finished");
+    let stale_deadline = Instant::now() + Duration::from_secs(5);
+    while matches!(
+        catalog_loader,
+        CatalogLoader::Pending {
+            keys_generation: 0,
+            ..
+        }
+    ) {
+        assert!(!catalog_loader.poll(&mut state));
+        if Instant::now() >= stale_deadline {
+            panic!("stale catalog worker result did not arrive");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        catalog_loader.is_pending(),
+        "stale worker completion must trigger an async reload instead of rebuilding on the UI thread"
+    );
+    assert!(
+        state.is_catalog_pending(),
+        "catalog must stay pending until the async reload for the new keymap completes"
+    );
+
     let deadline = Instant::now() + Duration::from_secs(5);
     while !catalog_loader.poll(&mut state) {
         assert!(Instant::now() < deadline, "catalog loader did not finish");
         std::thread::sleep(Duration::from_millis(2));
     }
+    assert!(!catalog_loader.is_pending());
+    assert!(!state.is_catalog_pending());
 
     state.set_query(">doctor".to_owned());
     let doctor_chord = state
@@ -37723,7 +37754,7 @@ keymap = \"rimz\"
     assert_eq!(
         doctor_chord.as_deref(),
         Some("Alt+q"),
-        "deferred catalog load must rebuild chord badges when keymap changed in flight"
+        "deferred catalog load must asynchronously reload chord badges when keymap changed in flight"
     );
 }
 
@@ -38462,5 +38493,294 @@ fn review_m5_p7_p10_p11_settings_notices_sidebar_case_and_recent_variant_label()
     assert_eq!(
         recent_walk.command_row.as_ref().expect("row").about,
         "Next card"
+    );
+}
+
+#[test]
+fn review_m5_p8_row_scoped_notices_clear_when_refresh_moves_selection() {
+    use rimz::address::closed::{ClosedBlock, ClosedClock};
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let selected_id = |s: &PaletteState| s.entries().get(s.selected).map(|e| e.id.clone());
+    let now = closed_test_now();
+    let muted_closed = ClosedRowBuilder::new(
+        "sess-fail-a4",
+        "@fail-a4",
+        "claude",
+        ClosedClock::Ended(now - jiff::SignedDuration::from_hours(1)),
+    )
+    .worktree("gone-wt")
+    .branch("gone-wt")
+    .blocked(ClosedBlock::WorktreeGone)
+    .build();
+
+    let all_cards = cards();
+    let card_alpha = all_cards[0].clone();
+    let card_beta = all_cards[1].clone();
+    let alpha_id = card_alpha.id.clone();
+
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::from_cards(vec![card_alpha.clone()]), true, now);
+    state.set_closed_state(ClosedState::Ready(vec![muted_closed.clone()]));
+    let closed_idx = state
+        .entries()
+        .iter()
+        .position(|e| e.id == "closed:sess-fail-a4")
+        .expect("closed row present");
+    state.selected = closed_idx;
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert!(
+        state
+            .active_notice()
+            .is_some_and(|n| n.text.contains("cannot resume @fail-a4")),
+        "Enter on muted CLOSED row must set cannot-resume notice: {:?}",
+        state.active_notice()
+    );
+
+    state.refresh_room_at(
+        RoomRoster::from_cards(vec![card_alpha.clone(), card_beta.clone()]),
+        true,
+        now,
+    );
+    assert_eq!(selected_id(&state).as_deref(), Some("closed:sess-fail-a4"));
+    assert!(
+        state
+            .active_notice()
+            .is_some_and(|n| n.text.contains("cannot resume @fail-a4")),
+        "refresh keeping the same muted row selected must retain its notice"
+    );
+
+    state.set_closed_state(ClosedState::Ready(Vec::new()));
+    assert_eq!(selected_id(&state).as_deref(), Some(alpha_id.as_str()));
+    assert_eq!(
+        state.active_notice(),
+        None,
+        "refresh moving selection off muted CLOSED row must clear its notice"
+    );
+
+    let mut cmd_state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+    cmd_state.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|s| (s, CurrentValue::Unset))
+            .collect(),
+    );
+    cmd_state.with_command_keymap(fixture_rimz_keymap(""));
+    cmd_state.with_command_history(Vec::new());
+    cmd_state.refresh_room_at(RoomRoster::from_cards(vec![card_alpha]), true, now);
+    cmd_state.begin_act(
+        &[
+            "agents".to_owned(),
+            "restart".to_owned(),
+            "@coder#feature".to_owned(),
+        ],
+        "agents restart".to_owned(),
+    );
+    cmd_state.finish_act(super::output::ActOutcome::Failed {
+        notice: "boom · exit 1".to_owned(),
+    });
+    assert_eq!(
+        cmd_state.active_notice().map(|n| n.text),
+        Some("boom · exit 1".to_owned())
+    );
+    cmd_state.refresh_room_at(RoomRoster::default(), true, now);
+    assert_eq!(
+        cmd_state.active_notice(),
+        None,
+        "refresh removing FOR target must clear its act failure notice"
+    );
+
+    let theme = QUICK_SETTINGS
+        .iter()
+        .find(|s| s.key == "theme.scheme")
+        .expect("theme setting");
+    cmd_state.begin_setting_write(super::settings::PendingSettingWrite {
+        setting: theme,
+        display_value: "Catppuccin Mocha".to_owned(),
+        is_unset: false,
+    });
+    cmd_state.finish_act(super::output::ActOutcome::Success);
+    assert!(
+        cmd_state
+            .active_notice()
+            .is_some_and(|n| n.tone == NoticeTone::Success)
+    );
+    cmd_state.refresh_room_at(RoomRoster::from_cards(vec![card_beta]), true, now);
+    assert!(
+        cmd_state
+            .active_notice()
+            .is_some_and(|n| n.tone == NoticeTone::Success),
+        "setting-write confirmation notice must survive unrelated room refresh"
+    );
+}
+
+#[test]
+fn review_m5_p9_late_catalog_and_refresh_preserve_selection_by_identity() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    let selected_id = |s: &PaletteState| s.entries().get(s.selected).map(|e| e.id.clone());
+    let now = closed_test_now();
+    let recent = vec![rimz::command_history::CommandUse {
+        argv: vec!["stats".to_owned(), "--window".to_owned(), "week".to_owned()],
+        count: 5,
+        first_used: now,
+        last_used: now,
+        current_score: 10.0,
+    }];
+    let cache = Arc::new(super::commands::CommandCatalogCache::build(
+        rimz::config::keys::RoomKeymap::default(),
+    ));
+    let keys = Arc::new(super::keys::KeysData::from_machine(
+        &MachineConfig::default(),
+    ));
+
+    let make_deferred = || {
+        let mut s = open_palette_state(SeedMode::Commands, None, "rimz-7552");
+        s.with_settings(
+            QUICK_SETTINGS
+                .iter()
+                .map(|q| (q, CurrentValue::Unset))
+                .collect(),
+        );
+        s.with_command_history(recent.clone());
+        s.refresh_room_at(RoomRoster::default(), true, now);
+        s.ensure_commands_loaded(now);
+        assert!(s.is_catalog_deferred());
+        s
+    };
+
+    let mut untouched = make_deferred();
+    assert_eq!(
+        selected_id(&untouched).as_deref(),
+        Some("setting:theme.scheme")
+    );
+    let gen0 = untouched.keys_generation();
+    untouched.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), gen0);
+    assert_eq!(
+        selected_id(&untouched).as_deref(),
+        Some("recent:stats --window week"),
+        "blank query with no input before catalog arrives must recompute to top non-destructive RECENT row"
+    );
+
+    let mut moved_down = make_deferred();
+    moved_down.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let picked = selected_id(&moved_down);
+    assert_eq!(picked.as_deref(), Some("setting:theme.style"));
+    let gen1 = moved_down.keys_generation();
+    moved_down.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), gen1);
+    assert_eq!(
+        selected_id(&moved_down),
+        picked,
+        "late RECENT arrival must keep user's Down selection by identity"
+    );
+
+    let mut acted_row0 = make_deferred();
+    acted_row0.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        selected_id(&acted_row0).as_deref(),
+        Some("setting:theme.scheme")
+    );
+    let gen2 = acted_row0.keys_generation();
+    acted_row0.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), gen2);
+    assert_eq!(
+        selected_id(&acted_row0).as_deref(),
+        Some("setting:theme.scheme"),
+        "blank query after user input must keep row 0 by identity instead of jumping to late RECENT"
+    );
+
+    let mut typed = make_deferred();
+    typed.handle_key(KeyCode::Char('s'), KeyModifiers::NONE, 10);
+    typed.handle_key(KeyCode::Char('t'), KeyModifiers::NONE, 10);
+    assert_eq!(typed.query, ">st");
+    let before_typed = selected_id(&typed);
+    assert!(
+        before_typed
+            .as_deref()
+            .is_some_and(|id| id.starts_with("setting:")),
+        "before catalog arrives, >st must select a SETTINGS row: {before_typed:?}"
+    );
+    let gen3 = typed.keys_generation();
+    typed.finish_catalog_load(Arc::clone(&cache), Arc::clone(&keys), gen3);
+    assert_eq!(
+        selected_id(&typed),
+        before_typed,
+        "typed query >st must keep the matched setting selected by identity when stats arrives above it"
+    );
+
+    let mut empty_room_cmd = PaletteState::new(Mode::Commands, None, "rimz-7552");
+    empty_room_cmd.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|q| (q, CurrentValue::Unset))
+            .collect(),
+    );
+    empty_room_cmd.with_command_keymap(fixture_rimz_keymap(""));
+    empty_room_cmd.with_command_history(Vec::new());
+    empty_room_cmd.refresh_room_at(RoomRoster::default(), true, now);
+    empty_room_cmd.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    assert_eq!(
+        selected_id(&empty_room_cmd).as_deref(),
+        Some("setting:theme.scheme")
+    );
+    let alpha = cards()[0].clone();
+    empty_room_cmd.refresh_room_at(RoomRoster::from_cards(vec![alpha]), true, now);
+    assert_eq!(
+        selected_id(&empty_room_cmd).as_deref(),
+        Some("setting:theme.scheme"),
+        "live room refresh adding FOR rows must keep acted Commands row 0 by identity"
+    );
+}
+
+#[test]
+fn m5_digest_finish_catalog_load_reloads_async_when_keymap_changed_in_flight() {
+    use rimz::config::quick::{CurrentValue, QUICK_SETTINGS};
+
+    const OLD_TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+d\" = { run = \"rimz doctor\" }
+";
+    const NEW_TOML: &str = "\
+[room]
+style = \"rimz\"
+[keys]
+keymap = \"rimz\"
+[keys.bind.normal]
+\"Alt+q\" = { run = \"rimz doctor\" }
+";
+
+    let now = closed_test_now();
+    let old_machine: MachineConfig = toml::from_str(OLD_TOML).expect("old keymap");
+    let new_machine: MachineConfig = toml::from_str(NEW_TOML).expect("new keymap");
+
+    let mut direct = open_palette_state(SeedMode::Commands, None, "rimz-7552");
+    direct.with_settings(
+        QUICK_SETTINGS
+            .iter()
+            .map(|q| (q, CurrentValue::Unset))
+            .collect(),
+    );
+    direct.with_command_history(Vec::new());
+    direct.refresh_room_at(RoomRoster::default(), true, now);
+    direct.ensure_commands_loaded(now);
+    let stale_gen = direct.keys_generation();
+    direct.begin_catalog_load(Instant::now());
+    direct.with_keys_data(super::keys::KeysData::from_machine(&new_machine));
+
+    let old_cache = Arc::new(super::commands::CommandCatalogCache::build(
+        old_machine.room_keymap(),
+    ));
+    let old_keys = Arc::new(super::keys::KeysData::from_machine(&old_machine));
+    let _ = direct.finish_catalog_load(old_cache, old_keys, stale_gen);
+    assert!(
+        direct.is_catalog_pending(),
+        "stale finish_catalog_load must not rebuild cache synchronously on the UI thread"
+    );
+    assert!(
+        !direct.entries().iter().any(|e| e.label == "doctor"),
+        "stale finish_catalog_load must leave catalog unloaded for async retry"
     );
 }

@@ -1406,6 +1406,7 @@ fn palette_keys_mode_and_commands_keys_row_switch_tabs() {
 
     wait_cmd("commands ready", &|screen| {
         screen.contains("[> Commands]")
+            && screen.contains("OPEN AND CONNECT ROOMS")
             && screen.contains("$ rimz config set theme.scheme ‹scheme›")
     });
     terminal.write(b"keys");
