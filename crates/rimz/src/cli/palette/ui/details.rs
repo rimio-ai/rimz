@@ -266,7 +266,7 @@ impl PaneCursor {
         row: &CommandFormRow,
         active: bool,
         theme: &PaletteTheme,
-    ) {
+    ) -> Option<u16> {
         self.kv_styled_form_row(
             buf,
             &row.label,
@@ -275,7 +275,7 @@ impl PaneCursor {
             row.mark_faint,
             active,
             theme,
-        );
+        )
     }
 
     #[expect(
@@ -291,11 +291,11 @@ impl PaneCursor {
         mark_faint: bool,
         active: bool,
         theme: &PaletteTheme,
-    ) {
+    ) -> Option<u16> {
         const MAX_FORM_VALUE_LINES: usize = 3;
 
         if !self.has_space() {
-            return;
+            return None;
         }
         let segments: Vec<StyledSeg<'_>> = raw_segments
             .iter()
@@ -322,12 +322,12 @@ impl PaneCursor {
                     let mx = val_x + (val_w - mark_w) as u16;
                     put_str(buf, mx, self.y, mx + mark_w as u16, mark, mark_style);
                     self.y += 1;
-                    return;
+                    return Some(mx);
                 }
             }
             put_styled_segments(buf, val_x, self.y, val_w, &segments, mark_style);
             self.y += 1;
-            return;
+            return None;
         }
 
         let wrapped =
@@ -346,6 +346,7 @@ impl PaneCursor {
             put_styled_segments(buf, val_x, self.y, val_w, &segs, mark_style);
             self.y += 1;
         }
+        None
     }
 
     fn warning_item(&mut self, buf: &mut Buffer, text: &str, style: Style) {
@@ -1767,7 +1768,7 @@ fn render_command_details(
         for form_row in &form.rows {
             let active = active_id == Some(&form_row.id);
             let start_y = cur.y;
-            if !merged_target
+            let mark_start = if !merged_target
                 && let Some(target) = command_target.as_ref()
                 && form_row_holds_target(row.entry, form_row, target)
             {
@@ -1781,13 +1782,20 @@ fn render_command_details(
                     theme,
                 );
                 merged_target = true;
+                None
             } else {
-                cur.kv_command_form_row(buf, form_row, active, theme);
-            }
+                cur.kv_command_form_row(buf, form_row, active, theme)
+            };
             if allow_form_hits && cur.y > start_y {
+                let mut col_end = cur.x + cur.inner_w as u16;
+                if matches!(form_row.id, CommandFormFieldId::MoreOptions)
+                    && let Some(mx) = mark_start
+                {
+                    col_end = mx;
+                }
                 hits.form_rows.push(FormRowHit {
                     rows: start_y..cur.y,
-                    columns: cur.x..cur.x + cur.inner_w as u16,
+                    columns: cur.x..col_end,
                     target: FormRowTarget::CommandField(form_row.id.clone()),
                 });
             }

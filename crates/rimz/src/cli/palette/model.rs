@@ -2865,23 +2865,38 @@ impl PaletteState {
     fn handle_mouse_at(
         &mut self,
         mouse: MouseEvent,
-        _page_size: usize,
+        page_size: usize,
         now: Option<Instant>,
     ) -> Option<KeyOutcome> {
-        if mouse
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT)
-        {
+        let is_horiz_wheel = matches!(
+            mouse.kind,
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+        );
+        let disallowed_mods = if is_horiz_wheel {
+            KeyModifiers::CONTROL | KeyModifiers::ALT
+        } else {
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT
+        };
+        if mouse.modifiers.intersects(disallowed_mods) {
             return None;
         }
         let in_launch_ask = self.launch_ask().is_some();
         if !in_launch_ask && (self.is_launching() || self.is_act_running() || self.is_checking()) {
             return None;
         }
+        let is_wheel = matches!(
+            mouse.kind,
+            MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight
+        );
         if self
             .output_view()
             .is_some_and(|view| view.status.is_running())
+            && !is_wheel
         {
+            self.last_click = None;
             return None;
         }
         match mouse.kind {
@@ -2916,14 +2931,26 @@ impl PaletteState {
                         self.handle_input_field_click()
                             .then_some(KeyOutcome::Continue)
                     }
-                    Some(
-                        HitTarget::FormRow(
-                            FormRowTarget::NewField(_) | FormRowTarget::CommandField(_),
-                        )
-                        | HitTarget::Strip
-                        | HitTarget::PromptEditor { .. },
-                    )
-                    | None => {
+                    Some(HitTarget::FormRow(FormRowTarget::NewField(field))) => {
+                        self.last_click = None;
+                        self.handle_new_form_row_click(field)
+                            .then_some(KeyOutcome::Continue)
+                    }
+                    Some(HitTarget::FormRow(FormRowTarget::CommandField(field_id))) => {
+                        self.last_click = None;
+                        self.handle_command_form_row_click(field_id, now)
+                            .then_some(KeyOutcome::Continue)
+                    }
+                    Some(HitTarget::Strip) => {
+                        self.last_click = None;
+                        self.handle_strip_click(now).then_some(KeyOutcome::Continue)
+                    }
+                    Some(HitTarget::PromptEditor { col, row }) => {
+                        self.last_click = None;
+                        self.handle_prompt_editor_click(col, row)
+                            .then_some(KeyOutcome::Continue)
+                    }
+                    None => {
                         self.last_click = None;
                         None
                     }
@@ -2943,48 +2970,299 @@ impl PaletteState {
                 }
             }
             MouseEventKind::ScrollUp => {
-                match self.frame_hits.wheel_zone_at(mouse.column, mouse.row) {
-                    Some(WheelZoneKind::List) => {
-                        if self.handle_list_wheel(-1) {
-                            self.last_click = None;
-                            Some(KeyOutcome::Continue)
-                        } else {
-                            None
-                        }
-                    }
-                    Some(
-                        WheelZoneKind::OutputView
-                        | WheelZoneKind::PlanView
-                        | WheelZoneKind::PromptEditor,
-                    )
-                    | None => None,
-                }
+                self.handle_vertical_wheel(mouse.column, mouse.row, false, page_size)
             }
             MouseEventKind::ScrollDown => {
+                self.handle_vertical_wheel(mouse.column, mouse.row, true, page_size)
+            }
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                let right = matches!(mouse.kind, MouseEventKind::ScrollRight);
                 match self.frame_hits.wheel_zone_at(mouse.column, mouse.row) {
-                    Some(WheelZoneKind::List) => {
-                        if self.handle_list_wheel(1) {
+                    Some(WheelZoneKind::OutputView) => {
+                        let moved = self
+                            .output_view_mut()
+                            .is_some_and(|view| view.wheel_scroll_horiz(right));
+                        if moved {
                             self.last_click = None;
-                            Some(KeyOutcome::Continue)
-                        } else {
-                            None
                         }
+                        moved.then_some(KeyOutcome::Continue)
                     }
-                    Some(
-                        WheelZoneKind::OutputView
-                        | WheelZoneKind::PlanView
-                        | WheelZoneKind::PromptEditor,
-                    )
-                    | None => None,
+                    _ => None,
                 }
             }
             MouseEventKind::Up(_)
             | MouseEventKind::Drag(_)
             | MouseEventKind::Moved
-            | MouseEventKind::Down(MouseButton::Middle)
-            | MouseEventKind::ScrollLeft
-            | MouseEventKind::ScrollRight => None,
+            | MouseEventKind::Down(MouseButton::Middle) => None,
         }
+    }
+
+    fn handle_vertical_wheel(
+        &mut self,
+        column: u16,
+        row: u16,
+        down: bool,
+        page_size: usize,
+    ) -> Option<KeyOutcome> {
+        const TEXT_WHEEL_STEP: usize = 3;
+        let moved = match self.frame_hits.wheel_zone_at(column, row) {
+            Some(WheelZoneKind::List) => self.handle_list_wheel(if down { 1 } else { -1 }),
+            Some(WheelZoneKind::OutputView) => self.output_view_mut().is_some_and(|view| {
+                if down {
+                    view.wheel_scroll_down(TEXT_WHEEL_STEP, page_size)
+                } else {
+                    view.wheel_scroll_up(TEXT_WHEEL_STEP, page_size)
+                }
+            }),
+            Some(WheelZoneKind::PlanView) => {
+                let delta = if down {
+                    TEXT_WHEEL_STEP as isize
+                } else {
+                    -(TEXT_WHEEL_STEP as isize)
+                };
+                self.scroll_plan(delta, page_size)
+            }
+            Some(WheelZoneKind::PromptEditor) => {
+                let delta = if down {
+                    TEXT_WHEEL_STEP as isize
+                } else {
+                    -(TEXT_WHEEL_STEP as isize)
+                };
+                self.prompt_editor_mut().is_some_and(|editor| {
+                    editor.pending_ctrl_x = false;
+                    let wrap_width = editor.last_wrap_width.max(1);
+                    let viewport_height = editor.last_viewport_height.max(1);
+                    editor.area.scroll_by(delta, wrap_width, viewport_height)
+                })
+            }
+            None => false,
+        };
+        if moved {
+            self.last_click = None;
+        }
+        moved.then_some(KeyOutcome::Continue)
+    }
+
+    fn handle_new_form_row_click(&mut self, target: FormField) -> bool {
+        if self.mode() != Mode::New
+            || self.launch.is_loading()
+            || self.setting_picker.is_some()
+            || self.command_field.is_some()
+        {
+            return false;
+        }
+        if self.takeover.is_some() && self.prompt_editor().is_none() {
+            return false;
+        }
+        if self.active_form_field() == Some(target) {
+            return false;
+        }
+
+        let committed = if let Some(return_mode) =
+            self.prompt_editor().map(|editor| editor.return_input_mode)
+        {
+            let prev_query = self.query.clone();
+            self.commit_prompt_editor();
+            self.takeover = None;
+            let next_mode = if target.is_text() {
+                InputMode::Typing
+            } else {
+                return_mode
+            };
+            Some((return_mode, next_mode, self.query != prev_query))
+        } else if let Some(active) = self.field.clone() {
+            let prev_query = self.query.clone();
+            if active.kind.is_text() {
+                self.commit_active_text_field();
+            } else if active.touched {
+                let _ = self.commit_active_picker_choice();
+            }
+            let next_mode = if target.is_text() {
+                InputMode::Typing
+            } else if active.kind.is_text() {
+                active.return_input_mode
+            } else {
+                self.input_mode
+            };
+            Some((
+                active.return_input_mode,
+                next_mode,
+                self.query != prev_query,
+            ))
+        } else {
+            None
+        };
+
+        let entries = self.entries();
+        let available = self
+            .resolve_committed_new_draft(&entries)
+            .is_some_and(|draft| target.is_available(&draft.summary));
+        match committed {
+            Some((return_mode, next_mode, committed_change)) => {
+                if available {
+                    self.open_field(target, return_mode, next_mode);
+                } else {
+                    self.field = None;
+                    self.input_mode = return_mode;
+                }
+                if committed_change {
+                    self.preview_trigger = PreviewTrigger::Immediate;
+                }
+                self.clear_transient_notice(true);
+                true
+            }
+            None => {
+                if !available {
+                    return false;
+                }
+                let next_mode = if target.is_text() {
+                    InputMode::Typing
+                } else {
+                    self.input_mode
+                };
+                self.open_field(target, self.input_mode, next_mode);
+                self.clear_transient_notice(true);
+                true
+            }
+        }
+    }
+
+    fn handle_command_form_row_click(
+        &mut self,
+        target_id: CommandFormFieldId,
+        now: Option<Instant>,
+    ) -> bool {
+        if self.mode() != Mode::Commands
+            || self.takeover.is_some()
+            || self.setting_picker.is_some()
+            || self.field.is_some()
+        {
+            return false;
+        }
+        if let Some(active) = self.command_field.clone() {
+            if active.field_id == target_id {
+                return false;
+            }
+            let next_args = self.commit_active_command_field(&active);
+            let form = build_command_form(active.entry, &next_args, None, 4);
+            if !form.field_ids().contains(&target_id) {
+                self.command_field = None;
+                self.command_completer_pending = None;
+                self.input_mode = active.return_input_mode;
+                self.clear_transient_notice(false);
+                return true;
+            }
+            let next_mode = if active.is_text_editor() {
+                active.return_input_mode
+            } else {
+                self.input_mode
+            };
+            self.open_command_field_by_id(
+                active.entry,
+                target_id,
+                next_args,
+                active.original_query,
+                active.return_input_mode,
+                next_mode,
+                now,
+            );
+            return true;
+        }
+        let entries = self.entries();
+        let Some(entry) = entries.get(self.selected) else {
+            return false;
+        };
+        if entry.continue_launch.is_some() {
+            return false;
+        }
+        let Some(row) = entry.command_row.as_deref() else {
+            return false;
+        };
+        let Some(cat_entry) = row.entry else {
+            return false;
+        };
+        if !row.has_visible_args() {
+            return false;
+        }
+        let base_args = self.command_row_base_args(row);
+        let form = build_command_form(cat_entry, &base_args, None, 4);
+        if !form.field_ids().contains(&target_id) {
+            return false;
+        }
+        self.open_command_field_by_id(
+            cat_entry,
+            target_id,
+            base_args,
+            self.query.clone(),
+            self.input_mode,
+            self.input_mode,
+            now,
+        );
+        true
+    }
+
+    fn handle_strip_click(&mut self, now: Option<Instant>) -> bool {
+        if self.setting_picker.is_some() {
+            return false;
+        }
+        match self.mode() {
+            Mode::New => {
+                if self.launch.is_loading() {
+                    return false;
+                }
+                if self.field.is_some() {
+                    self.cycle_field(true);
+                    self.clear_transient_notice(true);
+                    return true;
+                }
+                if self.prompt_editor().is_some() {
+                    self.cycle_prompt_editor(true);
+                    self.clear_transient_notice(true);
+                    return true;
+                }
+                if self.takeover.is_some() {
+                    return false;
+                }
+                let entries = self.entries();
+                let Some(base) = self.resolve_committed_new_draft(&entries) else {
+                    return false;
+                };
+                let first = FormField::first(&base.summary);
+                let next_mode = if first.is_text() {
+                    InputMode::Typing
+                } else {
+                    self.input_mode
+                };
+                self.open_field(first, self.input_mode, next_mode);
+                self.clear_transient_notice(true);
+                true
+            }
+            Mode::Commands => {
+                if self.takeover.is_some() || self.field.is_some() {
+                    return false;
+                }
+                if self.command_field.is_some() {
+                    self.cycle_command_field(true, now);
+                    return true;
+                }
+                self.open_command_field_from_list(true, now);
+                self.command_field.is_some()
+            }
+            Mode::Cards | Mode::Keys => false,
+        }
+    }
+
+    fn handle_prompt_editor_click(&mut self, col: u16, row: u16) -> bool {
+        let Some(editor) = self.prompt_editor_mut() else {
+            return false;
+        };
+        editor.pending_ctrl_x = false;
+        let wrap_width = editor.last_wrap_width.max(1);
+        let moved = editor.area.place_cursor_at(col, row, wrap_width);
+        if moved {
+            self.clear_transient_notice(true);
+        }
+        moved
     }
 
     fn handle_left_click_row(
@@ -3337,14 +3615,7 @@ impl PaletteState {
                                 if !row.has_visible_args() {
                                     return None;
                                 }
-                                let base_args = if row.command_line_mode {
-                                    let raw = self.query.strip_prefix('>').unwrap_or("");
-                                    parse_command_line(raw, &self.session)
-                                        .map(|parsed| parsed.display_args)
-                                        .unwrap_or_else(|| row.base_args.clone())
-                                } else {
-                                    row.base_args.clone()
-                                };
+                                let base_args = self.command_row_base_args(row);
                                 let form = build_command_form(cat_entry, &base_args, None, 4);
                                 if form.field_ids().is_empty() {
                                     return None;
@@ -4939,6 +5210,13 @@ impl PaletteState {
     pub(super) fn is_busy_without_ask(&self) -> bool {
         self.launch_ask().is_none()
             && (self.is_launching() || self.is_act_running() || self.is_checking())
+    }
+
+    pub(super) fn ignores_non_wheel_mouse(&self) -> bool {
+        self.is_busy_without_ask()
+            || self
+                .output_view()
+                .is_some_and(|view| view.status.is_running())
     }
 
     pub(super) fn is_waiting_continue_focus(&self) -> bool {
@@ -8567,10 +8845,11 @@ impl PaletteState {
         false
     }
 
-    fn scroll_plan(&mut self, delta: isize, fallback_viewport: usize) {
+    fn scroll_plan(&mut self, delta: isize, fallback_viewport: usize) -> bool {
         let Some(plan) = self.plan_view_mut() else {
-            return;
+            return false;
         };
+        let prev = plan.scroll.offset;
         scroll_viewport_lines(
             &mut plan.scroll,
             plan.last_total_lines,
@@ -8578,6 +8857,7 @@ impl PaletteState {
             delta,
             fallback_viewport,
         );
+        plan.scroll.offset != prev
     }
 
     fn handle_field_key(
@@ -9853,6 +10133,17 @@ impl PaletteState {
             .map(super::command_form::CommandPickerOption::id)
     }
 
+    fn command_row_base_args(&self, row: &CommandRowData) -> Vec<String> {
+        if row.command_line_mode {
+            let raw = self.query.strip_prefix('>').unwrap_or("");
+            parse_command_line(raw, &self.session)
+                .map(|parsed| parsed.display_args)
+                .unwrap_or_else(|| row.base_args.clone())
+        } else {
+            row.base_args.clone()
+        }
+    }
+
     fn open_command_field_from_list(&mut self, forward: bool, now: Option<Instant>) {
         let entries = self.entries();
         let Some(entry) = entries.get(self.selected) else {
@@ -9870,14 +10161,7 @@ impl PaletteState {
         if !row.has_visible_args() {
             return;
         }
-        let base_args = if row.command_line_mode {
-            let raw = self.query.strip_prefix('>').unwrap_or("");
-            parse_command_line(raw, &self.session)
-                .map(|parsed| parsed.display_args)
-                .unwrap_or_else(|| row.base_args.clone())
-        } else {
-            row.base_args.clone()
-        };
+        let base_args = self.command_row_base_args(row);
         let form = build_command_form(cat_entry, &base_args, None, 4);
         let ids = form.field_ids();
         let chosen = if forward {
@@ -10042,13 +10326,10 @@ impl PaletteState {
         Some(KeyOutcome::Continue)
     }
 
-    fn cycle_command_field(&mut self, forward: bool, now: Option<Instant>) {
-        let Some(active) = self.command_field.clone() else {
-            return;
-        };
-        let next_args = if active.is_text_editor() {
+    fn commit_active_command_field(&mut self, active: &CommandFieldState) -> Vec<String> {
+        if active.is_text_editor() {
             if active.touched {
-                let updated = match text_edit_for_field(&active) {
+                let updated = match text_edit_for_field(active) {
                     Some(edit) => rewrite_command_argv(active.entry, &active.base_args, &edit),
                     None => active.base_args.clone(),
                 };
@@ -10065,24 +10346,20 @@ impl PaletteState {
         } else if matches!(active.kind, CommandPickerKind::MoreOptions) {
             active.base_args.clone()
         } else if active.touched {
-            let base_form =
-                build_command_form(active.entry, &active.base_args, Some(&active.field_id), 4);
-            let target_id = self
-                .command_target()
-                .and_then(|target| target.card().map(|c| c.id.clone()));
-            let picker = build_command_picker_view(
-                &active,
-                &self.cards,
-                &self.groups,
-                target_id.as_deref(),
-                &base_form.hidden_options,
-            );
-            let updated = preview_args_for_field(&active, &picker);
+            let picker = self.resolve_command_picker_view(active);
+            let updated = preview_args_for_field(active, &picker);
             self.commit_command_args_to_query(active.entry, &updated);
             updated
         } else {
             active.base_args.clone()
+        }
+    }
+
+    fn cycle_command_field(&mut self, forward: bool, now: Option<Instant>) {
+        let Some(active) = self.command_field.clone() else {
+            return;
         };
+        let next_args = self.commit_active_command_field(&active);
 
         let form = build_command_form(active.entry, &next_args, None, 4);
         let ids = form.field_ids();

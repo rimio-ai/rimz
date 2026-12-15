@@ -23,7 +23,7 @@ use rimz::store::snapshot::{
 use super::super::actions::{
     CardCohort, CardPlace, TargetActionKind, TeamSeatLoadOutcome, TeamSeats,
 };
-use super::super::command_form::CommandCompleterResult;
+use super::super::command_form::{CommandCompleterResult, CommandFormFieldId, CommandPickerKind};
 use super::super::commands::CommandCatalogCache;
 use super::super::keys::{KeysData, build_key_entries};
 use super::super::launch::{
@@ -2734,4 +2734,959 @@ fn click_guard_arms_across_all_eight_non_input_triggers() {
         pre_reload_row0,
         "trigger 8 (reload row insertion): click at row 0 inside 400 ms hits pre-reload row, not newly inserted reload row"
     );
+}
+
+fn form_row_center(state: &PaletteState, target: &FormRowTarget) -> (u16, u16) {
+    let hit = state
+        .frame_hits()
+        .form_rows
+        .iter()
+        .find(|row| &row.target == target)
+        .unwrap_or_else(|| panic!("missing form row {target:?}"));
+    (hit.columns.start + 1, hit.rows.start)
+}
+
+fn wheel_zone_center(state: &PaletteState, kind: WheelZoneKind) -> (u16, u16) {
+    let zone = state
+        .frame_hits()
+        .wheel_zones
+        .iter()
+        .find(|z| z.kind == kind)
+        .unwrap_or_else(|| panic!("missing wheel zone {kind:?}"));
+    (
+        zone.rect.x + zone.rect.width / 2,
+        zone.rect.y + zone.rect.height / 2,
+    )
+}
+
+fn send_horiz_wheel(
+    state: &mut PaletteState,
+    x: u16,
+    y: u16,
+    right: bool,
+    modifiers: KeyModifiers,
+    now: Instant,
+) -> Option<KeyOutcome> {
+    let kind = if right {
+        MouseEventKind::ScrollRight
+    } else {
+        MouseEventKind::ScrollLeft
+    };
+    state.handle_event(mouse_event(kind, x, y, modifiers), 10, Some(now))
+}
+
+#[test]
+fn new_form_row_click_opens_switches_commits_and_skips_active_or_non_editable() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("new.profiles");
+    state.notice = Some(Notice {
+        tone: NoticeTone::Warn,
+        text: "keep unless edited".to_owned(),
+    });
+    let buf = fixtures::render_state_buffer(&mut state, 100, 30, true);
+
+    let (title_x, title_y) = find_text_cell(&buf, "brainstormer").expect("profile title");
+    assert_eq!(
+        send_left_click(&mut state, title_x, title_y, t0),
+        None,
+        "clicking a non-editable details row must be inert"
+    );
+    assert!(
+        state.notice.is_some(),
+        "inert details click must preserve active notice"
+    );
+
+    let (mx, my) = form_row_center(&state, &FormRowTarget::NewField(FormField::Model));
+    assert_eq!(
+        send_left_click(&mut state, mx, my, t0 + Duration::from_millis(50)),
+        Some(KeyOutcome::Continue),
+        "clicking model form row must open the model picker"
+    );
+    assert_eq!(state.active_form_field(), Some(FormField::Model));
+    assert!(
+        state.notice.is_none(),
+        "P13: opening a form field by click must clear transient notice"
+    );
+
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    state.notice = Some(Notice {
+        tone: NoticeTone::Warn,
+        text: "still active".to_owned(),
+    });
+    let (mx2, my2) = form_row_center(&state, &FormRowTarget::NewField(FormField::Model));
+    assert_eq!(
+        send_left_click(&mut state, mx2, my2, t0 + Duration::from_millis(100)),
+        None,
+        "clicking the already-open form row must be inert"
+    );
+    assert!(
+        state.notice.is_some(),
+        "clicking the already-open form row must preserve active notice"
+    );
+
+    let neon_idx = state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| {
+            matches!(
+                &r.id,
+                RowHitId::NewPicker(FormField::Model, PickerChoice::ModelEntry(name))
+                    if name == "neon"
+            )
+        })
+        .expect("neon model row");
+    let (nx, ny) = row_center(&state, neon_idx);
+    assert_eq!(
+        send_left_click(&mut state, nx, ny, t0 + Duration::from_millis(150)),
+        Some(KeyOutcome::Continue)
+    );
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+
+    let (ex, ey) = form_row_center(&state, &FormRowTarget::NewField(FormField::Effort));
+    assert_eq!(
+        send_left_click(&mut state, ex, ey, t0 + Duration::from_millis(200)),
+        Some(KeyOutcome::Continue),
+        "clicking another form row while a picker is dirty must commit and switch"
+    );
+    assert_eq!(state.active_form_field(), Some(FormField::Effort));
+    assert!(
+        state.query.contains("--model neon"),
+        "switching away from model picker must commit the touched model choice; query={}",
+        state.query
+    );
+
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (px, py) = form_row_center(&state, &FormRowTarget::NewField(FormField::Prompt));
+    assert_eq!(
+        send_left_click(&mut state, px, py, t0 + Duration::from_millis(250)),
+        Some(KeyOutcome::Continue),
+        "clicking prompt form row must open the prompt editor"
+    );
+    assert_eq!(state.active_form_field(), Some(FormField::Prompt));
+    assert!(state.prompt_editor().is_some());
+
+    for ch in "check auth".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (wx, wy) = form_row_center(&state, &FormRowTarget::NewField(FormField::Where));
+    assert_eq!(
+        send_left_click(&mut state, wx, wy, t0 + Duration::from_millis(300)),
+        Some(KeyOutcome::Continue),
+        "clicking where form row while prompt editor is open must commit prompt and switch"
+    );
+    assert!(state.prompt_editor().is_none());
+    assert_eq!(state.active_form_field(), Some(FormField::Where));
+    assert!(
+        state.query.contains("check auth"),
+        "prompt edits must be committed before switching; query={}",
+        state.query
+    );
+}
+
+#[test]
+fn commands_form_row_click_opens_switches_commits_and_excludes_more_options_count() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("commands.fresh");
+    for ch in "stats".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+
+    let window_target = FormRowTarget::CommandField(CommandFormFieldId::Arg("window".to_owned()));
+    let flags_target = FormRowTarget::CommandField(CommandFormFieldId::Flags);
+    let (wx, wy) = form_row_center(&state, &window_target);
+    assert_eq!(
+        send_left_click(&mut state, wx, wy, t0),
+        Some(KeyOutcome::Continue),
+        "clicking window form row in Commands must open its picker"
+    );
+    assert_eq!(
+        state.command_field().map(|f| &f.field_id),
+        Some(&CommandFormFieldId::Arg("window".to_owned()))
+    );
+
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let (wx2, wy2) = form_row_center(&state, &window_target);
+    assert_eq!(
+        send_left_click(&mut state, wx2, wy2, t0 + Duration::from_millis(50)),
+        None,
+        "clicking the already-open Commands form row must be inert"
+    );
+
+    let week_idx = state
+        .frame_hits()
+        .list_rows
+        .iter()
+        .position(|r| matches!(&r.id, RowHitId::CommandPicker(_, id) if id.value == "week"))
+        .expect("week option");
+    let (wkx, wky) = row_center(&state, week_idx);
+    assert_eq!(
+        send_left_click(&mut state, wkx, wky, t0 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue)
+    );
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+
+    let (fx, fy) = form_row_center(&state, &flags_target);
+    assert_eq!(
+        send_left_click(&mut state, fx, fy, t0 + Duration::from_millis(150)),
+        Some(KeyOutcome::Continue),
+        "clicking flags form row while window is dirty must commit --window week and open flags"
+    );
+    assert!(
+        state.query.contains("--window week"),
+        "switching Commands form rows must commit touched option; query={}",
+        state.query
+    );
+    assert_eq!(
+        state.command_field().map(|f| &f.kind),
+        Some(&CommandPickerKind::Flags)
+    );
+
+    let mut target_state = fixture_state("commands.fit-failed");
+    let _ = fixtures::render_state_buffer(&mut target_state, 100, 30, true);
+    let merged_hit = target_state
+        .frame_hits()
+        .form_rows
+        .first()
+        .expect("merged target form row")
+        .clone();
+    assert_eq!(
+        send_left_click(
+            &mut target_state,
+            merged_hit.columns.start + 1,
+            merged_hit.rows.start,
+            t0 + Duration::from_millis(200),
+        ),
+        Some(KeyOutcome::Continue),
+        "clicking merged target form row must open the live-card picker"
+    );
+    assert!(target_state.command_field().is_some());
+
+    let mut more_state = fixture_state("commands.catalog");
+    for ch in "loop add".chars() {
+        more_state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let buf = fixtures::render_state_buffer(&mut more_state, 100, 30, true);
+    let more_hit = more_state
+        .frame_hits()
+        .form_rows
+        .iter()
+        .find(|r| r.target == FormRowTarget::CommandField(CommandFormFieldId::MoreOptions))
+        .expect("+ option form row")
+        .clone();
+    let (count_x, count_y) = find_text_cell_on_row(&buf, more_hit.rows.start, " more")
+        .expect("right-aligned N more count");
+    assert_eq!(
+        more_state.frame_hits().hit_at(count_x + 1, count_y),
+        None,
+        "right-aligned N more count text must not be inside the + option hit box"
+    );
+    assert_eq!(
+        send_left_click(
+            &mut more_state,
+            count_x + 1,
+            count_y,
+            t0 + Duration::from_millis(250)
+        ),
+        None,
+        "clicking right-aligned N more count must be inert"
+    );
+    assert!(more_state.command_field().is_none());
+
+    assert_eq!(
+        send_left_click(
+            &mut more_state,
+            more_hit.columns.start + 1,
+            more_hit.rows.start,
+            t0 + Duration::from_millis(300),
+        ),
+        Some(KeyOutcome::Continue),
+        "clicking + option label must open MoreOptions picker"
+    );
+    assert_eq!(
+        more_state.command_field().map(|f| &f.kind),
+        Some(&CommandPickerKind::MoreOptions)
+    );
+}
+
+#[test]
+fn strip_click_opens_or_cycles_tab_fields_only_when_strip_starts_with_tab_glyph() {
+    let t0 = Instant::now();
+
+    let mut new_state = fixture_state("new.profiles");
+    let _ = fixtures::render_state_buffer(&mut new_state, 60, 16, true);
+    let strip = new_state.frame_hits().strip.expect("New S strip");
+    assert!(strip.opens_tab);
+    assert_eq!(
+        send_left_click(&mut new_state, strip.rect.x + 2, strip.rect.y, t0),
+        Some(KeyOutcome::Continue),
+        "clicking New ⇥ strip must open the first form field"
+    );
+    assert_eq!(new_state.active_form_field(), Some(FormField::Model));
+
+    let _ = fixtures::render_state_buffer(&mut new_state, 60, 16, true);
+    let strip2 = new_state.frame_hits().strip.expect("New picker S strip");
+    assert!(strip2.opens_tab);
+    assert_eq!(
+        send_left_click(
+            &mut new_state,
+            strip2.rect.x + 2,
+            strip2.rect.y,
+            t0 + Duration::from_millis(100),
+        ),
+        Some(KeyOutcome::Continue),
+        "clicking New ⇥ strip while a field is open must cycle to the next field"
+    );
+    assert_ne!(new_state.active_form_field(), Some(FormField::Model));
+    assert!(new_state.active_form_field().is_some());
+
+    let mut cmd_state = fixture_state("commands.catalog");
+    for ch in "stats --window week".chars() {
+        cmd_state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10);
+    }
+    let _ = fixtures::render_state_buffer(&mut cmd_state, 60, 16, true);
+    let cmd_strip = cmd_state.frame_hits().strip.expect("Commands S strip");
+    assert!(cmd_strip.opens_tab);
+    assert_eq!(
+        send_left_click(&mut cmd_state, cmd_strip.rect.x + 2, cmd_strip.rect.y, t0),
+        Some(KeyOutcome::Continue),
+        "clicking Commands ⇥ strip must open the first argument field"
+    );
+    let first_field = cmd_state
+        .command_field()
+        .map(|f| f.field_id.clone())
+        .expect("opened command field");
+
+    let _ = fixtures::render_state_buffer(&mut cmd_state, 60, 16, true);
+    let cmd_strip2 = cmd_state
+        .frame_hits()
+        .strip
+        .expect("Commands picker S strip");
+    assert_eq!(
+        send_left_click(
+            &mut cmd_state,
+            cmd_strip2.rect.x + 2,
+            cmd_strip2.rect.y,
+            t0 + Duration::from_millis(100),
+        ),
+        Some(KeyOutcome::Continue),
+        "clicking Commands ⇥ strip while a field is open must cycle to the next field"
+    );
+    assert_ne!(
+        cmd_state.command_field().map(|f| f.field_id.clone()),
+        Some(first_field)
+    );
+
+    let mut cards_state = fixture_state("agents.populated");
+    cards_state.notice = None;
+    let _ = fixtures::render_state_buffer(&mut cards_state, 60, 16, true);
+    let cards_strip = cards_state.frame_hits().strip.expect("Cards S strip");
+    assert!(!cards_strip.opens_tab);
+    assert_eq!(
+        send_left_click(
+            &mut cards_state,
+            cards_strip.rect.x + 2,
+            cards_strip.rect.y,
+            t0,
+        ),
+        None,
+        "clicking Cards non-⇥ strip must be inert"
+    );
+    assert!(cards_state.card_actions().is_none());
+
+    let mut keys_state = fixture_state("keys.list");
+    let _ = fixtures::render_state_buffer(&mut keys_state, 60, 16, true);
+    let keys_strip = keys_state.frame_hits().strip.expect("Keys S strip");
+    assert!(!keys_strip.opens_tab);
+    assert_eq!(
+        send_left_click(
+            &mut keys_state,
+            keys_strip.rect.x + 2,
+            keys_strip.rect.y,
+            t0
+        ),
+        None,
+        "clicking Keys non-⇥ strip must be inert"
+    );
+}
+
+#[test]
+fn output_view_wheel_scrolls_three_lines_handles_follow_horiz_and_running_guard() {
+    let t0 = Instant::now();
+    let mut done = fixture_state("output.done");
+    let _ = fixtures::render_state_buffer(&mut done, 100, 30, true);
+    let (ox, oy) = wheel_zone_center(&done, WheelZoneKind::OutputView);
+
+    assert_eq!(
+        send_wheel(&mut done, ox, oy, false, t0),
+        None,
+        "wheel up at top of exited output must be a no-op"
+    );
+    assert_eq!(
+        send_wheel(&mut done, ox, oy, true, t0 + Duration::from_millis(20)),
+        Some(KeyOutcome::Continue),
+        "wheel down on exited output must scroll 3 lines"
+    );
+    assert_eq!(done.output_view().expect("output").scroll.offset, 3);
+    assert_eq!(
+        send_wheel(&mut done, ox, oy, true, t0 + Duration::from_millis(40)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(done.output_view().expect("output").scroll.offset, 6);
+    assert_eq!(
+        send_wheel(&mut done, ox, oy, false, t0 + Duration::from_millis(60)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(done.output_view().expect("output").scroll.offset, 3);
+    assert!(
+        !done.output_view().expect("output").follow,
+        "exited output must never set follow"
+    );
+
+    for step in 0..20 {
+        let _ = send_wheel(
+            &mut done,
+            ox,
+            oy,
+            true,
+            t0 + Duration::from_millis(100 + step * 10),
+        );
+    }
+    assert!(
+        !done.output_view().expect("output").follow,
+        "wheeling to bottom of exited output must leave follow false"
+    );
+
+    assert_eq!(
+        send_horiz_wheel(
+            &mut done,
+            ox,
+            oy,
+            true,
+            KeyModifiers::NONE,
+            t0 + Duration::from_secs(1)
+        ),
+        None,
+        "horizontal wheel must be inert while wrap is on"
+    );
+
+    let mut nowrap = fixture_state("output.nowrap");
+    let _ = fixtures::render_state_buffer(&mut nowrap, 100, 30, true);
+    let (nx, ny) = wheel_zone_center(&nowrap, WheelZoneKind::OutputView);
+    assert_eq!(
+        send_horiz_wheel(
+            &mut nowrap,
+            nx,
+            ny,
+            true,
+            KeyModifiers::CONTROL,
+            t0 + Duration::from_secs(1),
+        ),
+        None,
+        "Ctrl-modified horizontal wheel must be ignored"
+    );
+    assert_eq!(
+        send_horiz_wheel(
+            &mut nowrap,
+            nx,
+            ny,
+            true,
+            KeyModifiers::NONE,
+            t0 + Duration::from_secs(1),
+        ),
+        Some(KeyOutcome::Continue),
+        "horizontal wheel right with wrap off must advance by 8 columns"
+    );
+    assert_eq!(nowrap.output_view().expect("nowrap").horiz_scroll, 8);
+    assert_eq!(
+        send_horiz_wheel(
+            &mut nowrap,
+            nx,
+            ny,
+            true,
+            KeyModifiers::SHIFT,
+            t0 + Duration::from_secs(1),
+        ),
+        Some(KeyOutcome::Continue),
+        "Shift-modified horizontal wheel must work with wrap off"
+    );
+    assert_eq!(nowrap.output_view().expect("nowrap").horiz_scroll, 16);
+    assert_eq!(
+        send_horiz_wheel(
+            &mut nowrap,
+            nx,
+            ny,
+            false,
+            KeyModifiers::NONE,
+            t0 + Duration::from_secs(1),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(nowrap.output_view().expect("nowrap").horiz_scroll, 8);
+
+    let mut running = fixture_state("output.running");
+    let tall_lines: Vec<String> = (1..=45)
+        .map(|i| format!("2026-04-17T18:10:{i:02}Z event row #{i}"))
+        .collect();
+    running
+        .output_view_mut()
+        .expect("running output")
+        .set_lines_for_test(tall_lines, 0);
+    let _ = fixtures::render_state_buffer(&mut running, 100, 30, true);
+    let (rx, ry) = wheel_zone_center(&running, WheelZoneKind::OutputView);
+    let (tab_x, tab_y) = tab_center(&running, Mode::Cards);
+    assert!(running.output_view().expect("running").follow);
+    let bottom_offset = running.output_view().expect("running").scroll.offset;
+    assert!(
+        bottom_offset >= 6,
+        "tall running output must have scroll room"
+    );
+
+    assert_eq!(
+        send_left_click(&mut running, tab_x, tab_y, t0),
+        None,
+        "clicking a tab while output is running must be ignored"
+    );
+    assert_eq!(
+        send_left_click(&mut running, rx, ry, t0),
+        None,
+        "clicking running output body must be ignored"
+    );
+    assert_eq!(
+        send_right_click(&mut running, rx, ry, t0),
+        None,
+        "right-clicking running output body must be ignored"
+    );
+
+    assert_eq!(
+        send_wheel(&mut running, rx, ry, false, t0 + Duration::from_millis(50)),
+        Some(KeyOutcome::Continue),
+        "wheel up on running output must scroll up 3 lines and stop following"
+    );
+    assert!(!running.output_view().expect("running").follow);
+    assert_eq!(
+        running.output_view().expect("running").scroll.offset,
+        bottom_offset - 3
+    );
+
+    for _ in 0..3 {
+        running.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    }
+    assert_eq!(
+        running.output_view().expect("running").scroll.offset,
+        bottom_offset
+    );
+    assert!(
+        !running.output_view().expect("running").follow,
+        "keyboard Down reaching bottom must keep existing non-follow behavior"
+    );
+
+    assert_eq!(
+        send_wheel(&mut running, rx, ry, false, t0 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        send_wheel(&mut running, rx, ry, true, t0 + Duration::from_millis(120)),
+        Some(KeyOutcome::Continue),
+        "wheel down reaching the last line on running output must resume following"
+    );
+    assert_eq!(
+        running.output_view().expect("running").scroll.offset,
+        bottom_offset
+    );
+    assert!(running.output_view().expect("running").follow);
+
+    let mut short_running = fixture_state("output.running");
+    let _ = fixtures::render_state_buffer(&mut short_running, 100, 30, true);
+    let (sx, sy) = wheel_zone_center(&short_running, WheelZoneKind::OutputView);
+    assert!(short_running.output_view().expect("short running").follow);
+    assert_eq!(
+        send_wheel(&mut short_running, sx, sy, false, t0),
+        Some(KeyOutcome::Continue),
+        "wheel up on short running output must stop following"
+    );
+    assert!(!short_running.output_view().expect("short running").follow);
+    assert_eq!(
+        send_wheel(
+            &mut short_running,
+            sx,
+            sy,
+            true,
+            t0 + Duration::from_millis(50)
+        ),
+        Some(KeyOutcome::Continue),
+        "wheel down on short running output must resume following"
+    );
+    assert!(short_running.output_view().expect("short running").follow);
+}
+
+#[test]
+fn plan_view_wheel_scrolls_three_lines_and_clicks_are_inert() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_MOUSE_PLAN_WHEEL";
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(
+            "cli::palette::tests::mouse::plan_view_wheel_scrolls_three_lines_and_clicks_are_inert",
+            CASE_ENV,
+            "1",
+        );
+        return;
+    }
+    let t0 = Instant::now();
+    let mut plan = fixture_state("plan_view");
+    let _ = fixtures::render_state_buffer(&mut plan, 60, 16, true);
+    let (px, py) = wheel_zone_center(&plan, WheelZoneKind::PlanView);
+    assert_eq!(
+        send_left_click(&mut plan, px, py, t0),
+        None,
+        "clicks inside plan view must be inert"
+    );
+    assert_eq!(
+        send_wheel(&mut plan, px, py, false, t0),
+        None,
+        "wheel up at top of plan view must be a no-op"
+    );
+    assert_eq!(
+        send_wheel(&mut plan, px, py, true, t0 + Duration::from_millis(20)),
+        Some(KeyOutcome::Continue),
+        "wheel down on plan view must scroll 3 lines"
+    );
+    assert_eq!(plan.plan_view().expect("plan").scroll.offset, 3);
+    assert_eq!(
+        send_wheel(&mut plan, px, py, false, t0 + Duration::from_millis(40)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(plan.plan_view().expect("plan").scroll.offset, 0);
+
+    let mut loading = fixture_state("plan_view_loading");
+    let _ = fixtures::render_state_buffer(&mut loading, 100, 30, true);
+    let (lx, ly) = wheel_zone_center(&loading, WheelZoneKind::PlanView);
+    assert_eq!(
+        send_wheel(&mut loading, lx, ly, true, t0),
+        None,
+        "wheel on single-line loading plan view must be a no-op"
+    );
+}
+
+#[test]
+fn prompt_editor_click_places_cursor_double_click_never_launches_and_wheel_scrolls() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("new.prompt");
+    state
+        .prompt_editor_mut()
+        .expect("prompt editor")
+        .area
+        .set_text("first line\nsecond line here\nthird line");
+    let _ = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    let rect = state
+        .frame_hits()
+        .prompt_text_rect
+        .expect("prompt_text_rect");
+
+    let click_x = rect.x + 4;
+    let click_y = rect.y + 1;
+    assert_eq!(
+        send_left_click(&mut state, click_x, click_y, t0),
+        Some(KeyOutcome::Continue),
+        "clicking line 2 col 5 in prompt editor must place cursor"
+    );
+    let expected_offset = "first line\nseco".len();
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.cursor(),
+        expected_offset
+    );
+    assert_eq!(
+        send_left_click(
+            &mut state,
+            click_x,
+            click_y,
+            t0 + Duration::from_millis(120)
+        ),
+        None,
+        "double-clicking the same prompt cell must never launch"
+    );
+    assert!(state.prompt_editor().is_some());
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.cursor(),
+        expected_offset
+    );
+
+    assert_eq!(
+        send_left_click(
+            &mut state,
+            rect.x + 40,
+            rect.y,
+            t0 + Duration::from_millis(240)
+        ),
+        Some(KeyOutcome::Continue),
+        "clicking past end of line 1 must clamp to end of line 1"
+    );
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.cursor(),
+        "first line".len()
+    );
+
+    let (wx, wy) = wheel_zone_center(&state, WheelZoneKind::PromptEditor);
+    assert_eq!(
+        send_wheel(&mut state, wx, wy, true, t0 + Duration::from_millis(300)),
+        None,
+        "wheel on a short prompt that fits in the viewport must be inert"
+    );
+
+    let tall = (1..=35)
+        .map(|i| format!("prompt line {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let editor = state.prompt_editor_mut().expect("editor");
+    editor.area.set_text(tall);
+    editor.area.place_cursor_at(0, 0, 50);
+    let buf_before = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    assert!(find_text_cell(&buf_before, "prompt line 01").is_some());
+    assert_eq!(state.prompt_editor().expect("editor").area.cursor(), 0);
+
+    assert_eq!(
+        send_wheel(&mut state, wx, wy, true, t0 + Duration::from_millis(360)),
+        Some(KeyOutcome::Continue),
+        "wheel down on tall prompt must scroll viewport by 3 lines"
+    );
+    let buf_scrolled = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    assert_eq!(
+        state.prompt_editor().expect("editor").area.cursor(),
+        0,
+        "wheeling prompt editor must not move caret"
+    );
+    assert!(
+        find_text_cell(&buf_scrolled, "prompt line 01").is_none(),
+        "line 01 must scroll out of view after 3-line wheel down"
+    );
+    assert_eq!(
+        find_text_cell(&buf_scrolled, "prompt line 04"),
+        Some((rect.x, rect.y)),
+        "line 04 must be at the top of the prompt text rect after 3-line wheel down"
+    );
+
+    state.handle_key(KeyCode::Char('X'), KeyModifiers::NONE, 10);
+    let buf_snapped = fixtures::render_state_buffer(&mut state, 100, 30, true);
+    assert_eq!(
+        find_text_cell(&buf_snapped, "Xprompt line 01"),
+        Some((rect.x, rect.y)),
+        "typing in detached prompt editor must snap viewport back to caret"
+    );
+}
+
+#[test]
+fn wheel_coalescing_while_running_drops_ready_press_instead_of_replaying() {
+    let t0 = Instant::now();
+    let mut act = fixture_state("commands.act-running");
+    let mut driver = LoopDriver::new(false, t0);
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, false);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 16)).expect("term");
+    let _ = driver
+        .draw_if_dirty_at(&mut terminal, &mut act, &theme, Some(t0))
+        .expect("initial act draw");
+
+    let (x1, y1) = row_center(&act, 1);
+    let wheel_down = mouse_event(MouseEventKind::ScrollDown, x1, y1, KeyModifiers::NONE);
+    let ready_press = mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        x1,
+        y1,
+        KeyModifiers::NONE,
+    );
+    let mut queue = std::collections::VecDeque::from([ready_press]);
+    let outcome = driver
+        .apply_event_with_coalescing(
+            Some(wheel_down.clone()),
+            &mut act,
+            || t0 + Duration::from_millis(10),
+            || Ok::<Option<Event>, std::io::Error>(queue.pop_front()),
+        )
+        .expect("coalesce during act");
+    assert_eq!(outcome, None);
+    assert!(queue.is_empty());
+    assert_eq!(
+        driver.take_pending_event(),
+        None,
+        "ready press arriving behind wheel while act is running must be dropped, not stashed"
+    );
+
+    let selected_before = act.selected;
+    act.finish_act(ActOutcome::Success);
+    let _ = driver
+        .draw_if_dirty_at(
+            &mut terminal,
+            &mut act,
+            &theme,
+            Some(t0 + Duration::from_millis(50)),
+        )
+        .expect("post-act draw");
+    let pending = driver.take_pending_event();
+    let replayed = driver.apply_event_at(pending, &mut act, Some(t0 + Duration::from_millis(60)));
+    assert_eq!(replayed, None);
+    assert_eq!(
+        act.selected, selected_before,
+        "no press may replay onto the finished list after act completes"
+    );
+
+    let mut cancel_act = fixture_state("commands.act-running");
+    let mut cancel_driver = LoopDriver::new(false, t0);
+    let _ = cancel_driver
+        .draw_if_dirty_at(&mut terminal, &mut cancel_act, &theme, Some(t0))
+        .expect("cancel act draw");
+    let esc = Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    ));
+    let mut esc_queue = std::collections::VecDeque::from([esc]);
+    let esc_outcome = cancel_driver
+        .apply_event_with_coalescing(
+            Some(wheel_down),
+            &mut cancel_act,
+            || t0 + Duration::from_millis(10),
+            || Ok::<Option<Event>, std::io::Error>(esc_queue.pop_front()),
+        )
+        .expect("coalesce esc during act");
+    assert_eq!(esc_outcome, Some(KeyOutcome::CancelAct));
+    assert_eq!(cancel_driver.take_pending_event(), None);
+
+    let mut out = fixture_state("output.running");
+    let mut out_driver = LoopDriver::new(false, t0);
+    let mut out_term = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).expect("term");
+    let _ = out_driver
+        .draw_if_dirty_at(&mut out_term, &mut out, &theme, Some(t0))
+        .expect("output running draw");
+    let (ox, oy) = wheel_zone_center(&out, WheelZoneKind::OutputView);
+    let out_wheel = mouse_event(MouseEventKind::ScrollDown, ox, oy, KeyModifiers::NONE);
+    let out_press = mouse_event(
+        MouseEventKind::Down(MouseButton::Left),
+        ox,
+        oy,
+        KeyModifiers::NONE,
+    );
+    let mut out_queue = std::collections::VecDeque::from([out_press]);
+    let _ = out_driver
+        .apply_event_with_coalescing(
+            Some(out_wheel),
+            &mut out,
+            || t0 + Duration::from_millis(10),
+            || Ok::<Option<Event>, std::io::Error>(out_queue.pop_front()),
+        )
+        .expect("coalesce during output running");
+    assert_eq!(
+        out_driver.take_pending_event(),
+        None,
+        "ready press arriving behind wheel during running output must be dropped"
+    );
+}
+
+#[test]
+fn wheel_coalescing_drains_burst_into_one_draw_and_stashes_trailing_non_wheel() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("settings.theme-picker");
+    let mut driver = LoopDriver::new(false, t0);
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), true, false);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).expect("term");
+    let (drew, _) = driver
+        .draw_if_dirty_at(&mut terminal, &mut state, &theme, Some(t0))
+        .expect("initial draw");
+    assert!(drew);
+
+    let (row0_x, row0_y) = row_center(&state, 0);
+    let _ = driver.apply_event_at(
+        Some(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            row0_x,
+            row0_y,
+            KeyModifiers::NONE,
+        )),
+        &mut state,
+        Some(t0),
+    );
+    let _ = driver
+        .draw_if_dirty_at(
+            &mut terminal,
+            &mut state,
+            &theme,
+            Some(t0 + Duration::from_millis(1)),
+        )
+        .expect("draw at row 0");
+
+    let initial_selected = state
+        .resolve_setting_picker()
+        .expect("theme picker")
+        .selected;
+    assert_eq!(initial_selected, 0);
+    let (lx, ly) = wheel_zone_center(&state, WheelZoneKind::List);
+    let wheel_down = mouse_event(MouseEventKind::ScrollDown, lx, ly, KeyModifiers::NONE);
+    let trailing_esc = Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Esc,
+        KeyModifiers::NONE,
+    ));
+
+    let mut queue = std::collections::VecDeque::from([
+        wheel_down.clone(),
+        wheel_down.clone(),
+        wheel_down.clone(),
+        wheel_down.clone(),
+        trailing_esc.clone(),
+    ]);
+    let mut tick = 10u64;
+    let outcome: Option<KeyOutcome> = driver
+        .apply_event_with_coalescing(
+            Some(wheel_down),
+            &mut state,
+            || {
+                tick += 1;
+                t0 + Duration::from_millis(tick)
+            },
+            || Ok::<Option<Event>, std::io::Error>(queue.pop_front()),
+        )
+        .expect("coalesce");
+
+    assert_eq!(outcome, Some(KeyOutcome::Continue));
+    assert!(
+        queue.is_empty(),
+        "coalescing must drain the wheel burst and stop on the trailing non-wheel event"
+    );
+    let picker_after = state.resolve_setting_picker().expect("theme picker");
+    assert_eq!(
+        picker_after.selected, 5,
+        "all 5 queued ScrollDown ticks must advance in one coalesced pass"
+    );
+    assert_eq!(
+        state.preview_theme_scheme().as_deref(),
+        Some(picker_after.rows[5].value.display.as_str()),
+        "coalesced wheel in theme picker must preview the final landed scheme"
+    );
+
+    let (drew_after, _) = driver
+        .draw_if_dirty_at(
+            &mut terminal,
+            &mut state,
+            &theme,
+            Some(t0 + Duration::from_millis(20)),
+        )
+        .expect("single coalesced draw");
+    assert!(drew_after, "coalesced burst must trigger one draw");
+    let (drew_again, _) = driver
+        .draw_if_dirty_at(
+            &mut terminal,
+            &mut state,
+            &theme,
+            Some(t0 + Duration::from_millis(21)),
+        )
+        .expect("no extra draw");
+    assert!(
+        !drew_again,
+        "no second draw should happen without more input"
+    );
+
+    let stashed = driver.take_pending_event();
+    assert_eq!(
+        stashed,
+        Some(trailing_esc),
+        "non-wheel event encountered while draining wheel burst must be stashed for the next iteration"
+    );
+    assert_eq!(driver.take_pending_event(), None);
 }
