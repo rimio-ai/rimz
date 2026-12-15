@@ -63,7 +63,7 @@ builds            /home/me/.rimz/builds
 | `handoffs` | Reserved for agent hand-off notes. RimZ names the directory and the skills that write the notes own it. |
 | `notes` | The note store [`rimz notes`](./notes.md) writes, `notes/<kind>/<YYYYMMDD>/<slug>.md`. No RimZ command removes this tree. |
 | `accounts` | Provider homes RimZ placed for named accounts, `accounts/<kind>/<name>/`, and shared role, effort, closed-day spend, and quota history under `.history/`. No RimZ command removes this tree. |
-| `logs` | Machine-wide JSONL logs: assists, focus repairs, loop runs, and user inputs. |
+| `logs` | Machine-wide JSONL logs: assists, focus repairs, hook feed errors, launch middleware, loop runs, LSP events, and user inputs. |
 | `loops` | Loop arming and strike overlays, the start throttle queue, and their locks. |
 | `web` | `rimz web` ttyd and share records, their locks, and the Zellij web config. |
 | `builds` | Staged `rimz reload` builds. |

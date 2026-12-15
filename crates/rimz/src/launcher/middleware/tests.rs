@@ -430,12 +430,10 @@ fn build_launch_ctx_input_skips_launch_paths_on_empty_chain() {
     let machine = MachineConfig::default();
     let worktree_config = WorktreeConfig::default();
     let now = jiff::Timestamp::from_millisecond(1_700_000_000_000).unwrap();
+    let origin =
+        LaunchOriginContext::resolve(Starter::Human, None, Some("nightly"), None, false, false);
     let make_params = |worktree_name: Option<&'static str>| LaunchCtxParams {
-        starter: Starter::Human,
-        workflow_pin: None,
-        loop_task: Some("nightly"),
-        fire_env: None,
-        has_loop_fire: false,
+        origin: &origin,
         caller: None,
         paths: LaunchCtxPaths::Pending {
             cwd: None,
@@ -516,7 +514,9 @@ fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
         "export default (req, _ctx, next) => { next(req); return next({ ...req, profile: 'fast_yolo' }); };\n",
     );
     let SeatEvalOutcome::Accepted { change_notice, .. } =
-        evaluate_seat(&probe_then_switch, "safe", &base, &ctx, None, resolve).unwrap()
+        evaluate_seat(&probe_then_switch, "safe", &base, &ctx, None, resolve)
+            .result
+            .unwrap()
     else {
         panic!("expected accepted outcome");
     };
@@ -532,7 +532,9 @@ fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
         "export default (req, _ctx, next) => next({ ...req, profile: 'fast_yolo' });\n",
     );
     let SeatEvalOutcome::Accepted { change_notice, .. } =
-        evaluate_seat(&direct_switch, "safe", &base, &ctx, None, resolve).unwrap()
+        evaluate_seat(&direct_switch, "safe", &base, &ctx, None, resolve)
+            .result
+            .unwrap()
     else {
         panic!("expected accepted outcome");
     };
@@ -546,7 +548,9 @@ fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
         "export default (req, _ctx, next) => { next(req); return next({ ...req, profile: 'also_safe' }); };\n",
     );
     let SeatEvalOutcome::Accepted { change_notice, .. } =
-        evaluate_seat(&same_posture, "safe", &base, &ctx, None, resolve).unwrap()
+        evaluate_seat(&same_posture, "safe", &base, &ctx, None, resolve)
+            .result
+            .unwrap()
     else {
         panic!("expected accepted outcome");
     };
@@ -560,7 +564,9 @@ fn evaluate_seat_notice_names_posture_change_from_profile_switch() {
         "export default (req, _ctx, next) => next({ ...req, budget: '$5' });\n",
     );
     let SeatEvalOutcome::Accepted { change_notice, .. } =
-        evaluate_seat(&budget_only, "safe", &base, &ctx, None, resolve).unwrap()
+        evaluate_seat(&budget_only, "safe", &base, &ctx, None, resolve)
+            .result
+            .unwrap()
     else {
         panic!("expected accepted outcome");
     };
@@ -2330,14 +2336,12 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                     .machine_config_loads
                     .load(Relaxed);
 
+                let origin =
+                    LaunchOriginContext::resolve(Starter::Human, None, None, None, false, false);
                 let input = build_launch_ctx_input(
                     &chain,
                     LaunchCtxParams {
-                        starter: Starter::Human,
-                        workflow_pin: None,
-                        loop_task: None,
-                        fire_env: None,
-                        has_loop_fire: false,
+                        origin: &origin,
                         caller: None,
                         paths: LaunchCtxPaths::Settled {
                             checkout: &project_root,
@@ -2370,6 +2374,7 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                         Some(builder.facts_mut()),
                         |_| Ok(((), plan_fields_with_posture(Some("ask"), "host"))),
                     )
+                    .result
                     .unwrap() else {
                         panic!("expected accepted outcome");
                     };
@@ -2424,5 +2429,483 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                 );
             });
         },
+    );
+}
+
+#[test]
+fn machine_log_records_every_trigger_outcome_skips_quiet_accept_and_unchanged_refusal_and_caps_size()
+ {
+    use crate::harness::middleware::{
+        LogEntry, NextCallTrace, SourceLocation, TraceMiddleware, TraceOutcome, TracePlan,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let log_file = dir.path().join("middleware.log.jsonl");
+    let project_root = dir.path().join("repo");
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(&project_root);
+    let at = jiff::Timestamp::from_millisecond(1_760_000_000_000).unwrap();
+    let mw_file = dir.path().join("policy.js");
+
+    let mut logger =
+        AttemptMiddlewareLogger::new(workspace_id.clone(), project_root.clone(), "typed", None)
+            .with_path(log_file.clone());
+
+    let read_records = || -> Vec<MiddlewareLogRecord> {
+        let Ok(raw) = std::fs::read_to_string(&log_file) else {
+            return Vec::new();
+        };
+        raw.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str::<MiddlewareLogRecord>(line).unwrap())
+            .collect()
+    };
+
+    let base_chain = vec![TraceMiddleware {
+        stem: "policy".to_owned(),
+        file: mw_file.clone(),
+    }];
+    let sample_plan = || {
+        Box::new(TracePlan {
+            request: SeatRequest::for_profile("claude"),
+            fields: plan_fields_with_posture(Some("ask"), "host"),
+            notes: vec!["rerouted".to_owned()],
+        })
+    };
+
+    let quiet_accept = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Plan {
+            plan: sample_plan(),
+        },
+        logs: Vec::new(),
+        facts: Vec::new(),
+    };
+    logger.record_accepted(
+        &[SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: quiet_accept.clone(),
+        }],
+        at,
+    );
+    assert!(read_records().is_empty());
+
+    let logged_accept = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Plan {
+            plan: sample_plan(),
+        },
+        logs: vec![LogEntry {
+            stem: "policy".to_owned(),
+            file: mw_file.clone(),
+            message: "routed to spare".to_owned(),
+            next_call: None,
+            returned: true,
+        }],
+        facts: vec![FactKey::Property("accounts".to_owned())],
+    };
+    let logged_accept_entry = [SeatTraceEntry {
+        seat: "claude".to_owned(),
+        trace: logged_accept.clone(),
+    }];
+    logger.record_accepted(&logged_accept_entry, at);
+    assert_eq!(read_records().len(), 1);
+    logger.record_accepted(&logged_accept_entry, at);
+    assert_eq!(
+        read_records().len(),
+        1,
+        "consecutive accepted attempts must be deduped"
+    );
+    assert!(matches!(
+        read_records()[0].trace.as_ref().unwrap().result,
+        TraceOutcome::Plan { .. }
+    ));
+    assert!(read_records()[0].load_error.is_none());
+    assert_eq!(read_records()[0].seat.as_deref(), Some("claude"));
+
+    let reject_trace = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Reject {
+            stem: "policy".to_owned(),
+            file: mw_file.clone(),
+            reason: "denied".to_owned(),
+            fixes: vec!["use safe".to_owned()],
+        },
+        logs: Vec::new(),
+        facts: Vec::new(),
+    };
+    logger.record_traces(
+        &[SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: reject_trace,
+        }],
+        at,
+    );
+    assert_eq!(read_records().len(), 2);
+    assert!(matches!(
+        &read_records()[1].trace.as_ref().unwrap().result,
+        TraceOutcome::Reject { reason, fixes, .. }
+            if reason == "denied" && fixes == &vec!["use safe".to_owned()]
+    ));
+
+    let hold_trace = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Hold {
+            stem: "policy".to_owned(),
+            file: mw_file.clone(),
+            reason: "window closed".to_owned(),
+            key: "maint".to_owned(),
+        },
+        logs: Vec::new(),
+        facts: Vec::new(),
+    };
+    let hold_entries = vec![
+        SeatTraceEntry {
+            seat: "lead".to_owned(),
+            trace: EvalTrace {
+                chain: base_chain.clone(),
+                next_calls: Vec::new(),
+                result: TraceOutcome::Plan {
+                    plan: sample_plan(),
+                },
+                logs: vec![LogEntry {
+                    stem: "policy".to_owned(),
+                    file: mw_file.clone(),
+                    message: "lead ok".to_owned(),
+                    next_call: None,
+                    returned: true,
+                }],
+                facts: Vec::new(),
+            },
+        },
+        SeatTraceEntry {
+            seat: "worker".to_owned(),
+            trace: hold_trace.clone(),
+        },
+    ];
+    let hold_key = MiddlewareHoldKey {
+        reason: format!(
+            "middleware {} held worker: window closed",
+            mw_file.display()
+        ),
+        key: "maint".to_owned(),
+    };
+    logger.record_hold(&hold_entries, hold_key.clone(), at);
+    assert_eq!(read_records().len(), 4);
+    logger.record_hold(&hold_entries, hold_key, at);
+    assert_eq!(read_records().len(), 4);
+    let changed_hold_key = MiddlewareHoldKey {
+        reason: format!("middleware {} held worker: still closed", mw_file.display()),
+        key: "maint".to_owned(),
+    };
+    logger.record_hold(&hold_entries, changed_hold_key.clone(), at);
+    assert_eq!(read_records().len(), 6);
+    logger.record_accepted(&logged_accept_entry, at);
+    assert_eq!(
+        read_records().len(),
+        7,
+        "intervening hold must reset accepted dedupe"
+    );
+    logger.record_accepted(&logged_accept_entry, at);
+    assert_eq!(read_records().len(), 7);
+    logger.record_hold(&hold_entries, changed_hold_key, at);
+    assert_eq!(
+        read_records().len(),
+        9,
+        "intervening accepted attempt must reset hold dedupe"
+    );
+
+    let unchanged_refusal = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Refusal {
+            message: "unknown profile".to_owned(),
+            request: SeatRequest::for_profile("missing"),
+            changes: Vec::new(),
+        },
+        logs: Vec::new(),
+        facts: Vec::new(),
+    };
+    logger.record_traces(
+        &[SeatTraceEntry {
+            seat: "missing".to_owned(),
+            trace: unchanged_refusal,
+        }],
+        at,
+    );
+    assert_eq!(read_records().len(), 9);
+
+    let unchanged_refusal_with_log = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Refusal {
+            message: "unknown profile".to_owned(),
+            request: SeatRequest::for_profile("missing"),
+            changes: Vec::new(),
+        },
+        logs: vec![LogEntry {
+            stem: "policy".to_owned(),
+            file: mw_file.clone(),
+            message: "passed through".to_owned(),
+            next_call: None,
+            returned: false,
+        }],
+        facts: Vec::new(),
+    };
+    logger.record_traces(
+        &[SeatTraceEntry {
+            seat: "missing".to_owned(),
+            trace: unchanged_refusal_with_log,
+        }],
+        at,
+    );
+    assert_eq!(read_records().len(), 10);
+
+    let changed_refusal = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Refusal {
+            message: "unknown rewritten".to_owned(),
+            request: SeatRequest::for_profile("rewritten"),
+            changes: vec![MiddlewareChange {
+                stem: "policy".to_owned(),
+                file: mw_file.clone(),
+                fields: vec![RequestField::Profile],
+            }],
+        },
+        logs: Vec::new(),
+        facts: Vec::new(),
+    };
+    logger.record_traces(
+        &[SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: changed_refusal,
+        }],
+        at,
+    );
+    assert_eq!(read_records().len(), 11);
+    assert!(matches!(
+        &read_records()[10].trace.as_ref().unwrap().result,
+        TraceOutcome::Refusal { changes, .. } if changes.len() == 1
+    ));
+
+    let fault_trace = EvalTrace {
+        chain: base_chain.clone(),
+        next_calls: Vec::new(),
+        result: TraceOutcome::Fault {
+            stem: Some("policy".to_owned()),
+            file: mw_file.clone(),
+            location: Some(SourceLocation {
+                file: mw_file.display().to_string(),
+                line: 7,
+            }),
+            message: "boom".to_owned(),
+        },
+        logs: vec![LogEntry {
+            stem: "policy".to_owned(),
+            file: mw_file.clone(),
+            message: "before boom".to_owned(),
+            next_call: None,
+            returned: false,
+        }],
+        facts: vec![FactKey::Property("machine".to_owned())],
+    };
+    logger.record_traces(
+        &[SeatTraceEntry {
+            seat: "claude".to_owned(),
+            trace: fault_trace,
+        }],
+        at,
+    );
+    assert_eq!(read_records().len(), 12);
+    assert!(matches!(
+        &read_records()[11].trace.as_ref().unwrap().result,
+        TraceOutcome::Fault { message, .. } if message == "boom"
+    ));
+
+    let load_err = ChainError {
+        stem: Some("missing".to_owned()),
+        file: dir.path().join("missing.js"),
+        location: None,
+        message: "file not found".to_owned(),
+    };
+    logger.record_load_error(&load_err, at);
+    let all = read_records();
+    assert_eq!(all.len(), 13);
+    assert_eq!(all[12].seat, None);
+    assert_eq!(all[12].trace, None);
+    assert_eq!(all[12].load_error.as_ref(), Some(&load_err));
+
+    let wide = "é".repeat(5_000);
+    let oversized = MiddlewareLogRecord {
+        at,
+        workspace_id: workspace_id.clone(),
+        project_root: project_root.clone(),
+        origin: "typed".to_owned(),
+        seat: Some("claude".to_owned()),
+        trace: Some(EvalTrace {
+            chain: base_chain,
+            next_calls: (1..=100)
+                .map(|id| NextCallTrace {
+                    id,
+                    parent: None,
+                    stem: "policy".to_owned(),
+                    file: mw_file.clone(),
+                    request: SeatRequest::for_profile("claude"),
+                    outcome: TraceOutcome::Plan {
+                        plan: Box::new(TracePlan {
+                            request: SeatRequest::for_profile("claude"),
+                            fields: plan_fields_with_posture(Some("ask"), "host"),
+                            notes: (0..64).map(|n| format!("note-{n}-{wide}")).collect(),
+                        }),
+                    },
+                    returned: id == 100,
+                })
+                .collect(),
+            result: TraceOutcome::Reject {
+                stem: "policy".to_owned(),
+                file: mw_file.clone(),
+                reason: wide.clone(),
+                fixes: (0..100).map(|idx| format!("fix-{idx}-{wide}")).collect(),
+            },
+            logs: (0..200)
+                .map(|idx| LogEntry {
+                    stem: "policy".to_owned(),
+                    file: mw_file.clone(),
+                    message: format!("log-{idx}-{wide}"),
+                    next_call: None,
+                    returned: false,
+                })
+                .collect(),
+            facts: (0..200)
+                .map(|idx| FactKey::Reading {
+                    key: format!("window.span_{idx}.left"),
+                    provider: Some("claude".to_owned()),
+                    account: Some("default".to_owned()),
+                })
+                .collect(),
+        }),
+        load_error: None,
+        truncated: false,
+    };
+    let bounded = capped_record(&oversized);
+    assert!(bounded.truncated);
+    assert!(matches!(
+        &bounded
+            .trace
+            .as_ref()
+            .expect("size cap keeps trace.result")
+            .result,
+        TraceOutcome::Reject { stem, .. } if stem == "policy"
+    ));
+    let wire = serde_json::to_string(&bounded).unwrap();
+    assert!(
+        wire.len() <= 64 * 1024,
+        "capped record must fit within 64 KiB, got {} bytes",
+        wire.len()
+    );
+    let decoded: MiddlewareLogRecord = serde_json::from_str(&wire).unwrap();
+    assert_eq!(decoded, bounded);
+
+    let huge_model = "x".repeat(70_000);
+    let mut huge_req = SeatRequest::for_profile("claude");
+    huge_req.model = Some(huge_model.clone());
+    let oversized_refusal = MiddlewareLogRecord {
+        at,
+        workspace_id: workspace_id.clone(),
+        project_root: project_root.clone(),
+        origin: "typed".to_owned(),
+        seat: Some("claude".to_owned()),
+        trace: Some(EvalTrace {
+            chain: vec![TraceMiddleware {
+                stem: "policy".to_owned(),
+                file: mw_file.clone(),
+            }],
+            next_calls: vec![NextCallTrace {
+                id: 1,
+                parent: None,
+                stem: "policy".to_owned(),
+                file: mw_file.clone(),
+                request: huge_req.clone(),
+                outcome: TraceOutcome::Refusal {
+                    message: "unknown model".to_owned(),
+                    request: huge_req.clone(),
+                    changes: vec![MiddlewareChange {
+                        stem: "policy".to_owned(),
+                        file: mw_file.clone(),
+                        fields: vec![RequestField::Model],
+                    }],
+                },
+                returned: false,
+            }],
+            result: TraceOutcome::Refusal {
+                message: "unknown model".to_owned(),
+                request: huge_req.clone(),
+                changes: vec![MiddlewareChange {
+                    stem: "policy".to_owned(),
+                    file: mw_file.clone(),
+                    fields: vec![RequestField::Model],
+                }],
+            },
+            logs: Vec::new(),
+            facts: Vec::new(),
+        }),
+        load_error: None,
+        truncated: false,
+    };
+    let bounded_refusal = capped_record(&oversized_refusal);
+    assert!(bounded_refusal.truncated);
+    let refusal_wire = serde_json::to_string(&bounded_refusal).unwrap();
+    assert!(
+        refusal_wire.len() <= 64 * 1024,
+        "capped refusal with 70 KB model must fit within 64 KiB, got {} bytes",
+        refusal_wire.len()
+    );
+    assert_eq!(
+        serde_json::from_str::<MiddlewareLogRecord>(&refusal_wire).unwrap(),
+        bounded_refusal
+    );
+
+    let mut huge_plan_fields = plan_fields_with_posture(Some("ask"), "host");
+    huge_plan_fields.model = Some(huge_model.clone());
+    let oversized_plan = MiddlewareLogRecord {
+        at,
+        workspace_id,
+        project_root,
+        origin: "typed".to_owned(),
+        seat: Some("claude".to_owned()),
+        trace: Some(EvalTrace {
+            chain: vec![TraceMiddleware {
+                stem: "policy".to_owned(),
+                file: mw_file,
+            }],
+            next_calls: Vec::new(),
+            result: TraceOutcome::Plan {
+                plan: Box::new(TracePlan {
+                    request: huge_req,
+                    fields: huge_plan_fields,
+                    notes: Vec::new(),
+                }),
+            },
+            logs: Vec::new(),
+            facts: Vec::new(),
+        }),
+        load_error: None,
+        truncated: false,
+    };
+    let bounded_plan = capped_record(&oversized_plan);
+    assert!(bounded_plan.truncated);
+    let plan_wire = serde_json::to_string(&bounded_plan).unwrap();
+    assert!(
+        plan_wire.len() <= 64 * 1024,
+        "capped plan with 70 KB model must fit within 64 KiB, got {} bytes",
+        plan_wire.len()
+    );
+    assert_eq!(
+        serde_json::from_str::<MiddlewareLogRecord>(&plan_wire).unwrap(),
+        bounded_plan
     );
 }

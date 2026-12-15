@@ -259,6 +259,7 @@ impl WorkflowRoom {
             .collect())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_open_request(
         &self,
         block: BlockName,
@@ -267,6 +268,7 @@ impl WorkflowRoom {
         pin: &Pin,
         skip: bool,
         scope: &StepScope,
+        prior_hold: Option<&crate::store::workflow_run::Hold>,
     ) -> std::result::Result<super::LayoutRequest, String> {
         let machine = crate::config::MachineConfig::load_lenient();
         let ctx = self.ctx().map_err(|error| format!("{error:#}"))?;
@@ -341,6 +343,9 @@ impl WorkflowRoom {
             workflow_scope: scope.clone(),
             skip_capacity: skip,
             workflow_base: Some(base.to_path_buf()),
+            prior_middleware_hold: super::middleware::MiddlewareHoldKey::from_workflow_hold(
+                prior_hold,
+            ),
         })
     }
 
@@ -354,10 +359,11 @@ impl WorkflowRoom {
         skip: bool,
         scope: &StepScope,
     ) -> std::result::Result<super::LayoutRequest, String> {
-        self.build_open_request(block, object, base, pin, skip, scope)
+        self.build_open_request(block, object, base, pin, skip, scope, None)
     }
 
     /// A launch of an agent or team call as the script passed it: `Err` before anything opened.
+    #[allow(clippy::too_many_arguments)]
     fn open(
         &self,
         block: BlockName,
@@ -366,8 +372,9 @@ impl WorkflowRoom {
         pin: &Pin,
         skip: bool,
         scope: &StepScope,
+        prior_hold: Option<&crate::store::workflow_run::Hold>,
     ) -> std::result::Result<Launched, String> {
-        let request = self.build_open_request(block, object, base, pin, skip, scope)?;
+        let request = self.build_open_request(block, object, base, pin, skip, scope, prior_hold)?;
         let mut interaction = Unattended;
         let prepared = match super::prepare_layout(request, &mut interaction) {
             Ok(prepared) => prepared,
@@ -642,8 +649,9 @@ impl Room for WorkflowRoom {
         pin: &Pin,
         skip: bool,
         scope: &StepScope,
+        prior_hold: Option<&crate::store::workflow_run::Hold>,
     ) -> Launched {
-        self.open(block, object, base, pin, skip, scope)
+        self.open(block, object, base, pin, skip, scope, prior_hold)
             .unwrap_or_else(Launched::Refused)
     }
 

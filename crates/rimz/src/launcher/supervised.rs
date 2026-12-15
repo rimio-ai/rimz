@@ -436,12 +436,30 @@ pub(super) fn prepare(
             leader_default_mode: Some(PermissionMode::Auto),
             disallow_team: true,
         };
+        let origin = middleware::LaunchOriginContext::resolve(
+            starter,
+            leader.workflow_step.as_ref(),
+            request
+                .loop_task
+                .as_deref()
+                .or(args.launch.loop_task.as_deref()),
+            fire_env.as_ref(),
+            has_loop_fire,
+            caller.is_some(),
+        );
+        let mut mw_logger = middleware::AttemptMiddlewareLogger::new(
+            store.paths().workspace_id.clone(),
+            workspace.project_root.clone(),
+            origin.as_str(),
+            args.prior_middleware_hold.clone(),
+        );
         let mut initial_projection = Some(projection);
         let ((pass, leader_index, projection), throttle_turn) = start_gate::run_attempts(
             start_class,
             &gate_ctx,
             interaction,
             clock,
+            &mut mw_logger,
             |attempt_now, interaction| {
                 let projection = match initial_projection.take() {
                     Some(projection) => projection,
@@ -452,7 +470,8 @@ pub(super) fn prepare(
                     .then(|| store.snapshot_cached())
                     .transpose()
                     .context("reading agent snapshot")?;
-                let chain = middleware::load_launch_chain(&machine_config.middleware)?;
+                let chain = middleware::load_launch_chain(&machine_config.middleware)
+                    .map_err(start_gate::AttemptError::load)?;
                 let facts = seat_resolver::ResolveFacts::read(
                     store.runtime_paths(),
                     store.paths(),
@@ -463,14 +482,7 @@ pub(super) fn prepare(
                 let ctx_input = middleware::build_launch_ctx_input(
                     &chain,
                     middleware::LaunchCtxParams {
-                        starter,
-                        workflow_pin: leader.workflow_step.as_ref(),
-                        loop_task: request
-                            .loop_task
-                            .as_deref()
-                            .or(args.launch.loop_task.as_deref()),
-                        fire_env: fire_env.as_ref(),
-                        has_loop_fire,
+                        origin: &origin,
                         caller: caller.as_ref(),
                         paths: middleware::LaunchCtxPaths::Pending {
                             cwd: cwd.as_deref().or(args.workflow_base.as_deref()),
@@ -488,7 +500,7 @@ pub(super) fn prepare(
                         now: attempt_now,
                     },
                 )?;
-                let pass = match seat_resolver::resolve_layout_pass_with_chain(
+                let mut pass = match seat_resolver::resolve_layout_pass_with_chain(
                     &pass_request,
                     snapshot.as_ref(),
                     &machine_config,
@@ -497,56 +509,77 @@ pub(super) fn prepare(
                     &chain,
                     ctx_input.as_ref(),
                 )
-                .map_err(|err| emit_resolve_error(err, interaction))?
-                {
+                .map_err(|err| {
+                    start_gate::AttemptError::with_traces(
+                        emit_resolve_error(err.error, interaction),
+                        err.traces,
+                    )
+                })? {
                     seat_resolver::LayoutPassOutcome::Ready(pass) => *pass,
-                    seat_resolver::LayoutPassOutcome::Hold { reason, key } => {
-                        return Ok(start_gate::AttemptStep::Hold { reason, key });
+                    seat_resolver::LayoutPassOutcome::Hold {
+                        reason,
+                        key,
+                        traces,
+                    } => {
+                        return Ok(start_gate::AttemptStep::Hold {
+                            reason,
+                            key,
+                            traces,
+                        });
                     }
                 };
-                if matches!(starter, Starter::Workflow) && !skip_capacity {
-                    let headroom_checkout = args
-                        .workflow_base
-                        .as_deref()
-                        .or(cwd.as_deref())
-                        .unwrap_or(&workspace.project_root);
-                    super::workflow_host::check_accepted_headroom(
-                        &pass.seats,
-                        &effective,
-                        crate::config::effective::ProfileScope::Agents,
-                        headroom_checkout,
-                        store.runtime_paths(),
-                        attempt_now,
-                    )?;
-                }
-                let leader_index = crate::harness::spec::prompt_leader(&pass.layout)?;
-                crate::harness::lanes::admit_launch_worktree_name(
-                    &workspace,
-                    &machine_config.agents.worktree,
-                    &projection.agents,
-                    request.worktree.as_deref(),
-                )?;
-                let admission = if start_gate::should_gate(start_class) {
-                    let groups =
-                        start_gate::group_seat_kinds(pass.seats.iter().map(|seat| &seat.cell.kind));
-                    if groups.is_empty() {
-                        None
-                    } else {
-                        let checkout = start_gate::existing_checkout(
-                            cwd.as_deref().or(args.workflow_base.as_deref()),
-                            &workspace,
-                            &machine_config.agents.worktree,
-                            worktree_name.as_deref(),
+                let traces = std::mem::take(&mut pass.traces);
+                let post_pass = (|| -> anyhow::Result<_> {
+                    if matches!(starter, Starter::Workflow) && !skip_capacity {
+                        let headroom_checkout = args
+                            .workflow_base
+                            .as_deref()
+                            .or(cwd.as_deref())
+                            .unwrap_or(&workspace.project_root);
+                        super::workflow_host::check_accepted_headroom(
+                            &pass.seats,
+                            &effective,
+                            crate::config::effective::ProfileScope::Agents,
+                            headroom_checkout,
+                            store.runtime_paths(),
+                            attempt_now,
                         )?;
-                        Some(start_gate::MachineAdmission { checkout, groups })
                     }
-                } else {
-                    None
-                };
-                Ok(start_gate::AttemptStep::Ready {
-                    value: (pass, leader_index, projection),
-                    admission,
-                })
+                    let leader_index = crate::harness::spec::prompt_leader(&pass.layout)?;
+                    crate::harness::lanes::admit_launch_worktree_name(
+                        &workspace,
+                        &machine_config.agents.worktree,
+                        &projection.agents,
+                        request.worktree.as_deref(),
+                    )?;
+                    let admission = if start_gate::should_gate(start_class) {
+                        let groups = start_gate::group_seat_kinds(
+                            pass.seats.iter().map(|seat| &seat.cell.kind),
+                        );
+                        if groups.is_empty() {
+                            None
+                        } else {
+                            let checkout = start_gate::existing_checkout(
+                                cwd.as_deref().or(args.workflow_base.as_deref()),
+                                &workspace,
+                                &machine_config.agents.worktree,
+                                worktree_name.as_deref(),
+                            )?;
+                            Some(start_gate::MachineAdmission { checkout, groups })
+                        }
+                    } else {
+                        None
+                    };
+                    Ok((leader_index, admission))
+                })();
+                match post_pass {
+                    Ok((leader_index, admission)) => Ok(start_gate::AttemptStep::Ready {
+                        value: (pass, leader_index, projection),
+                        admission,
+                        traces,
+                    }),
+                    Err(err) => Err(start_gate::AttemptError::with_traces(err, traces)),
+                }
             },
         )?;
         for notice in &pass.change_notices {
@@ -606,6 +639,20 @@ pub(super) fn prepare(
         } else {
             crate::config::effective::ProfileScope::Agents
         };
+        let origin = middleware::LaunchOriginContext::resolve(
+            starter,
+            request.workflow_step.as_ref(),
+            request.loop_task.as_deref(),
+            fire_env.as_ref(),
+            has_loop_fire,
+            caller.is_some(),
+        );
+        let mut mw_logger = middleware::AttemptMiddlewareLogger::new(
+            store.paths().workspace_id.clone(),
+            workspace.project_root.clone(),
+            origin.as_str(),
+            None,
+        );
         let mut initial_projection = Some(projection);
         let (
             (resolved, deadline_ladder, accepted_seat, change_notice, projection, typed_team_name),
@@ -615,6 +662,7 @@ pub(super) fn prepare(
             &gate_ctx,
             interaction,
             clock,
+            &mut mw_logger,
             |attempt_now, interaction| {
                 let projection = match initial_projection.take() {
                     Some(projection) => projection,
@@ -630,7 +678,8 @@ pub(super) fn prepare(
                     .filter(|_| request.subagent)
                     .map(|caller| hydrate_subagent_parent(&store, caller))
                     .transpose()?;
-                let chain = middleware::load_launch_chain(&machine_config.middleware)?;
+                let chain = middleware::load_launch_chain(&machine_config.middleware)
+                    .map_err(start_gate::AttemptError::load)?;
                 let facts = seat_resolver::ResolveFacts::read(
                     store.runtime_paths(),
                     store.paths(),
@@ -664,11 +713,7 @@ pub(super) fn prepare(
                 let ctx_input = middleware::build_launch_ctx_input(
                     &chain,
                     middleware::LaunchCtxParams {
-                        starter,
-                        workflow_pin: request.workflow_step.as_ref(),
-                        loop_task: request.loop_task.as_deref(),
-                        fire_env: fire_env.as_ref(),
-                        has_loop_fire,
+                        origin: &origin,
                         caller: plan_caller,
                         paths: middleware::LaunchCtxPaths::Pending {
                             cwd: cwd.as_deref(),
@@ -705,7 +750,7 @@ pub(super) fn prepare(
                     seat_role.as_deref(),
                     base_request.profile.as_deref(),
                 );
-                let outcome = middleware::evaluate_seat(
+                let report = middleware::evaluate_seat(
                     &chain,
                     &label,
                     &base_request,
@@ -781,11 +826,28 @@ pub(super) fn prepare(
                         let fields = middleware::build_plan_fields(&seat);
                         Ok(((seat, deadline_ladder), fields))
                     },
-                )
-                .map_err(|err| emit_resolve_error(err, interaction))?;
+                );
+                let seat_traces: Vec<middleware::SeatTraceEntry> = report
+                    .trace
+                    .into_iter()
+                    .map(|trace| middleware::SeatTraceEntry {
+                        seat: label.clone(),
+                        trace,
+                    })
+                    .collect();
+                let outcome = report.result.map_err(|err| {
+                    start_gate::AttemptError::with_traces(
+                        emit_resolve_error(err, interaction),
+                        seat_traces.clone(),
+                    )
+                })?;
                 let ((resolved, deadline_ladder), accepted_seat, change_notice) = match outcome {
                     middleware::SeatEvalOutcome::Hold { reason, key } => {
-                        return Ok(start_gate::AttemptStep::Hold { reason, key });
+                        return Ok(start_gate::AttemptStep::Hold {
+                            reason,
+                            key,
+                            traces: seat_traces,
+                        });
                     }
                     middleware::SeatEvalOutcome::Accepted {
                         handle,
@@ -794,24 +856,27 @@ pub(super) fn prepare(
                         ..
                     } => (handle, request, change_notice),
                 };
-                if matches!(starter, Starter::Workflow) && !skip_capacity {
-                    let headroom_checkout = cwd.as_deref().unwrap_or(&workspace.project_root);
-                    super::workflow_host::check_accepted_headroom(
-                        std::slice::from_ref(&resolved),
-                        &effective,
-                        scope,
-                        headroom_checkout,
-                        store.runtime_paths(),
-                        attempt_now,
+                let post_pass = (|| -> anyhow::Result<_> {
+                    if matches!(starter, Starter::Workflow) && !skip_capacity {
+                        let headroom_checkout = cwd.as_deref().unwrap_or(&workspace.project_root);
+                        super::workflow_host::check_accepted_headroom(
+                            std::slice::from_ref(&resolved),
+                            &effective,
+                            scope,
+                            headroom_checkout,
+                            store.runtime_paths(),
+                            attempt_now,
+                        )?;
+                    }
+                    crate::harness::lanes::admit_launch_worktree_name(
+                        &workspace,
+                        &machine_config.agents.worktree,
+                        &projection.agents,
+                        request.worktree.as_deref(),
                     )?;
-                }
-                crate::harness::lanes::admit_launch_worktree_name(
-                    &workspace,
-                    &machine_config.agents.worktree,
-                    &projection.agents,
-                    request.worktree.as_deref(),
-                )?;
-                let admission = if start_gate::should_gate(start_class) {
+                    if !start_gate::should_gate(start_class) {
+                        return Ok(None);
+                    }
                     let groups = vec![(resolved.cell.kind.clone(), 1)];
                     let checkout = start_gate::existing_checkout(
                         cwd.as_deref(),
@@ -819,26 +884,30 @@ pub(super) fn prepare(
                         &machine_config.agents.worktree,
                         worktree_name.as_deref(),
                     )?;
-                    Some(start_gate::MachineAdmission { checkout, groups })
-                } else {
-                    None
-                };
-                let typed_team_name = if chain.is_empty() {
-                    resolved.team_name.clone()
-                } else {
-                    seat_team
-                };
-                Ok(start_gate::AttemptStep::Ready {
-                    value: (
-                        resolved,
-                        deadline_ladder,
-                        accepted_seat,
-                        change_notice,
-                        projection,
-                        typed_team_name,
-                    ),
-                    admission,
-                })
+                    Ok(Some(start_gate::MachineAdmission { checkout, groups }))
+                })();
+                match post_pass {
+                    Ok(admission) => {
+                        let typed_team_name = if chain.is_empty() {
+                            resolved.team_name.clone()
+                        } else {
+                            seat_team
+                        };
+                        Ok(start_gate::AttemptStep::Ready {
+                            value: (
+                                resolved,
+                                deadline_ladder,
+                                accepted_seat,
+                                change_notice,
+                                projection,
+                                typed_team_name,
+                            ),
+                            admission,
+                            traces: seat_traces,
+                        })
+                    }
+                    Err(err) => Err(start_gate::AttemptError::with_traces(err, seat_traces)),
+                }
             },
         )?;
         if let Some(notice) = &change_notice {

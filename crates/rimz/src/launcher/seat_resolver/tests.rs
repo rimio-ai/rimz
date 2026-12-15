@@ -3329,14 +3329,18 @@ fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
         &machine.middleware.launch,
     )
     .unwrap();
+    let origin = super::super::middleware::LaunchOriginContext::resolve(
+        super::super::Starter::Human,
+        None,
+        None,
+        None,
+        false,
+        false,
+    );
     let ctx_input = super::super::middleware::build_launch_ctx_input(
         &chain,
         super::super::middleware::LaunchCtxParams {
-            starter: super::super::Starter::Human,
-            workflow_pin: None,
-            loop_task: None,
-            fire_env: None,
-            has_loop_fire: false,
+            origin: &origin,
             caller: None,
             paths: super::super::middleware::LaunchCtxPaths::Pending {
                 cwd: Some(&repo_root),
@@ -3382,7 +3386,7 @@ fn team_layout_cell_effort_rewrite_preserves_owning_team_lookup_scope() {
             &chain,
             ctx_input.as_ref(),
         )
-        .unwrap_or_else(|err| panic!("{team_spec} failed: {err:#}"));
+        .unwrap_or_else(|err| panic!("{team_spec} failed: {:#}", err.error));
         let LayoutPassOutcome::Ready(pass) = outcome else {
             panic!("{team_spec} unexpectedly held");
         };
@@ -3463,14 +3467,18 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
         &machine.middleware.launch,
     )
     .unwrap();
+    let origin = super::super::middleware::LaunchOriginContext::resolve(
+        super::super::Starter::Human,
+        None,
+        None,
+        None,
+        false,
+        false,
+    );
     let ctx_input = super::super::middleware::build_launch_ctx_input(
         &chain,
         super::super::middleware::LaunchCtxParams {
-            starter: super::super::Starter::Human,
-            workflow_pin: None,
-            loop_task: None,
-            fire_env: None,
-            has_loop_fire: false,
+            origin: &origin,
             caller: None,
             paths: super::super::middleware::LaunchCtxPaths::Pending {
                 cwd: Some(&repo_root),
@@ -3525,7 +3533,7 @@ fn one_seat_profile_rewrite_updates_qualified_spec_and_inferred_lane_in_both_dir
             &chain,
             ctx_input.as_ref(),
         )
-        .unwrap_or_else(|err| panic!("{spec} failed: {err:#}"));
+        .unwrap_or_else(|err| panic!("{spec} failed: {:#}", err.error));
         let LayoutPassOutcome::Ready(pass) = outcome else {
             panic!("{spec} unexpectedly held");
         };
