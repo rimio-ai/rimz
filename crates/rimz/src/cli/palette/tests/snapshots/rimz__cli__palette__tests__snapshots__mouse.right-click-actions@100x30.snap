@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands   ? Keys                                                    rimz-7552
+ @level-kernel › actions█                                                                         7
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ ACTIONS for @level-kernel                                │ Go to pane
+▶  Go to pane                                      #main  │ Focuses @level-kernel's pane and closes
+   New agent here                   main · room checkout  │ the palette.
+   Show                                       shown here  │ ───────────────────────────────────────
+   Logs                                  last 40 entries  │   status  ? waiting 4m · permission · …
+   Compact                                                │           Bash: cargo xtask check --all
+   Restart                       same session, same pane  │   where   #main · branch main
+   Stop                                  closes its pane  │   model   Opus 5.5 · high
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz pane focus @level-kernel                                             ⏎ go to pane  esc back

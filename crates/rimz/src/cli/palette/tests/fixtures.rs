@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use rimz::address::{AddressContext, ChannelOrigin, closed};
@@ -43,6 +45,7 @@ use crate::cli::agents_cmd::draft::{
 use crate::cli::complete::Candidate as CompleteCandidate;
 use crate::cli::palette::actions::{CardPlace, load_team_seats};
 use crate::cli::palette::command_form::{CommandPickerKind, CompleterLoadState};
+use crate::cli::palette::commands::CommandCatalogCache;
 use crate::cli::palette::keys::KeysData;
 use crate::cli::palette::launch::{
     ContinueFocusTarget, ContinueReason, ContinueReport, ContinueRunKind, ContinueSeatOutcome,
@@ -50,10 +53,11 @@ use crate::cli::palette::launch::{
     Tree, classify_continue_reason, load_teams,
 };
 use crate::cli::palette::model::{
-    Candidate, ClosedRow, ClosedState, InputMode, KeyOutcome, LaunchChildOutcome, PaletteState,
-    PreviewApplyOutcome, RevalidationDecision, RowAgeClock, candidates, rest_inbox_key,
-    room_roster_with_root_at, status_head_from_str,
+    AskChoice, Candidate, CatalogLoadApply, ClosedRow, ClosedState, InputMode, KeyOutcome,
+    LaunchChildOutcome, PaletteState, PreviewApplyOutcome, RevalidationDecision, RoomRoster,
+    RowAgeClock, candidates, rest_inbox_key, room_roster_with_root_at, status_head_from_str,
 };
+use crate::cli::palette::mouse::{HitTarget, RowHitId};
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
 use crate::cli::palette::output::{ActOutcome, OutputStatus, format_act_failure_notice};
 use crate::cli::palette::plan::ExplainPlan;
@@ -1447,6 +1451,114 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         isolated_home: false,
         build: build_agents_populated,
     },
+    PaletteFixture {
+        name: "mouse.click-select",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_mouse_click_select,
+    },
+    PaletteFixture {
+        name: "mouse.click-header",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_click_header,
+    },
+    PaletteFixture {
+        name: "mouse.wheel-down",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_mouse_wheel_down,
+    },
+    PaletteFixture {
+        name: "mouse.wheel-details",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_wheel_details,
+    },
+    PaletteFixture {
+        name: "mouse.tab-commands",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_mouse_tab_commands,
+    },
+    PaletteFixture {
+        name: "mouse.tab-return-new",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_tab_return_new,
+    },
+    PaletteFixture {
+        name: "mouse.picker-click-preview",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_mouse_picker_click_preview,
+    },
+    PaletteFixture {
+        name: "mouse.breadcrumb-back",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        isolated_home: false,
+        build: build_mouse_breadcrumb_back,
+    },
+    PaletteFixture {
+        name: "mouse.right-click-actions",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_right_click_actions,
+    },
+    PaletteFixture {
+        name: "mouse.flags-toggle",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_mouse_flags_toggle,
+    },
+    PaletteFixture {
+        name: "mouse.output-running-click",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_output_running_click,
+    },
+    PaletteFixture {
+        name: "mouse.act-running",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_mouse_act_running,
+    },
+    PaletteFixture {
+        name: "mouse.asks-guard",
+        sizes: &[FixtureSize::L],
+        isolated_home: true,
+        build: build_mouse_asks_guard,
+    },
+    PaletteFixture {
+        name: "mouse.stale-refresh",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_stale_refresh,
+    },
+    PaletteFixture {
+        name: "mouse.keys-row",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_keys_row,
+    },
+    PaletteFixture {
+        name: "mouse.too-small",
+        sizes: &[FixtureSize::TooSmall],
+        isolated_home: false,
+        build: build_mouse_too_small,
+    },
+    PaletteFixture {
+        name: "mouse.keys-excluded-custom",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_keys_excluded_custom,
+    },
+    PaletteFixture {
+        name: "mouse.catalog-late",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_catalog_late,
+    },
 ];
 
 #[derive(Serialize, Deserialize)]
@@ -1691,6 +1803,160 @@ pub(crate) fn render_state_buffer_at(
         .unwrap();
     state.commit_frame_hits(outcome.hits, now, user_input);
     terminal.backend().buffer().clone()
+}
+
+pub(crate) fn find_text_cell_on_row(buf: &Buffer, y: u16, needle: &str) -> Option<(u16, u16)> {
+    let mut x_for_byte: Vec<(usize, u16)> = Vec::new();
+    let mut line = String::new();
+    for x in 0..buf.area.width {
+        let sym = buf[(x, y)].symbol();
+        if !sym.is_empty() {
+            x_for_byte.push((line.len(), x));
+            line.push_str(sym);
+        }
+    }
+    let byte_idx = line.find(needle)?;
+    let &(_, col) = x_for_byte.iter().find(|&&(b, _)| b == byte_idx)?;
+    Some((col, y))
+}
+
+pub(crate) fn find_text_cell(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
+    (0..buf.area.height).find_map(|y| find_text_cell_on_row(buf, y, needle))
+}
+
+pub(crate) fn mouse_event(
+    kind: MouseEventKind,
+    column: u16,
+    row: u16,
+    modifiers: KeyModifiers,
+) -> Event {
+    Event::Mouse(MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers,
+    })
+}
+
+pub(crate) fn click_at(
+    state: &mut PaletteState,
+    x: u16,
+    y: u16,
+    now: Instant,
+) -> Option<KeyOutcome> {
+    state.handle_event(
+        mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            y,
+            KeyModifiers::NONE,
+        ),
+        10,
+        Some(now),
+    )
+}
+
+pub(crate) fn right_click_at(
+    state: &mut PaletteState,
+    x: u16,
+    y: u16,
+    now: Instant,
+) -> Option<KeyOutcome> {
+    state.handle_event(
+        mouse_event(
+            MouseEventKind::Down(MouseButton::Right),
+            x,
+            y,
+            KeyModifiers::NONE,
+        ),
+        10,
+        Some(now),
+    )
+}
+
+pub(crate) fn wheel_at(
+    state: &mut PaletteState,
+    x: u16,
+    y: u16,
+    down: bool,
+    now: Instant,
+) -> Option<KeyOutcome> {
+    let kind = if down {
+        MouseEventKind::ScrollDown
+    } else {
+        MouseEventKind::ScrollUp
+    };
+    state.handle_event(mouse_event(kind, x, y, KeyModifiers::NONE), 10, Some(now))
+}
+
+pub(crate) fn click_text(
+    state: &mut PaletteState,
+    width: u16,
+    height: u16,
+    needle: &str,
+    now: Instant,
+) -> Option<KeyOutcome> {
+    let buf = render_state_buffer_at(state, width, height, true, Some(now), false);
+    let (x, y) = find_text_cell(&buf, needle).unwrap_or_else(|| {
+        panic!("click_text could not find {needle:?} in {width}x{height} frame")
+    });
+    let outcome = click_at(state, x, y, now);
+    if outcome.is_some() {
+        let _ = render_state_buffer_at(state, width, height, true, Some(now), true);
+    }
+    outcome
+}
+
+pub(crate) fn double_click_text(
+    state: &mut PaletteState,
+    width: u16,
+    height: u16,
+    needle: &str,
+    now: Instant,
+) -> Option<KeyOutcome> {
+    let buf = render_state_buffer_at(state, width, height, true, Some(now), false);
+    let (x, y) = find_text_cell(&buf, needle).unwrap_or_else(|| {
+        panic!("double_click_text could not find {needle:?} in {width}x{height} frame")
+    });
+    let first = click_at(state, x, y, now);
+    if first.is_some() {
+        let _ = render_state_buffer_at(state, width, height, true, Some(now), true);
+    }
+    let second_at = now + Duration::from_millis(120);
+    let outcome = click_at(state, x, y, second_at);
+    if outcome.is_some() {
+        let _ = render_state_buffer_at(state, width, height, true, Some(second_at), true);
+    }
+    outcome
+}
+
+pub(crate) fn right_click_text(
+    state: &mut PaletteState,
+    width: u16,
+    height: u16,
+    needle: &str,
+    now: Instant,
+) -> Option<KeyOutcome> {
+    let buf = render_state_buffer_at(state, width, height, true, Some(now), false);
+    let (x, y) = find_text_cell(&buf, needle).unwrap_or_else(|| {
+        panic!("right_click_text could not find {needle:?} in {width}x{height} frame")
+    });
+    let outcome = right_click_at(state, x, y, now);
+    if outcome.is_some() {
+        let _ = render_state_buffer_at(state, width, height, true, Some(now), true);
+    }
+    outcome
+}
+
+pub(crate) fn refresh_with(
+    state: &mut PaletteState,
+    roster: RoomRoster,
+    width: u16,
+    height: u16,
+    now: Instant,
+) -> Buffer {
+    state.refresh_room_at(roster, true, inbox_fixture_now());
+    render_state_buffer_at(state, width, height, true, Some(now), false)
 }
 
 pub(crate) fn buffer_text(buffer: &Buffer) -> String {
@@ -7281,5 +7547,489 @@ fn build_plan_view_team() -> PaletteState {
         serde_json::from_str(include_str!("fixtures/plan_view_team_explain.json"))
             .expect("plan_view_team explain JSON must deserialize");
     state.set_plan_loaded_team_for_test(plans, t0);
+    state
+}
+
+fn build_mouse_click_select() -> PaletteState {
+    let mut state = build_agents_inbox();
+    let t0 = Instant::now();
+    assert_eq!(
+        click_text(&mut state, 100, 30, "@witty-lens", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.entries()[state.selected].id, "witty-lens");
+    state
+}
+
+fn build_mouse_click_header() -> PaletteState {
+    let mut state = build_agents_populated();
+    let t0 = Instant::now();
+    let before = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    let (hx, hy) = find_text_cell(&before, "NEEDS YOU").expect("NEEDS YOU header");
+    assert_eq!(click_at(&mut state, hx, hy, t0), None);
+    assert_eq!(
+        click_at(&mut state, 10, 26, t0 + Duration::from_millis(50)),
+        None
+    );
+    let after = render_state_buffer_at(
+        &mut state,
+        100,
+        30,
+        true,
+        Some(t0 + Duration::from_millis(100)),
+        false,
+    );
+    assert_eq!(buffer_text(&after), buffer_text(&before));
+    state
+}
+
+fn build_mouse_wheel_down() -> PaletteState {
+    let mut state = build_agents_inbox();
+    let t0 = Instant::now();
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    for step in 0..3u64 {
+        assert_eq!(
+            wheel_at(
+                &mut state,
+                10,
+                6,
+                true,
+                t0 + Duration::from_millis(step * 40)
+            ),
+            Some(KeyOutcome::Continue)
+        );
+    }
+    assert_eq!(state.entries()[state.selected].id, "sure-vista");
+    state
+}
+
+fn build_mouse_wheel_details() -> PaletteState {
+    let mut state = build_agents_inbox();
+    let t0 = Instant::now();
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    for step in 0..3u64 {
+        assert_eq!(
+            wheel_at(
+                &mut state,
+                75,
+                10,
+                true,
+                t0 + Duration::from_millis(step * 40)
+            ),
+            Some(KeyOutcome::Continue)
+        );
+    }
+    let mut expected = build_mouse_wheel_down();
+    assert_eq!(
+        buffer_text(&render_state_buffer(&mut state, 100, 30, true)),
+        buffer_text(&render_state_buffer(&mut expected, 100, 30, true))
+    );
+    state
+}
+
+fn build_mouse_tab_commands() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = build_agents_inbox();
+    state.with_settings(fixture_settings_values(true));
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
+    let t0 = Instant::now();
+    assert_eq!(
+        click_text(&mut state, 100, 30, "@witty-lens", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        click_text(
+            &mut state,
+            100,
+            30,
+            "> Commands",
+            t0 + Duration::from_millis(100),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Commands);
+    state
+}
+
+fn build_mouse_tab_return_new() -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default());
+    type_chars(&mut state, "brain --model neon");
+    let t0 = Instant::now();
+    assert_eq!(
+        click_text(&mut state, 100, 30, "Agents", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Cards);
+    assert_eq!(
+        click_text(
+            &mut state,
+            100,
+            30,
+            "+ New",
+            t0 + Duration::from_millis(100),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::New);
+    assert_eq!(state.query, "+brain --model neon");
+    state
+}
+
+fn build_mouse_picker_click_preview() -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default());
+    type_chars(&mut state, "brain");
+    press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+    let t0 = Instant::now();
+    assert_eq!(
+        click_text(&mut state, 100, 30, "neon", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.active_form_field().is_some());
+    state
+}
+
+fn build_mouse_breadcrumb_back() -> PaletteState {
+    let mut state = build_mouse_picker_click_preview();
+    let t0 = Instant::now();
+    assert_eq!(
+        click_text(&mut state, 100, 30, "+ brain", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.active_form_field().is_none());
+    assert_eq!(state.query, "+brain");
+    state
+}
+
+fn build_mouse_right_click_actions() -> PaletteState {
+    let mut state = build_agents_inbox();
+    let t0 = Instant::now();
+    assert_eq!(
+        right_click_text(&mut state, 100, 30, "@level-kernel", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.card_actions().is_some());
+    state
+}
+
+fn build_mouse_flags_toggle() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = commands_state_m5(
+        Some(pane(2)),
+        fixture_command_history(now),
+        fixture_commands_keymap(),
+    );
+    type_chars(&mut state, "stats");
+    for _ in 0..8 {
+        press_key(&mut state, KeyCode::Tab, KeyModifiers::NONE);
+        if state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::Flags))
+        {
+            break;
+        }
+    }
+    assert!(
+        state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::Flags))
+    );
+    let t0 = Instant::now();
+    assert_eq!(
+        click_text(&mut state, 60, 16, "--json", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.query.contains("--json"));
+    assert_eq!(
+        click_text(
+            &mut state,
+            60,
+            16,
+            "--json",
+            t0 + Duration::from_millis(100),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(!state.query.contains("--json"));
+    assert!(
+        state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::Flags))
+    );
+    state
+}
+
+fn build_mouse_output_running_click() -> PaletteState {
+    let mut state = build_output_running();
+    let t0 = Instant::now();
+    let before = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    let (ax, ay) = find_text_cell(&before, "Agents").expect("Agents tab");
+    assert_eq!(click_at(&mut state, ax, ay, t0), None);
+    let (bx, by) = find_text_cell(&before, "> agents logs").expect("output breadcrumb");
+    assert_eq!(
+        click_at(&mut state, bx, by, t0 + Duration::from_millis(50)),
+        None
+    );
+    let after = render_state_buffer_at(
+        &mut state,
+        100,
+        30,
+        true,
+        Some(t0 + Duration::from_millis(100)),
+        false,
+    );
+    assert_eq!(buffer_text(&after), buffer_text(&before));
+    state
+}
+
+fn build_mouse_act_running() -> PaletteState {
+    let mut state = build_commands_act_running();
+    let t0 = Instant::now();
+    let before = render_state_buffer_at(&mut state, 60, 16, true, Some(t0), false);
+    let (rx, ry) = find_text_cell(&before, "agents show").expect("agents show row");
+    assert_eq!(click_at(&mut state, rx, ry, t0), None);
+    assert_eq!(
+        wheel_at(&mut state, rx, ry, true, t0 + Duration::from_millis(50)),
+        None
+    );
+    let after = render_state_buffer_at(
+        &mut state,
+        60,
+        16,
+        true,
+        Some(t0 + Duration::from_millis(100)),
+        false,
+    );
+    assert_eq!(buffer_text(&after), buffer_text(&before));
+    state
+}
+
+fn build_mouse_asks_guard() -> PaletteState {
+    let mut state = build_new_where_not_managed();
+    let t0 = Instant::now();
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), true);
+    let form_hit = state
+        .frame_hits()
+        .form_rows
+        .first()
+        .expect("New form row before ask")
+        .clone();
+    let args = begin_fixture_launch(&mut state);
+    let ask = replay_channel_ask(|interaction| {
+        interaction
+            .unmanaged_checkout(
+                "old-spike",
+                Path::new("/workspace/rimz-worktrees/old-spike"),
+            )
+            .expect("unmanaged checkout ask")
+    });
+    let t1 = t0 + Duration::from_secs(1);
+    state.open_launch_ask_at(ask, &args, Some(t1));
+    let buf_ask = render_state_buffer_at(&mut state, 100, 30, true, Some(t1), false);
+    assert_eq!(
+        click_at(
+            &mut state,
+            form_hit.columns.start,
+            form_hit.rows.start,
+            t1 + Duration::from_millis(100),
+        ),
+        None
+    );
+    let (yx, yy) = find_text_cell(&buf_ask, "yes, enter old-spike").expect("yes ask row");
+    assert_eq!(
+        click_at(&mut state, yx, yy, t1 + Duration::from_millis(150)),
+        None
+    );
+    assert_eq!(
+        state.launch_ask().expect("active launch ask").selected,
+        AskChoice::Decline
+    );
+    assert_eq!(
+        click_at(&mut state, yx, yy, t1 + Duration::from_millis(450)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(
+        state.launch_ask().expect("active launch ask").selected,
+        AskChoice::Accept
+    );
+    state
+}
+
+fn build_mouse_stale_refresh() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = build_agents_inbox();
+    let t0 = Instant::now();
+    let before = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    let (ox, oy) = find_text_cell(&before, "@witty-lens").expect("old third row @witty-lens");
+    assert_eq!(
+        state.frame_hits().hit_at(ox, oy),
+        Some(HitTarget::Row(RowHitId::Entry("witty-lens".to_owned())))
+    );
+
+    let mut updated_snap = inbox_room_snapshot(now);
+    let root = PathBuf::from("/workspace/main");
+    let (mut fresh_row, mut fresh_agent) = inbox_fixture_agent(
+        "fresh-ask",
+        20,
+        "claude",
+        "fresh-ask",
+        AgentStatus::Waiting,
+        true,
+        inbox_mins_ago(now, 15),
+        AgentCard {
+            ask_detail: Some("Bash: git status".to_owned()),
+            description: Some("deploy check".to_owned()),
+            model: Some("Opus 5.5".to_owned()),
+            effort: Some("high".to_owned()),
+            registered_at: Some(inbox_mins_ago(now, 20)),
+            ..Default::default()
+        },
+    );
+    fresh_row.worktree_branch = Some("main".to_owned());
+    fresh_agent.worktree_path = Some(root.display().to_string());
+    fresh_agent.open_ask = Some(OpenAsk {
+        id: AskId::new(),
+        kind: AskKind::Permission,
+        detail: Some("Bash: git status".to_owned()),
+        extra_questions: 0,
+        native_key: None,
+        granted_mode: None,
+        since: inbox_mins_ago(now, 15),
+    });
+    if let Some(pane_ref) = fresh_agent.pane.as_ref() {
+        Arc::make_mut(&mut updated_snap.agent_panes).push(rimz::store::snapshot::PaneAgent {
+            checkout: fresh_agent.lane_checkout().map(ToOwned::to_owned),
+            root_lane: fresh_agent.in_trunk(),
+            lane: fresh_agent.lane.clone(),
+            kind: fresh_agent.kind.clone(),
+            kind_ordinal: fresh_agent.kind_ordinal,
+            name: fresh_agent.name.clone(),
+            name_explicit: fresh_agent.name_explicit,
+            profile: fresh_agent.profile.clone(),
+            role: fresh_agent.role.clone(),
+            channel: fresh_agent.channel.clone(),
+            agent_id: Some(fresh_agent.agent_id.clone()),
+            pane_id: pane_ref.pane_id.clone(),
+            pane_pid: None,
+            worktree_path: fresh_agent.worktree_path.clone(),
+            worktree_branch: fresh_agent.worktree_branch.clone(),
+        });
+    }
+    Arc::make_mut(&mut updated_snap.agents).push(fresh_agent);
+    if let Some(root_group) = Arc::make_mut(&mut updated_snap.worktree_groups)
+        .iter_mut()
+        .find(|group| group.key == "root")
+    {
+        Arc::make_mut(&mut root_group.rows).push(fresh_row);
+    }
+
+    let t1 = t0 + Duration::from_secs(1);
+    let roster = room_roster_with_root_at(&updated_snap, updated_snap.project_root.as_deref(), now);
+    let _ = refresh_with(&mut state, roster, 100, 30, t1);
+    assert_eq!(
+        state.frame_hits().hit_at(ox, oy),
+        Some(HitTarget::Row(RowHitId::Entry("level-kernel".to_owned())))
+    );
+    assert_eq!(
+        click_at(&mut state, ox, oy, t1 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.entries()[state.selected].id, "witty-lens");
+    state
+}
+
+fn build_mouse_keys_row() -> PaletteState {
+    let now = inbox_fixture_now();
+    let snap = inbox_room_snapshot(now);
+    let mut state = build_keys_list();
+    state.refresh_room_at(
+        room_roster_with_root_at(&snap, snap.project_root.as_deref(), now),
+        true,
+        now,
+    );
+    state.with_command_keymap(fixture_commands_keymap());
+    state.with_command_history(fixture_command_history(now));
+    let t0 = Instant::now();
+    assert_eq!(
+        double_click_text(&mut state, 100, 30, "Commands palette", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Commands);
+    state
+}
+
+fn build_mouse_too_small() -> PaletteState {
+    let mut state = build_agents_populated();
+    let t0 = Instant::now();
+    let before = render_state_buffer_at(&mut state, 30, 6, true, Some(t0), false);
+    assert!(state.frame_hits().is_empty());
+    assert_eq!(click_at(&mut state, 5, 2, t0), None);
+    let after = render_state_buffer_at(
+        &mut state,
+        30,
+        6,
+        true,
+        Some(t0 + Duration::from_millis(50)),
+        false,
+    );
+    assert_eq!(buffer_text(&after), buffer_text(&before));
+    state
+}
+
+fn build_mouse_keys_excluded_custom() -> PaletteState {
+    let mut state = build_keys_custom_excluded();
+    let t0 = Instant::now();
+    let before = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    assert_eq!(double_click_text(&mut state, 100, 30, "Alt+y", t0), None);
+    assert_eq!(state.mode(), Mode::Keys);
+    let after = render_state_buffer_at(
+        &mut state,
+        100,
+        30,
+        true,
+        Some(t0 + Duration::from_millis(200)),
+        false,
+    );
+    assert_eq!(buffer_text(&after), buffer_text(&before));
+    state
+}
+
+fn build_mouse_catalog_late() -> PaletteState {
+    let now = inbox_fixture_now();
+    let mut state = PaletteState::new(Mode::Commands, None, SESSION);
+    state.defer_catalog_load();
+    state.with_settings(fixture_settings_values(false));
+    state.with_command_history(fixture_command_history(now));
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.ensure_commands_loaded(now);
+    let t0 = Instant::now();
+    let before = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    let (sx, sy) = find_text_cell(&before, "Theme style").expect("pre-catalog Theme style row");
+    assert_eq!(
+        state.frame_hits().hit_at(sx, sy),
+        Some(HitTarget::Row(RowHitId::Entry(
+            "setting:theme.style".to_owned()
+        )))
+    );
+    let cache = Arc::new(CommandCatalogCache::build(fixture_commands_keymap()));
+    let keys = Arc::new(KeysData::from_machine(&MachineConfig::default()));
+    let generation = state.keys_generation();
+    assert!(matches!(
+        state.finish_catalog_load(cache, keys, generation),
+        CatalogLoadApply::Applied { dirty: true }
+    ));
+    let t1 = t0 + Duration::from_secs(1);
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t1), false);
+    assert_ne!(
+        state.frame_hits().hit_at(sx, sy),
+        Some(HitTarget::Row(RowHitId::Entry(
+            "setting:theme.style".to_owned()
+        )))
+    );
+    assert_eq!(
+        click_at(&mut state, sx, sy, t1 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.entries()[state.selected].id, "setting:theme.style");
     state
 }
