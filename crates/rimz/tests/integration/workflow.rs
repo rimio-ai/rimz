@@ -3827,6 +3827,185 @@ fn repo_workflow_escaping_symlink_refuses_before_and_after_grant() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn repo_workflow_escaping_entry_symlinks_refused_across_trust_and_workflow_commands() {
+    use std::os::unix::fs::symlink;
+
+    let env = room();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_js = outside.path().join("evil.js");
+    let outside_toml = outside.path().join("legacy.toml");
+    fs::write(
+        &outside_js,
+        workflow_script(
+            "evil",
+            "Outside secret description",
+            Some("{ secret_key: string }"),
+            "return 'outside-run'",
+        ),
+    )
+    .unwrap();
+    fs::write(&outside_toml, "name = 'legacy_evil'\n").unwrap();
+
+    install(&env, "evil", "return 'home-fallback'");
+    install_repo_workflow(
+        &env.project_root,
+        "good",
+        &workflow_script(
+            "good",
+            "Good repo workflow",
+            None,
+            "try {\n\
+               await schedule({ name: 'sched-evil', trigger: 'at', value: '5m', tool: 'workflow', arguments: { name: 'evil' } })\n\
+               return { booked: true }\n\
+             } catch (e) {\n\
+               return { cause: e.cause, reason: e.reason }\n\
+             }",
+        ),
+    );
+
+    let evil_dir = env.project_root.join(".rimz/workflows/evil");
+    let legacy_dir = env.project_root.join(".rimz/workflows/legacy_evil");
+    fs::create_dir_all(&evil_dir).unwrap();
+    fs::create_dir_all(&legacy_dir).unwrap();
+    symlink(&outside_js, evil_dir.join("workflow.js")).unwrap();
+    symlink(&outside_toml, legacy_dir.join("workflow.toml")).unwrap();
+
+    let status = command(&env, &["trust", "status", "--json"]);
+    assert!(status.status.success(), "{}", text(&status));
+    let status_json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let item_ids: Vec<&str> = status_json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(item_ids, vec!["workflow:good"], "{status_json:#}");
+    assert_eq!(status_json["workflows"], json!(["good"]), "{status_json:#}");
+    let warnings: Vec<&str> = status_json["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("evil/workflow.js") && w.contains("links outside"))
+            && warnings
+                .iter()
+                .any(|w| w.contains("legacy_evil/workflow.toml") && w.contains("links outside")),
+        "expected refusal warnings for both entry links: {warnings:#?}"
+    );
+
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+    let after_grant = command(&env, &["trust", "status", "--json"]);
+    assert!(after_grant.status.success(), "{}", text(&after_grant));
+    let after_grant_json: Value = serde_json::from_slice(&after_grant.stdout).unwrap();
+    let granted_ids: Vec<&str> = after_grant_json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert_eq!(granted_ids, vec!["workflow:good"], "{after_grant_json:#}");
+
+    let catalog = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(catalog.status.success(), "{}", text(&catalog));
+    let rows: Value = serde_json::from_slice(&catalog.stdout).unwrap();
+    let evil_row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "evil")
+        .expect("evil catalog row");
+    assert_eq!(evil_row["origin"], "repo", "{evil_row:#}");
+    assert_eq!(evil_row["overrides_home"], true, "{evil_row:#}");
+    assert!(evil_row.get("repo_held").is_none(), "{evil_row:#}");
+    assert!(
+        evil_row["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("evil/workflow.js")
+                && msg.contains("links outside")
+                && !msg.contains("Outside secret")),
+        "{evil_row:#}"
+    );
+    let legacy_row = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "legacy_evil")
+        .expect("legacy_evil catalog row");
+    assert_eq!(legacy_row["origin"], "repo", "{legacy_row:#}");
+    assert!(
+        legacy_row["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("legacy_evil/workflow.toml")
+                && msg.contains("links outside")
+                && !msg.contains("table-format")),
+        "{legacy_row:#}"
+    );
+
+    for name in ["evil", "legacy_evil"] {
+        let val = command(&env, &["workflow", "validate", name]);
+        let val_out = text(&val);
+        assert!(
+            !val.status.success()
+                && val_out.contains("links outside")
+                && !val_out.contains("Outside secret")
+                && !val_out.contains("table-format"),
+            "workflow validate {name} must refuse: {val_out}"
+        );
+    }
+
+    let loop_add = command(
+        &env,
+        &[
+            "loop",
+            "add",
+            "evil-loop",
+            "--cron",
+            "0 * * * *",
+            "--workflow",
+            "evil",
+        ],
+    );
+    let loop_out = text(&loop_add);
+    assert!(
+        !loop_add.status.success()
+            && loop_out.contains("links outside")
+            && !loop_out.contains("secret_key"),
+        "loop add --workflow evil must refuse without reading outside args: {loop_out}"
+    );
+
+    for name in ["evil", "legacy_evil"] {
+        let run = command(&env, &["workflow", "run", name]);
+        let run_out = text(&run);
+        assert!(
+            !run.status.success() && run_out.contains("links outside"),
+            "workflow run {name} must refuse: {run_out}"
+        );
+    }
+    assert_eq!(homes(&env), 0, "refused starts must write no run home");
+
+    let sched_run = start(&env, "good");
+    let (code, waited) = wait(&env, &sched_run, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    let shown = show(&env, &sched_run);
+    let result = &shown["record"]["ended"]["ending"]["result"];
+    assert_eq!(result["cause"], "invalid", "{shown:#}");
+    assert!(
+        result["reason"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("evil/workflow.js")
+                && msg.contains("links outside")
+                && !msg.contains("secret_key")),
+        "schedule booking evil must refuse without reading outside args: {shown:#}"
+    );
+}
+
 #[test]
 fn repo_workflow_validate_refuses_embedded_definition_reaching_held_repo_item() {
     let env = room();

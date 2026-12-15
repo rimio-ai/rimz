@@ -427,6 +427,84 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn escaping_and_dangling_repo_workflow_entry_symlinks_refuse_without_stepping_aside() {
+        use std::os::unix::fs::symlink;
+
+        enum Case {
+            EscapingJs,
+            DanglingJs,
+            EscapingToml,
+            EscapingTomlBesideValidJs,
+        }
+
+        let mut results = Vec::new();
+        for (label, case) in [
+            ("escaping_js", Case::EscapingJs),
+            ("dangling_js", Case::DanglingJs),
+            ("escaping_toml", Case::EscapingToml),
+            ("escaping_toml_beside_js", Case::EscapingTomlBesideValidJs),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let project = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            write_workflow(&home.path().join("workflows/ship"), "home-ship");
+            let outside_js = outside.path().join("evil.js");
+            let outside_toml = outside.path().join("evil.toml");
+            std::fs::write(&outside_js, "export default () => 'outside';\n").unwrap();
+            std::fs::write(&outside_toml, "name = 'outside'\n").unwrap();
+
+            let wf_dir = project.path().join(".rimz/workflows/ship");
+            std::fs::create_dir_all(&wf_dir).unwrap();
+            match case {
+                Case::EscapingJs => {
+                    symlink(&outside_js, wf_dir.join("workflow.js")).unwrap();
+                }
+                Case::DanglingJs => {
+                    symlink(
+                        outside.path().join("missing.js"),
+                        wf_dir.join("workflow.js"),
+                    )
+                    .unwrap();
+                }
+                Case::EscapingToml => {
+                    symlink(&outside_toml, wf_dir.join("workflow.toml")).unwrap();
+                }
+                Case::EscapingTomlBesideValidJs => {
+                    write_workflow(&wf_dir, "repo-ship");
+                    symlink(&outside_toml, wf_dir.join("workflow.toml")).unwrap();
+                }
+            }
+
+            let catalog =
+                InstalledWorkflowCatalog::load_with_roots(project.path(), home.path(), home.path())
+                    .unwrap();
+            let outcome = match catalog.resolve("ship") {
+                Err(WorkflowPrecedenceErr::Refused { name, reason }) => {
+                    let expected_phrase = match case {
+                        Case::DanglingJs => {
+                            "symlink does not resolve inside the workflow's directory"
+                        }
+                        _ => "links outside the workflow's directory",
+                    };
+                    (
+                        label,
+                        name == "ship" && reason.contains(expected_phrase),
+                        reason,
+                    )
+                }
+                other => (label, false, format!("{other:?}")),
+            };
+            results.push(outcome);
+        }
+
+        assert!(
+            results.iter().all(|(_, ok, _)| *ok),
+            "every escaping or dangling entry link must refuse without stepping aside to home: {results:#?}"
+        );
+    }
+
     #[test]
     fn resolve_machine_ignores_repo_entries_and_refused_dir_and_resolves_home_over_pack_and_conflicts()
      {

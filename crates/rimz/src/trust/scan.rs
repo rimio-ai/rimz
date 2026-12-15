@@ -727,27 +727,82 @@ fn scan_definition_items(
 enum WorkflowClaim {
     Claims,
     NoClaim,
+    Refused {
+        path: PathBuf,
+        link_target: PathBuf,
+        reason: String,
+    },
     Unreadable(std::io::Error),
 }
 
 fn probe_workflow_claim(dir: &Path) -> WorkflowClaim {
+    let mut claims = false;
     let mut unreadable = None;
+    let mut canon_dir = None;
     for path in [
         crate::disk::paths::workflow_spec_file(dir),
         dir.join(WORKFLOW_SCRIPT),
     ] {
-        match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => return WorkflowClaim::Claims,
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        let link_meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => {
                 unreadable.get_or_insert(err);
+                continue;
             }
+        };
+        if link_meta.file_type().is_symlink() {
+            let root = match &canon_dir {
+                Some(root) => root,
+                None => match dir.canonicalize() {
+                    Ok(root) => canon_dir.insert(root),
+                    Err(err) => {
+                        unreadable.get_or_insert(err);
+                        continue;
+                    }
+                },
+            };
+            match contained_symlink(
+                &path,
+                root,
+                SymlinkTarget::Any,
+                "the workflow's directory",
+                "repository workflows",
+            ) {
+                Ok(ContainedSymlink::Contained { target, .. }) => {
+                    match std::fs::metadata(&target) {
+                        Ok(meta) if meta.is_file() => claims = true,
+                        Ok(_) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => {
+                            unreadable.get_or_insert(err);
+                        }
+                    }
+                }
+                Ok(ContainedSymlink::Refused {
+                    link_target,
+                    reason,
+                }) => {
+                    return WorkflowClaim::Refused {
+                        path,
+                        link_target,
+                        reason,
+                    };
+                }
+                Err((_, err)) => {
+                    unreadable.get_or_insert(err);
+                }
+            }
+        } else if link_meta.is_file() {
+            claims = true;
         }
     }
-    match unreadable {
-        Some(err) => WorkflowClaim::Unreadable(err),
-        None => WorkflowClaim::NoClaim,
+    if let Some(err) = unreadable {
+        WorkflowClaim::Unreadable(err)
+    } else if claims {
+        WorkflowClaim::Claims
+    } else {
+        WorkflowClaim::NoClaim
     }
 }
 
@@ -946,6 +1001,19 @@ fn scan_workflow_items(
                 candidates.insert(name, path);
             }
             WorkflowClaim::NoClaim => {}
+            WorkflowClaim::Refused {
+                path: refused_path,
+                link_target,
+                reason,
+            } => {
+                let reported = match refused_path.strip_prefix(&probe_dir) {
+                    Ok(rel) => path.join(rel),
+                    Err(_) => refused_path,
+                };
+                let msg = format_refused_workflow_link(&reported, &link_target, &reason);
+                scanned.refused_workflows.insert(name, msg.clone());
+                scanned.warnings.push(msg);
+            }
             WorkflowClaim::Unreadable(source) => {
                 record_unreadable_workflow(scanned, name, path, &source);
             }
