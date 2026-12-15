@@ -889,6 +889,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `state.manual_compact_releases` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
 | `state.safety_outage_pauses` | no upstream surface (no retryable safety-classifier no-verdict outage error pauses a turn: [`protocol/src/codex_error_info.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/protocol/src/codex_error_info.rs)) | |
 | `state.side_question_isolated` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
+| `state.live_permission_mode` | no upstream surface ([Events](#events), [Rollout records](#rollout-records)) | |
 | `live_figures.context_fill` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `context_fill` |
 | `live_figures.context_window_size` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.compaction_point_scale` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | `context_fill` |

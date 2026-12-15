@@ -422,6 +422,15 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             &["asks.queued_questions_listed"],
         ),
         (
+            ObservationUnsupportedReason::NoLivePermissionMode,
+            "no_live_permission_mode",
+            &[
+                "codex", "amp", "copilot", "kimi", "pi", "opencode", "droid", "kiro", "qwen",
+                "hermes", "qoder", "omp", "muse", "minimax", "deepseek",
+            ],
+            &["state.live_permission_mode"],
+        ),
+        (
             ObservationUnsupportedReason::NoNativeChildLifecycle,
             "no_native_child_lifecycle",
             &["amp", "droid", "kiro", "omp", "muse", "minimax"],
@@ -603,6 +612,12 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             spec.kind
         );
         assert_eq!(
+            ObservationUnsupportedReason::NoLivePermissionMode.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::LivePermissionMode)),
+            "{} NoLivePermissionMode vs LivePermissionMode",
+            spec.kind
+        );
+        assert_eq!(
             ObservationUnsupportedReason::NoNativeChildOutcome.applies(spec, None),
             !spec.may_supply(ValueClass::SubAgent(SubAgentValue::Outcome)),
             "{} NoNativeChildOutcome vs Outcome",
@@ -633,6 +648,10 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
                 reason.id()
             );
         }
+        assert!(
+            ObservationUnsupportedReason::NoLivePermissionMode.applies(spec, None),
+            "plugin `{plugin_kind}` must read unsupported for `no_live_permission_mode`"
+        );
     }
 }
 

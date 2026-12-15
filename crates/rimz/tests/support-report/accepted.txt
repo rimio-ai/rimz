@@ -14,6 +14,7 @@ antigravity 1.5.25 element live_figures.context_fill
 antigravity 1.5.25 element live_figures.context_window_size
 antigravity 1.5.25 element live_figures.session_cache_hit
 antigravity 1.5.25 element live_figures.session_token_totals
+antigravity 1.5.25 element state.live_permission_mode
 antigravity 1.5.25 element state.prompt_shown
 antigravity 1.5.25 element state.reasoning_effort
 antigravity 1.5.25 element state.turn_ends
@@ -49,6 +50,7 @@ antigravity 1.5.29 element state.denial_vs_interrupt
 antigravity 1.5.29 element state.editing_phase
 antigravity 1.5.29 element state.follows_fresh_clear
 antigravity 1.5.29 element state.follows_same_pane_fork
+antigravity 1.5.29 element state.live_permission_mode
 antigravity 1.5.29 element state.manual_compact_starts
 antigravity 1.5.29 element state.mid_turn_description_updates
 antigravity 1.5.29 element state.model_live_switches
@@ -162,6 +164,7 @@ claude 2.1.345 element state.editing_phase
 claude 2.1.345 element state.fast_mode_live
 claude 2.1.345 element state.follows_fresh_clear
 claude 2.1.345 element state.follows_same_pane_fork
+claude 2.1.345 element state.live_permission_mode
 claude 2.1.345 element state.manual_compact_starts
 claude 2.1.345 element state.mid_turn_description_updates
 claude 2.1.345 element state.model_live_switches
@@ -399,6 +402,7 @@ grok 2.0.15 element state.compaction_finishes
 grok 2.0.15 element state.editing_phase
 grok 2.0.15 element state.follows_fresh_clear
 grok 2.0.15 element state.follows_same_pane_fork
+grok 2.0.15 element state.live_permission_mode
 grok 2.0.15 element state.manual_compact_starts
 grok 2.0.15 element state.mid_turn_description_updates
 grok 2.0.15 element state.model_live_switches

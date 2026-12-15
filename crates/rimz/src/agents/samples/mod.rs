@@ -120,6 +120,8 @@
 //!   to `AgentCard::effort`).
 //! - `thinking_enabled` (`bool`): `AgentContext::thinking_enabled`.
 //! - `fast` (`bool`): `AgentCard::fast`.
+//! - `permission_mode` ([`LivePermissionMode`](crate::agents::LivePermissionMode)):
+//!   `AgentCard::live_permission_mode()`.
 //! - `last_activity_offset_ms` (`i64`): `SidebarRow::last_activity - clock_epoch` in milliseconds.
 //! - `registered_at_offset_ms` (`i64`): `AgentCard::registered_at - clock_epoch` in milliseconds.
 //! - `reported_context_window` (`{ size, capacity }`): adapter-reported window size from
@@ -1189,6 +1191,8 @@ pub(crate) struct Checkpoint {
     pub thinking_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<crate::agents::LivePermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_offset_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

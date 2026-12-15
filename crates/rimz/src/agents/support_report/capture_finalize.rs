@@ -875,6 +875,9 @@ fn populate_witness_fields(
         CheckWitness::Fast(_) => {
             cp.fast = projected.fast;
         }
+        CheckWitness::PermissionMode => {
+            cp.permission_mode = projected.permission_mode;
+        }
         CheckWitness::LastActivityOffsetMs => {
             cp.last_activity_offset_ms = projected.last_activity_offset_ms;
         }

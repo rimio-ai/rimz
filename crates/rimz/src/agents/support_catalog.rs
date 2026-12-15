@@ -138,6 +138,7 @@ pub(super) enum CheckWitness {
     ThinkingEnabled(bool),
     /// A checkpoint in the scenario asserts this `fast` flag value.
     Fast(bool),
+    PermissionMode,
     /// A checkpoint in the scenario asserts `last_activity_offset_ms` strictly later than the
     /// `offset_ms` of the input before the input the checkpoint follows (never matches with fewer
     /// than two inputs before the checkpoint).
@@ -452,6 +453,7 @@ impl CheckWitness {
             Self::Effort => checkpoint.effort.is_some(),
             Self::ThinkingEnabled(expected) => checkpoint.thinking_enabled == Some(expected),
             Self::Fast(expected) => checkpoint.fast == Some(expected),
+            Self::PermissionMode => checkpoint.permission_mode.is_some(),
             Self::LastActivityOffsetMs => checkpoint
                 .last_activity_offset_ms
                 .zip(prior_input_offset_ms)
@@ -1355,6 +1357,7 @@ impl Serialize for CheckWitness {
             Self::Effort => map.serialize_entry("effort", &true)?,
             Self::ThinkingEnabled(enabled) => map.serialize_entry("thinking_enabled", enabled)?,
             Self::Fast(fast) => map.serialize_entry("fast", fast)?,
+            Self::PermissionMode => map.serialize_entry("permission_mode", &true)?,
             Self::LastActivityOffsetMs => map.serialize_entry("last_activity_offset_ms", &true)?,
             Self::RegisteredAtOffsetMs => map.serialize_entry("registered_at_offset_ms", &true)?,
             Self::ReportedContextWindow => map.serialize_entry("reported_context_window", &true)?,
@@ -1593,6 +1596,7 @@ pub(super) enum ObservationUnsupportedReason {
     NoPlanApprovalAsk,
     NoQuestionAsk,
     NoQueuedQuestions,
+    NoLivePermissionMode,
     NoNativeChildLifecycle,
     NoNativeChildOutcome,
     NoNativeChildCost,
@@ -1605,7 +1609,7 @@ pub(super) enum ObservationUnsupportedReason {
 impl ObservationUnsupportedReason {
     /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 20] = [
+    pub(super) const ALL: [Self; 21] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1619,6 +1623,7 @@ impl ObservationUnsupportedReason {
         Self::NoPlanApprovalAsk,
         Self::NoQuestionAsk,
         Self::NoQueuedQuestions,
+        Self::NoLivePermissionMode,
         Self::NoNativeChildLifecycle,
         Self::NoNativeChildOutcome,
         Self::NoNativeChildCost,
@@ -1644,6 +1649,7 @@ impl ObservationUnsupportedReason {
             Self::NoPlanApprovalAsk => "no_plan_approval_ask",
             Self::NoQuestionAsk => "no_question_ask",
             Self::NoQueuedQuestions => "no_queued_questions",
+            Self::NoLivePermissionMode => "no_live_permission_mode",
             Self::NoNativeChildLifecycle => "no_native_child_lifecycle",
             Self::NoNativeChildOutcome => "no_native_child_outcome",
             Self::NoNativeChildCost => "no_native_child_cost",
@@ -1678,6 +1684,9 @@ impl ObservationUnsupportedReason {
             Self::NoQuestionAsk => !spec.capabilities.observations.question_ask,
             Self::NoQueuedQuestions => {
                 !spec.may_supply(ValueClass::Card(CardValue::QueuedQuestion))
+            }
+            Self::NoLivePermissionMode => {
+                !spec.may_supply(ValueClass::Card(CardValue::LivePermissionMode))
             }
             Self::NoNativeChildLifecycle => !spec.capabilities.observations.native_child_lifecycle,
             Self::NoNativeChildOutcome => {
@@ -2292,6 +2301,14 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
             CheckWitness::AgentRowCount(1),
         ],
     ),
+    ObservationElement::new(
+        "state.live_permission_mode",
+        "S71",
+        Area::State,
+        "Projected card live permission mode (AgentCard::live_permission_mode) reports the active mode reported in AgentContext::permission_mode.",
+    )
+    .with_check("turn_ends", &[CheckWitness::PermissionMode])
+    .unsupported_if(ObservationUnsupportedReason::NoLivePermissionMode),
     // LiveFigures (15)
     ObservationElement::new(
         "live_figures.context_fill",
