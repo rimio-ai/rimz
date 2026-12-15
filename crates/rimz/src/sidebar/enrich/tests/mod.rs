@@ -63,11 +63,20 @@ fn hook_drainer_outages_are_projected_on_producer_and_consumer_folds() {
             true,
         ),
     ] {
-        let file = std::fs::File::create(dir.join(pid.to_string())).unwrap();
-        serde_json::to_writer(&file, &body).unwrap();
+        let path = dir.join(pid.to_string());
         if hold {
-            file.try_lock().unwrap();
-            held.push(file);
+            let crate::disk::lease::LeaseAttempt::Acquired(lease) =
+                crate::disk::lease::claim(&path, |file| {
+                    serde_json::to_writer(file, &body).map_err(std::io::Error::other)
+                })
+                .unwrap()
+            else {
+                panic!("free outage lease {pid} must be claimed");
+            };
+            held.push(lease);
+        } else {
+            let file = std::fs::File::create(&path).unwrap();
+            serde_json::to_writer(&file, &body).unwrap();
         }
     }
     let expected = serde_json::json!({

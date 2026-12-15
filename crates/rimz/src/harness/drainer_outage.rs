@@ -91,6 +91,17 @@ impl Tracker {
 }
 
 pub(crate) fn read(runtime: &RuntimePaths) -> Vec<OutageRecord> {
+    read_with(runtime, |path| lease::probe(path).ok())
+}
+
+pub(crate) fn read_passive(runtime: &RuntimePaths) -> Vec<OutageRecord> {
+    read_with(runtime, |path| lease::probe_passive(path).ok().flatten())
+}
+
+fn read_with(
+    runtime: &RuntimePaths,
+    probe: impl Fn(&std::path::Path) -> Option<LeaseState>,
+) -> Vec<OutageRecord> {
     let Ok(entries) = std::fs::read_dir(runtime.hook_drainer_outages_dir()) else {
         return Vec::new();
     };
@@ -104,7 +115,7 @@ pub(crate) fn read(runtime: &RuntimePaths) -> Vec<OutageRecord> {
         {
             continue;
         }
-        let Ok(LeaseState::Held(body)) = lease::probe(&entry.path()) else {
+        let Some(LeaseState::Held(body)) = probe(&entry.path()) else {
             continue;
         };
         let Ok(record) = serde_json::from_slice::<OutageRecord>(&body) else {
@@ -542,5 +553,37 @@ mod tests {
         assert!(tracker.has_gap_or_hold());
         tracker.observe(at(15_000), at(15_000), Ok(LeaseRefresh::Healthy));
         assert!(!tracker.has_gap_or_hold());
+    }
+
+    #[test]
+    fn read_passive_reads_live_outage_and_skips_missing_or_contended_gate() {
+        let (_dir, runtime, mut tracker) = tracker();
+        let dir = runtime.hook_drainer_outages_dir();
+        let gate = dir.join("lease-gate.lock");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("99999"),
+            br#"{"v":1,"agent_kind":"claude","agent_name":null,"since_ms":1}"#,
+        )
+        .unwrap();
+        assert!(read_passive(&runtime).is_empty());
+        assert!(
+            !gate.exists(),
+            "read_passive must not create lease-gate.lock when missing"
+        );
+
+        let opened = Instant::now() - Duration::from_secs(30);
+        tracker.observe(opened, opened + THRESHOLD, Err("lost".into()));
+        let passive = read_passive(&runtime);
+        assert_eq!(passive.len(), 1);
+        assert_eq!(passive, read(&runtime));
+
+        let _held = crate::disk::lock::WorkspaceLock::acquire(&gate).unwrap();
+        let started = Instant::now();
+        assert!(read_passive(&runtime).is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "read_passive must treat a contended gate as unread without waiting"
+        );
     }
 }

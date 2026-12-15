@@ -242,7 +242,7 @@ fn lock_current_mode(
     }
 }
 
-fn is_current_inode(file: &File, path: &Path) -> io::Result<bool> {
+pub(super) fn is_current_inode(file: &File, path: &Path) -> io::Result<bool> {
     let opened = file.metadata()?;
     match std::fs::metadata(path) {
         Ok(named) => Ok(opened.dev() == named.dev() && opened.ino() == named.ino()),
