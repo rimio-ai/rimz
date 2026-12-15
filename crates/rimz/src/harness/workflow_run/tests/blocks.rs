@@ -2851,3 +2851,88 @@ fn nested_workflow_name_lookup_follows_caller_tier_in_run_and_replay() {
     .unwrap();
     assert!(mid_leaf.text.contains("machine-leaf"), "{}", mid_leaf.text);
 }
+
+#[test]
+fn unreadable_or_missing_sealed_owner_record_fails_step_invalid_without_launching() {
+    let h = Harness::new();
+    let ship = h.workflow(
+        "ship",
+        "await agent({ profile: 'coder', prompt: 'p' })\nreturn 'done'",
+    );
+    h.fake.install_repo("ship", &ship);
+    h.fake.set_launch_hold(Some(Launched::Held {
+        reason: "busy".to_owned(),
+        kind: None,
+        key: None,
+    }));
+    h.start(Origin::Name("ship".to_owned()));
+    assert!(h.fake.launch_owners().is_empty());
+
+    let read_json = h
+        .state
+        .workflow_run(&h.id)
+        .files(1)
+        .join("root")
+        .join("read.json");
+    std::fs::write(&read_json, b"{corrupt").unwrap();
+    h.fake.set_launch_hold(None);
+    let _ = super::super::advance(&h.state, &h.room, &h.id);
+
+    assert!(
+        h.fake.launch_owners().is_empty(),
+        "corrupt sealed record must never launch as Machine"
+    );
+    let lines = h.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let failure = match &lines[0].settled {
+        crate::store::workflow_run::Settled::Failure(failure) => failure,
+        other => panic!("expected invalid step failure, got {other:?}"),
+    };
+    assert_eq!(failure["cause"].as_str(), Some("invalid"), "{failure:?}");
+    let reason = failure["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("reading sealed workflow `root`"),
+        "unexpected corrupt sealed refusal: {reason}"
+    );
+
+    let h2 = Harness::new();
+    let child = h2.workflow(
+        "child",
+        "await agent({ profile: 'coder', prompt: 'p' })\nreturn 'done'",
+    );
+    h2.fake.install_repo("child", &child);
+    h2.fake.set_launch_hold(Some(Launched::Held {
+        reason: "busy".to_owned(),
+        kind: None,
+        key: None,
+    }));
+    h2.start(script("return await workflow({ name: 'child' })"));
+    assert!(h2.fake.launch_owners().is_empty());
+
+    let child_read_json = h2
+        .state
+        .workflow_run(&h2.id)
+        .files(1)
+        .join("1")
+        .join("read.json");
+    std::fs::remove_file(&child_read_json).unwrap();
+    h2.fake.set_launch_hold(None);
+    let _ = super::super::advance(&h2.state, &h2.room, &h2.id);
+
+    assert!(
+        h2.fake.launch_owners().is_empty(),
+        "missing sealed record must never launch as Machine"
+    );
+    let lines2 = h2.lines();
+    assert_eq!(lines2.len(), 1, "{lines2:?}");
+    let failure2 = match &lines2[0].settled {
+        crate::store::workflow_run::Settled::Failure(failure) => failure,
+        other => panic!("expected invalid step failure, got {other:?}"),
+    };
+    assert_eq!(failure2["cause"].as_str(), Some("invalid"), "{failure2:?}");
+    let reason2 = failure2["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason2.contains("sealed workflow `1` has no sealed record"),
+        "unexpected missing sealed refusal: {reason2}"
+    );
+}

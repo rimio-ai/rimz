@@ -917,22 +917,26 @@ fn now(run: &Run<'_>, step: &OpenStep) -> Result<bool> {
     settle_unchanged(run, step, Settled::Result(json!(now.as_millisecond())), now)
 }
 
-fn sealed_owner_tier(run: &Run<'_>, files_gen: u32, key: &str) -> WorkflowTier {
+fn sealed_owner_tier(
+    run: &Run<'_>,
+    files_gen: u32,
+    key: &str,
+) -> std::result::Result<WorkflowTier, String> {
     let dir = files::generation(&run.paths.home, files_gen).join(key);
-    match crate::store::workflow_run::sealed(&dir).ok().flatten() {
-        Some(sealed) => match sealed.tier {
-            Some(WorkflowTier::Repo) => WorkflowTier::Repo,
-            Some(WorkflowTier::Machine) => WorkflowTier::Machine,
-            Some(WorkflowTier::Doorway) | None => {
-                if sealed.sealed_root.is_some() {
-                    WorkflowTier::Repo
-                } else {
-                    WorkflowTier::Machine
-                }
+    let sealed = crate::store::workflow_run::sealed(&dir)
+        .map_err(|error| format!("reading sealed workflow `{key}`: {error:#}"))?
+        .ok_or_else(|| format!("sealed workflow `{key}` has no sealed record"))?;
+    Ok(match sealed.tier {
+        Some(WorkflowTier::Repo) => WorkflowTier::Repo,
+        Some(WorkflowTier::Machine) => WorkflowTier::Machine,
+        Some(WorkflowTier::Doorway) | None => {
+            if sealed.sealed_root.is_some() {
+                WorkflowTier::Repo
+            } else {
+                WorkflowTier::Machine
             }
-        },
-        None => WorkflowTier::Machine,
-    }
+        }
+    })
 }
 
 fn owner(
@@ -946,7 +950,7 @@ fn owner(
             return Ok(StepScope::Doorway);
         };
         if let Some(name) = call.object.get("name").and_then(Value::as_str) {
-            let tier = sealed_owner_tier(run, record.files, &number.to_string());
+            let tier = sealed_owner_tier(run, record.files, &number.to_string())?;
             return Ok(if via_path {
                 StepScope::PathUnder {
                     name: name.to_owned(),
@@ -973,7 +977,7 @@ fn owner(
     }
     Ok(match &record.origin {
         Origin::Name(name) => {
-            let tier = sealed_owner_tier(run, record.files, "root");
+            let tier = sealed_owner_tier(run, record.files, "root")?;
             if via_path {
                 StepScope::PathUnder {
                     name: name.clone(),
