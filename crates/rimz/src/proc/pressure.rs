@@ -47,6 +47,7 @@ fn parse_pressure(text: &str) -> Option<Pressure> {
             .strip_prefix('=')?
             .parse::<f32>()
             .ok()
+            .filter(|value| value.is_finite())
     };
     Some(Pressure {
         avg10: average("avg10")?,
@@ -100,6 +101,18 @@ mod tests {
         );
         assert_eq!(parse_pressure("full avg10=0.00 avg60=0.00\n"), None);
         assert_eq!(parse_pressure(""), None);
+    }
+
+    #[test]
+    fn non_finite_pressure_values_are_rejected() {
+        for bad in [
+            "some avg10=NaN avg60=0.00 avg300=0.00 total=0\n",
+            "some avg10=0.00 avg60=NaN avg300=0.00 total=0\n",
+            "some avg10=inf avg60=0.00 avg300=0.00 total=0\n",
+            "some avg10=0.00 avg60=-inf avg300=0.00 total=0\n",
+        ] {
+            assert_eq!(parse_pressure(bad), None, "must reject non-finite: {bad}");
+        }
     }
 
     #[test]
