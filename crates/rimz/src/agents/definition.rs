@@ -2345,6 +2345,7 @@ pub(in crate::agents) struct DecoderObservations {
     pub(in crate::agents) question_ask: bool,
     pub(in crate::agents) queued_questions: bool,
     pub(in crate::agents) live_permission_mode: bool,
+    pub(in crate::agents) session_end_reason: bool,
     pub(in crate::agents) native_child_lifecycle: bool,
     pub(in crate::agents) native_child_outcome: bool,
     pub(in crate::agents) native_child_cost: bool,
@@ -2619,6 +2620,9 @@ impl AgentSpec {
             ValueClass::Card(CardValue::LivePermissionMode) => {
                 self.capabilities.observations.live_permission_mode
             }
+            ValueClass::Card(CardValue::SessionEndReason) => {
+                self.capabilities.observations.session_end_reason
+            }
             ValueClass::Card(
                 CardValue::Model
                 | CardValue::Effort
@@ -2678,6 +2682,7 @@ pub enum CardValue {
     PermissionTool,
     PlanBody,
     LivePermissionMode,
+    SessionEndReason,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

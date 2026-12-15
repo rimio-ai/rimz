@@ -108,6 +108,8 @@ pub struct AgentReportEntry {
     pub launch_warnings: Vec<String>,
     pub me: bool,
     pub status: AgentStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<crate::agents::SessionEndReason>,
     #[serde(skip)]
     pub needs_you: Option<crate::store::snapshot::NeedsYou>,
     pub pending_waits: Vec<crate::agents::state::PendingWait>,
@@ -367,7 +369,8 @@ pub fn build_entry(
     let mut description = match description_card.description(now) {
         CardDescription::Error(text)
         | CardDescription::Wait(text)
-        | CardDescription::Activity(text) => Some(text),
+        | CardDescription::Activity(text)
+        | CardDescription::PredecessorEnded(text) => Some(text),
         CardDescription::None => None,
     };
     if let Some(card) =
@@ -431,6 +434,7 @@ pub fn build_entry(
         launch_warnings: agent.launch_warnings.clone(),
         me: me == Some(&agent.agent_id),
         status,
+        end_reason: agent.end_reason,
         pending_waits: agent.pending_waits.clone(),
         needs_you: crate::store::snapshot::needs_you(agent, row, child, demotion, attention_now),
         idle_stop: agent.idle_stop.clone(),

@@ -429,6 +429,7 @@ fn agent_observation(project_root: &Path) -> AgentLifecycleObservation {
         agent_name: None,
         launch: LaunchParams::default(),
         signal: LifecycleSignal::Registered,
+        end_reason: None,
         subagent_outcome: None,
         agent_pid: None,
         account_key: None,

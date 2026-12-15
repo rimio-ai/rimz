@@ -138,6 +138,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             live_permission_mode: false,
+            session_end_reason: true,
             native_child_lifecycle: true,
             native_child_outcome: true,
             native_child_cost: false,
@@ -1161,6 +1162,12 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
             } else {
                 None
             };
+        }
+        if event_name == "session_ended" {
+            observation.end_reason = parsed
+                .reason
+                .as_deref()
+                .and_then(payloads::decode_end_reason);
         }
         if !state_snapshot {
             observation.task = sanitize_user_prompt(parsed.prompt.as_deref());

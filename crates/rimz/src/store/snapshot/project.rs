@@ -14,7 +14,7 @@ use crate::agents::petname::valid_agent_name;
 use crate::agents::state::{OwedContinue, SoftCompactMark, StallInterruptMark, TransitionMode};
 use crate::agents::{AgentLifecycleObservation, LaunchParams, SessionOrigin};
 use crate::agents::{AgentState, AgentStatus, KeptVerdict};
-use crate::ids::{AgentKind, AgentSessionId};
+use crate::ids::{AgentKind, AgentSessionId, PaneId};
 use crate::pane::{PaneRef, RuntimeOwner, RuntimeOwnerKind};
 use crate::store::event::{
     self, AgentAttachPayload, AgentLaunchPayload, AgentLaunchState, AgentLifecyclePayload,
@@ -330,10 +330,151 @@ pub(super) fn agent_event_key(event: &FoldEvent<'_>) -> Option<(AgentKind, Agent
     ))
 }
 
+pub(super) type EndedPaneKey = (AgentKind, PaneId);
+
+pub(super) fn ended_pane_key(state: &AgentState) -> Option<EndedPaneKey> {
+    (!state.is_provider_subagent() && state.ended_at.is_some())
+        .then(|| {
+            state
+                .pane
+                .as_ref()
+                .map(|pane| (state.kind.clone(), pane.pane_id.clone()))
+        })
+        .flatten()
+}
+
+fn direct_predecessor_end_reason<'a>(
+    candidates: impl Iterator<Item = &'a AgentState>,
+    successor: &AgentState,
+) -> Option<crate::agents::SessionEndReason> {
+    let predecessor = candidates
+        .filter(|candidate| {
+            candidate.ended_at.is_some_and(|ended_at| {
+                successor
+                    .registered_at
+                    .is_none_or(|registered_at| ended_at <= registered_at)
+            })
+        })
+        .max_by(|left, right| {
+            (left.ended_at, left.last_activity, &left.agent_id).cmp(&(
+                right.ended_at,
+                right.last_activity,
+                &right.agent_id,
+            ))
+        })?;
+    let reason = predecessor
+        .end_reason
+        .filter(|reason| reason.successor_label().is_some())?;
+    let same_process = match (
+        predecessor.runtime_owner.as_ref(),
+        successor.runtime_owner.as_ref(),
+    ) {
+        (Some(_), Some(_)) => {
+            crate::store::session_death::same_agent_instance(predecessor, successor)
+        }
+        (None, None) => true,
+        (Some(_), None) | (None, Some(_)) => false,
+    };
+    same_process.then_some(reason)
+}
+
+#[derive(Default)]
+struct EndedByPaneIndex {
+    built: bool,
+    by_pane: HashMap<EndedPaneKey, BTreeSet<AgentKey>>,
+    by_agent: HashMap<AgentKey, EndedPaneKey>,
+}
+
+impl EndedByPaneIndex {
+    fn reset(&mut self) {
+        self.built = false;
+        self.by_pane.clear();
+        self.by_agent.clear();
+    }
+
+    fn ensure_built(&mut self, map: &BTreeMap<AgentKey, Arc<AgentState>>) {
+        if self.built {
+            return;
+        }
+        self.built = true;
+        for (key, state) in map {
+            self.replace(key, state);
+        }
+    }
+
+    fn replace(&mut self, key: &AgentKey, state: &AgentState) {
+        if !self.built {
+            return;
+        }
+        let next = ended_pane_key(state);
+        if self.by_agent.get(key) == next.as_ref() {
+            return;
+        }
+        self.remove(key);
+        let Some(bucket) = next else {
+            return;
+        };
+        self.by_pane
+            .entry(bucket.clone())
+            .or_default()
+            .insert(key.clone());
+        self.by_agent.insert(key.clone(), bucket);
+    }
+
+    fn remove(&mut self, key: &AgentKey) {
+        if !self.built {
+            return;
+        }
+        let Some(bucket) = self.by_agent.remove(key) else {
+            return;
+        };
+        let Some(keys) = self.by_pane.get_mut(&bucket) else {
+            return;
+        };
+        keys.remove(key);
+        if keys.is_empty() {
+            self.by_pane.remove(&bucket);
+        }
+    }
+
+    fn direct_predecessor_end_reason(
+        &mut self,
+        map: &BTreeMap<AgentKey, Arc<AgentState>>,
+        carried: &[Arc<AgentState>],
+        identity: &CardIdentityAllocator,
+        successor: &AgentState,
+    ) -> Option<crate::agents::SessionEndReason> {
+        let pane = successor.pane.as_ref()?;
+        self.ensure_built(map);
+        if self.by_pane.is_empty() && carried.is_empty() {
+            return None;
+        }
+        let live_candidates = (!self.by_pane.is_empty())
+            .then(|| {
+                self.by_pane
+                    .get(&(successor.kind.clone(), pane.pane_id.clone()))
+            })
+            .flatten()
+            .into_iter()
+            .flat_map(|keys| keys.iter())
+            .filter(|key| key.1 != successor.agent_id)
+            .filter_map(|key| map.get(key))
+            .map(Arc::as_ref);
+        let carried_candidates = carried.iter().map(Arc::as_ref).filter(|candidate| {
+            candidate.agent_id != successor.agent_id
+                && !map.contains_key(&(candidate.kind.clone(), candidate.agent_id.clone()))
+                && !identity.launch_consumed(&candidate.agent_id)
+                && !identity.is_side_session(&candidate.agent_id)
+        });
+        direct_predecessor_end_reason(live_candidates.chain(carried_candidates), successor)
+    }
+}
+
 struct ReducerState {
     map: BTreeMap<AgentKey, Arc<AgentState>>,
     identity: CardIdentityAllocator,
     launch_identity: LaunchIdentityIndex,
+    ended_by_pane: EndedByPaneIndex,
     saw_session_rebirth: bool,
 }
 
@@ -345,7 +486,14 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
     BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
     AgentIdentityState,
 ) {
-    reduce_agent_states_with_same_instance(seed, identity_state, events, false, &|_| &[])
+    reduce_agent_states_with_same_instance(
+        seed,
+        identity_state,
+        events,
+        false,
+        &|_| &[],
+        &|_, _| &[],
+    )
 }
 
 pub(super) fn reduce_agent_states_with_same_instance<'c>(
@@ -354,6 +502,7 @@ pub(super) fn reduce_agent_states_with_same_instance<'c>(
     events: &[FoldEvent<'_>],
     saw_session_rebirth: bool,
     same_instance: &(dyn Fn(&LaunchInstanceKey) -> &'c [Arc<AgentState>] + 'c),
+    ended_on_pane: &(dyn Fn(&AgentKind, &PaneId) -> &'c [Arc<AgentState>] + 'c),
 ) -> (
     BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
     AgentIdentityState,
@@ -361,6 +510,7 @@ pub(super) fn reduce_agent_states_with_same_instance<'c>(
     let mut state = ReducerState {
         identity: CardIdentityAllocator::from_map_and_state(&seed, identity_state),
         launch_identity: LaunchIdentityIndex::from_map(&seed),
+        ended_by_pane: EndedByPaneIndex::default(),
         map: seed,
         saw_session_rebirth,
     };
@@ -372,6 +522,7 @@ pub(super) fn reduce_agent_states_with_same_instance<'c>(
                 unstamp_for_rebirth(state.map.values_mut());
                 state.identity.reset_ordinals();
                 state.launch_identity = LaunchIdentityIndex::from_map(&state.map);
+                state.ended_by_pane.reset();
             }
             EventKind::AgentLaunch(payload) => {
                 let kind = AgentKind::new_unchecked(envelope.source.clone());
@@ -424,7 +575,7 @@ pub(super) fn reduce_agent_states_with_same_instance<'c>(
                 }
             }
             EventKind::AgentLifecycle(payload) => {
-                state.reduce_lifecycle_event(envelope, payload, same_instance);
+                state.reduce_lifecycle_event(envelope, payload, same_instance, ended_on_pane);
             }
             EventKind::Message { method, payload } => {
                 stamp_message(&mut state.map, *method, payload, envelope.timestamp);
@@ -450,6 +601,7 @@ pub(super) fn reduce_agent_states_with_same_instance<'c>(
 impl ReducerState {
     fn insert(&mut self, key: AgentKey, state: AgentState) {
         self.launch_identity.replace(&key, &state);
+        self.ended_by_pane.replace(&key, &state);
         self.map.insert(key, Arc::new(state));
     }
 
@@ -545,6 +697,7 @@ impl ReducerState {
             state.on_screen_at = None;
         }
         self.launch_identity.replace(&key, state);
+        self.ended_by_pane.replace(&key, state);
     }
 
     fn hydrate_same_instance<'c>(
@@ -564,6 +717,7 @@ impl ReducerState {
             }
             self.identity.restore_carried_row(&key, carried);
             self.launch_identity.replace(&key, carried);
+            self.ended_by_pane.replace(&key, carried);
             self.map.insert(key, Arc::clone(carried));
         }
     }
@@ -573,6 +727,7 @@ impl ReducerState {
         event: &EventEnvelope,
         payload: &AgentLifecyclePayload,
         same_instance: &(dyn Fn(&LaunchInstanceKey) -> &'c [Arc<AgentState>] + 'c),
+        ended_on_pane: &(dyn Fn(&AgentKind, &PaneId) -> &'c [Arc<AgentState>] + 'c),
     ) {
         let kind = AgentKind::new_unchecked(event.source.clone());
         // The agent-agnostic lifecycle intent this event carries. The status
@@ -603,6 +758,7 @@ impl ReducerState {
             self.identity.mark_side_session(agent_id.clone());
             self.map.remove(&key);
             self.launch_identity.remove(&key);
+            self.ended_by_pane.remove(&key);
             self.identity.release_key(&key);
         }
         if self.identity.is_side_session(&agent_id) {
@@ -739,6 +895,29 @@ impl ReducerState {
                     ..mark
                 });
         }
+        let may_inherit_predecessor = state.predecessor_end_reason.is_none()
+            && !state.is_provider_subagent()
+            && state.ended_at.is_none()
+            && state.pane.is_some()
+            && prior.is_none_or(|prior| prior.agent_id.is_provisional() || prior.pane.is_none());
+        if may_inherit_predecessor {
+            let carried_ended = (!self.saw_session_rebirth)
+                .then(|| {
+                    state
+                        .pane
+                        .as_ref()
+                        .map(|pane| ended_on_pane(&state.kind, &pane.pane_id))
+                })
+                .flatten()
+                .unwrap_or(&[]);
+            inherit_predecessor_end_reason(
+                &self.map,
+                &mut self.ended_by_pane,
+                carried_ended,
+                &self.identity,
+                &mut state,
+            );
+        }
         inherit_compaction_registration(&self.map, &mut state);
         inherit_launch_identity(&self.map, &self.launch_identity, &mut state, stamp);
         self.insert(key, state);
@@ -852,12 +1031,14 @@ impl ReducerState {
                 existing.report_to = provisional.report_to;
             }
             self.launch_identity.replace(key, existing);
+            self.ended_by_pane.replace(key, existing);
         }
     }
 
     fn retire_provisional(&mut self, key: &AgentKey) -> Option<Arc<AgentState>> {
         let prior = self.map.remove(key);
         self.launch_identity.remove(key);
+        self.ended_by_pane.remove(key);
         self.identity.release_key(key);
         self.identity.consume_launch_key(key);
         prior
@@ -1168,6 +1349,7 @@ fn carried_base(
         state.parent_agent_id = prior.parent_agent_id.clone();
         state.parent_agent_kind = prior.parent_agent_kind.clone();
         state.subagent_outcome = prior.subagent_outcome;
+        state.predecessor_end_reason = prior.predecessor_end_reason;
         state.launch_depth = prior.launch_depth;
         state.launched_by = prior.launched_by.clone();
         state.profile_scope = prior.profile_scope;
@@ -1633,6 +1815,14 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         input.event_task,
     );
     state.ended_at = ended_at;
+    state.end_reason = ended_at.and_then(|_| {
+        input.observation.end_reason.or_else(|| {
+            input
+                .prior
+                .filter(|prior| prior.ended_at.is_some())
+                .and_then(|prior| prior.end_reason)
+        })
+    });
     state.pane = pane_projection(input.observation, input.prior);
     state.runtime_owner = runtime_owner;
     if input.observation.on_screen == Some(true) {
@@ -1698,6 +1888,23 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
     }
     state.trim_ended_text();
     state
+}
+
+fn inherit_predecessor_end_reason(
+    map: &BTreeMap<AgentKey, Arc<AgentState>>,
+    ended_by_pane: &mut EndedByPaneIndex,
+    carried_ended: &[Arc<AgentState>],
+    identity: &CardIdentityAllocator,
+    successor: &mut AgentState,
+) {
+    if successor.predecessor_end_reason.is_some()
+        || successor.is_provider_subagent()
+        || successor.ended_at.is_some()
+    {
+        return;
+    }
+    successor.predecessor_end_reason =
+        ended_by_pane.direct_predecessor_end_reason(map, carried_ended, identity, successor);
 }
 
 fn inherit_compaction_registration(
@@ -2334,6 +2541,8 @@ fn carry_across_ping(
     }
     state.status = prior.status;
     state.phase = prior.phase;
+    state.end_reason = prior.end_reason;
+    state.predecessor_end_reason = prior.predecessor_end_reason;
     state.subagent_outcome = prior.subagent_outcome;
     state.last_activity = prior.last_activity;
     state.compacting_since = prior.compacting_since;

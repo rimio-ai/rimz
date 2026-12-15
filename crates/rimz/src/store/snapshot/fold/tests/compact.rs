@@ -1125,3 +1125,198 @@ fn subagent_outcome_survives_carryover_and_older_struct_decode() {
         assert_eq!(carried.subagent_outcome, Some(SubagentOutcome::Cancelled));
     }
 }
+
+#[test]
+fn session_end_reason_and_predecessor_reason_survive_carryover_and_older_struct_decode() {
+    use crate::agents::{AgentLifecycleObservation, SessionEndReason, SessionOrigin};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+
+    let mut legacy_event_json = serde_json::to_value(AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("legacy-ended")),
+        lifecycle::LifecycleSignal::Ended,
+    ))
+    .unwrap();
+    legacy_event_json
+        .as_object_mut()
+        .unwrap()
+        .remove("end_reason");
+    let legacy_event: AgentLifecycleObservation =
+        serde_json::from_value(legacy_event_json).unwrap();
+    assert_eq!(legacy_event.end_reason, None);
+
+    let mut ended = agent("claude", "sess-cleared", AgentStatus::Idle, 100);
+    ended.ended_at = Some(ended.last_activity);
+    ended.end_reason = Some(SessionEndReason::Cleared);
+    ended.origin = Some(SessionOrigin::Fresh);
+    ended.pane = Some(crate::pane::PaneRef::from_id(
+        crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%1"),
+    ));
+
+    let mut successor = agent("claude", "sess-next", AgentStatus::Idle, 110);
+    successor.predecessor_end_reason = Some(SessionEndReason::Cleared);
+
+    let mut legacy_row_json = serde_json::to_value(&ended).unwrap();
+    legacy_row_json
+        .as_object_mut()
+        .unwrap()
+        .remove("end_reason");
+    legacy_row_json
+        .as_object_mut()
+        .unwrap()
+        .remove("predecessor_end_reason");
+    let decoded_legacy_row: AgentState = serde_json::from_value(legacy_row_json).unwrap();
+    assert_eq!(decoded_legacy_row.end_reason, None);
+    assert_eq!(decoded_legacy_row.predecessor_end_reason, None);
+
+    #[derive(serde::Deserialize)]
+    struct OlderAgentState {
+        agent_id: AgentSessionId,
+        status: AgentStatus,
+    }
+    let decoded_old: OlderAgentState =
+        serde_json::from_slice(&serde_json::to_vec(&ended).unwrap()).unwrap();
+    assert_eq!(decoded_old.agent_id, ended.agent_id);
+    assert_eq!(decoded_old.status, AgentStatus::Idle);
+
+    let mut ended_after_clear = agent("claude", "sess-exited", AgentStatus::Idle, 105);
+    ended_after_clear.ended_at = Some(ended_after_clear.last_activity);
+    ended_after_clear.end_reason = Some(SessionEndReason::UserExit);
+    ended_after_clear.origin = Some(SessionOrigin::Fresh);
+    ended_after_clear.pane = Some(crate::pane::PaneRef::from_id(
+        crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%2"),
+    ));
+
+    let mut earlier_cleared = agent("claude", "sess-cleared-p2", AgentStatus::Idle, 95);
+    earlier_cleared.ended_at = Some(earlier_cleared.last_activity);
+    earlier_cleared.end_reason = Some(SessionEndReason::Cleared);
+    earlier_cleared.origin = Some(SessionOrigin::Fresh);
+    earlier_cleared.pane = ended_after_clear.pane.clone();
+
+    let mut resumed_cleared = agent("claude", "sess-resumed-cleared", AgentStatus::Idle, 100);
+    resumed_cleared.ended_at = Some(resumed_cleared.last_activity);
+    resumed_cleared.end_reason = Some(SessionEndReason::Cleared);
+    resumed_cleared.origin = None;
+    resumed_cleared.pane = Some(crate::pane::PaneRef::from_id(
+        crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%3"),
+    ));
+    let owner = RuntimeOwner::new(RuntimeOwnerKind::Agent, "claude", 77, None);
+    resumed_cleared.runtime_owner = Some(owner.clone());
+
+    write_carryover(
+        &paths.agents_carryover,
+        &EventCarryover {
+            agents: vec![
+                ended,
+                successor,
+                earlier_cleared,
+                ended_after_clear,
+                resumed_cleared,
+            ],
+            agent_identity: Default::default(),
+            resume_outcomes: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let mut post_rotation = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-after-rotation")),
+        lifecycle::LifecycleSignal::Registered,
+    );
+    post_rotation.origin = Some(SessionOrigin::Fresh);
+    post_rotation.pane_id = Some(crate::ids::PaneId::from_parts(
+        crate::ids::MuxName::Tmux,
+        "%1",
+    ));
+    let mut envelope = EventEnvelope::agent_lifecycle(
+        workspace.clone(),
+        "session",
+        "claude",
+        "SessionStart",
+        &post_rotation,
+    );
+    envelope.timestamp = epoch() + std::time::Duration::from_secs(20);
+    event_log::append(&paths.events_log, &envelope).unwrap();
+
+    let mut relaunch_after_exit = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-relaunch-p2")),
+        lifecycle::LifecycleSignal::Registered,
+    );
+    relaunch_after_exit.origin = Some(SessionOrigin::Fresh);
+    relaunch_after_exit.pane_id = Some(crate::ids::PaneId::from_parts(
+        crate::ids::MuxName::Tmux,
+        "%2",
+    ));
+    let mut relaunch_env = EventEnvelope::agent_lifecycle(
+        workspace.clone(),
+        "session",
+        "claude",
+        "SessionStart",
+        &relaunch_after_exit,
+    );
+    relaunch_env.timestamp = epoch() + std::time::Duration::from_secs(25);
+    event_log::append(&paths.events_log, &relaunch_env).unwrap();
+
+    let mut after_resume_clear = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("sess-after-resume-clear")),
+        lifecycle::LifecycleSignal::Registered,
+    );
+    after_resume_clear.origin = Some(SessionOrigin::Fresh);
+    after_resume_clear.pane_id = Some(crate::ids::PaneId::from_parts(
+        crate::ids::MuxName::Tmux,
+        "%3",
+    ));
+    after_resume_clear.runtime_owner = Some(owner);
+    let mut resume_clear_env = EventEnvelope::agent_lifecycle(
+        workspace,
+        "session",
+        "claude",
+        "SessionStart",
+        &after_resume_clear,
+    );
+    resume_clear_env.timestamp = epoch() + std::time::Duration::from_secs(30);
+    event_log::append(&paths.events_log, &resume_clear_env).unwrap();
+
+    let (cache, agents, _) = catch_up_rollup(&paths).unwrap();
+    write_rollup_cache(&paths, &cache).unwrap();
+    let (_, warm_agents, _) = catch_up_rollup(&paths).unwrap();
+    for agents in [agents, warm_agents] {
+        let pred = agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == "sess-cleared")
+            .unwrap();
+        assert_eq!(pred.end_reason, Some(SessionEndReason::Cleared));
+        let carried_next = agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == "sess-next")
+            .unwrap();
+        assert_eq!(
+            carried_next.predecessor_end_reason,
+            Some(SessionEndReason::Cleared)
+        );
+        let after_rot = agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == "sess-after-rotation")
+            .unwrap();
+        assert_eq!(
+            after_rot.predecessor_end_reason,
+            Some(SessionEndReason::Cleared)
+        );
+        let relaunch = agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == "sess-relaunch-p2")
+            .unwrap();
+        assert_eq!(relaunch.predecessor_end_reason, None);
+        let resume_clear = agents
+            .iter()
+            .find(|agent| agent.agent_id.as_str() == "sess-after-resume-clear")
+            .unwrap();
+        assert_eq!(
+            resume_clear.predecessor_end_reason,
+            Some(SessionEndReason::Cleared)
+        );
+    }
+}

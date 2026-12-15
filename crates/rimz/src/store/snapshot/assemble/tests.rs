@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_live_permission_mode_contract_is_version_152() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 152);
+fn snapshot_session_end_reason_contract_is_version_153() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 153);
+}
+
+#[test]
+fn pre_153_session_end_reason_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(152);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before AgentCard carried predecessor_end_reason must refold"
+    );
 }
 
 #[test]
@@ -1675,6 +1690,7 @@ fn lifecycle(workspace: &WorkspaceId, agent_id: &str, agent_pid: Option<u32>) ->
         launch_id: None,
         launch: LaunchParams::default(),
         signal: LifecycleSignal::Registered,
+        end_reason: None,
         subagent_outcome: None,
         agent_pid,
         account_key: None,
@@ -2030,4 +2046,584 @@ fn native_child_outcome_projects_only_provider_reported_stops() {
         .expect("inferred child");
     assert_eq!(inferred.status, AgentStatus::Success);
     assert_eq!(inferred.reported_outcome(), None);
+}
+
+#[test]
+fn session_end_reason_joins_clear_to_successor_and_omits_synthetic_reaps() {
+    use std::time::Duration;
+
+    use crate::agents::{
+        AgentLifecycleObservation, LifecycleSignal, SanitizedPrompt, SessionEndReason,
+        SessionOrigin,
+    };
+    use crate::store::snapshot::CardDescription;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let now = Timestamp::now();
+    let pane_id = crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%7");
+    let mut pane = crate::pane::PaneRef::from_id(pane_id.clone());
+    pane.command = Some("claude".to_owned());
+    pane.cwd = Some(dir.path().to_string_lossy().into_owned());
+
+    let append_obs = |event_name: &str, obs: &AgentLifecycleObservation, at: Timestamp| {
+        let mut envelope =
+            EventEnvelope::agent_lifecycle(workspace.clone(), "s", "claude", event_name, obs);
+        envelope.timestamp = at;
+        event_log::append(&paths.events_log, &envelope).unwrap();
+    };
+
+    let mut s1_start =
+        AgentLifecycleObservation::new(Some("sess-1".into()), LifecycleSignal::Registered);
+    s1_start.origin = Some(SessionOrigin::Fresh);
+    s1_start.pane_id = Some(pane_id.clone());
+    s1_start.worktree_path = pane.cwd.clone();
+    append_obs("SessionStart", &s1_start, now - Duration::from_secs(60));
+
+    let mut s1_end = AgentLifecycleObservation::new(Some("sess-1".into()), LifecycleSignal::Ended);
+    s1_end.end_reason = Some(SessionEndReason::Cleared);
+    s1_end.pane_id = Some(pane_id.clone());
+    s1_end.worktree_path = pane.cwd.clone();
+    append_obs("SessionEnd", &s1_end, now - Duration::from_secs(50));
+
+    let mut s2_start =
+        AgentLifecycleObservation::new(Some("sess-2".into()), LifecycleSignal::Registered);
+    s2_start.origin = Some(SessionOrigin::Fresh);
+    s2_start.pane_id = Some(pane_id.clone());
+    s2_start.worktree_path = pane.cwd.clone();
+    append_obs("SessionStart", &s2_start, now - Duration::from_secs(45));
+
+    let snap = build_from(&paths)
+        .unwrap()
+        .with_live_panes(vec![pane.clone()], None);
+    let row = snap
+        .rows()
+        .find(|row| row.id == "sess-2")
+        .expect("successor row");
+    let card = row.as_agent().expect("agent card");
+    assert_eq!(
+        card.predecessor_end_reason(),
+        Some(SessionEndReason::Cleared)
+    );
+    assert_eq!(
+        card.description(now),
+        CardDescription::PredecessorEnded("after clear".to_owned())
+    );
+
+    let mut s2_prompt = AgentLifecycleObservation::new(
+        Some("sess-2".into()),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    s2_prompt.prompt = SanitizedPrompt::new(Some("continue work"));
+    s2_prompt.pane_id = Some(pane_id.clone());
+    s2_prompt.worktree_path = pane.cwd.clone();
+    append_obs(
+        "UserPromptSubmit",
+        &s2_prompt,
+        now - Duration::from_secs(40),
+    );
+
+    let prompted_snap = build_from(&paths)
+        .unwrap()
+        .with_live_panes(vec![pane.clone()], None);
+    let prompted_card = prompted_snap
+        .rows()
+        .find(|row| row.id == "sess-2")
+        .expect("prompted successor row")
+        .as_agent()
+        .expect("agent card");
+    assert_eq!(
+        prompted_card.description(now),
+        CardDescription::Activity("continue work".to_owned())
+    );
+
+    let mut reaped_start =
+        AgentLifecycleObservation::new(Some("reaped-1".into()), LifecycleSignal::Registered);
+    reaped_start.origin = Some(SessionOrigin::Fresh);
+    reaped_start.pane_id = Some(crate::ids::PaneId::from_parts(
+        crate::ids::MuxName::Tmux,
+        "%9",
+    ));
+    append_obs("SessionStart", &reaped_start, now - Duration::from_secs(15));
+    let reaped_end =
+        AgentLifecycleObservation::new(Some("reaped-1".into()), LifecycleSignal::Ended);
+    append_obs("ReapedDead", &reaped_end, now - Duration::from_secs(10));
+
+    let (_, audit_agents, _) = crate::store::snapshot::catch_up_rollup(&paths).unwrap();
+    let reaped_row = audit_agents
+        .iter()
+        .find(|agent| agent.agent_id.as_str() == "reaped-1")
+        .expect("reaped row");
+    assert_eq!(reaped_row.end_reason, None);
+}
+
+fn append_claude_lifecycle(
+    paths: &StatePaths,
+    workspace: &WorkspaceId,
+    pane_id: &crate::ids::PaneId,
+    cwd: &str,
+    event_name: &str,
+    mut obs: crate::agents::AgentLifecycleObservation,
+    at: Timestamp,
+) {
+    obs.pane_id = Some(pane_id.clone());
+    obs.worktree_path = Some(cwd.to_owned());
+    let mut envelope =
+        EventEnvelope::agent_lifecycle(workspace.clone(), "s", "claude", event_name, &obs);
+    envelope.timestamp = at;
+    event_log::append(&paths.events_log, &envelope).unwrap();
+}
+
+#[test]
+fn session_end_reason_clear_exit_relaunch_shows_no_predecessor_label() {
+    use std::time::Duration;
+
+    use crate::agents::{
+        AgentLifecycleObservation, LifecycleSignal, SessionEndReason, SessionOrigin,
+    };
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+    use crate::store::snapshot::CardDescription;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let now = Timestamp::now();
+    let cwd = dir.path().to_string_lossy().into_owned();
+
+    let live_pid = std::process::id();
+    let old_pid = u32::MAX;
+    let mut panes = Vec::new();
+    for (raw_pane, prefix, first_owner, relaunch_owner) in [
+        (
+            "%7",
+            "owned",
+            Some(RuntimeOwner::new(
+                RuntimeOwnerKind::Agent,
+                "claude",
+                old_pid,
+                None,
+            )),
+            Some(RuntimeOwner::new(
+                RuntimeOwnerKind::Agent,
+                "claude",
+                live_pid,
+                None,
+            )),
+        ),
+        ("%8", "pidless", None, None),
+    ] {
+        let pane_id = crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, raw_pane);
+        let mut pane = crate::pane::PaneRef::from_id(pane_id.clone());
+        pane.command = Some("claude".to_owned());
+        pane.cwd = Some(cwd.clone());
+        panes.push(pane);
+
+        let mut s1_start = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-1").into()),
+            LifecycleSignal::Registered,
+        );
+        s1_start.origin = Some(SessionOrigin::Fresh);
+        s1_start.runtime_owner = first_owner.clone();
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionStart",
+            s1_start,
+            now - Duration::from_secs(60),
+        );
+
+        let mut s1_end = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-1").into()),
+            LifecycleSignal::Ended,
+        );
+        s1_end.end_reason = Some(SessionEndReason::Cleared);
+        s1_end.runtime_owner = first_owner.clone();
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionEnd",
+            s1_end,
+            now - Duration::from_secs(50),
+        );
+
+        let mut s2_start = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-2").into()),
+            LifecycleSignal::Registered,
+        );
+        s2_start.origin = Some(SessionOrigin::Fresh);
+        s2_start.runtime_owner = first_owner.clone();
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionStart",
+            s2_start,
+            now - Duration::from_secs(45),
+        );
+
+        let mut s2_end = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-2").into()),
+            LifecycleSignal::Ended,
+        );
+        s2_end.end_reason = Some(SessionEndReason::UserExit);
+        s2_end.runtime_owner = first_owner;
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionEnd",
+            s2_end,
+            now - Duration::from_secs(35),
+        );
+
+        let mut s3_start = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-3").into()),
+            LifecycleSignal::Registered,
+        );
+        s3_start.origin = Some(SessionOrigin::Fresh);
+        s3_start.runtime_owner = relaunch_owner;
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionStart",
+            s3_start,
+            now - Duration::from_secs(20),
+        );
+    }
+
+    let snap = build_from(&paths).unwrap().with_live_panes(panes, None);
+    for id in ["owned-3", "pidless-3"] {
+        let card = snap
+            .rows()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("missing relaunched row {id}"))
+            .as_agent()
+            .expect("agent card");
+        assert_eq!(card.predecessor_end_reason(), None, "{id}");
+        assert_eq!(card.description(now), CardDescription::None, "{id}");
+    }
+}
+
+#[test]
+fn session_end_reason_resume_or_fork_then_clear_shows_after_clear() {
+    use std::time::Duration;
+
+    use crate::agents::{
+        AgentLifecycleObservation, LifecycleSignal, SessionEndReason, SessionOrigin,
+    };
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+    use crate::store::snapshot::CardDescription;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let now = Timestamp::now();
+    let cwd = dir.path().to_string_lossy().into_owned();
+
+    let live_pid = std::process::id();
+    let mut panes = Vec::new();
+    for (raw_pane, prefix, pred_origin) in [
+        ("%7", "resume", None),
+        ("%8", "fork", Some(SessionOrigin::Forked)),
+    ] {
+        let pane_id = crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, raw_pane);
+        let mut pane = crate::pane::PaneRef::from_id(pane_id.clone());
+        pane.command = Some("claude".to_owned());
+        pane.cwd = Some(cwd.clone());
+        panes.push(pane);
+        let owner = RuntimeOwner::new(RuntimeOwnerKind::Agent, "claude", live_pid, None);
+
+        let mut pred_start = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-1").into()),
+            LifecycleSignal::Registered,
+        );
+        pred_start.origin = pred_origin;
+        pred_start.runtime_owner = Some(owner.clone());
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionStart",
+            pred_start,
+            now - Duration::from_secs(60),
+        );
+
+        let mut pred_end = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-1").into()),
+            LifecycleSignal::Ended,
+        );
+        pred_end.end_reason = Some(SessionEndReason::Cleared);
+        pred_end.runtime_owner = Some(owner.clone());
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionEnd",
+            pred_end,
+            now - Duration::from_secs(50),
+        );
+
+        let mut succ_start = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-2").into()),
+            LifecycleSignal::Registered,
+        );
+        succ_start.origin = Some(SessionOrigin::Fresh);
+        succ_start.runtime_owner = Some(owner);
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionStart",
+            succ_start,
+            now - Duration::from_secs(45),
+        );
+    }
+
+    let snap = build_from(&paths).unwrap().with_live_panes(panes, None);
+    for id in ["resume-2", "fork-2"] {
+        let card = snap
+            .rows()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("missing successor row {id}"))
+            .as_agent()
+            .expect("agent card");
+        assert_eq!(
+            card.predecessor_end_reason(),
+            Some(SessionEndReason::Cleared),
+            "{id}"
+        );
+        assert_eq!(
+            card.description(now),
+            CardDescription::PredecessorEnded("after clear".to_owned()),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn session_end_reason_two_clears_in_a_row_shows_after_clear_on_latest_successor() {
+    use std::time::Duration;
+
+    use crate::agents::{
+        AgentLifecycleObservation, LifecycleSignal, SessionEndReason, SessionOrigin,
+    };
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+    use crate::store::snapshot::CardDescription;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let now = Timestamp::now();
+    let cwd = dir.path().to_string_lossy().into_owned();
+    let pane_id = crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%7");
+    let mut pane = crate::pane::PaneRef::from_id(pane_id.clone());
+    pane.command = Some("claude".to_owned());
+    pane.cwd = Some(cwd.clone());
+    let owner = RuntimeOwner::new(RuntimeOwnerKind::Agent, "claude", std::process::id(), None);
+
+    for (id, start_ago, end_ago) in [("clear-1", 60, Some(50)), ("clear-2", 45, Some(35))] {
+        let mut start =
+            AgentLifecycleObservation::new(Some(id.into()), LifecycleSignal::Registered);
+        start.origin = Some(SessionOrigin::Fresh);
+        start.runtime_owner = Some(owner.clone());
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionStart",
+            start,
+            now - Duration::from_secs(start_ago),
+        );
+        if let Some(end_ago) = end_ago {
+            let mut end = AgentLifecycleObservation::new(Some(id.into()), LifecycleSignal::Ended);
+            end.end_reason = Some(SessionEndReason::Cleared);
+            end.runtime_owner = Some(owner.clone());
+            append_claude_lifecycle(
+                &paths,
+                &workspace,
+                &pane_id,
+                &cwd,
+                "SessionEnd",
+                end,
+                now - Duration::from_secs(end_ago),
+            );
+        }
+    }
+
+    let mut latest =
+        AgentLifecycleObservation::new(Some("clear-3".into()), LifecycleSignal::Registered);
+    latest.origin = Some(SessionOrigin::Fresh);
+    latest.runtime_owner = Some(owner);
+    append_claude_lifecycle(
+        &paths,
+        &workspace,
+        &pane_id,
+        &cwd,
+        "SessionStart",
+        latest,
+        now - Duration::from_secs(30),
+    );
+
+    let snap = build_from(&paths)
+        .unwrap()
+        .with_live_panes(vec![pane], None);
+    let card = snap
+        .rows()
+        .find(|row| row.id == "clear-3")
+        .expect("latest successor row")
+        .as_agent()
+        .expect("agent card");
+    assert_eq!(
+        card.predecessor_end_reason(),
+        Some(SessionEndReason::Cleared)
+    );
+    assert_eq!(
+        card.description(now),
+        CardDescription::PredecessorEnded("after clear".to_owned())
+    );
+}
+
+#[test]
+fn session_end_reason_distinct_process_after_clear_shows_no_predecessor_label() {
+    use std::time::Duration;
+
+    use crate::agents::{
+        AgentLifecycleObservation, LifecycleSignal, SessionEndReason, SessionOrigin,
+    };
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+    use crate::store::snapshot::CardDescription;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let now = Timestamp::now();
+    let cwd = dir.path().to_string_lossy().into_owned();
+
+    let live_pid = std::process::id();
+    let old_pid = u32::MAX;
+    let mut panes = Vec::new();
+    for (raw_pane, prefix, pred_owner, succ_owner) in [
+        (
+            "%7",
+            "distinct-pid",
+            Some(RuntimeOwner::new(
+                RuntimeOwnerKind::Agent,
+                "claude",
+                old_pid,
+                None,
+            )),
+            Some(RuntimeOwner::new(
+                RuntimeOwnerKind::Agent,
+                "claude",
+                live_pid,
+                None,
+            )),
+        ),
+        (
+            "%8",
+            "pred-only-owner",
+            Some(RuntimeOwner::new(
+                RuntimeOwnerKind::Agent,
+                "claude",
+                old_pid,
+                None,
+            )),
+            None,
+        ),
+        (
+            "%9",
+            "succ-only-owner",
+            None,
+            Some(RuntimeOwner::new(
+                RuntimeOwnerKind::Agent,
+                "claude",
+                live_pid,
+                None,
+            )),
+        ),
+    ] {
+        let pane_id = crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, raw_pane);
+        let mut pane = crate::pane::PaneRef::from_id(pane_id.clone());
+        pane.command = Some("claude".to_owned());
+        pane.cwd = Some(cwd.clone());
+        panes.push(pane);
+
+        let mut pred_start = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-1").into()),
+            LifecycleSignal::Registered,
+        );
+        pred_start.origin = Some(SessionOrigin::Fresh);
+        pred_start.runtime_owner = pred_owner.clone();
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionStart",
+            pred_start,
+            now - Duration::from_secs(60),
+        );
+
+        let mut pred_end = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-1").into()),
+            LifecycleSignal::Ended,
+        );
+        pred_end.end_reason = Some(SessionEndReason::Cleared);
+        pred_end.runtime_owner = pred_owner;
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionEnd",
+            pred_end,
+            now - Duration::from_secs(50),
+        );
+
+        let mut succ_start = AgentLifecycleObservation::new(
+            Some(format!("{prefix}-2").into()),
+            LifecycleSignal::Registered,
+        );
+        succ_start.origin = Some(SessionOrigin::Fresh);
+        succ_start.runtime_owner = succ_owner;
+        append_claude_lifecycle(
+            &paths,
+            &workspace,
+            &pane_id,
+            &cwd,
+            "SessionStart",
+            succ_start,
+            now - Duration::from_secs(40),
+        );
+    }
+
+    let snap = build_from(&paths).unwrap().with_live_panes(panes, None);
+    for id in ["distinct-pid-2", "pred-only-owner-2", "succ-only-owner-2"] {
+        let card = snap
+            .rows()
+            .find(|row| row.id == id)
+            .unwrap_or_else(|| panic!("missing successor row {id}"))
+            .as_agent()
+            .expect("agent card");
+        assert_eq!(card.predecessor_end_reason(), None, "{id}");
+        assert_eq!(card.description(now), CardDescription::None, "{id}");
+    }
 }

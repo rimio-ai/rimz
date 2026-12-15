@@ -209,7 +209,8 @@ pub fn needs_you(
         .or_else(|| match card.description(now) {
             CardDescription::Error(text)
             | CardDescription::Wait(text)
-            | CardDescription::Activity(text) => Some(text),
+            | CardDescription::Activity(text)
+            | CardDescription::PredecessorEnded(text) => Some(text),
             CardDescription::None => None,
         });
     let (since, clock, ask) = match ask {

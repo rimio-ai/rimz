@@ -155,6 +155,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             live_permission_mode: false,
+            session_end_reason: true,
             native_child_lifecycle: true,
             native_child_outcome: true,
             native_child_cost: false,
@@ -1076,6 +1077,17 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
         let agent_id = decoded.event_agent_id().cloned();
         let mut observation =
             AgentLifecycleObservation::new(agent_id, signal).with_worktree_from_payload(payload);
+        if event_name == "session_start" {
+            observation.origin = parsed
+                .reason
+                .as_deref()
+                .and_then(payloads::decode_session_origin);
+        } else if event_name == "session_shutdown" {
+            observation.end_reason = parsed
+                .reason
+                .as_deref()
+                .and_then(payloads::decode_end_reason);
+        }
         observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
         observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
         if let Some(reading) = pi_reading(&parsed, Timestamp::UNIX_EPOCH) {

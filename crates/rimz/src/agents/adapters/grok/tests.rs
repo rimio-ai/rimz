@@ -3617,3 +3617,39 @@ fn unmapped_live_permission_mode_clears_stored_mode_while_children_stay_isolated
         "unmapped permissionMode must clear stored live mode"
     );
 }
+
+#[test]
+fn root_session_end_decodes_shutdown_and_child_end_is_ignored() {
+    use crate::agents::SessionEndReason;
+
+    let adapter = GrokAdapter;
+    for (raw, expected) in [
+        (Some("shutdown"), Some(SessionEndReason::Shutdown)),
+        (Some("unknown"), None),
+        (None, None),
+    ] {
+        let mut payload = json!({
+            "sessionId": "grok-root",
+            "cwd": "/workspace/sample",
+            "hookEventName": "SessionEnd",
+        });
+        if let Some(reason) = raw {
+            payload["reason"] = json!(reason);
+        }
+        let obs = hook_lifecycle(&adapter, "SessionEnd", &payload);
+        assert_eq!(obs.signal, LifecycleSignal::Ended, "{payload}");
+        assert_eq!(obs.end_reason, expected, "{payload}");
+    }
+
+    let child = hook_output(
+        &adapter,
+        "SessionEnd",
+        &json!({
+            "sessionId": "grok-root",
+            "subagentId": "child-1",
+            "subagentType": "explore",
+            "reason": "shutdown",
+        }),
+    );
+    assert!(child.lifecycle().is_none());
+}

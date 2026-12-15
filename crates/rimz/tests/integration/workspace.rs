@@ -554,6 +554,7 @@ fn lifecycle_observation(signal: LifecycleSignal, branch: &str) -> AgentLifecycl
         agent_name: None,
         launch: LaunchParams::default(),
         signal,
+        end_reason: None,
         subagent_outcome: None,
         agent_pid: None,
         account_key: None,

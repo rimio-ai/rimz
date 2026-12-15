@@ -107,6 +107,7 @@ static QODER_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             live_permission_mode: false,
+            session_end_reason: false,
             native_child_lifecycle: true,
             native_child_outcome: false,
             native_child_cost: false,

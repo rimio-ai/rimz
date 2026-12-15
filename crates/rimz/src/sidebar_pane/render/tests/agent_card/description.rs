@@ -1722,3 +1722,71 @@ fn waiting_plan_body_preserves_height_cache_and_equal_card_inputs_across_kinds()
     let second = compose_lines(&claude_plan, None, &view, &ui, theme_rc.as_ref(), 44, 24);
     assert_eq!(first.lines.len(), second.lines.len());
 }
+
+#[test]
+fn predecessor_end_reason_renders_on_description_line_without_adding_height_for_plain_cards() {
+    use crate::agents::SessionEndReason;
+    use crate::sidebar_pane::render::sections::engaged_base_lines;
+
+    assert_eq!(engaged_base_lines(), 4);
+    let theme = Theme::fixed(true);
+
+    let plain_fresh = snapshot_with(vec![agent(
+        "plain-fresh",
+        "claude",
+        AgentStatus::Idle,
+        None,
+        None,
+        None,
+    )]);
+    let plain_lines = rendered_group_lines_with(&plain_fresh, &theme, 0);
+
+    let mut cleared_agent = agent(
+        "cleared-fresh",
+        "claude",
+        AgentStatus::Idle,
+        None,
+        None,
+        None,
+    );
+    cleared_agent.predecessor_end_reason = Some(SessionEndReason::Cleared);
+    let cleared_fresh = snapshot_with(vec![cleared_agent]);
+    let cleared_lines = rendered_group_lines_with(&cleared_fresh, &theme, 0);
+    let cleared_texts = line_texts(&cleared_lines);
+    assert!(
+        cleared_texts
+            .iter()
+            .any(|line| line.contains("after clear")),
+        "fresh successor card should render predecessor reason:\n{cleared_texts:?}"
+    );
+    assert_eq!(plain_lines.len() + 1, cleared_lines.len());
+
+    let plain_engaged = snapshot_with(vec![agent(
+        "plain-engaged",
+        "claude",
+        AgentStatus::Success,
+        None,
+        None,
+        None,
+    )]);
+    let mut cleared_engaged = agent(
+        "cleared-engaged",
+        "claude",
+        AgentStatus::Success,
+        None,
+        None,
+        None,
+    );
+    cleared_engaged.predecessor_end_reason = Some(SessionEndReason::Cleared);
+    let cleared_engaged = snapshot_with(vec![cleared_engaged]);
+    let plain_engaged_lines = rendered_group_lines_with(&plain_engaged, &theme, 0);
+    let cleared_engaged_lines = rendered_group_lines_with(&cleared_engaged, &theme, 0);
+    let cleared_engaged_texts = line_texts(&cleared_engaged_lines);
+    assert_eq!(plain_engaged_lines.len(), cleared_engaged_lines.len());
+    assert!(
+        cleared_engaged_texts
+            .iter()
+            .any(|line| line.contains("after clear")),
+        "engaged successor card should render predecessor reason in existing description slot:\n{cleared_engaged_texts:?}"
+    );
+}

@@ -14,10 +14,10 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::project::{
-    AgentIdentityState, FoldEvent, LaunchInstanceKey, agent_event_key, agent_mut,
-    backfill_agent_identities, decode_events, launch_instance_key, message_agent_key,
-    reduce_agent_states_seeded_with_identity, reduce_agent_states_with_same_instance,
-    unstamp_for_rebirth,
+    AgentIdentityState, EndedPaneKey, FoldEvent, LaunchInstanceKey, agent_event_key, agent_mut,
+    backfill_agent_identities, decode_events, ended_pane_key, launch_instance_key,
+    message_agent_key, reduce_agent_states_seeded_with_identity,
+    reduce_agent_states_with_same_instance, unstamp_for_rebirth,
 };
 use super::{Result, SnapshotErr};
 use crate::agents::AgentState;
@@ -25,7 +25,7 @@ use crate::disk::atomic::{self, write_temp_then_rename};
 use crate::disk::parse_cache::{FileStamp, ParseCache, StampedPath};
 use crate::disk::paths::StatePaths;
 use crate::disk::retention::RESUME_OUTCOME_RETENTION_SECS;
-use crate::ids::{AgentKind, AgentSessionId, MessageId};
+use crate::ids::{AgentKind, AgentSessionId, MessageId, PaneId};
 use crate::store::event::EventEnvelope;
 use crate::store::event::EventKind;
 use crate::store::event_log::{self};
@@ -134,6 +134,8 @@ fn write_carryover(path: &Path, carryover: &EventCarryover) -> Result<()> {
     Ok(())
 }
 
+type CarryoverEndedByPane = HashMap<EndedPaneKey, Vec<Arc<AgentState>>>;
+
 /// `agents.carryover.json` made fold-ready once per file identity: card
 /// identities backfilled and rows key-sorted with unique keys (the last row
 /// for a duplicated key wins, as the fold's keyed maps always did). Shared
@@ -151,6 +153,7 @@ struct FoldCarryover {
     reborn: OnceLock<Arc<Self>>,
     provisionals: OnceLock<Vec<Arc<AgentState>>>,
     by_instance: OnceLock<HashMap<LaunchInstanceKey, Vec<Arc<AgentState>>>>,
+    ended_by_pane: OnceLock<CarryoverEndedByPane>,
 }
 
 impl FoldCarryover {
@@ -181,6 +184,7 @@ impl FoldCarryover {
             reborn: OnceLock::new(),
             provisionals: OnceLock::new(),
             by_instance: OnceLock::new(),
+            ended_by_pane: OnceLock::new(),
         }
     }
 
@@ -220,11 +224,33 @@ impl FoldCarryover {
             .map_or(&[], Vec::as_slice)
     }
 
+    fn ended_on_pane(&self, kind: &AgentKind, pane_id: &PaneId) -> &[Arc<AgentState>] {
+        if self.agents.is_empty() {
+            return &[];
+        }
+        let index = self.ended_by_pane.get_or_init(|| {
+            let mut index = CarryoverEndedByPane::new();
+            for agent in &self.agents {
+                if let Some(key) = ended_pane_key(agent) {
+                    index.entry(key).or_default().push(Arc::clone(agent));
+                }
+            }
+            index
+        });
+        if index.is_empty() {
+            return &[];
+        }
+        index
+            .get(&(kind.clone(), pane_id.clone()))
+            .map_or(&[], Vec::as_slice)
+    }
+
     fn stamp_root_lane(&mut self, project_root: Option<&Path>) {
         self.project_root = project_root.map(Path::to_path_buf);
         self.reborn = OnceLock::new();
         self.provisionals = OnceLock::new();
         self.by_instance = OnceLock::new();
+        self.ended_by_pane = OnceLock::new();
         for agent in &mut self.agents {
             stamp_root_lane(agent);
         }
@@ -252,6 +278,7 @@ impl FoldCarryover {
                 reborn: OnceLock::new(),
                 provisionals: OnceLock::new(),
                 by_instance: OnceLock::new(),
+                ended_by_pane: OnceLock::new(),
             })
         }))
     }
@@ -436,7 +463,7 @@ pub(crate) fn agent_rollup_with_carryover(
 /// [`AgentState::normalize_prompt_labels`]'s rules change — a
 /// mismatched cache reads as absent and cold-rebuilds. A reducer that folds
 /// one log to different row values bumps [`super::SNAPSHOT_VERSION`] too.
-const ROLLUP_CACHE_VERSION: u32 = 106;
+const ROLLUP_CACHE_VERSION: u32 = 107;
 
 /// The resumable agent-rollup fold base persisted in `snapshots/rollup.json`:
 /// the raw pre-projection fold map stamped with the log extent folded so far.
@@ -682,12 +709,15 @@ fn fold_delta(
         }
         let saw_session_rebirth = rebirth_precedes_delta || starts_with_rebirth;
         let same_instance = |instance: &LaunchInstanceKey| carryover.same_instance(instance);
+        let ended_on_pane =
+            |kind: &AgentKind, pane_id: &PaneId| carryover.ended_on_pane(kind, pane_id);
         (seed.agents, seed.identity) = reduce_agent_states_with_same_instance(
             seed.agents,
             seed.identity,
             delta,
             saw_session_rebirth,
             &same_instance,
+            &ended_on_pane,
         );
     }
 

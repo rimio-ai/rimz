@@ -61,6 +61,14 @@ pub(super) fn decode_live_mode(raw: &str) -> Option<crate::agents::LivePermissio
     }
 }
 
+pub(super) fn decode_end_reason(raw: &str) -> Option<crate::agents::SessionEndReason> {
+    use crate::agents::SessionEndReason;
+    match raw.trim() {
+        "shutdown" => Some(SessionEndReason::Shutdown),
+        _ => None,
+    }
+}
+
 impl HookPayload {
     pub(super) fn live_mode(&self) -> Option<crate::agents::LivePermissionMode> {
         decode_live_mode(self.permission_mode.as_deref()?)

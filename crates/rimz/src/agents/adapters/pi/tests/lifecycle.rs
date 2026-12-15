@@ -544,3 +544,47 @@ fn subagent_stopped_maps_known_stop_reasons_explicitly_and_ignores_legacy_or_unk
         assert_eq!(obs.subagent_outcome, expected_outcome, "{payload}");
     }
 }
+
+#[test]
+fn session_shutdown_decodes_known_reasons_and_session_start_sets_origin() {
+    use crate::agents::{SessionEndReason, SessionOrigin};
+
+    for (raw, expected) in [
+        (Some("quit"), Some(SessionEndReason::UserExit)),
+        (Some("new"), Some(SessionEndReason::Cleared)),
+        (Some("resume"), None),
+        (Some("fork"), None),
+        (Some("unknown"), None),
+        (None, None),
+    ] {
+        let mut payload = json!({
+            "session_id": "pi-end",
+            "cwd": "/workspace/sample",
+        });
+        if let Some(reason) = raw {
+            payload["reason"] = json!(reason);
+        }
+        let obs = observe("session_shutdown", &payload);
+        assert_eq!(obs.signal, LifecycleSignal::Ended, "{payload}");
+        assert_eq!(obs.end_reason, expected, "{payload}");
+    }
+
+    for (raw, expected) in [
+        (Some("startup"), Some(SessionOrigin::Fresh)),
+        (Some("new"), Some(SessionOrigin::Fresh)),
+        (Some("fork"), Some(SessionOrigin::Forked)),
+        (Some("resume"), None),
+        (None, None),
+    ] {
+        let mut payload = json!({
+            "session_id": "pi-start",
+            "cwd": "/workspace/sample",
+        });
+        if let Some(reason) = raw {
+            payload["reason"] = json!(reason);
+        }
+        let obs = observe("session_start", &payload);
+        assert_eq!(obs.signal, LifecycleSignal::Registered, "{payload}");
+        assert_eq!(obs.origin, expected, "{payload}");
+    }
+}

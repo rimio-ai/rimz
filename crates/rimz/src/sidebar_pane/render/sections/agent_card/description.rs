@@ -288,6 +288,10 @@ pub(super) fn description_spans(
             theme.body().add_modifier(Modifier::ITALIC),
         )),
         CardDescription::Activity(text) => left.extend(body_spans(theme, attention, &text, false)),
+        CardDescription::PredecessorEnded(label) => left.push(Span::styled(
+            label,
+            theme.styled(Component::PredecessorEnded, Modifier::ITALIC),
+        )),
         CardDescription::None => left.push(Span::raw("—".to_owned())),
     }
     // The agent parked its turn on still-in-flight background work: keep the
@@ -311,6 +315,7 @@ pub(super) fn awaiting_first_prompt(row: &SidebarRow) -> bool {
     };
     matches!(row.status().unwrap_or(AgentStatus::Idle), AgentStatus::Idle)
         && agent.prompt.is_none()
+        && agent.predecessor_end_reason().is_none()
         && agent
             .description
             .as_deref()

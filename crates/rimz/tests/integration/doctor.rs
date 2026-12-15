@@ -869,6 +869,7 @@ fn inject_lifecycle_with_launch(
         agent_name: None,
         launch,
         signal,
+        end_reason: None,
         subagent_outcome: None,
         agent_pid: None,
         account_key: None,

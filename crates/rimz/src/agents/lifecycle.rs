@@ -36,6 +36,35 @@ pub enum SubagentOutcome {
     Cancelled,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEndReason {
+    UserExit,
+    Cleared,
+    Logout,
+    Shutdown,
+    Deleted,
+}
+
+impl SessionEndReason {
+    pub const fn closed_label(self) -> &'static str {
+        match self {
+            Self::UserExit => "exited",
+            Self::Cleared => "cleared",
+            Self::Logout => "signed out",
+            Self::Shutdown => "shutdown",
+            Self::Deleted => "deleted",
+        }
+    }
+
+    pub(crate) const fn successor_label(self) -> Option<&'static str> {
+        match self {
+            Self::Cleared => Some("after clear"),
+            Self::UserExit | Self::Logout | Self::Shutdown | Self::Deleted => None,
+        }
+    }
+}
+
 macro_rules! lifecycle_signal_kinds {
     ($($variant:ident => $label:literal),+ $(,)?) => {
         /// Data-less lifecycle signal kinds every adapter declares explicitly.

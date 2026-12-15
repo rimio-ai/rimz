@@ -27916,6 +27916,7 @@ impl ClosedRowBuilder {
                 role: None,
                 parent: None,
                 closed,
+                end_reason: None,
                 model: Some("Opus 5.5".to_owned()),
                 effort: Some("high".to_owned()),
                 reopen: rimz::address::closed::Reopen::Session {
@@ -27929,6 +27930,11 @@ impl ClosedRowBuilder {
 
     fn description(mut self, description: &str) -> Self {
         self.agent.description = Some(description.to_owned());
+        self
+    }
+
+    fn end_reason(mut self, reason: rimz::agents::SessionEndReason) -> Self {
+        self.agent.end_reason = Some(reason);
         self
     }
 
@@ -28562,6 +28568,40 @@ fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
         "worktree-gone strip and footer hint:\n{gone_frame}"
     );
 
+    let with_reason_rows = vec![
+        ClosedRowBuilder::new(
+            "7a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+            "@quiet-cedar",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(2 * 3600)),
+        )
+        .end_reason(rimz::agents::SessionEndReason::UserExit)
+        .build(),
+    ];
+    let mut reason_state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    reason_state.refresh_room_at(RoomRoster::default(), true, now);
+    reason_state.set_closed_state(ClosedState::Ready(with_reason_rows));
+    let reason_details = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut reason_state,
+        100,
+        16,
+        true,
+    ));
+    assert!(
+        reason_details.contains("closed 2h ago · exited"),
+        "closed details should show provider end reason:\n{reason_details}"
+    );
+    let reason_strip = fixtures::buffer_text(&fixtures::render_state_buffer(
+        &mut reason_state,
+        60,
+        16,
+        true,
+    ));
+    assert!(
+        reason_strip.contains("– closed 2h · exited"),
+        "closed strip should show provider end reason:\n{reason_strip}"
+    );
+
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
     let unbacked_footer = state.footer_display();
     assert!(
@@ -28574,6 +28614,50 @@ fn closed_rows_render_tones_child_prefix_ages_muted_states_and_details() {
         unbacked_frame.contains("no resumable session")
             && !unbacked_frame.contains("agents resume @"),
         "TeamSeat muted row must show no resumable session and never advise agents resume @:\n{unbacked_frame}"
+    );
+}
+
+#[test]
+fn closed_child_strip_shows_provider_end_reason() {
+    use rimz::address::closed::ClosedClock;
+
+    let now = closed_test_now();
+    let child_rows = vec![
+        ClosedRowBuilder::new(
+            "child-reason-1",
+            "explore-1",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(40 * 60)),
+        )
+        .parent("@level-kernel")
+        .end_reason(rimz::agents::SessionEndReason::UserExit)
+        .build(),
+        ClosedRowBuilder::new(
+            "child-reason-2",
+            "explore-2",
+            "claude",
+            ClosedClock::Ended(now - Duration::from_secs(45 * 60)),
+        )
+        .parent("@level-kernel")
+        .build(),
+    ];
+    let mut state = PaletteState::new(Mode::Cards, None, "rimz-7552");
+    state.refresh_room_at(RoomRoster::default(), true, now);
+    state.set_closed_state(ClosedState::Ready(child_rows));
+
+    let strip_with_reason =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 72, 16, true));
+    assert!(
+        strip_with_reason.contains("↳ under @level-kernel · exited · reopens in its parent's zone"),
+        "closed child strip must include end reason:\n{strip_with_reason}"
+    );
+
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    let strip_without_reason =
+        fixtures::buffer_text(&fixtures::render_state_buffer(&mut state, 72, 16, true));
+    assert!(
+        strip_without_reason.contains("↳ under @level-kernel · reopens in its parent's zone"),
+        "reasonless closed child strip stays unchanged:\n{strip_without_reason}"
     );
 }
 

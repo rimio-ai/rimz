@@ -2074,7 +2074,15 @@ fn render_closed_row(
     if desc_w > 0 {
         let desc_x = content_x + (handle_w + 1 + kind_w + 1) as u16;
         let raw_desc = row.agent.description.as_deref().unwrap_or("");
-        let fallback_desc = row.solo_list_note().unwrap_or(raw_desc);
+        let reason_desc = row
+            .agent
+            .end_reason
+            .map(rimz::agents::SessionEndReason::closed_label);
+        let fallback_desc = row
+            .solo_list_note()
+            .or_else(|| (!raw_desc.is_empty()).then_some(raw_desc))
+            .or(reason_desc)
+            .unwrap_or("");
         let (desc_text, desc_indices): (String, Vec<usize>) = match highlight {
             Some(hl) if hl.field == MatchField::Closed(ClosedField::Worktree) => {
                 match row.agent.worktree.as_deref() {

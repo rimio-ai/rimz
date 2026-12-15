@@ -245,6 +245,7 @@ pub(crate) enum Component {
     PermissionModeAcceptEdits,
     PermissionModeAuto,
     PermissionModeYolo,
+    PredecessorEnded,
     /// Due-message glyph on an agent card.
     MessageQueued,
     /// Active per-pane typing hold on an agent card.
@@ -477,7 +478,7 @@ impl Component {
             | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
             | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
             | DelegationPager | DelegationDone | SubagentReopening | CurrentTool
-            | SubagentCancelled | PermissionModeAsk => palette.muted,
+            | SubagentCancelled | PermissionModeAsk | PredecessorEnded => palette.muted,
         })
     }
 }

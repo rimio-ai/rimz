@@ -1943,6 +1943,7 @@ fn side_registration_removes_preexisting_state_and_launch_index() {
         )]),
         identity: CardIdentityAllocator::default(),
         launch_identity: LaunchIdentityIndex::default(),
+        ended_by_pane: EndedByPaneIndex::default(),
         saw_session_rebirth: false,
     };
     reducer.launch_identity = LaunchIdentityIndex::from_map(&reducer.map);
@@ -1950,7 +1951,7 @@ fn side_registration_removes_preexisting_state_and_launch_index() {
     let EventKind::AgentLifecycle(payload) = side.kind() else {
         panic!("lifecycle")
     };
-    reducer.reduce_lifecycle_event(&side, &payload, &|_| &[]);
+    reducer.reduce_lifecycle_event(&side, &payload, &|_| &[], &|_, _| &[]);
     assert!(reducer.map.is_empty());
     assert!(reducer.launch_identity.by_agent.is_empty());
     assert!(reducer.launch_identity.by_instance.is_empty());
