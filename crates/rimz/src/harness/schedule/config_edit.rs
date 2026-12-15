@@ -533,7 +533,7 @@ subscribe = [{ signal = "ci.failed", match = { branch = "feature" }, prompt = "r
     }
 
     #[test]
-    fn booked_tier_round_trips_machine_only_and_omits_default_tiers() {
+    fn booked_tier_round_trips_and_omits_when_absent() {
         use crate::agents::WorkflowTier;
 
         let dir = tempfile::tempdir().unwrap();
@@ -545,32 +545,33 @@ subscribe = [{ signal = "ci.failed", match = { branch = "feature" }, prompt = "r
             root: dir.path().to_path_buf(),
             ..TaskEntry::default()
         };
-        for tier in [None, Some(WorkflowTier::Doorway), Some(WorkflowTier::Repo)] {
+        assert!(base.allows_repo());
+        for (first, again) in rewritten(&base) {
+            assert_eq!(first, again);
+            assert!(!first.contains("booked-tier"), "{first}");
+        }
+        for (tier, name, allows_repo) in [
+            (WorkflowTier::Machine, "machine", false),
+            (WorkflowTier::Repo, "repo", true),
+            (WorkflowTier::Doorway, "doorway", true),
+        ] {
             let row = TaskEntry {
-                booked_tier: tier,
+                booked_tier: Some(tier),
                 ..base.clone()
             };
-            assert!(row.allows_repo(), "{tier:?}");
+            assert_eq!(row.allows_repo(), allows_repo, "{name}");
             for (first, again) in rewritten(&row) {
                 assert_eq!(first, again);
-                assert!(!first.contains("booked-tier"), "{tier:?}: {first}");
+                assert!(first.contains("booked-tier") && first.contains(name));
             }
+            let table = task_entry_table(&row, true).unwrap();
+            let toml_rt: TaskEntry =
+                toml_edit::de::from_document(DocumentMut::from(table)).unwrap();
+            let json_rt: TaskEntry =
+                serde_json::from_str(&serde_json::to_string(&row).unwrap()).unwrap();
+            assert_eq!(toml_rt.booked_tier, Some(tier));
+            assert_eq!(json_rt.booked_tier, Some(tier));
         }
-        let machine = TaskEntry {
-            booked_tier: Some(WorkflowTier::Machine),
-            ..base
-        };
-        assert!(!machine.allows_repo());
-        for (first, again) in rewritten(&machine) {
-            assert_eq!(first, again);
-            assert!(first.contains("booked-tier") && first.contains("machine"));
-        }
-        let table = task_entry_table(&machine, true).unwrap();
-        let toml_rt: TaskEntry = toml_edit::de::from_document(DocumentMut::from(table)).unwrap();
-        let json_rt: TaskEntry =
-            serde_json::from_str(&serde_json::to_string(&machine).unwrap()).unwrap();
-        assert_eq!(toml_rt.booked_tier, Some(WorkflowTier::Machine));
-        assert_eq!(json_rt.booked_tier, Some(WorkflowTier::Machine));
     }
 
     #[test]

@@ -1632,23 +1632,8 @@ fn machine_booked_workflow_task_matches_home_hand_run_and_ignores_repo_hand_run(
         ..crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), &root)
     };
     let repo_paths = state.workflow_run(&repo_run.id);
-    let repo_sealed_dir = repo_paths.files(repo_run.files).join("root");
-    std::fs::create_dir_all(&repo_sealed_dir).unwrap();
+    std::fs::create_dir_all(&repo_paths.home).unwrap();
     std::fs::write(&repo_paths.record, serde_json::to_vec(&repo_run).unwrap()).unwrap();
-    let repo_sealed = crate::store::workflow_run::Sealed {
-        name: "bt_overlap_deploy".to_owned(),
-        origin_dir: Some(repo_dir.canonicalize().unwrap()),
-        directory: true,
-        sealed_root: Some("root".to_owned()),
-        sealed_rel: None,
-        tier: Some(crate::agents::WorkflowTier::Repo),
-        refusal: None,
-    };
-    std::fs::write(
-        repo_sealed_dir.join("read.json"),
-        serde_json::to_vec(&repo_sealed).unwrap(),
-    )
-    .unwrap();
 
     let catalog = TaskCatalog::load(Some(&root)).unwrap();
     let machine_fire = launch_fire(
@@ -1695,23 +1680,8 @@ fn machine_booked_workflow_task_matches_home_hand_run_and_ignores_repo_hand_run(
         ..crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), &root)
     };
     let home_paths = state.workflow_run(&home_run.id);
-    let home_sealed_dir = home_paths.files(home_run.files).join("root");
-    std::fs::create_dir_all(&home_sealed_dir).unwrap();
+    std::fs::create_dir_all(&home_paths.home).unwrap();
     std::fs::write(&home_paths.record, serde_json::to_vec(&home_run).unwrap()).unwrap();
-    let home_sealed = crate::store::workflow_run::Sealed {
-        name: "bt_overlap_alias".to_owned(),
-        origin_dir: Some(home_dir.canonicalize().unwrap()),
-        directory: true,
-        sealed_root: None,
-        sealed_rel: None,
-        tier: Some(crate::agents::WorkflowTier::Machine),
-        refusal: None,
-    };
-    std::fs::write(
-        home_sealed_dir.join("read.json"),
-        serde_json::to_vec(&home_sealed).unwrap(),
-    )
-    .unwrap();
 
     assert_eq!(
         machine_fire

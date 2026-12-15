@@ -144,13 +144,9 @@ pub enum Starter {
         booked_by: Vec<crate::agents::LaunchedBy>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<crate::config::CheckOn>,
-        #[serde(default, skip_serializing_if = "is_not_machine_tier")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         booked_tier: Option<crate::agents::WorkflowTier>,
     },
-}
-
-fn is_not_machine_tier(tier: &Option<crate::agents::WorkflowTier>) -> bool {
-    !matches!(tier, Some(crate::agents::WorkflowTier::Machine))
 }
 
 impl Starter {

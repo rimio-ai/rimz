@@ -762,11 +762,7 @@ impl<'a> Fire<'a> {
             manual: self.mode == LoopRunMode::Manual,
             booked_by: self.task.entry().booked_by.clone(),
             on: self.task.entry().on,
-            booked_tier: self
-                .task
-                .entry()
-                .booked_tier
-                .filter(|tier| !tier.allows_repo()),
+            booked_tier: self.task.entry().booked_tier,
         }
     }
 
