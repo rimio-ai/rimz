@@ -332,6 +332,20 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             &["state.current_tool"],
         ),
         (
+            ObservationUnsupportedReason::NoPermissionTool,
+            "no_permission_tool",
+            &[
+                "amp",
+                "pi",
+                "antigravity",
+                "droid",
+                "kiro",
+                "grok",
+                "hermes",
+            ],
+            &["asks.permission_tool"],
+        ),
+        (
             ObservationUnsupportedReason::NoPlanApprovalAsk,
             "no_plan_approval_ask",
             &[
@@ -545,12 +559,19 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             "{} NoCurrentTool vs CurrentTool",
             spec.kind
         );
+        assert_eq!(
+            ObservationUnsupportedReason::NoPermissionTool.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::PermissionTool)),
+            "{} NoPermissionTool vs PermissionTool",
+            spec.kind
+        );
     }
     for plugin_kind in ["testbot", "minimalbot"] {
         let spec = spec_by_kind(plugin_kind).unwrap();
         for reason in [
             ObservationUnsupportedReason::NoPreToolActivity,
             ObservationUnsupportedReason::NoCurrentTool,
+            ObservationUnsupportedReason::NoPermissionTool,
             ObservationUnsupportedReason::NoPlanApprovalAsk,
             ObservationUnsupportedReason::NoQuestionAsk,
             ObservationUnsupportedReason::NoQueuedQuestions,
@@ -836,6 +857,10 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
             name: "Bash".to_owned(),
             target: Some("cargo test".to_owned()),
         }),
+        permission_tool: Some(samples::CheckpointTool::Present {
+            name: "Bash".to_owned(),
+            target: Some("cargo test".to_owned()),
+        }),
         compacting: Some(true),
         compaction_count: Some(1),
         model: Some("claude-sonnet-4-6".to_owned()),
@@ -925,6 +950,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         CheckWitness::ToolCalls,
         CheckWitness::ToolRepeat,
         CheckWitness::CurrentTool,
+        CheckWitness::PermissionTool,
         CheckWitness::Compacting(true),
         CheckWitness::CompactionCount,
         CheckWitness::Model,
@@ -1533,6 +1559,7 @@ fn check_witness_matches_only_asserted_checkpoint_fields() {
         "percentage-only compaction scaling must satisfy CompactionScale"
     );
     check_current_tool_witnesses(&empty);
+    check_permission_tool_witnesses(&empty);
     for (witness, expected_json) in [
         (
             CheckWitness::AgentRowCount(1),
@@ -2334,6 +2361,36 @@ fn check_current_tool_witnesses(empty: &Checkpoint) {
     assert!(
         !CheckWitness::CurrentTool.matches(&absent, Some(0)),
         "absent current_tool checkpoint must not match CurrentTool"
+    );
+}
+
+#[inline(never)]
+fn check_permission_tool_witnesses(empty: &Checkpoint) {
+    assert!(!CheckWitness::PermissionTool.matches(empty, Some(0)));
+    assert!(
+        CheckWitness::PermissionTool.matches(
+            &Checkpoint {
+                permission_tool: Some(samples::CheckpointTool::Present {
+                    name: "bash".to_owned(),
+                    target: None,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        "name-only permission_tool must satisfy PermissionTool"
+    );
+    assert_eq!(
+        serde_json::to_value(CheckWitness::PermissionTool).unwrap(),
+        json!({ "permission_tool": true })
+    );
+    let absent = Checkpoint {
+        permission_tool: Some(samples::CheckpointTool::Absent),
+        ..Checkpoint::default()
+    };
+    assert!(
+        !CheckWitness::PermissionTool.matches(&absent, Some(0)),
+        "absent permission_tool checkpoint must not match PermissionTool"
     );
 }
 

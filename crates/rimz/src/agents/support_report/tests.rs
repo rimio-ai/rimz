@@ -1391,9 +1391,9 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
     // Excepted observations shrink the applicable denominator.
     assert_eq!(codex.summary.progress.state.applicable, 40);
     assert_eq!(antigravity.summary.progress.state.applicable, 39);
-    assert_eq!(codex.summary.progress.asks.applicable, 27);
-    assert_eq!(claude.summary.progress.asks.applicable, 25);
-    assert_eq!(antigravity.summary.progress.asks.applicable, 25);
+    assert_eq!(codex.summary.progress.asks.applicable, 28);
+    assert_eq!(claude.summary.progress.asks.applicable, 26);
+    assert_eq!(antigravity.summary.progress.asks.applicable, 26);
 
     // All 5 subagent actions report no_request_path, leaving only the 22 observations applicable.
     let subagent_observations = OBSERVATION_ELEMENTS
@@ -1559,7 +1559,7 @@ fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
     assert_eq!(antigravity.summary.tested_version, None);
     assert_eq!(antigravity.summary.level, SupportLevel::NotYetUsable);
     assert_eq!(antigravity.summary.progress.state.applicable, 39);
-    assert_eq!(antigravity.summary.progress.asks.applicable, 25);
+    assert_eq!(antigravity.summary.progress.asks.applicable, 26);
     assert_eq!(
         antigravity.summary.missing,
         vec![

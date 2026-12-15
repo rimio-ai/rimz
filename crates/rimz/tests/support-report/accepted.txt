@@ -115,6 +115,7 @@ claude 2.1.345 element asks.multi_select_marked
 claude 2.1.345 element asks.network_permission_listed
 claude 2.1.345 element asks.pane_answers_recorded
 claude 2.1.345 element asks.parked_keeps_ask
+claude 2.1.345 element asks.permission_tool
 claude 2.1.345 element asks.permission_waiting
 claude 2.1.345 element asks.plain_reply_not_ask
 claude 2.1.345 element asks.plan_approval_waiting
@@ -248,6 +249,7 @@ claude 2.1.345 scenario turn_limit
 claude 2.1.345 scenario turn_starts
 claude 2.1.345 scenario unrelated_tool_wait
 claude 2.1.345 scenario untrusted_folder
+codex 0.163.0 element asks.permission_tool
 codex 0.163.0 element asks.permission_waiting
 codex 0.163.0 element asks.plain_reply_not_ask
 codex 0.163.0 element asks.question_options_shown
@@ -277,6 +279,7 @@ deepseek 0.20.2 element account.signed_out_status
 deepseek 0.20.2 element asks.edit_permission_listed
 deepseek 0.20.2 element asks.extra_questions_count
 deepseek 0.20.2 element asks.multi_select_marked
+deepseek 0.20.2 element asks.permission_tool
 deepseek 0.20.2 element asks.permission_waiting
 deepseek 0.20.2 element asks.plain_reply_not_ask
 deepseek 0.20.2 element asks.plan_approval_waiting
@@ -458,6 +461,7 @@ opencode 2.5.1 element asks.extra_questions_count
 opencode 2.5.1 element asks.multi_select_marked
 opencode 2.5.1 element asks.network_permission_listed
 opencode 2.5.1 element asks.pane_answers_recorded
+opencode 2.5.1 element asks.permission_tool
 opencode 2.5.1 element asks.permission_waiting
 opencode 2.5.1 element asks.plain_reply_not_ask
 opencode 2.5.1 element asks.plan_approval_waiting

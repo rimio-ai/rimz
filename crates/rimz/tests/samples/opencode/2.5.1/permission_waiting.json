@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; explicit shell ask rule without --auto holding at permission_ask).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "861615b2f4d35c99",
+  "trim_stamp": "f28b7b944934fa45",
   "steps": [
     {
       "kind": "input",
@@ -72,6 +72,9 @@
           "context_capacity": 200000,
           "request_id": "per_sample_1",
           "tool_name": "shell",
+          "patterns": [
+            "echo hello-permission"
+          ],
           "title": "shell"
         }
       }
@@ -91,7 +94,12 @@
           "delivery": "blocking",
           "detail": "shell"
         }
-      ]
+      ],
+      "permission_tool": {
+        "state": "present",
+        "name": "shell",
+        "target": "echo hello-permission"
+      }
     },
     {
       "kind": "input",

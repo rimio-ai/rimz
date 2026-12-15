@@ -1116,6 +1116,7 @@ Mapping from each catalog observation element applicable to Grok to the upstream
 | `asks.untrusted_folder_guidance` | [Discovery, compatibility, and folder trust](#discovery-compatibility-and-folder-trust), [Folder trust (`trusted_folders.toml`)](#folder-trust-trustedfolderstoml) | `untrusted_folder` |
 | `asks.hook_trust_consent` | no upstream surface ([Discovery, compatibility, and folder trust](#discovery-compatibility-and-folder-trust), [Folder trust (`trusted_folders.toml`)](#folder-trust-trustedfolderstoml)) | |
 | `asks.detail_free_question_waits` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |
+| `asks.permission_tool` | no upstream surface (`Notification` `permission_prompt` carries only a generic `message` without `tool_name` or `tool_input`: [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications)) | |
 | `subagents.child_appears_at_start` | [Event catalog](#event-catalog), [Common input envelope](#common-input-envelope) | `native_subagent` |
 | `subagents.child_settles_on_stop` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | `native_subagent` |
 | `subagents.interrupted_child_stops` | [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications) | untested: not captured |

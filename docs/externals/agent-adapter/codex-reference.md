@@ -955,6 +955,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `asks.untrusted_folder_guidance` | [Project directory trust](#project-directory-trust) | untested: no trigger (declining folder trust writes no untrusted trust_level) |
 | `asks.hook_trust_consent` | [Trust state](#trust-state) | untested: login ruling |
 | `asks.detail_free_question_waits` | no upstream surface (`request_user_input` requires structured `questions` with `id`, `header`, `question`, and `options`, and Codex has no `Notification` elicitation hook: [`core/src/tools/handlers/request_user_input_spec.rs`](https://github.com/openai/codex/blob/rust-v0.177.1/codex-rs/core/src/tools/handlers/request_user_input_spec.rs)) | |
+| `asks.permission_tool` | `PermissionRequest` `tool_name` and `tool_input` ([Events](#events), [Permission profiles and approval review](#permission-profiles-and-approval-review)) | `permission_waiting` |
 | `subagents.child_appears_at_start` | [Events](#events), [Subagents](#subagents) | untested: login ruling |
 | `subagents.child_settles_on_stop` | [Events](#events), [Subagents](#subagents) | untested: login ruling |
 | `subagents.interrupted_child_stops` | [Subagents](#subagents), [Rollout records](#rollout-records) | untested: login ruling |

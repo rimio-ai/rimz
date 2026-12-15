@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #permissions-sandboxing-and-approval-flow); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, read-only), truncated at approval_request while bash sandbox escalation waits for approval. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "03aa105682913026",
+  "trim_stamp": "999f63ad89e9b4dc",
   "steps": [
     {
       "kind": "input",
@@ -234,7 +234,11 @@
           "delivery": "blocking",
           "detail": "bash: escalate sandbox to workspace-write: The workspace is read-only by default, and creating perm_check.txt as requested requires write access to the workspace."
         }
-      ]
+      ],
+      "permission_tool": {
+        "state": "present",
+        "name": "bash"
+      }
     }
   ]
 }

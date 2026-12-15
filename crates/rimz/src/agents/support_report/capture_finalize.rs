@@ -843,6 +843,13 @@ fn populate_witness_fields(
                 cp.current_tool = Some(tool.clone());
             }
         }
+        CheckWitness::PermissionTool => {
+            if let Some(tool @ crate::agents::samples::CheckpointTool::Present { .. }) =
+                projected.permission_tool.as_ref()
+            {
+                cp.permission_tool = Some(tool.clone());
+            }
+        }
         CheckWitness::Compacting(_) => {
             cp.compacting = projected.compacting;
         }

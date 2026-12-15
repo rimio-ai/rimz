@@ -1163,6 +1163,7 @@ One row per catalog observation element that applies to Claude Code, in catalog 
 | `asks.child_question_ask_id` | a fork child's `PreToolUse` and `PermissionRequest` for `AskUserQuestion` with its `agent_id` ([Subagents and background work](#subagents-and-background-work)) | `child_question` |
 | `asks.untrusted_folder_guidance` | the trust dialog and `hasTrustDialogAccepted` ([Folder trust](#folder-trust)) | `untrusted_folder` |
 | `asks.detail_free_question_waits` | `Notification` with `notification_type` `elicitation_dialog` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | untested: not captured |
+| `asks.permission_tool` | `PermissionRequest` `tool_name` and `tool_input` ([Hooks RimZ wires](#hooks-rimz-wires), [Observed event sequences](#observed-event-sequences)) | `permission_waiting` |
 | `subagents.child_appears_at_start` | `SubagentStart` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
 | `subagents.child_settles_on_stop` | `SubagentStop` ([Hooks RimZ wires](#hooks-rimz-wires), [Subagents and background work](#subagents-and-background-work)) | `native_subagent` |
 | `subagents.interrupted_child_stops` | a stopped child's notification prompt and sidecar ([Subagents and background work](#subagents-and-background-work)) | `interrupted_subagent` |
