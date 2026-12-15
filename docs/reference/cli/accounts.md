@@ -74,7 +74,7 @@ A `standalone` account links the settings entries; a `shared` account links thos
 | Provider | Settings files | Settings directories | Private names |
 | --- | --- | --- | --- |
 | Codex | `config.toml`, `AGENTS.md` | `rules/` | `auth.json`, `app-server-control`, `app-server-daemon`, `packages`, `models_cache.json`, `mention_usage.json` |
-| Claude | `settings.json`, `settings.local.json`, `CLAUDE.md` | `skills/`, `plugins/`, `agents/`, `commands/`, `output-styles/` | `.credentials.json`, `.claude.json`, `.oauth_refresh.lock`, `.last-update-result.json`, `policy-limits.json`, `remote-settings.json` |
+| Claude | `settings.json`, `settings.local.json`, `CLAUDE.md` | `skills/`, `plugins/`, `agents/`, `commands/`, `output-styles/` | `.credentials.json`, `.claude.json`, `.oauth_refresh.lock`, `.last-update-result.json`, `policy-limits.json`, `remote-settings.json`, `mcp-needs-auth-cache.json`, `rm-guard` |
 | Pi | `settings.json`, `models.json`, `mcp.json`, `keybindings.json`, `trust.json`, `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md` | `extensions/`, `skills/`, `prompts/`, `themes/`, `npm/`, `git/` | `auth.json`, `models-store.json`, `mcp-auth.json`, `oauth.json`, `mcp.log`, `crashes.json`, `pi-debug.log`, `pi-tui-debug.log`, `pi-tui-crash.log` |
 | Grok | `config.toml`, `hooks-paths`, `trusted_folders.toml`, `keybindings.toml`, `sandbox.toml` | `hooks/`, `skills/`, `commands/`, `rules/` | `auth.json`, `mcp_credentials.json`, `agent-host`, `daemon`, `sessions`, `leader.sock`, `active_sessions.json`, `managed_config.toml`, `requirements.toml`, `worktrees.db`, `worktrees.db-shm`, `worktrees.db-wal` |
 
