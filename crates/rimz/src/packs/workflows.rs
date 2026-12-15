@@ -155,73 +155,39 @@ impl InstalledWorkflows {
     }
 }
 
-enum EntryFile {
-    Absent,
-    File,
-    NonFile,
-}
-
-fn check_entry_file(
-    dir: &Path,
-    canon_dir: &mut Option<PathBuf>,
-    path: &Path,
-) -> Result<EntryFile, String> {
+fn contained_entry_file(dir: &Path, path: &Path) -> Result<bool, String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(EntryFile::Absent),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(format!("reading {}: {error}", path.display())),
     };
     if !meta.file_type().is_symlink() {
-        return Ok(if meta.is_file() {
-            EntryFile::File
-        } else {
-            EntryFile::NonFile
-        });
+        return Ok(meta.is_file());
     }
-    let root = match canon_dir {
-        Some(root) => root,
-        None => match dir.canonicalize() {
-            Ok(root) => canon_dir.insert(root),
-            Err(error) => return Err(format!("reading {}: {error}", dir.display())),
-        },
-    };
-    let target = match path.canonicalize() {
-        Ok(target) if target.starts_with(root) => target,
-        Ok(_) => {
-            return Err(format!(
-                "{} links outside the workflow's directory",
-                path.display()
-            ));
+    let root = dir
+        .canonicalize()
+        .map_err(|error| format!("reading {}: {error}", dir.display()))?;
+    match path.canonicalize() {
+        Ok(target) if target.starts_with(&root) => Ok(target.is_file()),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("reading {}: {error}", path.display()))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!(
-                "{} links outside the workflow's directory",
-                path.display()
-            ));
-        }
-        Err(error) => return Err(format!("reading {}: {error}", path.display())),
-    };
-    match std::fs::metadata(&target) {
-        Ok(target_meta) if target_meta.is_file() => Ok(EntryFile::File),
-        Ok(_) => Ok(EntryFile::NonFile),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(format!(
+        Ok(_) | Err(_) => Err(format!(
             "{} links outside the workflow's directory",
             path.display()
         )),
-        Err(error) => Err(format!("reading {}: {error}", path.display())),
     }
 }
 
 pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
-    let mut canon_dir = None;
     let script = dir.join(SCRIPT);
     let table = crate::disk::paths::workflow_spec_file(dir);
-    let script_entry = check_entry_file(dir, &mut canon_dir, &script)?;
-    let table_entry = check_entry_file(dir, &mut canon_dir, &table)?;
-    if matches!(script_entry, EntryFile::File) {
+    let has_script = contained_entry_file(dir, &script)?;
+    let has_table = contained_entry_file(dir, &table)?;
+    if has_script {
         return Ok(script);
     }
-    if matches!(table_entry, EntryFile::File) {
+    if has_table {
         return Err(format!(
             "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
              script in {} (`rimz workflow types` prints the globals a script calls)",
