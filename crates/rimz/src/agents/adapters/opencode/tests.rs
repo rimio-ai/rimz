@@ -2442,3 +2442,26 @@ fn subagent_stop_reports_native_child_outcome() {
         assert_eq!(obs.subagent_outcome, expected_outcome, "{payload}");
     }
 }
+
+#[test]
+fn session_ended_decodes_dispose_and_deleted() {
+    use crate::agents::SessionEndReason;
+
+    for (raw, expected) in [
+        (Some("dispose"), Some(SessionEndReason::Shutdown)),
+        (Some("deleted"), Some(SessionEndReason::Deleted)),
+        (Some("unknown"), None),
+        (None, None),
+    ] {
+        let mut payload = json!({
+            "session_id": "ses_end_1",
+            "cwd": "/workspace/sample",
+        });
+        if let Some(reason) = raw {
+            payload["reason"] = json!(reason);
+        }
+        let obs = hook_lifecycle(&OpencodeAdapter, "session_ended", &payload);
+        assert_eq!(obs.signal, LifecycleSignal::Ended, "{payload}");
+        assert_eq!(obs.end_reason, expected, "{payload}");
+    }
+}

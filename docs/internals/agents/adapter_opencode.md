@@ -104,8 +104,8 @@ The client remembers step usage, model and agent selections without an envelope,
 | `form.created` | `question_ask`, with `request_id` and one question per field | `AwaitingInput` for `Question` |
 | `form.replied` | `question_replied`, with `request_id` and answers in the form's field order | native answers and `AskResolved` |
 | `form.cancelled` | `question_rejected`, with `request_id` | the native answer `(rejected)` and `AskResolved` |
-| `session.deleted`, root | `session_ended`, reason `deleted` | `Ended` |
-| activation cleanup | `session_ended` per root, reason `dispose` | `Ended` |
+| `session.deleted`, root | `session_ended`, reason `deleted` | `Ended` with `end_reason` `Deleted` |
+| activation cleanup | `session_ended` per root, reason `dispose` | `Ended` with `end_reason` `Shutdown` |
 
 `decode_hook` in `mod.rs` maps the wire event to the signal. The tool tables in `OPENCODE_DESCRIPTOR` count `shell`, `bash`, `edit`, `write`, `apply_patch`, and `patch` as mutating, and all of them except `shell` and `bash` as editing. On `session_idle` and `session_error`, `decode_hook` reads the session's last assistant message from the database as the final message (`crates/rimz/src/agents/adapters/opencode/transcript.rs::last_assistant_message`). The plugin sends no transcript path, so the observation names the newest database (`database::newest_file`).
 

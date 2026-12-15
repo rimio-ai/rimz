@@ -1229,11 +1229,18 @@ fn render_closed_details(
     cur.title(buf, &row.agent.handle, kind_sec, theme);
 
     let closed_ago = format_closed_details_ago(row.agent.closed, state.now());
+    let reason_suffix = row
+        .agent
+        .end_reason
+        .map(|reason| format!(" · {}", reason.closed_label()));
     let mut subtitle = vec![
         StyledSeg::plain("–", theme.faint()),
         StyledSeg::plain(" closed ", theme.muted()),
         StyledSeg::plain(&closed_ago, theme.muted()),
     ];
+    if let Some(reason_suffix) = reason_suffix.as_deref() {
+        subtitle.push(StyledSeg::plain(reason_suffix, theme.muted()));
+    }
     let suffix = if let Some(team) = row.agent.team.as_deref().filter(|s| !s.is_empty()) {
         Some(format!(" · {team} seat"))
     } else {
@@ -1370,23 +1377,32 @@ fn render_closed_details(
 
 fn closed_strip_text(row: &ClosedRow, now: Timestamp) -> String {
     let age = format_closed_age(row.agent.closed, now);
+    let closed_head = match row.agent.end_reason {
+        Some(reason) => format!("– closed {age} · {}", reason.closed_label()),
+        None => format!("– closed {age}"),
+    };
     match row.mute() {
         Some(ClosedMute::WorktreeGone) => match row.agent.worktree.as_deref() {
-            Some(wt) if !wt.is_empty() => format!("– closed {age} · its worktree {wt} is gone"),
-            _ => format!("– closed {age} · its worktree is gone"),
+            Some(wt) if !wt.is_empty() => format!("{closed_head} · its worktree {wt} is gone"),
+            _ => format!("{closed_head} · its worktree is gone"),
         },
-        Some(mute) => format!("– closed {age} · {}", mute.footer_hint()),
-        None if row.is_child() => match row.agent.parent.as_deref() {
-            Some(parent) if !parent.is_empty() => {
-                format!("↳ under {parent} · reopens in its parent's zone")
+        Some(mute) => format!("{closed_head} · {}", mute.footer_hint()),
+        None if row.is_child() => {
+            let mut tail = Vec::new();
+            if let Some(parent) = row.agent.parent.as_deref().filter(|s| !s.is_empty()) {
+                tail.push(format!("under {parent}"));
             }
-            _ => "↳ reopens in its parent's zone".to_owned(),
-        },
+            if let Some(reason) = row.agent.end_reason {
+                tail.push(reason.closed_label().to_owned());
+            }
+            tail.push("reopens in its parent's zone".to_owned());
+            format!("↳ {}", tail.join(" · "))
+        }
         None if let Some(clause) = row.solo_clause() => {
-            format!("– closed {age} · reopens solo: {clause}")
+            format!("{closed_head} · reopens solo: {clause}")
         }
         None => {
-            let mut parts = vec![format!("– closed {age}")];
+            let mut parts = vec![closed_head];
             if let Some(wt) = row.agent.worktree.as_deref().filter(|s| !s.is_empty()) {
                 parts.push(format!("#{wt}"));
             } else if let Some(branch) = row.agent.branch.as_deref().filter(|s| !s.is_empty()) {

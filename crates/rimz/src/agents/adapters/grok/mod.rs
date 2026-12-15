@@ -142,6 +142,7 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             live_permission_mode: true,
+            session_end_reason: true,
             native_child_lifecycle: true,
             native_child_outcome: true,
             native_child_cost: false,
@@ -843,6 +844,12 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             }
             _ => None,
         };
+        if canonical == "SessionEnd" && !is_child {
+            observation.end_reason = parsed
+                .reason
+                .as_deref()
+                .and_then(payloads::decode_end_reason);
+        }
         if canonical == "Stop" && parsed.subagent_type.is_none() {
             observation.background_shells = grok_background_shells(&parsed, Timestamp::now());
         }

@@ -84,7 +84,7 @@ Pi cannot limit its own servers per launch, so `mcp_server_args` warns for a `mc
 
 | Wire event | Signal | Fields the adapter reads beyond the envelope |
 | --- | --- | --- |
-| `session_start` | `Registered` | `reason`, and the worktree from `cwd` |
+| `session_start` | `Registered` | `reason` (`startup` and `new` set `SessionOrigin::Fresh`, `fork` sets `SessionOrigin::Forked`), and the worktree from `cwd` |
 | `before_agent_start` | `TurnStarted` | `prompt`, sanitized into the task and the prompt |
 | `agent_end` | none | `stop_reason`, `error_message`, `last_assistant_message`, plus `model` and `total_tokens` from the last assistant message |
 | `agent_settled` | `TurnEnded { errored }`, or `TurnInterrupted` for `stop_reason: "aborted"` | the retained `agent_end` fields |
@@ -103,7 +103,7 @@ Pi cannot limit its own servers per launch, so `mcp_server_args` warns for a `mc
 | `session_before_compact` | `Compacting` | `compaction_reason`, `compaction_will_retry` |
 | `session_compact` | `CompactionEnded { auto, failed: false }` | `compaction_reason` |
 | `session_compact_failed` | `CompactionEnded { auto, failed: true }` | `compaction_reason` |
-| `session_shutdown` | `Ended` | `reason` |
+| `session_shutdown` | `Ended` | `reason` (`quit` to `UserExit`, `new` to `Cleared`; `resume`, `fork`, unknown, or absent to `None`) |
 
 Root identity is direct. The extension runs inside the pane's Pi process and the session id exists from launch, so the descriptor declares `registers_lazily: false`. `parse_payload` degrades a payload that fails to deserialize to the empty default, keeping only `session_id` and any valid rate-limit windows.
 

@@ -593,6 +593,7 @@ fn primary_lifecycle_decision(
         &observation.signal,
         transition,
         observation.parent_agent_id.is_some()
+            || observation.end_reason.is_some()
             || observation.subagent_outcome.is_some()
             || observation.background_scripts.is_some()
             || observation.background_shells.is_some()

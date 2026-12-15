@@ -782,10 +782,11 @@ fn closed_roster_reads_audit_projection_and_formats_errors_on_one_line() {
     started.description = Some("check audit read".to_owned());
     append(300, &started);
 
-    let ended = crate::agents::AgentLifecycleObservation::new(
+    let mut ended = crate::agents::AgentLifecycleObservation::new(
         Some("closed-real-1".into()),
         crate::agents::LifecycleSignal::Ended,
     );
+    ended.end_reason = Some(crate::agents::SessionEndReason::UserExit);
     append(120, &ended);
 
     let mut started_gone = crate::agents::AgentLifecycleObservation::new(
@@ -818,8 +819,13 @@ fn closed_roster_reads_audit_projection_and_formats_errors_on_one_line() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].session.as_str(), "closed-real-1");
     assert_eq!(rows[0].blocked, None);
+    assert_eq!(
+        rows[0].end_reason,
+        Some(crate::agents::SessionEndReason::UserExit)
+    );
     assert_eq!(rows[0].description.as_deref(), Some("check audit read"));
     assert_eq!(rows[1].session.as_str(), "closed-real-2");
+    assert_eq!(rows[1].end_reason, None);
     assert_eq!(rows[1].blocked, Some(ClosedBlock::WorktreeGone));
 
     let broken_state = StatePaths::under(

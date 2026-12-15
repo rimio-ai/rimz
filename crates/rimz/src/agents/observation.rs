@@ -1081,6 +1081,8 @@ pub struct AgentLifecycleObservation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_outcome: Option<super::SubagentOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<super::SessionEndReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_queue: Option<AskQueueEdit>,
     /// Process identity observed by the hook runner. The sidebar uses this
     /// best-effort liveness marker to suppress stale store overlays when the
@@ -1180,6 +1182,7 @@ impl AgentLifecycleObservation {
             launch: LaunchParams::default(),
             signal,
             subagent_outcome: None,
+            end_reason: None,
             ask_queue: None,
             agent_pid: None,
             account_key: None,
@@ -1424,6 +1427,9 @@ impl AgentLifecycleObservation {
         );
         if !matches!(self.signal, LifecycleSignal::SubagentStopped { .. }) {
             self.subagent_outcome = None;
+        }
+        if self.parent_agent_id.is_some() || !matches!(self.signal, LifecycleSignal::Ended) {
+            self.end_reason = None;
         }
     }
 

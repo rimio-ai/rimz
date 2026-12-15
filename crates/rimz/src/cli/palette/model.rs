@@ -1645,7 +1645,8 @@ fn row_card(
                 .or_else(|| match card.description(now) {
                     CardDescription::Error(text)
                     | CardDescription::Wait(text)
-                    | CardDescription::Activity(text) => single_line_description(&text),
+                    | CardDescription::Activity(text)
+                    | CardDescription::PredecessorEnded(text) => single_line_description(&text),
                     CardDescription::None => None,
                 })
                 .unwrap_or_else(|| description_text.clone());

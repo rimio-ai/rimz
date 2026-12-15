@@ -972,7 +972,8 @@ pub(crate) fn agent_activity_line(
     match card.description(jiff::Timestamp::now()) {
         CardDescription::Error(text)
         | CardDescription::Wait(text)
-        | CardDescription::Activity(text) => Some(text),
+        | CardDescription::Activity(text)
+        | CardDescription::PredecessorEnded(text) => Some(text),
         CardDescription::None => None,
     }
 }

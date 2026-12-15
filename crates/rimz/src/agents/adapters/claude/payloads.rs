@@ -103,8 +103,20 @@ pub(super) enum ClaudeHook {
     },
     PreCompact,
     PostCompact(ClaudePostCompact),
-    SessionEnd,
+    SessionEnd {
+        reason: Option<crate::agents::SessionEndReason>,
+    },
     Other,
+}
+
+pub(super) fn decode_end_reason(raw: &str) -> Option<crate::agents::SessionEndReason> {
+    use crate::agents::SessionEndReason;
+    match raw.trim() {
+        "prompt_input_exit" => Some(SessionEndReason::UserExit),
+        "clear" => Some(SessionEndReason::Cleared),
+        "logout" => Some(SessionEndReason::Logout),
+        _ => None,
+    }
 }
 
 pub(super) fn decode_live_mode(raw: &str) -> Option<crate::agents::LivePermissionMode> {
@@ -160,7 +172,11 @@ impl ClaudeHook {
             },
             "PreCompact" => Self::PreCompact,
             "PostCompact" => Self::PostCompact(ClaudePostCompact::decode(payload)),
-            "SessionEnd" => Self::SessionEnd,
+            "SessionEnd" => Self::SessionEnd {
+                reason: str_field(payload, "reason")
+                    .as_deref()
+                    .and_then(decode_end_reason),
+            },
             _ => Self::Other,
         }
     }

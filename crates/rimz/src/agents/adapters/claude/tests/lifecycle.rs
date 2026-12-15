@@ -2231,3 +2231,30 @@ fn mode_only_hook_skips_transcript_tail_probe() {
         "statusline observe_context still probes transcript tail"
     );
 }
+
+#[test]
+fn session_end_decodes_known_reasons_and_drops_unknown() {
+    use crate::agents::SessionEndReason;
+
+    for (raw, expected) in [
+        (Some("prompt_input_exit"), Some(SessionEndReason::UserExit)),
+        (Some("clear"), Some(SessionEndReason::Cleared)),
+        (Some("logout"), Some(SessionEndReason::Logout)),
+        (Some("other"), None),
+        (Some("resume"), None),
+        (Some("unexpected"), None),
+        (None, None),
+    ] {
+        let mut payload = json!({
+            "session_id": "sess-end",
+            "cwd": "/workspace/sample",
+            "hook_event_name": "SessionEnd",
+        });
+        if let Some(reason) = raw {
+            payload["reason"] = json!(reason);
+        }
+        let obs = hook_lifecycle(&ClaudeAdapter, "SessionEnd", &payload);
+        assert_eq!(obs.signal, LifecycleSignal::Ended, "{payload}");
+        assert_eq!(obs.end_reason, expected, "{payload}");
+    }
+}

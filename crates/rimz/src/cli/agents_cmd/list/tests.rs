@@ -1095,3 +1095,37 @@ fn group_header_cells_tones_root_label_quiet_and_branch_bold() {
         )
     );
 }
+
+#[test]
+fn json_entry_includes_end_reason_only_when_reported() {
+    let now = jiff::Timestamp::UNIX_EPOCH;
+    let plain = test_agent("plain");
+    let plain_entry = build_entry(
+        &Default::default(),
+        &plain,
+        None,
+        None,
+        "@plain".to_owned(),
+        None,
+        now,
+        ReportOverrides::default(),
+    );
+    let plain_json = serde_json::to_value(&plain_entry).unwrap();
+    assert!(plain_json.get("end_reason").is_none(), "{plain_json}");
+
+    let mut ended = test_agent("ended");
+    ended.ended_at = Some(now);
+    ended.end_reason = Some(rimz::agents::SessionEndReason::UserExit);
+    let ended_entry = build_entry(
+        &Default::default(),
+        &ended,
+        None,
+        None,
+        "@ended".to_owned(),
+        None,
+        now,
+        ReportOverrides::default(),
+    );
+    let ended_json = serde_json::to_value(&ended_entry).unwrap();
+    assert_eq!(ended_json["end_reason"], serde_json::json!("user_exit"));
+}

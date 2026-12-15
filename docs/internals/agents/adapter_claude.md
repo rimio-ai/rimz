@@ -99,7 +99,7 @@ The commands a script runs fire their own `PreToolUse` and `PostToolUse` hooks u
 
 ### Conversation replacement
 
-A root `SessionStart` stamps [`SessionOrigin`](../../../crates/rimz/src/agents/observation.rs): `Fresh` for sources `startup` and `clear`, `Forked` for `fork`, and nothing for `resume` and unknown sources. `/clear` gives the same pane and process a new fresh session id, and the fresh-conversation rule in [instances.md](./instances.md#supersession) reaps the older row once its turn is at rest. A turn that `StopFailure` killed counts as at rest: the writer reads the certificate from the context sidecar and ends the row as `ReapedSuperseded`.
+A root `SessionStart` stamps [`SessionOrigin`](../../../crates/rimz/src/agents/observation.rs): `Fresh` for sources `startup` and `clear`, `Forked` for `fork`, and nothing for `resume` and unknown sources. A root `SessionEnd` normalizes `reason` through `crates/rimz/src/agents/adapters/claude/payloads.rs::decode_end_reason` (`prompt_input_exit` to `UserExit`, `clear` to `Cleared`, `logout` to `Logout`, and `other`, `resume`, unknown, or absent to `None`). `/clear` gives the same pane and process a new fresh session id, and the fresh-conversation rule in [instances.md](./instances.md#supersession) reaps the older row once its turn is at rest. A turn that `StopFailure` killed counts as at rest: the writer reads the certificate from the context sidecar and ends the row as `ReapedSuperseded`.
 
 ### Asks and answers
 

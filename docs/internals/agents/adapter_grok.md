@@ -74,7 +74,7 @@ A hook belongs to a child session when its payload carries `subagentType`. Every
 | `SubagentStart` | `subagent_started` on `subagentId` | parented by `sessionId`. Task is `description`, else `subagentType`, else `agentType`. Dropped when either id is missing |
 | `SubagentStop` | `turn_ended`, clean, on the child's own `sessionId` | shared subagent correlation resolves it under the spawning parent, setting `subagent_outcome` to `Succeeded` (`StopFailure` on a child sets `Failed`) |
 | `PreCompact` / `PostCompact` | `compacting` / `compaction_ended` | `source` `auto` or `automatic` is automatic, `manual` is manual |
-| `SessionEnd` | `ended` | a child's `SessionEnd` is ignored, because its turn report already resolved the child |
+| `SessionEnd` | `ended` | a root `SessionEnd` maps `reason: shutdown` to `SessionEndReason::Shutdown` (unknown or absent to `None`); a child's `SessionEnd` is ignored, because its turn report already resolved the child |
 
 ### Turn reports
 

@@ -194,6 +194,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             question_ask: true,
             queued_questions: false,
             live_permission_mode: true,
+            session_end_reason: true,
             native_child_lifecycle: true,
             native_child_outcome: false,
             native_child_cost: true,
@@ -1904,7 +1905,7 @@ fn map_claude_lifecycle_signal(
             failed: false,
             echo: false,
         }),
-        ClaudeHook::SessionEnd => Some(LifecycleSignal::Ended),
+        ClaudeHook::SessionEnd { .. } => Some(LifecycleSignal::Ended),
         ClaudeHook::Other => None,
     }
 }
@@ -2049,6 +2050,9 @@ fn build_claude_observation(
     // Shells belong to the root session: a subagent's hooks target its child
     // row, and the parent's `Stop` lists every shell the session runs.
     if parent_agent_id.is_none() {
+        if let ClaudeHook::SessionEnd { reason } = hook {
+            observation.end_reason = *reason;
+        }
         let now = Timestamp::now();
         observation.background_shells = claude_background_shells(hook, now);
         observation.background_scripts = claude_background_scripts(payload, hook, now);

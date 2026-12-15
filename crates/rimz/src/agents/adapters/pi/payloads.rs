@@ -39,6 +39,7 @@ impl PiCompactionReason {
 pub(super) struct PiHookPayload {
     /// Every event: stable session identity supplied by the RimZ extension.
     pub session_id: Option<String>,
+    pub reason: Option<String>,
     /// Every event after Pi reports session metadata: the `/name` title.
     pub session_name: Option<String>,
     /// `before_agent_start`: the user's prompt.
@@ -93,6 +94,24 @@ pub(super) struct PiHookPayload {
         deserialize_with = "deserialize_rate_limits"
     )]
     pub rate_limits: Vec<PiRateLimitWindow>,
+}
+
+pub(super) fn decode_end_reason(raw: &str) -> Option<crate::agents::SessionEndReason> {
+    use crate::agents::SessionEndReason;
+    match raw.trim() {
+        "quit" => Some(SessionEndReason::UserExit),
+        "new" => Some(SessionEndReason::Cleared),
+        _ => None,
+    }
+}
+
+pub(super) fn decode_session_origin(raw: &str) -> Option<crate::agents::SessionOrigin> {
+    use crate::agents::SessionOrigin;
+    match raw.trim() {
+        "startup" | "new" => Some(SessionOrigin::Fresh),
+        "fork" => Some(SessionOrigin::Forked),
+        _ => None,
+    }
 }
 
 fn deserialize_cache_write<'de, D>(deserializer: D) -> Result<Option<CacheWriteRetention>, D::Error>

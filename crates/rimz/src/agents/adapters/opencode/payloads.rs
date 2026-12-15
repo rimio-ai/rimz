@@ -11,6 +11,7 @@ use serde::Deserialize;
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct OpencodeHookPayload {
     pub session_id: Option<String>,
+    pub reason: Option<String>,
     pub request_id: Option<String>,
     pub on_screen: Option<bool>,
     /// Set by `index.ts` on the `tool_after` whose reply it reads; `tui.ts` never sets it.
@@ -38,6 +39,15 @@ pub(super) struct OpencodeHookPayload {
     pub output_tokens: Option<u64>,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_write_input_tokens: Option<u64>,
+}
+
+pub(super) fn decode_end_reason(raw: &str) -> Option<crate::agents::SessionEndReason> {
+    use crate::agents::SessionEndReason;
+    match raw.trim() {
+        "dispose" => Some(SessionEndReason::Shutdown),
+        "deleted" => Some(SessionEndReason::Deleted),
+        _ => None,
+    }
 }
 
 pub(super) fn errored(parsed: &OpencodeHookPayload) -> bool {

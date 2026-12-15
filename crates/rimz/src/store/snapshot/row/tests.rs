@@ -2048,7 +2048,9 @@ fn context_meter_and_window_pin_every_adapter() {
 
 #[test]
 fn card_value_states_cover_every_class_constructor_and_version_rule() {
-    use crate::agents::{AgentSessionUsage, CardValue, LivePermissionMode, ValueState};
+    use crate::agents::{
+        AgentSessionUsage, CardValue, LivePermissionMode, SessionEndReason, ValueState,
+    };
 
     let now = row_time();
     let all_classes = [
@@ -2065,6 +2067,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         CardValue::PermissionTool,
         CardValue::PlanBody,
         CardValue::LivePermissionMode,
+        CardValue::SessionEndReason,
     ];
     let bare_row = |kind: &str| SidebarRow {
         id: format!("agent:{kind}"),
@@ -2100,6 +2103,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
+            ValueState::Unsupported,
         ],
         "absent amp"
     );
@@ -2118,6 +2122,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Pending,
+            ValueState::Unsupported,
             ValueState::Unsupported,
             ValueState::Unsupported,
         ],
@@ -2143,6 +2148,8 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
                 ValueState::Pending,
                 ValueState::Unsupported,
                 ValueState::Unsupported,
+                ValueState::Unsupported,
+                ValueState::Unsupported,
             ],
             "absent {kind}"
         );
@@ -2164,6 +2171,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Pending,
             ValueState::Pending,
             ValueState::Pending,
+            ValueState::Pending,
         ],
         "absent claude"
     );
@@ -2176,13 +2184,26 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         );
     }
 
+    for (kind, expected) in [
+        ("grok", ValueState::Pending),
+        ("antigravity", ValueState::Unsupported),
+        ("pi", ValueState::Pending),
+        ("opencode", ValueState::Pending),
+    ] {
+        assert_eq!(
+            bare_row(kind).value_state(CardValue::SessionEndReason, now),
+            expected,
+            "absent {kind}"
+        );
+    }
+
     let _plugins = crate::agents::registry::overlay_standard_test_plugins();
     for kind in ["codex", "minimalbot"] {
         let row = bare_row(kind);
         assert_eq!(
             all_classes.map(|class| row.value_state(class, now)),
             std::array::from_fn(|idx| {
-                if all_classes[idx] == CardValue::LivePermissionMode {
+                if matches!(all_classes[idx], CardValue::LivePermissionMode | CardValue::SessionEndReason) {
                     ValueState::Unsupported
                 } else {
                     ValueState::Pending
@@ -2193,7 +2214,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     }
     assert_eq!(
         all_classes.map(|class| bare_row("unknown-agent").value_state(class, now)),
-        [ValueState::Pending; 13],
+        [ValueState::Pending; 14],
         "absent unknown-agent"
     );
 
@@ -2223,6 +2244,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         let mut mode_ctx = AgentContext::new("amp", now);
         mode_ctx.permission_mode = Some(LivePermissionMode::Plan);
         card.context = Some(mode_ctx);
+        card.predecessor_end_reason = Some(SessionEndReason::Cleared);
         card.current_tool = Some(crate::agent_activity::ToolUse {
             name: "Bash".to_owned(),
             target: Some("cargo test".to_owned()),
@@ -2243,6 +2265,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Reported,
             ValueState::Unsupported,
             ValueState::Unsupported,
+            ValueState::Reported,
             ValueState::Reported,
         ],
         "stored running values override unsupported"

@@ -407,6 +407,7 @@ impl SidebarRow {
             crate::agents::CardValue::PermissionTool => agent.permission_tool().is_some(),
             crate::agents::CardValue::PlanBody => agent.plan_excerpt().is_some(),
             crate::agents::CardValue::LivePermissionMode => agent.live_permission_mode().is_some(),
+            crate::agents::CardValue::SessionEndReason => agent.predecessor_end_reason().is_some(),
         };
         self.card_value_state(value, reported)
     }
@@ -723,6 +724,8 @@ pub struct AgentCard {
     /// or sort reads them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launched: Vec<SidebarLaunched>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predecessor_end_reason: Option<crate::agents::SessionEndReason>,
     /// The agents this card's `Subagent` waits await that have no entry among its current
     /// children or its launched entries (a peer with its own card, a child from an earlier
     /// turn), in wait order.
@@ -842,6 +845,7 @@ impl Default for AgentCard {
             delegated_wait: None,
             bookings: Vec::new(),
             launched: Vec::new(),
+            predecessor_end_reason: None,
             awaited: Vec::new(),
         }
     }
@@ -1147,6 +1151,7 @@ pub enum CardDescription {
     Error(String),
     Wait(String),
     Activity(String),
+    PredecessorEnded(String),
     None,
 }
 
@@ -1259,6 +1264,7 @@ impl AgentCard {
             delegated_wait: None,
             bookings: Vec::new(),
             launched: Vec::new(),
+            predecessor_end_reason: agent.predecessor_end_reason,
             awaited: Vec::new(),
         }
     }
@@ -1316,6 +1322,11 @@ impl AgentCard {
             .and_then(|context| context.permission_mode)
     }
 
+    pub(crate) fn predecessor_end_reason(&self) -> Option<crate::agents::SessionEndReason> {
+        self.predecessor_end_reason
+            .filter(|reason| reason.successor_label().is_some())
+    }
+
     /// Waiting-subagent label, error reason, a resting turn's wait, activity,
     /// or no description, at the view's clock.
     pub fn description(&self, now: Timestamp) -> CardDescription {
@@ -1348,9 +1359,19 @@ impl AgentCard {
         {
             return CardDescription::Wait(format!("wakes after {}", script.label));
         }
-        self.activity_description()
+        if let Some(text) = self
+            .activity_description()
             .and_then(crate::agents::single_line_description)
-            .map_or(CardDescription::None, CardDescription::Activity)
+        {
+            return CardDescription::Activity(text);
+        }
+        if let Some(label) = self
+            .predecessor_end_reason()
+            .and_then(crate::agents::SessionEndReason::successor_label)
+        {
+            return CardDescription::PredecessorEnded(label.to_owned());
+        }
+        CardDescription::None
     }
 
     pub fn current_sub_agents(&self) -> impl Iterator<Item = &SidebarSubAgent> {
