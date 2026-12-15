@@ -63,13 +63,15 @@ fn resolve_installed_name_with_roots(
     agents_home: &Path,
     allow_repo: bool,
 ) -> Result<Option<ResolvedWorkflow>> {
+    if !allow_repo {
+        return Ok(InstalledWorkflowCatalog::resolve_machine(
+            agents_home,
+            name,
+        )?);
+    }
     let catalog =
         InstalledWorkflowCatalog::load_with_roots(project_root, config_root, agents_home)?;
-    if allow_repo {
-        Ok(catalog.resolve(name)?)
-    } else {
-        Ok(catalog.resolve_machine(name)?)
-    }
+    Ok(catalog.resolve(name)?)
 }
 
 pub fn installed_dir(name: &str, project_root: &Path) -> Result<Option<PathBuf>> {
@@ -967,5 +969,35 @@ mod tests {
                 WorkflowTier::Machine
             );
         }
+    }
+
+    #[test]
+    fn machine_lookup_skips_repo_trust_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(home.join("workflows/ship")).unwrap();
+        std::fs::create_dir_all(project.join(".rimz/workflows/ship")).unwrap();
+        std::fs::write(
+            home.join("workflows/ship/workflow.js"),
+            "export default async function () { return 'home' }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join(".rimz/workflows/ship/workflow.js"),
+            "export default async function () { return 'repo' }\n",
+        )
+        .unwrap();
+        std::fs::write(home.join("trust"), "not a directory").unwrap();
+
+        assert!(
+            resolve_installed_name_with_roots("ship", &project, &home, &home, true).is_err(),
+            "repo-allowed lookup must surface the broken trust store"
+        );
+        let machine = resolve_installed_name_with_roots("ship", &project, &home, &home, false)
+            .expect("machine-tier lookup must skip repo trust scan")
+            .expect("home ship workflow resolves");
+        assert_eq!(machine.dir, home.join("workflows/ship"));
+        assert!(!machine.origin.is_repo());
     }
 }
