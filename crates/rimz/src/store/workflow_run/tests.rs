@@ -418,10 +418,11 @@ fn a_starter_round_trips_and_a_record_without_one_was_started_by_hand() {
         *booked_tier = Some(crate::agents::WorkflowTier::Repo);
     }
     assert!(doorway.starter.allows_repo());
-    assert!(
-        serde_json::to_value(&doorway).unwrap()["starter"]
-            .get("booked_tier")
-            .is_none()
+    let doorway_value = serde_json::to_value(&doorway).unwrap();
+    assert_eq!(doorway_value["starter"]["booked_tier"], json!("repo"));
+    assert_eq!(
+        serde_json::from_value::<Record>(doorway_value).unwrap(),
+        doorway
     );
     let mut bare = value;
     for key in ["starter", "depth", "report"] {

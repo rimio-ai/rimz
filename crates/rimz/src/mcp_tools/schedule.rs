@@ -264,7 +264,6 @@ fn book_as(
     let args = &booking.schedule;
     crate::harness::name::validate_name(&args.name).map_err(anyhow::Error::from)?;
     let root = room.workspace.project_root.clone();
-    let booked_tier = booked_tier.filter(|tier| !tier.allows_repo());
     let launch = launch(tools, room, machine, booking, default_dir, booked_tier)?;
     let mut entry = TaskEntry {
         kind: Some(launch.kind),

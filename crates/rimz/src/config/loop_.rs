@@ -174,14 +174,10 @@ pub struct TaskEntry {
     pub overlap_limit: Option<usize>,
     #[serde(rename = "booked-by", skip_serializing_if = "Vec::is_empty")]
     pub booked_by: Vec<crate::agents::LaunchedBy>,
-    #[serde(rename = "booked-tier", skip_serializing_if = "is_not_machine_tier")]
+    #[serde(rename = "booked-tier", skip_serializing_if = "Option::is_none")]
     pub booked_tier: Option<crate::agents::WorkflowTier>,
     #[serde(skip)]
     pub refused: Option<RefusedRow>,
-}
-
-fn is_not_machine_tier(tier: &Option<crate::agents::WorkflowTier>) -> bool {
-    !matches!(tier, Some(crate::agents::WorkflowTier::Machine))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -452,7 +452,7 @@ pub fn start(
                 manual,
                 booked_by,
                 on,
-                booked_tier: booked_tier.filter(|tier| !tier.allows_repo()),
+                booked_tier,
             },
             0,
             None,

@@ -111,11 +111,7 @@ pub(super) fn spawn(request: &Request<'_>) -> Result<Spawned> {
         Some(Ok(on)) => command.env(LOOP_ON_ENV, on),
         _ => command.env_remove(LOOP_ON_ENV),
     };
-    match request
-        .booked_tier
-        .filter(|tier| !tier.allows_repo())
-        .map(|tier| serde_json::to_string(&tier))
-    {
+    match request.booked_tier.map(|tier| serde_json::to_string(&tier)) {
         Some(Ok(tier)) => command.env(LOOP_BOOKED_TIER_ENV, tier),
         _ => command.env_remove(LOOP_BOOKED_TIER_ENV),
     };
