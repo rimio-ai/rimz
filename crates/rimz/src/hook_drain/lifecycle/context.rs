@@ -35,6 +35,7 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
         model_hint,
         transcript_path,
         turn_ended,
+        clears_retry,
         ..
     } = context;
     // Child details travel on the durable child observation. Provider payloads
@@ -43,6 +44,9 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
     if parent_agent_id.is_some() {
         return;
     }
+    let sets_retry = decoded
+        .observed_context()
+        .is_some_and(|obs| obs.context.request_retry.is_some());
     if let Some(context_agent_id) = decoded.context_agent_id().cloned() {
         merge_agent_context_sidecars(ContextSidecarInput {
             workspace,
@@ -55,6 +59,33 @@ pub(super) fn manage_agent_context(ctx: AgentContextHook<'_>) {
             transcript_path,
             turn_ended,
         });
+    }
+    if clears_retry
+        && !sets_retry
+        && agent.spec().may_supply(crate::agents::ValueClass::Card(
+            crate::agents::CardValue::RequestRetry,
+        ))
+    {
+        match crate::store::agent_context::clear_request_retry(
+            store.runtime_paths(),
+            agent.spec().kind,
+            agent_id,
+            crate::hook_drain::frame_timestamp(),
+        ) {
+            Ok(true) => {
+                let _ = crate::wakeup::wake_store_delta(store.runtime_paths());
+            }
+            Ok(false) => {}
+            Err(err) => {
+                warn!(
+                    agent = agent.spec().kind,
+                    session = %agent_id,
+                    tags.operation = "agent.context_retry_clear",
+                    error = &err as &dyn std::error::Error,
+                    "lifecycle: failed to clear request retry state",
+                );
+            }
+        }
     }
     // An adapter can request a detached `rimz` helper after a lifecycle event.
     // Spawned with fresh stdio and never awaited, so it adds no latency to the
@@ -221,7 +252,7 @@ pub(super) fn merge_observed_context(
     context.context.observed_at = frame_at;
     context.context.set_reading_observed_at(frame_at);
     let kind = agent.spec().kind;
-    let agent_id = context.agent_id.clone();
+    let session = context.agent_id.clone();
     match crate::store::agent_context::merge_observation(store.runtime_paths(), kind, context) {
         Ok(true) => {
             let _ = crate::wakeup::wake_store_delta(store.runtime_paths());
@@ -230,7 +261,7 @@ pub(super) fn merge_observed_context(
         Err(err) => {
             warn!(
                 agent = kind,
-                session = %agent_id,
+                session = %session,
                 tags.operation = "agent.context_observed_merge",
                 error = &err as &dyn std::error::Error,
                 "lifecycle: failed to merge observed context",

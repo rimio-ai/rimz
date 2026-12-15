@@ -57,7 +57,7 @@ The server half stands down in OpenCode's shared background service, `opencode s
 
 ### Client activation
 
-`crates/rimz/src/agents/adapters/opencode/tui.ts` activates only with `RIMZ_WORKSPACE_ID`, an executable RimZ, and `service.restart` in `ctx.keymap.commands()`, read after app initialization. Explicit `--standalone` is inert. Until that command appears, the client subscribes to no events and reads no session data. A 200 ms sampler follows `ui.router.current()` and exact session IDs from `ui.tabs.list()`. Session maps are evicted when a session is neither selected, tabbed, nor holding a forwarded ask; per-step maps clear on departure and step completion.
+`crates/rimz/src/agents/adapters/opencode/tui.ts` activates only with `RIMZ_WORKSPACE_ID`, an executable RimZ, and `service.restart` in `ctx.keymap.commands()`, read after app initialization. Explicit `--standalone` is inert. Until that command appears, the client subscribes to no events and reads no session data. A 200 ms sampler follows `ui.router.current()` and exact session IDs from `ui.tabs.list()`. Session maps are evicted when a session is neither selected, tabbed, retrying, nor holding a forwarded ask; per-step maps clear on departure and step completion.
 
 Each feed carries the TUI's own `process.pid`, its pane and room environment, and empty inherited launch-identity values: every `RIMZ_AGENT_*` except the overwritten PID, hook owner kind, run, workflow, team, launch group/ordinal, runtime environment, and loop task. Feeds are awaited one at a time. After waiting for an earlier feed, the client rechecks the route before stamping; a stale queued snapshot is dropped. A deletion end keeps the stamp of the session last reported on screen even after the route has left it.
 
@@ -92,7 +92,8 @@ The client remembers step usage, model and agent selections without an envelope,
 | `session.execution.succeeded` or `interrupted`, root | `session_idle`, with `plan_proposed` under the `plan` agent | `TurnEnded`, or `AwaitingInput` for `PlanApproval` |
 | `session.execution.failed`, root | `session_error`, with `error_class` and `error_message` | `TurnEnded`, errored |
 | `session.execution.*` terminal, child | `SubagentStop`, `is_error` on failure and `interrupted: true` on `session.execution.interrupted` | `SubagentStopped`, setting `subagent_outcome` to `Failed` on `is_error`, `Cancelled` on `interrupted`, else `Succeeded` |
-| `session.step.started`, `ended`, `failed` | none | the gauge (see [Context gauge](#context-gauge)) |
+| `session.step.started`, `first-token`, `ended`, `failed` | `session_retry_cleared` when an active retry clears (including unfocused sessions in `tui.ts`), else none | the gauge (see [Context gauge](#context-gauge)), plus clearing `request_retry` |
+| `session.retry.scheduled`, root | `session_retry`, with `retry_attempt` and `retry_wait_ms` | `request_retry` in observed context, no lifecycle signal |
 | `session.model.selected` | none | the remembered model |
 | `session.agent.selected` | none | the remembered agent |
 | `session.renamed`, metadata refresh | `session_updated`, when the title changes | the session name, no lifecycle signal |

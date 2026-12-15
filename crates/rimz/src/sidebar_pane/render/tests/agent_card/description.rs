@@ -1790,3 +1790,55 @@ fn predecessor_end_reason_renders_on_description_line_without_adding_height_for_
         "engaged successor card should render predecessor reason in existing description slot:\n{cleared_engaged_texts:?}"
     );
 }
+
+#[test]
+fn request_retry_renders_non_error_description_without_adding_height() {
+    use crate::agents::{AgentContext, RequestRetry};
+    use crate::sidebar_pane::render::sections::engaged_base_lines;
+    use crate::sidebar_pane::render::theme::Component;
+
+    assert_eq!(engaged_base_lines(), 4);
+    let theme = Theme::fixed(true);
+
+    let plain = agent(
+        "oc-plain",
+        "opencode",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("Reply with OK."),
+    );
+    let mut retrying = agent(
+        "oc-retry",
+        "opencode",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("Reply with OK."),
+    );
+    let mut ctx = AgentContext::new("opencode", fixed_now());
+    ctx.request_retry = Some(RequestRetry {
+        attempt: Some(2),
+        wait_ms: Some(1_691),
+    });
+    retrying.context = Some(ctx);
+
+    let plain_lines = rendered_group_lines_with(&snapshot_with(vec![plain]), &theme, 0);
+    let retry_lines = rendered_group_lines_with(&snapshot_with(vec![retrying]), &theme, 0);
+    assert_eq!(plain_lines.len(), retry_lines.len());
+
+    let retry_texts = line_texts(&retry_lines);
+    let line_idx = retry_texts
+        .iter()
+        .position(|line| line.contains("retrying #2 in 2s"))
+        .unwrap_or_else(|| panic!("expected retry label in card:\n{retry_texts:?}"));
+    let span = retry_lines[line_idx]
+        .spans
+        .iter()
+        .find(|span| span.content.contains("retrying #2 in 2s"))
+        .expect("retry span");
+    assert_eq!(
+        span.style,
+        theme.styled(Component::RequestRetry, Modifier::ITALIC)
+    );
+}

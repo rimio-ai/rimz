@@ -283,6 +283,10 @@ pub(super) fn description_spans(
         .map_or(CardDescription::None, |agent| agent.description(ctx.now))
     {
         CardDescription::Error(label) => left.extend(body_spans(theme, attention, &label, true)),
+        CardDescription::Retrying(label) => left.push(Span::styled(
+            label,
+            theme.styled(Component::RequestRetry, Modifier::ITALIC),
+        )),
         CardDescription::Wait(label) => left.push(Span::styled(
             label,
             theme.body().add_modifier(Modifier::ITALIC),

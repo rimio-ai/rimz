@@ -138,6 +138,7 @@ fn native_session_end_repopulates_context_from_local_refresh() {
             model_hint: None,
             transcript_path: None,
             turn_ended: false,
+            clears_retry: false,
             tool_run: crate::agent_activity::ToolRun::Reset,
             tool_used: false,
             ping_edge: false,
@@ -199,6 +200,7 @@ fn subagent_stop_touches_child_and_parent_activity() {
             model_hint: None,
             transcript_path: None,
             turn_ended: false,
+            clears_retry: false,
             tool_run: crate::agent_activity::ToolRun::Reset,
             tool_used: false,
             ping_edge: false,
@@ -268,6 +270,7 @@ fn pre_tool_start_and_clear_round_trip_in_activity_sidecar() {
                     Some(crate::agents::LifecycleSignal::ToolUsed { .. })
                 ),
                 ping_edge,
+                clears_retry: false,
                 signal: signal.as_ref(),
             },
         });
@@ -601,6 +604,192 @@ fn merge_observed_context_uses_frame_timestamp_for_reading_ordering() {
     assert_eq!(
         tokens.reading().and_then(|r| r.occupancy_tokens()),
         Some(20_000)
+    );
+}
+
+#[test]
+fn opencode_request_retry_sets_and_clears_across_hook_drain() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let workspace_id =
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
+    let paths = crate::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    let runtime =
+        crate::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id,
+        project_root: "/tmp/hooks-test".into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: "/tmp/hooks-test".into(),
+        worktree_branch: None,
+        session_name: "hooks-test".to_owned(),
+        mux_hint: None,
+    };
+    let agent = crate::agents::definition_by_kind("opencode").unwrap();
+    let owner = crate::agents::HookIngressOwner::agent(Some(std::process::id()));
+    let send = |event: &str, payload: serde_json::Value| {
+        let mut decoded = agent
+            .decode_hook(event, &payload, &std::collections::BTreeMap::new())
+            .unwrap();
+        handle_lifecycle_hook(
+            &workspace,
+            &store,
+            agent,
+            &mut decoded,
+            &payload,
+            owner,
+            None,
+        )
+        .unwrap();
+    };
+    let read_retry = || {
+        crate::store::agent_context::read_one(store.runtime_paths(), "opencode", "ses_retry")
+            .and_then(|record| record.context.request_retry)
+    };
+
+    send(
+        "chat_message",
+        serde_json::json!({ "session_id": "ses_retry", "prompt": "hi" }),
+    );
+    assert_eq!(read_retry(), None);
+
+    send(
+        "session_retry",
+        serde_json::json!({
+            "session_id": "ses_retry",
+            "retry_attempt": 2,
+            "retry_wait_ms": 1_691,
+        }),
+    );
+    assert_eq!(
+        read_retry(),
+        Some(crate::agents::RequestRetry {
+            attempt: Some(2),
+            wait_ms: Some(1_691),
+        })
+    );
+    assert!(
+        crate::store::agent_context::read_one(store.runtime_paths(), "opencode", "ses_retry")
+            .unwrap()
+            .context
+            .turn_error
+            .is_none()
+    );
+
+    send(
+        "session_retry_cleared",
+        serde_json::json!({ "session_id": "ses_retry" }),
+    );
+    assert_eq!(read_retry(), None);
+
+    for (event, payload) in [
+        (
+            "tool_after",
+            serde_json::json!({ "session_id": "ses_retry", "tool_name": "read" }),
+        ),
+        (
+            "session_idle",
+            serde_json::json!({ "session_id": "ses_retry" }),
+        ),
+        (
+            "session_error",
+            serde_json::json!({ "session_id": "ses_retry", "error_message": "boom" }),
+        ),
+        (
+            "session_ended",
+            serde_json::json!({ "session_id": "ses_retry", "reason": "dispose" }),
+        ),
+    ] {
+        send(
+            "session_retry",
+            serde_json::json!({ "session_id": "ses_retry", "retry_attempt": 3 }),
+        );
+        assert_eq!(
+            read_retry(),
+            Some(crate::agents::RequestRetry {
+                attempt: Some(3),
+                wait_ms: None,
+            })
+        );
+        send(event, payload);
+        assert_eq!(read_retry(), None, "{event} must clear request_retry");
+    }
+}
+
+#[test]
+fn retry_clear_skips_kinds_without_request_retry_support() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let workspace_id =
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/tmp/hooks-test"));
+    let paths = crate::disk::paths::StatePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    let runtime =
+        crate::disk::paths::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id,
+        project_root: "/tmp/hooks-test".into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: "/tmp/hooks-test".into(),
+        worktree_branch: None,
+        session_name: "hooks-test".to_owned(),
+        mux_hint: None,
+    };
+    let claude = crate::agents::definition_by_kind("claude").unwrap();
+    assert!(!claude.spec().may_supply(crate::agents::ValueClass::Card(
+        crate::agents::CardValue::RequestRetry
+    )));
+
+    let planted = crate::agents::RequestRetry {
+        attempt: Some(2),
+        wait_ms: Some(1_500),
+    };
+    let mut context = crate::agents::AgentContext::new("claude", jiff::Timestamp::now());
+    context.request_retry = Some(planted);
+    crate::store::agent_context::merge_observed(
+        store.runtime_paths(),
+        "claude",
+        "sess-no-retry",
+        context,
+    )
+    .unwrap();
+
+    let payload = serde_json::json!({
+        "session_id": "sess-no-retry",
+        "tool_name": "Bash",
+    });
+    let mut decoded = claude
+        .decode_hook("PostToolUse", &payload, &std::collections::BTreeMap::new())
+        .unwrap();
+    manage_agent_context(AgentContextHook {
+        workspace: &workspace,
+        store: &store,
+        agent: claude,
+        context: LifecycleEventContext {
+            event_name: "PostToolUse",
+            decoded: &mut decoded,
+            agent_id: "sess-no-retry",
+            parent_agent_id: None,
+            parent_activity_id: None,
+            model_hint: None,
+            transcript_path: None,
+            turn_ended: false,
+            clears_retry: true,
+            tool_run: crate::agent_activity::ToolRun::Reset,
+            tool_used: true,
+            ping_edge: false,
+            signal: None,
+        },
+    });
+
+    let remaining =
+        crate::store::agent_context::read_one(store.runtime_paths(), "claude", "sess-no-retry")
+            .and_then(|record| record.context.request_retry);
+    assert_eq!(
+        remaining,
+        Some(planted),
+        "kinds without request_retry support must skip clear_request_retry"
     );
 }
 

@@ -351,6 +351,7 @@ fn parked_agent(activity: i64, error_at: i64, class: TurnErrorClass, label: &str
         effort: None,
         fast: None,
         permission_mode: None,
+        request_retry: None,
         thinking_enabled: None,
         output_style: None,
         vim_mode: None,
@@ -3776,4 +3777,44 @@ mod refusal_fold {
             "a compaction at rest is no success"
         );
     }
+}
+
+#[test]
+fn request_retry_does_not_arm_auto_continue() {
+    let (_dir, runtime) = temp_runtime();
+    let config = ResumeConfig {
+        auto_continue: true,
+        ..ResumeConfig::default()
+    };
+    let mut agent = crate::sidebar::test_support::root_agent("opencode", "oc-retry", None);
+    agent.status = AgentStatus::Running;
+    agent.last_seen = ts(1_000);
+    agent.last_activity = ts(1_000);
+    agent.registered_at = Some(ts(1_000));
+    let mut ctx = AgentContext::new("opencode", ts(1_000));
+    ctx.request_retry = Some(crate::agents::RequestRetry {
+        attempt: Some(2),
+        wait_ms: Some(1_691),
+    });
+    agent.context = Some(ctx);
+    let mut snapshot =
+        SidebarSnapshot::build_with_agents(runtime.workspace_id.clone(), vec![agent], ts(1_005));
+    snapshot.agent_panes = vec![live_pane()].into();
+    resume_parked(
+        |_| false,
+        &snapshot,
+        &runtime,
+        &crate::agents::RoomLoginSet::native(),
+        &config,
+        &[],
+    );
+    assert!(
+        read_park(&park_record_path(
+            &runtime,
+            &AgentKind::new_unchecked("opencode"),
+            &"oc-retry".into(),
+        ))
+        .is_none(),
+        "transient request retry must not arm auto-continue"
+    );
 }

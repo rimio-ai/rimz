@@ -2465,3 +2465,73 @@ fn session_ended_decodes_dispose_and_deleted() {
         assert_eq!(obs.end_reason, expected, "{payload}");
     }
 }
+
+#[test]
+fn session_retry_decodes_attempt_wait_and_clear_without_turn_error() {
+    use crate::agents::RequestRetry;
+
+    let scheduled = hook_output(
+        &OpencodeAdapter,
+        "session_retry",
+        &json!({
+            "session_id": "ses_retry_1",
+            "cwd": "/workspace/sample",
+            "retry_attempt": 2,
+            "retry_wait_ms": 1691
+        }),
+    );
+    assert!(scheduled.lifecycle().is_none());
+    assert!(scheduled.turn_error().is_none());
+    let obs = scheduled
+        .observed_context()
+        .expect("session_retry produces observed context");
+    assert_eq!(obs.agent_id.as_str(), "ses_retry_1");
+    assert!(obs.request_retry_observed);
+    assert_eq!(
+        obs.context.request_retry,
+        Some(RequestRetry {
+            attempt: Some(2),
+            wait_ms: Some(1691),
+        })
+    );
+
+    let bare = hook_output(
+        &OpencodeAdapter,
+        "session_retry",
+        &json!({
+            "session_id": "ses_retry_1",
+            "cwd": "/workspace/sample"
+        }),
+    );
+    let bare_obs = bare
+        .observed_context()
+        .expect("bare session_retry produces observed context");
+    assert!(bare_obs.request_retry_observed);
+    assert_eq!(
+        bare_obs.context.request_retry,
+        Some(RequestRetry {
+            attempt: None,
+            wait_ms: None,
+        })
+    );
+
+    let cleared = hook_output(
+        &OpencodeAdapter,
+        "session_retry_cleared",
+        &json!({
+            "session_id": "ses_retry_1",
+            "cwd": "/workspace/sample"
+        }),
+    );
+    assert!(cleared.lifecycle().is_none());
+    assert!(cleared.turn_error().is_none());
+    let cleared_obs = cleared
+        .observed_context()
+        .expect("session_retry_cleared produces observed context");
+    assert!(cleared_obs.request_retry_observed);
+    assert_eq!(cleared_obs.context.request_retry, None);
+
+    assert!(PLUGIN_SOURCE.contains("session.retry.scheduled"));
+    assert!(PLUGIN_SOURCE.contains("session_retry"));
+    assert!(PLUGIN_SOURCE.contains("session_retry_cleared"));
+}

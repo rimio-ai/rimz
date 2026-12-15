@@ -12,7 +12,7 @@ type Gauge = {
 };
 type Ask = { kind: "permission" | "form"; request: any; sessionID: string };
 type Session = {
-  info: any; gauge: Gauge; usageRevision: number;
+  info: any; gauge: Gauge; usageRevision: number; retrying: boolean;
   steps: Map<string, ModelRef>; tools: Map<string, string>;
 };
 type Envelope = Record<string, unknown> & { hook_event_name: string; session_id: string; cwd: string };
@@ -58,7 +58,7 @@ function setup(ctx: Context): Cleanup | undefined {
 }
 
 function activate(ctx: Context, rimz: string): Cleanup {
-  // Session maps live only while selected, in a tab, or holding a forwarded ask.
+  // Session maps live only while selected, in a tab, retrying, or holding a forwarded ask.
   const sessions = new Map<string, Session>();
   const forwarded = new Map<string, Ask>();
   let disposed = false, unsubscribe: (() => void) | undefined;
@@ -77,10 +77,30 @@ function activate(ctx: Context, rimz: string): Cleanup {
   function session(sessionID: string): Session {
     let state = sessions.get(sessionID);
     if (!state) {
-      state = { info: ctx.data.session.get(sessionID) || {}, gauge: {}, usageRevision: 0, steps: new Map(), tools: new Map() };
+      state = { info: ctx.data.session.get(sessionID) || {}, gauge: {}, usageRevision: 0, retrying: false, steps: new Map(), tools: new Map() };
       sessions.set(sessionID, state);
     }
     return state;
+  }
+
+  function retryWaitMs(event: any): number | undefined {
+    const at = event.data?.at;
+    const created = typeof event.created === "number" ? event.created : Date.now();
+    if (typeof at === "number" && Number.isFinite(at)) {
+      const delta = Math.round(at - created);
+      if (delta > 0) return delta;
+    }
+    const retryAfter = event.data?.error?.retryAfterMs;
+    if (typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0) {
+      return Math.round(retryAfter);
+    }
+    return undefined;
+  }
+
+  function clearRetry(sessionID: string, state: Session, notify = false): void {
+    if (!state.retrying) return;
+    state.retrying = false;
+    if (notify && !disposed) send(base("session_retry_cleared", sessionID));
   }
 
   function base(name: string, sessionID: string, extra: Record<string, unknown> = {}): Envelope {
@@ -336,6 +356,28 @@ function activate(ctx: Context, rimz: string): Cleanup {
       if (event.type !== "session.compaction.ended") return;
     }
     const focused = sessionID === current();
+    const existing = sessions.get(sessionID);
+    if (
+      !focused
+      && existing?.retrying
+      && (
+        event.type === "session.step.started"
+        || event.type === "session.step.first-token"
+        || event.type === "session.step.ended"
+        || event.type === "session.step.failed"
+        || event.type === "session.tool.success"
+        || event.type === "session.tool.failed"
+        || event.type === "session.execution.succeeded"
+        || event.type === "session.execution.interrupted"
+        || event.type === "session.execution.failed"
+        || event.type === "session.compaction.started"
+        || event.type === "session.compaction.ended"
+        || event.type === "session.compaction.failed"
+        || (event.type === "session.inbox.enqueued" && data?.item?.type === "user")
+      )
+    ) {
+      clearRetry(sessionID, existing, true);
+    }
     const replyEvent = ["permission.replied", "form.replied", "form.cancelled"].includes(event.type);
     const askEvent = replyEvent || event.type === "permission.asked" || event.type === "form.created";
     if (!focused && (!askEvent || !tabbed(sessionID) && !forwarded.has(requestID))) return;
@@ -346,6 +388,7 @@ function activate(ctx: Context, rimz: string): Cleanup {
     }
     const state = session(sessionID);
     if (event.type === "permission.asked" || event.type === "form.created") {
+      state.retrying = false;
       sendAsk({ kind: event.type === "permission.asked" ? "permission" : "form", request: data.form || data, sessionID });
       return;
     }
@@ -367,18 +410,36 @@ function activate(ctx: Context, rimz: string): Cleanup {
     }
     switch (event.type) {
       case "session.inbox.enqueued":
-        if (data.item.type === "user") send(base("chat_message", sessionID, { prompt: data.item.payload.text }));
+        if (data.item.type === "user") {
+          state.retrying = false;
+          send(base("chat_message", sessionID, { prompt: data.item.payload.text }));
+        }
         break;
       case "session.execution.started":
         if (!pendingAsks(sessionID).length) send(base("client_running", sessionID));
         break;
+      case "session.retry.scheduled": {
+        state.retrying = true;
+        const attempt = typeof data.attempt === "number" && Number.isInteger(data.attempt) && data.attempt > 0
+          ? data.attempt : undefined;
+        send(base("session_retry", sessionID, {
+          retry_attempt: attempt,
+          retry_wait_ms: retryWaitMs(event),
+        }));
+        break;
+      }
       case "session.step.started":
+        clearRetry(sessionID, state, true);
         state.steps.set(data.assistantMessageID, data.model);
         state.info = { ...state.info, agent: data.agent };
         void rememberModel(state, data.model).catch(() => {});
         break;
+      case "session.step.first-token":
+        clearRetry(sessionID, state, true);
+        break;
       case "session.step.ended":
       case "session.step.failed": {
+        clearRetry(sessionID, state, true);
         rememberUsage(state, data.tokens);
         const model = state.steps.get(data.assistantMessageID);
         state.steps.delete(data.assistantMessageID);
@@ -397,6 +458,7 @@ function activate(ctx: Context, rimz: string): Cleanup {
         break;
       case "session.tool.success":
       case "session.tool.failed": {
+        state.retrying = false;
         const key = data.assistantMessageID + "/" + data.id;
         const message = ctx.data.session.message.list(sessionID).find((item) => item.id === data.assistantMessageID);
         const cached = message?.type === "assistant" ? message.content.find((part) => part.type === "tool" && part.id === data.id) : undefined;
@@ -411,6 +473,7 @@ function activate(ctx: Context, rimz: string): Cleanup {
       case "session.execution.succeeded":
       case "session.execution.interrupted":
       case "session.execution.failed": {
+        state.retrying = false;
         const failed = event.type === "session.execution.failed";
         send(base(failed ? "session_error" : "session_idle", sessionID, {
           is_error: failed, error_class: data.error?.type, error_message: data.error?.message,
@@ -419,13 +482,16 @@ function activate(ctx: Context, rimz: string): Cleanup {
         break;
       }
       case "session.compaction.started":
+        state.retrying = false;
         send(base("session_compacting", sessionID));
         break;
       case "session.compaction.ended":
+        state.retrying = false;
         clearGaugeUsage(state);
         send(base("session_compacted", sessionID, { is_error: false }));
         break;
       case "session.compaction.failed":
+        state.retrying = false;
         send(base("session_compacted", sessionID, { is_error: true }));
         break;
     }
@@ -444,7 +510,7 @@ function activate(ctx: Context, rimz: string): Cleanup {
       sampled = route; epoch++; arrived = false;
     }
     for (const id of sessions.keys()) {
-      if (id !== route && !tabbed(id) && ![...forwarded.values()].some((ask) => ask.sessionID === id)) sessions.delete(id);
+      if (id !== route && !tabbed(id) && !sessions.get(id)?.retrying && ![...forwarded.values()].some((ask) => ask.sessionID === id)) sessions.delete(id);
     }
     if (!route || arrived || reading === epoch) return;
     reading = epoch;

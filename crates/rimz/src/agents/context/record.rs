@@ -192,6 +192,9 @@ impl AgentContextRecord {
             owner_started_at,
             observation.turn_error_observed,
         );
+        if observation.request_retry_observed && observation.context.request_retry.is_none() {
+            self.context.request_retry = None;
+        }
         if observation.permission_mode_observed && observation.context.permission_mode.is_none() {
             self.context.permission_mode = None;
         }
@@ -256,6 +259,9 @@ impl AgentContextRecord {
         }
         self.stamp_incoming_windows(&mut context, owner_started_at);
         context.account = self.stamped_account(context.account, context.observed_at);
+        if context.request_retry.is_none() {
+            context.request_retry = self.context.request_retry;
+        }
         if !turn_error_observed && context.turn_error.is_none() {
             context.turn_error.clone_from(&self.context.turn_error);
         }
@@ -502,6 +508,7 @@ impl AgentContextRecord {
         merge_optional!(account);
         merge_optional!(turn_error);
         merge_optional!(settle);
+        merge_optional!(request_retry);
         if context.model_id.is_some()
             && context.model_id != self.context.model_id
             && context.model_provider.is_none()
@@ -557,15 +564,30 @@ impl AgentContextRecord {
         observation: super::ContextObservation,
         observed_at: Timestamp,
     ) -> bool {
+        let clear_retry =
+            observation.request_retry_observed && observation.context.request_retry.is_none();
         let clear_permission_mode =
             observation.permission_mode_observed && observation.context.permission_mode.is_none();
         let mut changed = self.merge_observed(kind, observation.context, observed_at);
+        if clear_retry && self.context.request_retry.take().is_some() {
+            self.context.source = kind.to_owned();
+            self.context.observed_at = self.context.observed_at.max(observed_at);
+            changed = true;
+        }
         if clear_permission_mode && self.context.permission_mode.take().is_some() {
             self.context.source = kind.to_owned();
             self.context.observed_at = self.context.observed_at.max(observed_at);
             changed = true;
         }
         changed
+    }
+
+    pub(crate) fn clear_request_retry(&mut self, observed_at: Timestamp) -> bool {
+        if self.context.request_retry.take().is_none() {
+            return false;
+        }
+        self.context.observed_at = self.context.observed_at.max(observed_at);
+        true
     }
 }
 

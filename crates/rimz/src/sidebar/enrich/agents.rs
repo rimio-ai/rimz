@@ -368,6 +368,7 @@ pub fn build_entry(
     };
     let mut description = match description_card.description(now) {
         CardDescription::Error(text)
+        | CardDescription::Retrying(text)
         | CardDescription::Wait(text)
         | CardDescription::Activity(text)
         | CardDescription::PredecessorEnded(text) => Some(text),

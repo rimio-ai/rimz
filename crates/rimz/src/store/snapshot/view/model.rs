@@ -208,6 +208,7 @@ pub fn needs_you(
         .and_then(|ask| ask.detail.clone())
         .or_else(|| match card.description(now) {
             CardDescription::Error(text)
+            | CardDescription::Retrying(text)
             | CardDescription::Wait(text)
             | CardDescription::Activity(text)
             | CardDescription::PredecessorEnded(text) => Some(text),

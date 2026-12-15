@@ -117,7 +117,7 @@ pub use context::{
     AgentAccount, AgentContext, AgentCost, AgentCurrentUsage, AgentRateLimits, AgentSessionUsage,
     AgentTokenUsage, AgentTurnError, CacheHealth, CostCoverage, FieldPatch, LivePermissionMode,
     LocalContextPatch, LocalTokenPatch, ProviderAccountScope, RateLimitWindow,
-    RateLimitWindowScope, SessionContextInput, SubagentContext, SubagentUsageCursor,
+    RateLimitWindowScope, RequestRetry, SessionContextInput, SubagentContext, SubagentUsageCursor,
     TurnErrorClass, TurnSettle, TurnSettleOutcome,
 };
 use context::{ContextObservation, ModReport, SessionContextRefresh};

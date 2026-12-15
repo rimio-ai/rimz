@@ -26,6 +26,7 @@ fn ctx(observed_at: Timestamp) -> AgentContext {
         effort: None,
         fast: None,
         permission_mode: None,
+        request_retry: None,
         thinking_enabled: None,
         output_style: None,
         vim_mode: None,
@@ -569,6 +570,7 @@ fn write_observation_tracks_permission_ask_pending_independently_of_native_wait(
             provider_at_rest: false,
             provider_permission_pending: permission_pending,
             turn_error_observed: false,
+            request_retry_observed: false,
             permission_mode_observed: false,
         }
     };
