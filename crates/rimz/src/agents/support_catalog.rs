@@ -140,6 +140,7 @@ pub(super) enum CheckWitness {
     Fast(bool),
     PermissionMode,
     SessionEndReason,
+    RequestRetry,
     /// A checkpoint in the scenario asserts `last_activity_offset_ms` strictly later than the
     /// `offset_ms` of the input before the input the checkpoint follows (never matches with fewer
     /// than two inputs before the checkpoint).
@@ -456,6 +457,7 @@ impl CheckWitness {
             Self::Fast(expected) => checkpoint.fast == Some(expected),
             Self::PermissionMode => checkpoint.permission_mode.is_some(),
             Self::SessionEndReason => checkpoint.session_end_reason.is_some(),
+            Self::RequestRetry => checkpoint.request_retry.is_some(),
             Self::LastActivityOffsetMs => checkpoint
                 .last_activity_offset_ms
                 .zip(prior_input_offset_ms)
@@ -1361,6 +1363,7 @@ impl Serialize for CheckWitness {
             Self::Fast(fast) => map.serialize_entry("fast", fast)?,
             Self::PermissionMode => map.serialize_entry("permission_mode", &true)?,
             Self::SessionEndReason => map.serialize_entry("session_end_reason", &true)?,
+            Self::RequestRetry => map.serialize_entry("request_retry", &true)?,
             Self::LastActivityOffsetMs => map.serialize_entry("last_activity_offset_ms", &true)?,
             Self::RegisteredAtOffsetMs => map.serialize_entry("registered_at_offset_ms", &true)?,
             Self::ReportedContextWindow => map.serialize_entry("reported_context_window", &true)?,
@@ -1601,6 +1604,7 @@ pub(super) enum ObservationUnsupportedReason {
     NoQueuedQuestions,
     NoLivePermissionMode,
     NoSessionEndReason,
+    NoRequestRetry,
     NoNativeChildLifecycle,
     NoNativeChildOutcome,
     NoNativeChildCost,
@@ -1613,7 +1617,7 @@ pub(super) enum ObservationUnsupportedReason {
 impl ObservationUnsupportedReason {
     /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 22] = [
+    pub(super) const ALL: [Self; 23] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1629,6 +1633,7 @@ impl ObservationUnsupportedReason {
         Self::NoQueuedQuestions,
         Self::NoLivePermissionMode,
         Self::NoSessionEndReason,
+        Self::NoRequestRetry,
         Self::NoNativeChildLifecycle,
         Self::NoNativeChildOutcome,
         Self::NoNativeChildCost,
@@ -1656,6 +1661,7 @@ impl ObservationUnsupportedReason {
             Self::NoQueuedQuestions => "no_queued_questions",
             Self::NoLivePermissionMode => "no_live_permission_mode",
             Self::NoSessionEndReason => "no_session_end_reason",
+            Self::NoRequestRetry => "no_request_retry",
             Self::NoNativeChildLifecycle => "no_native_child_lifecycle",
             Self::NoNativeChildOutcome => "no_native_child_outcome",
             Self::NoNativeChildCost => "no_native_child_cost",
@@ -1697,6 +1703,7 @@ impl ObservationUnsupportedReason {
             Self::NoSessionEndReason => {
                 !spec.may_supply(ValueClass::Card(CardValue::SessionEndReason))
             }
+            Self::NoRequestRetry => !spec.may_supply(ValueClass::Card(CardValue::RequestRetry)),
             Self::NoNativeChildLifecycle => !spec.capabilities.observations.native_child_lifecycle,
             Self::NoNativeChildOutcome => {
                 !spec.may_supply(ValueClass::SubAgent(SubAgentValue::Outcome))
@@ -1877,7 +1884,7 @@ pub(super) const USABLE: [&str; 8] = [
 
 /// Adapter-supplied observation elements, grouped in [`Area::ALL`] order.
 pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
-    // State (40)
+    // State (42)
     ObservationElement::new(
         "state.card_before_first_prompt",
         "S1",
@@ -2326,6 +2333,20 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     )
     .with_check("clean_exit", &[CheckWitness::SessionEndReason])
     .unsupported_if(ObservationUnsupportedReason::NoSessionEndReason),
+    ObservationElement::new(
+        "state.request_retry",
+        "S73",
+        Area::State,
+        "Projected card request retry (AgentCard::request_retry and CardDescription::Retrying) surfaces transient provider retry state while running without a turn error and clears when the request proceeds or the turn settles.",
+    )
+    .with_check(
+        "request_retry",
+        &[
+            CheckWitness::RequestRetry,
+            CheckWitness::Status(AgentStatus::Success),
+        ],
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoRequestRetry),
     // LiveFigures (15)
     ObservationElement::new(
         "live_figures.context_fill",

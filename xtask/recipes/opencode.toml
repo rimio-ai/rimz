@@ -697,6 +697,33 @@ OPENCODE_FLAGS = "full_codemode"
 [scenarios.config_json_merge]
 permission = { bash = "ask" }
 
+[[scenarios]]
+slug = "request_retry"
+requires_credentials = false
+citation_note = "openai/gpt-5.4-mini via local fault_stub HTTP 503 + Retry-After: 1 then 200 SSE"
+steps = [
+  { action = "send_text", text = "Reply with the single word OK." },
+  { action = "wait_hook", event = "session_retry", after_last = true, timeout_secs = 60 },
+  { action = "wait_hook", event = "session_idle", after_last = true, timeout_secs = 60 },
+  { action = "sleep", ms = 800 },
+  { action = "snapshot", label = "final" },
+  { action = "truncate_after" },
+  { action = "send_text", text = "/exit", record_prompt = false },
+  { action = "wait_exit", timeout_secs = 15 },
+]
+[scenarios.fault_stub]
+status = 503
+retry_after_secs = 1
+fail_count = 1
+response_text = "OK"
+skip_body_contains = ["You name conversations"]
+[scenarios.extra_env]
+OPENAI_API_KEY = "invalid"
+OPENCODE_DISABLE_MODELS_FETCH = "1"
+[scenarios.config_json_merge]
+model = "openai/gpt-5.4-mini"
+providers = { openai = { settings = { baseURL = "{{fault_stub_url}}/v1" } } }
+
 [[skip]]
 slug = "session_startup"
 reason = "OpenCode emits no pre-prompt session_created hook or DB row on bare TUI startup"
@@ -763,11 +790,11 @@ reason = "OpenCode uses separate model IDs rather than a live fast-mode toggle"
 
 [[skip]]
 slug = "usage_limit_pause"
-reason = "OpenCode plugin does not subscribe to retry/rate-limit pause events"
+reason = "OpenCode emits session.retry.scheduled for retries rather than a usage-limit pause turn error"
 
 [[skip]]
 slug = "overload_pause"
-reason = "OpenCode plugin does not subscribe to overload retry events"
+reason = "OpenCode emits session.retry.scheduled for retries rather than an overload pause turn error"
 
 [[skip]]
 slug = "late_tool_after_stop"

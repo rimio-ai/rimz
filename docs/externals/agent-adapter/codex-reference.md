@@ -891,6 +891,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `state.side_question_isolated` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
 | `state.live_permission_mode` | no upstream surface ([Events](#events), [Rollout records](#rollout-records)) | |
 | `state.session_end_reason` | no upstream surface ([Events](#events), [Rollout records](#rollout-records)) | |
+| `state.request_retry` | `stream_error` wire events are not persisted to rollout files and hooks do not carry them ([Events](#events), [Rollout records](#rollout-records)) | untested: reader gap (decoder follow-up) |
 | `live_figures.context_fill` | [Rollout records](#rollout-records), [Read methods](#read-methods) | `context_fill` |
 | `live_figures.context_window_size` | [Rollout records](#rollout-records) | `context_fill` |
 | `live_figures.compaction_point_scale` | [CLI config overrides](#cli-config-overrides), [Rollout records](#rollout-records) | `context_fill` |

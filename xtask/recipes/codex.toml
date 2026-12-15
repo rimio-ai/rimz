@@ -398,3 +398,7 @@ reason = "not applicable to Codex"
 [[skip]]
 slug = "child_clears_wait"
 reason = "m6 Codex rig did not establish an authenticated live turn-capture recipe"
+
+[[skip]]
+slug = "request_retry"
+reason = "Codex rollout files do not persist stream_error retry events and hooks do not carry them"

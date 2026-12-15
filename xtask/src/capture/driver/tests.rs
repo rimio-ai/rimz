@@ -1408,6 +1408,10 @@ mode = "static_files"
         ("provider_bin".to_owned(), "/usr/bin/provider".to_owned()),
         ("rimz_bin".to_owned(), "/usr/bin/rimz".to_owned()),
         ("captured_date".to_owned(), "2026-12-14".to_owned()),
+        (
+            "fault_stub_url".to_owned(),
+            "http://127.0.0.1:18080".to_owned(),
+        ),
     ]);
 
     for path in files {

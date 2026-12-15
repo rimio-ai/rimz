@@ -1389,8 +1389,8 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
     let amp = find_adapter(&report, "amp");
 
     // Excepted observations shrink the applicable denominator.
-    assert_eq!(codex.summary.progress.state.applicable, 41);
-    assert_eq!(antigravity.summary.progress.state.applicable, 40);
+    assert_eq!(codex.summary.progress.state.applicable, 42);
+    assert_eq!(antigravity.summary.progress.state.applicable, 41);
     assert_eq!(codex.summary.progress.asks.applicable, 29);
     assert_eq!(claude.summary.progress.asks.applicable, 27);
     assert_eq!(antigravity.summary.progress.asks.applicable, 27);
@@ -1557,7 +1557,7 @@ fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
     let antigravity = find_adapter(&empty_report, "antigravity");
     assert_eq!(antigravity.summary.tested_version, None);
     assert_eq!(antigravity.summary.level, SupportLevel::NotYetUsable);
-    assert_eq!(antigravity.summary.progress.state.applicable, 40);
+    assert_eq!(antigravity.summary.progress.state.applicable, 41);
     assert_eq!(antigravity.summary.progress.asks.applicable, 27);
     assert_eq!(
         antigravity.summary.missing,
@@ -2338,6 +2338,92 @@ fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
                     "agent_row_count": 1,
                     "session_end_reason": "cleared",
                     "predecessor_end_reason": "cleared"
+                }
+            ]),
+        },
+        WitnessFixtureCase {
+            adapter: "opencode",
+            version: "2.5.1",
+            scenario: "request_retry",
+            expected_observed: &["state.request_retry"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "session_created",
+                        "payload": {
+                            "hook_event_name": "session_created",
+                            "session_id": "ses_retry_fixture",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 200,
+                    "channel": {
+                        "type": "hook",
+                        "event": "chat_message",
+                        "payload": {
+                            "hook_event_name": "chat_message",
+                            "session_id": "ses_retry_fixture",
+                            "cwd": "/workspace/sample",
+                            "prompt": "Reply with OK."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 400,
+                    "channel": {
+                        "type": "hook",
+                        "event": "session_retry",
+                        "payload": {
+                            "hook_event_name": "session_retry",
+                            "session_id": "ses_retry_fixture",
+                            "cwd": "/workspace/sample",
+                            "retry_attempt": 2,
+                            "retry_wait_ms": 1691
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "request_retry": { "attempt": 2, "wait_ms": 1691 }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2100,
+                    "channel": {
+                        "type": "hook",
+                        "event": "session_retry_cleared",
+                        "payload": {
+                            "hook_event_name": "session_retry_cleared",
+                            "session_id": "ses_retry_fixture",
+                            "cwd": "/workspace/sample"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 2600,
+                    "channel": {
+                        "type": "hook",
+                        "event": "session_idle",
+                        "payload": {
+                            "hook_event_name": "session_idle",
+                            "session_id": "ses_retry_fixture",
+                            "cwd": "/workspace/sample",
+                            "is_error": false
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "success"
                 }
             ]),
         },

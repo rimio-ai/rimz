@@ -177,6 +177,11 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         provider_action: "Run an ephemeral side conversation (e.g. /btw) beside an active main-pane session.",
         expected_native_events: "Main session prompt followed by a SessionOrigin::SideConversation fork and prompt with no persistent rollout path, leaving the main pane row unchanged.",
     },
+    ScenarioSpec {
+        slug: "request_retry",
+        provider_action: "Return a retryable overload error (e.g. HTTP 503 with Retry-After) for the first model request so the provider schedules a retry, then succeed on the retried request.",
+        expected_native_events: "Turn opener followed by a provider retry schedule event (e.g. OpenCode session_retry carrying retry_attempt and retry_wait_ms) surfacing AgentCard::request_retry and CardDescription::Retrying while running without a turn error, then retry clear and clean turn completion settling to status=success.",
+    },
     // LiveFigures scenarios
     ScenarioSpec {
         slug: "default_window_fill",

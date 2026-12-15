@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use super::fault_stub::FaultStubSpec;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Recipe {
@@ -349,6 +351,8 @@ pub(crate) struct ScenarioRecipe {
     #[serde(default)]
     pub(crate) config_json_merge: Option<toml::Value>,
     #[serde(default)]
+    pub(crate) fault_stub: Option<FaultStubSpec>,
+    #[serde(default)]
     pub(crate) workspace_files: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) seed_files: Vec<SeedFileSpec>,
@@ -625,6 +629,15 @@ impl Recipe {
                 bail!(
                     "scenario `{}` runs a probe with requires_credentials=true and must declare real_login = true",
                     scenario.slug
+                );
+            }
+            if let Some(stub) = &scenario.fault_stub
+                && !(400..=599).contains(&stub.status)
+            {
+                bail!(
+                    "scenario `{}` fault_stub.status must be 4xx or 5xx, got {}",
+                    scenario.slug,
+                    stub.status
                 );
             }
             let extra_refs: Vec<&str> = scenario.extra_args.iter().map(String::as_str).collect();

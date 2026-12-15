@@ -826,3 +826,7 @@ reason = "Grok exposes no long-running code-mode script tool (CodeModeSwitch::Un
 [[skip]]
 slug = "child_clears_wait"
 reason = "Grok Notification uses prompt_id while child PostToolUse uses tool_use_id, so child tool completion does not match the parent ask native_key"
+
+[[skip]]
+slug = "request_retry"
+reason = "Grok interactive hooks expose no mid-turn request retry event"

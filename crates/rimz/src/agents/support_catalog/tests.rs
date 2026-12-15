@@ -452,6 +452,30 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             &["state.session_end_reason"],
         ),
         (
+            ObservationUnsupportedReason::NoRequestRetry,
+            "no_request_retry",
+            &[
+                "claude",
+                "codex",
+                "amp",
+                "copilot",
+                "kimi",
+                "pi",
+                "antigravity",
+                "droid",
+                "kiro",
+                "qwen",
+                "grok",
+                "hermes",
+                "qoder",
+                "omp",
+                "muse",
+                "minimax",
+                "deepseek",
+            ],
+            &["state.request_retry"],
+        ),
+        (
             ObservationUnsupportedReason::NoNativeChildLifecycle,
             "no_native_child_lifecycle",
             &["amp", "droid", "kiro", "omp", "muse", "minimax"],
@@ -645,6 +669,12 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
             spec.kind
         );
         assert_eq!(
+            ObservationUnsupportedReason::NoRequestRetry.applies(spec, None),
+            !spec.may_supply(ValueClass::Card(CardValue::RequestRetry)),
+            "{} NoRequestRetry vs RequestRetry",
+            spec.kind
+        );
+        assert_eq!(
             ObservationUnsupportedReason::NoNativeChildOutcome.applies(spec, None),
             !spec.may_supply(ValueClass::SubAgent(SubAgentValue::Outcome)),
             "{} NoNativeChildOutcome vs Outcome",
@@ -682,6 +712,10 @@ fn typed_unsupported_reasons_pin_every_builtin_and_card_predicate() {
         assert!(
             ObservationUnsupportedReason::NoSessionEndReason.applies(spec, None),
             "plugin `{plugin_kind}` must read unsupported for `no_session_end_reason`"
+        );
+        assert!(
+            ObservationUnsupportedReason::NoRequestRetry.applies(spec, None),
+            "plugin `{plugin_kind}` must read unsupported for `no_request_retry`"
         );
     }
 }
