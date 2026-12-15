@@ -2284,6 +2284,20 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
             )
             .unwrap();
 
+            let outage_dir = runtime.hook_drainer_outages_dir();
+            std::fs::create_dir_all(&outage_dir).unwrap();
+            let outage_record = json!({
+                "v": 1,
+                "agent_kind": "claude",
+                "agent_name": "calm-lynx",
+                "since_ms": now_ms.saturating_sub(15_000),
+            });
+            std::fs::write(
+                outage_dir.join("99999"),
+                serde_json::to_string(&outage_record).unwrap(),
+            )
+            .unwrap();
+
             std::fs::write(
                 mw_dir.join("read_all.js"),
                 r#"

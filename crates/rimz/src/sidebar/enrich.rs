@@ -884,7 +884,11 @@ fn enrich_core(
         }
     };
     let pr_seeds = open_pr_roots(&snapshot, pr_states, &diff_cache);
-    let outages = crate::harness::drainer_outage::read(runtime);
+    let outages = if producing {
+        crate::harness::drainer_outage::read(runtime)
+    } else {
+        crate::harness::drainer_outage::read_passive(runtime)
+    };
     snapshot.hook_drainer_outage = outages.first().map(|first| HookDrainerOutage {
         since: Timestamp::from_millisecond(first.since_ms.min(i64::MAX as u64) as i64)
             .unwrap_or(snapshot.now),

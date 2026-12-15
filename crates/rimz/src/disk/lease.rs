@@ -69,6 +69,47 @@ pub(crate) fn probe(path: &Path) -> io::Result<LeaseState> {
     probe_with_timeout(path, GATE_TIMEOUT)
 }
 
+pub(crate) fn probe_passive(path: &Path) -> io::Result<Option<LeaseState>> {
+    if !path.try_exists()? {
+        return Ok(Some(LeaseState::Free));
+    }
+    let gate_path = path.with_file_name(GATE_NAME);
+    let gate_file = match File::open(&gate_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match gate_file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(error) => return Err(io::Error::from(error)),
+    }
+    let _gate = lock::LockFile(gate_file);
+    if !lock::is_current_inode(&_gate.0, &gate_path)? {
+        return Ok(None);
+    }
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(LeaseState::Free)),
+        Err(error) => return Err(error),
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let current = lock::is_current_inode(&file, path)?;
+            file.unlock()?;
+            Ok(current.then_some(LeaseState::Free))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            if lock::is_current_inode(&file, path)? {
+                Ok(Some(LeaseState::Held(read_body(&mut file)?)))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(error) => Err(io::Error::from(error)),
+    }
+}
+
 fn probe_with_timeout(path: &Path, timeout: Duration) -> io::Result<LeaseState> {
     if !path.try_exists()? {
         return Ok(LeaseState::Free);
@@ -340,5 +381,47 @@ mod tests {
             claim(&path, |file| file.write_all(BODY)).unwrap(),
             LeaseAttempt::Acquired(_)
         ));
+    }
+
+    #[test]
+    fn passive_probe_reads_held_and_free_leases_without_creating_or_blocking_on_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease.lock");
+        let gate = dir.path().join(GATE_NAME);
+
+        assert_eq!(probe_passive(&path).unwrap(), Some(LeaseState::Free));
+        assert!(!gate.exists());
+
+        std::fs::write(&path, BODY).unwrap();
+        assert_eq!(probe_passive(&path).unwrap(), None);
+        assert!(
+            !gate.exists(),
+            "passive probe must not create missing directory gate"
+        );
+
+        let LeaseAttempt::Acquired(guard) = claim(&path, |file| file.write_all(BODY)).unwrap()
+        else {
+            panic!("a free lease must be claimed");
+        };
+        assert!(gate.is_file());
+        assert_eq!(
+            probe_passive(&path).unwrap(),
+            Some(LeaseState::Held(BODY.to_vec()))
+        );
+
+        {
+            let _held_gate = WorkspaceLock::acquire(&gate).unwrap();
+            let started = std::time::Instant::now();
+            assert_eq!(probe_passive(&path).unwrap(), None);
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "passive probe must not wait on a contended gate"
+            );
+        }
+
+        drop(guard);
+        std::fs::write(&path, BODY).unwrap();
+        assert_eq!(probe_passive(&path).unwrap(), Some(LeaseState::Free));
+        assert_eq!(std::fs::read(&path).unwrap(), BODY);
     }
 }
