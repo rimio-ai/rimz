@@ -2073,10 +2073,13 @@ fn assert_subagent_checkout_case(
     }
     let parent_id = AgentSessionId::from("parent-session");
     let parent_launch_id = AgentSessionId::from("parent-launch");
-    let automation = if fanout {
-        json!({"by": "workflow", "workflow": "land", "step": "triage"})
+    let (automation, inherited) = if fanout {
+        (
+            json!({"by": "workflow", "workflow": "land", "step": "triage"}),
+            json!({"by": "workflow", "workflow": "land", "step": "triage", "tier": "doorway"}),
+        )
     } else {
-        serde_json::Value::Null
+        (serde_json::Value::Null, serde_json::Value::Null)
     };
     store
         .append_event(&EventEnvelope::agent_launched(
@@ -2565,7 +2568,7 @@ fn assert_subagent_checkout_case(
             .expect("child launch card");
         assert_eq!(
             serde_json::to_value(child).unwrap()["automation"],
-            automation
+            inherited
         );
         assert_eq!(
             child.worktree_path.as_deref(),
