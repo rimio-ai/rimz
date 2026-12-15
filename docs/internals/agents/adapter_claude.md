@@ -65,6 +65,8 @@ The spec's `ToolClassification` decides the effect: `Editing` for `Edit`, `Write
 
 A broad `PreToolUse` is unnamed proof of work. Store appends it only under the rule in [model.md](./model.md#the-state-machine): when a subagent owns it, when it carries a background script report, or when it clears a wait, closes a compaction bracket, or reconciles a resting row. Every `PostToolUse` carries its tool name, so Store always appends it, read-only tools and answered asks included, and the named completions feed the live session tool map.
 
+A `PreToolUse` that is not an ask also sets the card's current tool, and any `PostToolUse` clears it ([adapter.md](./adapter.md#the-spec)). Claude reports a failed tool through `PostToolUseFailure`, which RimZ does not install, so a failed tool stays the current tool until the next tool event or the turn's end.
+
 ### Turn endings
 
 `Stop` carries two bits. `errored` comes from the shared `stop_payload_errored`. `parked_on_background` is set when the payload's `background_tasks` holds a task whose status is neither `completed` nor `failed`, or when `session_crons` is non-empty (both fields exist from Claude Code 2.1.145). [model.md](./model.md#turn-endings-and-parked-turns) turns those bits into the final status: a clean parked stop stays `running` with a `⋯ bg` marker, or `waiting` when a keyed ask is open, and an error always wins.
