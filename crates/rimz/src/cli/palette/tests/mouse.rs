@@ -32,7 +32,7 @@ use super::super::launch::{
 };
 use super::super::model::{
     AskChoice, CatalogLoadApply, ClosedState, InputMode, KeyOutcome, LaunchChildOutcome, Notice,
-    NoticeTone, PaletteState, RefusalOption, RoomRoster, room_roster_with_root_at,
+    NoticeTone, PaletteEvent, PaletteState, RefusalOption, RoomRoster, room_roster_with_root_at,
 };
 use super::super::mouse::{BreadcrumbTarget, FormRowTarget, HitTarget, RowHitId, WheelZoneKind};
 use super::super::new_draft::{LaunchingSummary, PreviewTrigger};
@@ -40,8 +40,9 @@ use super::super::output::ActOutcome;
 use super::super::picker::{FormField, PickerChoice};
 use super::super::prompt_editor::PromptHistoryId;
 use super::super::settings::PendingSettingWrite;
+use super::super::tab_select::{self, TabSelectEndpoint};
 use super::super::ui::PaletteTheme;
-use super::super::{LoopDriver, Mode, SeedMode, open_palette_state};
+use super::super::{LoopDriver, Mode, PaletteArgs, SeedMode, open_palette_state, reopen_tab};
 use super::fixtures;
 use crate::cli::complete::Candidate as CompleteCandidate;
 
@@ -4303,4 +4304,588 @@ fn running_states_ignore_all_clicks_right_clicks_and_breadcrumbs() {
         30,
         t0,
     );
+}
+
+#[test]
+fn tab_select_event_switches_tabs_preserving_memory_and_same_tab_is_noop() {
+    let t0 = Instant::now();
+    let mut state = fixture_state("new.profiles");
+    for ch in "brain --model neon".chars() {
+        let _ = state.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, None);
+    }
+    let saved_new_query = state.query.clone();
+
+    let mut driver = LoopDriver::new(false, t0);
+    driver.dirty = false;
+    driver.dirty_from_input = false;
+    assert_eq!(
+        driver.apply_palette_event_at(PaletteEvent::SelectTab(Mode::New), &mut state, Some(t0)),
+        None,
+        "selecting the active tab must be a no-op"
+    );
+    assert!(!driver.dirty);
+    assert!(!driver.dirty_from_input);
+    assert_eq!(state.query, saved_new_query);
+
+    assert_eq!(
+        driver.apply_palette_event_at(PaletteEvent::SelectTab(Mode::Cards), &mut state, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(driver.dirty);
+    assert!(driver.dirty_from_input);
+    assert_eq!(state.mode(), Mode::Cards);
+    assert_eq!(state.query, "");
+
+    for ch in "alpha".chars() {
+        let _ = state.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, None);
+    }
+    assert_eq!(state.query, "alpha");
+
+    assert_eq!(
+        driver.apply_palette_event_at(PaletteEvent::SelectTab(Mode::New), &mut state, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::New);
+    assert_eq!(state.query, saved_new_query);
+
+    assert_eq!(
+        driver.apply_palette_event_at(PaletteEvent::SelectTab(Mode::Cards), &mut state, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Cards);
+    assert_eq!(state.query, "alpha");
+
+    assert_eq!(
+        driver.apply_palette_event_at(PaletteEvent::SelectTab(Mode::New), &mut state, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    let _ = state.handle_key_at(KeyCode::Tab, KeyModifiers::NONE, 10, None);
+    let _ = state.handle_key_at(KeyCode::Down, KeyModifiers::NONE, 10, None);
+    assert!(state.field.is_some());
+    assert_eq!(
+        state.handle_event(PaletteEvent::SelectTab(Mode::New), 10, Some(t0)),
+        None,
+        "same-tab select must not close an open picker"
+    );
+    assert!(state.field.is_some());
+
+    assert_eq!(
+        state.handle_event(PaletteEvent::SelectTab(Mode::Keys), 10, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Keys);
+    assert!(state.field.is_none());
+    assert_eq!(
+        state.handle_event(PaletteEvent::SelectTab(Mode::New), 10, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.query, saved_new_query);
+
+    let _ = state.handle_key_at(KeyCode::BackTab, KeyModifiers::SHIFT, 10, None);
+    for ch in "hello".chars() {
+        let _ = state.handle_key_at(KeyCode::Char(ch), KeyModifiers::NONE, 10, None);
+    }
+    assert!(state.prompt_editor().is_some());
+    assert_eq!(
+        state.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Commands);
+    assert_eq!(
+        state.handle_event(PaletteEvent::SelectTab(Mode::New), 10, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.query.contains("hello"));
+
+    let mut out_done = fixture_state("output.done");
+    assert_eq!(
+        out_done.handle_event(PaletteEvent::SelectTab(Mode::Cards), 10, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(out_done.output_view().is_none());
+    assert_eq!(
+        out_done.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, Some(t0)),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(out_done.output_view().is_some());
+}
+
+#[test]
+fn tab_select_event_is_dropped_while_running_or_asking() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_TAB_SELECT_BUSY";
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(
+            "cli::palette::tests::mouse::tab_select_event_is_dropped_while_running_or_asking",
+            CASE_ENV,
+            "1",
+        );
+        return;
+    }
+    chdir_isolated_home();
+    let t0 = Instant::now();
+
+    let mut idle = fixture_state("agents.populated");
+    assert_eq!(
+        idle.handle_event(PaletteEvent::SelectTab(Mode::Commands), 10, Some(t0)),
+        Some(KeyOutcome::Continue),
+        "idle palette must switch tabs on SelectTab"
+    );
+    assert_eq!(idle.mode(), Mode::Commands);
+
+    let assert_dropped = |label: &str, mut state: PaletteState, target: Mode| {
+        assert_ne!(state.mode(), target, "{label}: target must differ");
+        let mode_before = state.mode();
+        let query_before = state.query.clone();
+        let selected_before = state.selected;
+        let mut driver = LoopDriver::new(false, t0);
+        driver.dirty = false;
+        driver.dirty_from_input = false;
+        assert_eq!(
+            driver.apply_palette_event_at(PaletteEvent::SelectTab(target), &mut state, Some(t0)),
+            None,
+            "{label}: SelectTab must be dropped while busy"
+        );
+        assert!(!driver.dirty, "{label}: dropped SelectTab must not dirty");
+        assert!(
+            !driver.dirty_from_input,
+            "{label}: dropped SelectTab must not mark input dirty"
+        );
+        assert_eq!(state.mode(), mode_before, "{label}: mode changed");
+        assert_eq!(state.query, query_before, "{label}: query changed");
+        assert_eq!(
+            state.selected, selected_before,
+            "{label}: selection changed"
+        );
+    };
+
+    assert_dropped("new.launching", fixture_state("new.launching"), Mode::Cards);
+    assert_dropped(
+        "enter_checking",
+        fixture_state("enter_checking"),
+        Mode::Cards,
+    );
+    assert_dropped(
+        "agents.closed-reopening",
+        fixture_state("agents.closed-reopening"),
+        Mode::Commands,
+    );
+    assert_dropped(
+        "commands.act-running",
+        fixture_state("commands.act-running"),
+        Mode::Cards,
+    );
+    assert_dropped(
+        "output.running",
+        fixture_state("output.running"),
+        Mode::Cards,
+    );
+
+    let mut canceling_output = fixture_state("output.running");
+    if let Some(view) = canceling_output.output_view_mut() {
+        view.status = super::super::output::OutputStatus::Running {
+            elapsed: Duration::from_secs(4),
+            frame: 2,
+            canceling: true,
+        };
+    }
+    assert_dropped("output-canceling", canceling_output, Mode::Cards);
+
+    let mut setting_write = fixture_state("commands.catalog");
+    let theme_setting = QUICK_SETTINGS
+        .iter()
+        .find(|s| s.key == "theme.scheme")
+        .expect("theme.scheme setting");
+    setting_write.begin_setting_write(PendingSettingWrite {
+        setting: theme_setting,
+        display_value: "Catppuccin Mocha".to_owned(),
+        is_unset: false,
+    });
+    assert_dropped("setting-write", setting_write, Mode::Cards);
+
+    let mut waiting_focus = fixture_state("agents.populated");
+    let summary = LaunchingSummary::for_continue("forge".to_owned(), "main".to_owned());
+    waiting_focus.begin_launch(summary);
+    let report = ContinueReport {
+        team: "forge".to_owned(),
+        lane: "main".to_owned(),
+        opener_label: "forge".to_owned(),
+        kind: ContinueRunKind::Continue,
+        seats: vec![ContinueSeatOutcome {
+            seat: "forge.coder".to_owned(),
+            focus_target: ContinueFocusTarget::team_seat("forge", "coder", "main"),
+            kind: SeatOutcomeKind::Resumed,
+        }],
+        stop: ContinueStopKind::Completed,
+    };
+    waiting_focus.finish_launch_at(LaunchChildOutcome::ContinueClean(Box::new(report)), t0);
+    assert_dropped("waiting-continue-focus", waiting_focus, Mode::Commands);
+
+    let mut ask_state = fixture_state("new.profiles");
+    ask_state.begin_launch(LaunchingSummary::for_resume(
+        "brainstormer".to_owned(),
+        "#main".to_owned(),
+    ));
+    ask_state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
+    assert_dropped("launch-ask", ask_state, Mode::Cards);
+}
+
+#[test]
+fn reopen_tab_maps_flags_to_tab_only() {
+    let args = |mode: SeedMode, new_worktree: bool, repeat: bool| PaletteArgs {
+        mode,
+        session_name: None,
+        from_pane: None,
+        focus_pane: None,
+        popup: true,
+        popup_child: false,
+        client: None,
+        new_worktree,
+        repeat,
+    };
+    assert_eq!(reopen_tab(&args(SeedMode::Cards, false, true)), None);
+    assert_eq!(
+        reopen_tab(&args(SeedMode::Cards, false, false)),
+        Some(Mode::Cards)
+    );
+    assert_eq!(
+        reopen_tab(&args(SeedMode::Worktrees, false, false)),
+        Some(Mode::Cards)
+    );
+    assert_eq!(
+        reopen_tab(&args(SeedMode::Commands, false, false)),
+        Some(Mode::Commands)
+    );
+    assert_eq!(
+        reopen_tab(&args(SeedMode::New, false, false)),
+        Some(Mode::New)
+    );
+    assert_eq!(
+        reopen_tab(&args(SeedMode::New, true, false)),
+        Some(Mode::New)
+    );
+    assert_eq!(
+        reopen_tab(&args(SeedMode::Keys, false, false)),
+        Some(Mode::Keys)
+    );
+}
+
+#[test]
+fn tab_select_endpoint_round_trip_stale_clear_live_no_clobber_and_absent_send() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixDatagram;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("rzp-")
+        .tempdir_in("/tmp")
+        .expect("short tempdir");
+    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+    let runtime = rimz::RuntimePaths::under(workspace_id, tmp.path()).expect("runtime paths");
+    let pane_a = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+    let pane_b = PaneId::from_parts(MuxName::Zellij, "terminal_12");
+    let sock_path = runtime.palette_socket_path(&pane_a);
+    let sock_b_path = runtime.palette_socket_path(&pane_b);
+    assert_ne!(sock_path, sock_b_path);
+
+    tab_select::send(&runtime, &pane_a, Mode::Commands);
+    assert!(!sock_path.exists());
+
+    let endpoint =
+        TabSelectEndpoint::bind(&runtime, &pane_a).expect("endpoint binds in private sock dir");
+    assert!(sock_path.exists());
+    let mode = std::fs::metadata(&sock_path)
+        .expect("socket metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let endpoint_b = TabSelectEndpoint::bind(&runtime, &pane_b)
+        .expect("second popup child binds its own pane socket");
+    assert!(sock_b_path.exists());
+
+    let raw_sender = UnixDatagram::unbound().expect("unbound sender");
+    raw_sender
+        .send_to(b"not json", &sock_path)
+        .expect("send malformed datagram");
+    tab_select::send(&runtime, &pane_a, Mode::Commands);
+    let received = endpoint
+        .take_latest()
+        .expect("valid datagram arrives past malformed frame");
+    assert_eq!(received, Mode::Commands);
+    assert_eq!(endpoint.take_latest(), None);
+    assert_eq!(
+        endpoint_b.take_latest(),
+        None,
+        "datagram for pane A must not reach pane B"
+    );
+
+    let mut state = fixture_state("agents.populated");
+    assert_eq!(state.mode(), Mode::Cards);
+    assert_eq!(
+        state.handle_event(PaletteEvent::SelectTab(received), 10, Some(Instant::now())),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.mode(), Mode::Commands);
+
+    for tab in [Mode::Cards, Mode::Commands, Mode::New, Mode::Keys] {
+        tab_select::send(&runtime, &pane_a, tab);
+        assert_eq!(endpoint.take_latest(), Some(tab));
+    }
+
+    assert!(
+        TabSelectEndpoint::bind(&runtime, &pane_a).is_none(),
+        "second live binder on same pane must not clobber the active socket"
+    );
+    assert!(sock_path.exists());
+    tab_select::send(&runtime, &pane_a, Mode::Keys);
+    assert_eq!(endpoint.take_latest(), Some(Mode::Keys));
+
+    drop(endpoint);
+    assert!(!sock_path.exists(), "Drop must unlink owned socket");
+    assert!(
+        sock_b_path.exists(),
+        "dropping pane A must leave surviving pane B's socket intact"
+    );
+    tab_select::send(&runtime, &pane_b, Mode::Commands);
+    assert_eq!(
+        endpoint_b.take_latest(),
+        Some(Mode::Commands),
+        "surviving second popup child must still receive tab switches"
+    );
+    drop(endpoint_b);
+    assert!(!sock_b_path.exists());
+
+    let stale = UnixDatagram::bind(&sock_path).expect("bind stale socket");
+    drop(stale);
+    assert!(sock_path.exists());
+    let rebound = TabSelectEndpoint::bind(&runtime, &pane_a)
+        .expect("bind must clear stale socket and succeed");
+    tab_select::send(&runtime, &pane_a, Mode::New);
+    assert_eq!(rebound.take_latest(), Some(Mode::New));
+    drop(rebound);
+    assert!(!sock_path.exists());
+}
+
+#[test]
+fn tab_select_datagram_runs_ahead_of_queued_terminal_and_pending_events() {
+    use std::collections::VecDeque;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("rzb3-")
+        .tempdir_in("/tmp")
+        .expect("short tempdir");
+    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+    let runtime = rimz::RuntimePaths::under(workspace_id, tmp.path()).expect("runtime paths");
+    let pane_id = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+    let endpoint = TabSelectEndpoint::bind(&runtime, &pane_id).expect("bind endpoint");
+    let t0 = Instant::now();
+    let mut state = fixture_state("agents.populated");
+    let mut driver = LoopDriver::new(false, t0);
+    assert_eq!(state.mode(), Mode::Cards);
+
+    let queued_keys = std::cell::RefCell::new(VecDeque::from([Event::Key(
+        ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+    )]));
+    let mut sent_during_poll = false;
+    for _ in 0..2 {
+        let next = driver
+            .next_palette_event(
+                state.drops_tab_select(),
+                || endpoint.take_latest(),
+                || -> std::io::Result<bool> {
+                    if !sent_during_poll {
+                        sent_during_poll = true;
+                        tab_select::send(&runtime, &pane_id, Mode::Commands);
+                    }
+                    Ok(!queued_keys.borrow().is_empty())
+                },
+                || Ok(queued_keys.borrow_mut().pop_front().expect("queued key")),
+            )
+            .expect("poll next palette event");
+        if let Some(ev) = next {
+            let _ = driver.apply_palette_event_at(ev, &mut state, Some(t0));
+        }
+    }
+    assert_eq!(
+        state.mode(),
+        Mode::Commands,
+        "datagram arriving during poll must switch to Commands before the waking key runs"
+    );
+    assert_eq!(
+        state.query, ">x",
+        "key waking poll alongside a readable datagram must land on the new Commands tab"
+    );
+    assert!(queued_keys.borrow().is_empty());
+
+    driver.pending_event = Some(Event::Key(ratatui::crossterm::event::KeyEvent::new(
+        KeyCode::Char('y'),
+        KeyModifiers::NONE,
+    )));
+    tab_select::send(&runtime, &pane_id, Mode::Keys);
+    for _ in 0..2 {
+        let next = driver
+            .next_palette_event(
+                state.drops_tab_select(),
+                || endpoint.take_latest(),
+                || -> std::io::Result<bool> { Ok(false) },
+                || unreachable!("no terminal read needed for pending/datagram"),
+            )
+            .expect("poll pending vs datagram");
+        if let Some(ev) = next {
+            let _ = driver.apply_palette_event_at(ev, &mut state, Some(t0));
+        }
+    }
+    assert_eq!(state.mode(), Mode::Keys);
+    assert_eq!(
+        state.query, "?y",
+        "readable datagram must run ahead of a coalesced pending_event key"
+    );
+}
+
+#[test]
+fn tab_select_queued_while_busy_is_discarded_when_busy_ends() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_TAB_SELECT_BUSY_EXIT";
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(
+            "cli::palette::tests::mouse::tab_select_queued_while_busy_is_discarded_when_busy_ends",
+            CASE_ENV,
+            "1",
+        );
+        return;
+    }
+    chdir_isolated_home();
+
+    let tmp = tempfile::Builder::new()
+        .prefix("rzb4-")
+        .tempdir_in("/tmp")
+        .expect("short tempdir");
+    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
+    let runtime = rimz::RuntimePaths::under(workspace_id, tmp.path()).expect("runtime paths");
+    let pane_id = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+    let endpoint = TabSelectEndpoint::bind(&runtime, &pane_id).expect("bind endpoint");
+    let t0 = Instant::now();
+
+    let assert_discarded_after_busy =
+        |label: &str,
+         mut state: PaletteState,
+         target: Mode,
+         end_busy: &dyn Fn(&mut PaletteState)| {
+            assert!(
+                state.drops_tab_select(),
+                "{label}: fixture must start in a busy/asking state"
+            );
+            let mode_before = state.mode();
+            assert_ne!(mode_before, target);
+            let mut driver = LoopDriver::new(false, t0);
+            let idle = driver
+                .next_palette_event(
+                    state.drops_tab_select(),
+                    || endpoint.take_latest(),
+                    || -> std::io::Result<bool> { Ok(false) },
+                    || unreachable!(),
+                )
+                .unwrap();
+            assert!(idle.is_none(), "{label}: idle busy poll");
+
+            tab_select::send(&runtime, &pane_id, target);
+            end_busy(&mut state);
+            assert!(
+                !state.drops_tab_select(),
+                "{label}: state must no longer be busy after transition"
+            );
+
+            let after = driver
+                .next_palette_event(
+                    state.drops_tab_select(),
+                    || endpoint.take_latest(),
+                    || -> std::io::Result<bool> { Ok(false) },
+                    || unreachable!(),
+                )
+                .unwrap();
+            assert!(
+                after.is_none(),
+                "{label}: datagram queued while busy must be discarded when busy ends, got {after:?}"
+            );
+            assert_eq!(
+                state.mode(),
+                mode_before,
+                "{label}: mode must remain unchanged"
+            );
+        };
+
+    assert_discarded_after_busy(
+        "output.running",
+        fixture_state("output.running"),
+        Mode::Cards,
+        &|state| {
+            if let Some(view) = state.output_view_mut() {
+                view.status = super::super::output::OutputStatus::Exited {
+                    code: Some(0),
+                    elapsed: Duration::from_secs(1),
+                };
+            }
+            state.finish_output_view_run();
+        },
+    );
+
+    assert_discarded_after_busy(
+        "commands.act-running",
+        fixture_state("commands.act-running"),
+        Mode::Cards,
+        &|state| {
+            state.finish_act(ActOutcome::Failed {
+                notice: "failed".to_owned(),
+            });
+        },
+    );
+
+    assert_discarded_after_busy(
+        "new.launching",
+        fixture_state("new.launching"),
+        Mode::Cards,
+        &|state| {
+            state.finish_launch_at(
+                LaunchChildOutcome::Failed {
+                    exit_code: Some(1),
+                    stderr: "launch failed".to_owned(),
+                },
+                t0,
+            );
+        },
+    );
+
+    assert_discarded_after_busy(
+        "enter_checking",
+        fixture_state("enter_checking"),
+        Mode::Cards,
+        &|state| {
+            let _ = state.handle_key_at(KeyCode::Esc, KeyModifiers::NONE, 10, Some(t0));
+        },
+    );
+
+    let mut ask_state = fixture_state("new.profiles");
+    ask_state.begin_launch(LaunchingSummary::for_resume(
+        "brainstormer".to_owned(),
+        "#main".to_owned(),
+    ));
+    ask_state.open_launch_ask_at(
+        LaunchAsk::UnmanagedCheckout {
+            name: "scratch".to_owned(),
+            path: "/tmp/scratch".to_owned(),
+            text: "Create a worktree for scratch?".to_owned(),
+        },
+        &["agents".to_owned(), "launch".to_owned()],
+        Some(t0),
+    );
+    assert_discarded_after_busy("launch-ask", ask_state, Mode::Cards, &|state| {
+        let _ = state.handle_key_at(KeyCode::Esc, KeyModifiers::NONE, 10, Some(t0));
+    });
 }

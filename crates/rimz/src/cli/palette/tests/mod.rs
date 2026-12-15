@@ -1446,6 +1446,7 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
         from_pane: Some(pane(1)),
         focus_pane: None,
         popup: true,
+        popup_child: false,
         client: Some("a".to_owned()),
         new_worktree: false,
         repeat: false,
@@ -1460,6 +1461,7 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
             "room",
             "--mux",
             "tmux",
+            "--popup-child",
             "--from-pane",
             "tmux:%1",
         ]
@@ -1475,6 +1477,7 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
             "room",
             "--mux",
             "tmux",
+            "--popup-child",
             "--from-pane",
             "tmux:%1",
         ]
@@ -1490,6 +1493,7 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
             "room",
             "--mux",
             "tmux",
+            "--popup-child",
             "--from-pane",
             "tmux:%1",
         ]
@@ -1506,7 +1510,8 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
             "--session-name",
             "room",
             "--mux",
-            "tmux"
+            "tmux",
+            "--popup-child",
         ]
     );
     args.mode = SeedMode::Cards;
@@ -1520,7 +1525,8 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
             "--session-name",
             "room",
             "--mux",
-            "zellij"
+            "zellij",
+            "--popup-child",
         ]
     );
 }
@@ -1604,6 +1610,25 @@ fn hidden_focus_pane_flag_parses_and_stays_out_of_help() {
     assert_eq!(
         resolve_palette_panes(&without_card, Some(own)),
         (None, Some(sidebar))
+    );
+}
+
+#[test]
+fn hidden_popup_child_flag_parses_stays_out_of_help_and_is_added_by_popup_args() {
+    use clap::CommandFactory as _;
+
+    let help = PaletteCli::command().render_help().to_string();
+    assert!(
+        !help.contains("--popup-child"),
+        "--popup-child must stay hidden from help: {help}"
+    );
+    let parsed = PaletteCli::try_parse_from(["palette", "--popup-child"])
+        .expect("--popup-child must parse as a hidden flag")
+        .args;
+    let argv = popup_args(&parsed, "room", rimz::MuxName::Zellij, None);
+    assert!(
+        argv.iter().any(|arg| arg == "--popup-child"),
+        "popup_args must pass --popup-child: {argv:?}"
     );
 }
 
@@ -24737,6 +24762,7 @@ fn hash_scope_filters_groups_by_name_branch_or_pr_whole_and_mode_worktrees_seeds
             "room",
             "--mux",
             "tmux",
+            "--popup-child",
             "--from-pane",
             "tmux:%1",
         ]
