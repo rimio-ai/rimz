@@ -6310,7 +6310,7 @@ mod agent_ref {
     }
 
     #[test]
-    fn fork_tier_fallback_records_assist_only_after_placement() {
+    fn fork_keeps_pinned_account_tier_entry_without_availability_fallback() {
         for failed_tab in [false, true] {
             let fixture = Fixture::new(LaunchParams::default(), false, None);
             write_definition(
@@ -6324,7 +6324,11 @@ mod agent_ref {
                 &fixture.env,
                 "to-senior",
                 "export default function (req, _ctx, next) {\n\
-                 return next({ ...req, model: 'senior' });\n\
+                 const plan = next({ ...req, model: 'senior' });\n\
+                 if (plan.kind !== 'claude' || plan.model !== 'opus' || plan.ready !== 'no' || plan.reason !== 'exhausted' || plan.passes.length !== 0) {\n\
+                   return reject('unexpected pinned fork plan ' + JSON.stringify(plan));\n\
+                 }\n\
+                 return plan;\n\
                  }\n",
             );
             std::fs::write(
@@ -6378,8 +6382,8 @@ mod agent_ref {
             );
             let request = fixture.request();
             let tier = request.identity.params.tier.as_ref().unwrap();
-            assert_eq!(tier.model, "sonnet");
-            assert_eq!(tier.skipped[0].model, "opus");
+            assert_eq!(tier.model, "opus");
+            assert!(tier.skipped.is_empty(), "{tier:?}");
             let mw = request
                 .identity
                 .params
@@ -6404,21 +6408,96 @@ mod agent_ref {
             } else {
                 assert_eq!(
                     assists.len(),
-                    2,
-                    "expected tier_fallback and middleware_change: {assists:#?}"
+                    1,
+                    "expected only middleware_change (no tier_fallback): {assists:#?}"
                 );
-                assert!(assists.iter().any(|record| matches!(
-                    &record.assist,
-                    rimz::harness::assist_log::Assist::TierFallback { model, .. } if model == "sonnet"
-                )));
-                assert!(assists.iter().any(|record| matches!(
-                    &record.assist,
+                assert!(matches!(
+                    &assists[0].assist,
                     rimz::harness::assist_log::Assist::MiddlewareChange { changes, .. }
                         if changes == &mw.changes
-                )));
+                ));
             }
             assert!(fixture.trace().contains("assists-before-new-tab\t0"));
         }
+    }
+
+    #[test]
+    fn fork_tier_rewrite_on_exhausted_account_does_not_walk_to_another_provider() {
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        write_definition(
+            &fixture.env,
+            "agents",
+            "worker",
+            "description: Worker\nharness: claude\nmode: ask\ntools: []",
+            "Work.",
+        );
+        write_definition(
+            &fixture.env,
+            "agents",
+            "senior-worker",
+            "description: Senior worker\ntier: senior\nmode: ask\ntools: []",
+            "Work.",
+        );
+        write_launch_middleware(
+            &fixture.env,
+            "to-senior-profile",
+            "export default function (req, _ctx, next) {\n\
+             const plan = next({ ...req, profile: 'senior-worker' });\n\
+             if (plan.kind !== 'claude' || plan.model !== 'opus' || plan.ready !== 'no' || plan.reason !== 'exhausted' || plan.passes.length !== 0) {\n\
+               return reject('unexpected cross-provider fork plan ' + JSON.stringify(plan));\n\
+             }\n\
+             return plan;\n\
+             }\n",
+        );
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[tiers]\njunior = ['sonnet']\nsenior = ['opus', 'sol']\n[middleware]\nlaunch = ['to-senior-profile']\n",
+        )
+        .unwrap();
+        fixture
+            .env
+            .publish_rate_limits(&rimz::agents::RateLimitsCache {
+                entries: [(
+                    rimz::ids::LoginKey::default_for(AgentKind::new_unchecked("claude")).into(),
+                    rimz::agents::RateLimitCacheEntry {
+                        limits: rimz::agents::AgentRateLimits {
+                            windows: vec![rimz::agents::RateLimitWindow {
+                                scope: Some(rimz::agents::RateLimitWindowScope {
+                                    id: "model:opus".into(),
+                                    label: "opus".into(),
+                                }),
+                                used_percentage: Some(100),
+                                resets_at: Some(
+                                    jiff::Timestamp::now() + jiff::SignedDuration::from_secs(3600),
+                                ),
+                                duration_mins: Some(10080),
+                                ..Default::default()
+                            }],
+                        },
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            });
+        let output = fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin"])
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let request = fixture.request();
+        let tier = request.identity.params.tier.as_ref().unwrap();
+        assert_eq!(tier.model, "opus");
+        assert!(tier.skipped.is_empty(), "{tier:?}");
+        let assists =
+            rimz::harness::assist_log::recent(&fixture.env.rimz_home().join("logs"), None);
+        assert_eq!(assists.len(), 1, "{assists:#?}");
+        assert!(matches!(
+            &assists[0].assist,
+            rimz::harness::assist_log::Assist::MiddlewareChange { .. }
+        ));
     }
 
     #[test]

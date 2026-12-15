@@ -629,7 +629,7 @@ pub(super) struct SingleCellParams<'a> {
     pub(super) selection_harness: Option<crate::agents::Runtime>,
     pub(super) default_mode: Option<PermissionMode>,
     pub(super) check_subagent_spec: bool,
-    pub(super) availability: Option<(&'a Arc<LaunchAvailability>, Option<&'a LoginName>)>,
+    pub(super) availability: Option<&'a Arc<LaunchAvailability>>,
     pub(super) machine: &'a MachineConfig,
     pub(super) effective: &'a LaunchAgents,
 }
@@ -690,12 +690,10 @@ pub(super) fn resolve_single_cell(
         .harness(params.selection_harness)
         .model(inputs.overrides.preset.model.as_deref())
         .tier(inputs.overrides.tier);
-    if let Some((availability, pinned_login)) = params.availability {
+    if let Some(availability) = params.availability {
         let availability = Arc::clone(availability);
-        let pinned_login = pinned_login.cloned();
-        selection = selection.availability(move |kind, model| {
-            availability.unavailable_for(kind, pinned_login.as_ref(), model)
-        });
+        selection = selection
+            .availability(move |kind, model| availability.unavailable_for(kind, None, model));
     }
     let resolved = crate::harness::plan::resolve_launch(
         params.effective,
