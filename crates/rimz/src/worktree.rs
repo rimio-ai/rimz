@@ -1749,14 +1749,15 @@ pub(crate) fn checkout_on_branch_cached(repo_root: &Path, branch: &str) -> Resul
         .map(|row| row.path))
 }
 
-fn discover_owned_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<ManagedWorktree>> {
-    owned_worktrees(&worktree_rows_cached_at(repo_root, now)?)
+pub(crate) fn checkout_on_branch_if_cached(repo_root: &Path, branch: &str) -> Option<PathBuf> {
+    checkout_on_branch_if_cached_at(repo_root, branch, Instant::now())
 }
 
-fn worktree_rows_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<WorktreeRow>> {
+fn worktree_rows_stamp(
+    repo_root: &Path,
+) -> Result<Option<Option<crate::disk::parse_cache::FileStamp>>> {
     let Some(git_dir) = git_admin_dir_from_checkout_metadata(repo_root)? else {
-        ensure_repo(repo_root)?;
-        return list_worktrees(repo_root);
+        return Ok(None);
     };
     let common = std::fs::read_to_string(git_dir.join("commondir"))
         .map(|text| git_dir.join(text.trim()))
@@ -1764,6 +1765,40 @@ fn worktree_rows_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<Worktre
     let stamp = std::fs::metadata(common.join("worktrees"))
         .ok()
         .map(|meta| crate::disk::parse_cache::FileStamp::from_metadata(&meta));
+    Ok(Some(stamp))
+}
+
+fn checkout_on_branch_if_cached_at(
+    repo_root: &Path,
+    branch: &str,
+    now: Instant,
+) -> Option<PathBuf> {
+    let stamp = worktree_rows_stamp(repo_root).ok()??;
+    let cache = OWNED_WORKTREE_ROWS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let cached = cache.get(repo_root)?;
+    if cached.stamp != stamp
+        || now.saturating_duration_since(cached.observed_at) >= OWNED_WORKTREE_ROWS_TTL
+    {
+        return None;
+    }
+    cached
+        .rows
+        .iter()
+        .find(|row| row.branch.as_deref() == Some(branch))
+        .map(|row| row.path.clone())
+}
+
+fn discover_owned_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<ManagedWorktree>> {
+    owned_worktrees(&worktree_rows_cached_at(repo_root, now)?)
+}
+
+fn worktree_rows_cached_at(repo_root: &Path, now: Instant) -> Result<Vec<WorktreeRow>> {
+    let Some(stamp) = worktree_rows_stamp(repo_root)? else {
+        ensure_repo(repo_root)?;
+        return list_worktrees(repo_root);
+    };
     let mut cache = OWNED_WORKTREE_ROWS
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
