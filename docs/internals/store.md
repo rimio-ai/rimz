@@ -236,6 +236,7 @@ sock/host.<digest>.wake.sock                  room event socket, bound by each s
 sock/hook-drainer.sock                        request and reply socket of the elected hook drainer
 sock/codex-app-server.sock                    the per-session Codex broker socket
 sock/link-open-<pid>.sock                     browser relay socket, bound by a laptop link's ingest
+sock/palette.<digest>.sock                    live palette popup tab-select datagram socket, keyed by pane id and bound by a popup child
 snapshots/{latest,rollup}.json                 view-model checkpoint and fold base
 snapshots/publish.stamp                       checkpoint publish pacing
 live/heartbeat/sidebar.*.json                 renderer liveness
