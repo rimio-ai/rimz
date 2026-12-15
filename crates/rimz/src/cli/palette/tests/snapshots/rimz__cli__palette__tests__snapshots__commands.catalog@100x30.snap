@@ -8,13 +8,13 @@ expression: buffer_text(&buffer)
  FOR @ux-palette-r4 · claude  ⢿ working                   │ pane focus
 ▶ pane focus           Jump to a pane                     │ Jump to a pane
   agents logs -n 40    Show the messages to and from on…  │ ───────────────────────────────────────
-  agents show          Show one agent card                │   target  @ux-palette-r4
-  pane capture         Print what a pane shows right now  │ ───────────────────────────────────────
-  agents compact       Compact an agent's context at it…  │   target  @ux-palette-r4 · claude
-  agents restart       Stop an agent and relaunch it in…  │           ⢿ working
-  agents stop          Stop a supervised run or close a…  │   then    Focuses @ux-palette-r4's pane
- RECENT                                                   │           and closes the palette.
-  worktree list        List RimZ-owned worktrees          │   key     none bound
+  agents show          Show one agent card                │   target  @ux-palette-r4 · claude
+  pane capture         Print what a pane shows right now  │           ⢿ working
+  agents compact       Compact an agent's context at it…  │ ───────────────────────────────────────
+  agents restart       Stop an agent and relaunch it in…  │   then    Focuses @ux-palette-r4's pane
+  agents stop          Stop a supervised run or close a…  │           and closes the palette.
+ RECENT                                                   │   key     none bound
+  worktree list        List RimZ-owned worktrees          │
   stats --window week  Spend, token activity, and agent…  │
   doctor               Environment and backend report     │
  SETTINGS                                                 │

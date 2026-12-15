@@ -469,21 +469,21 @@ fn after_write_sentences_and_reload_offers_match_round5_table() {
     assert_eq!(
         setting("theme.scheme").after_write("Catppuccin Mocha", RoomStyle::Native),
         AfterWrite {
-            sentence: "theme.scheme = \"Catppuccin Mocha\" · sidebars repaint within 2 s".into(),
+            sentence: "Theme Catppuccin Mocha · sidebars repaint within 2 s".into(),
             offers_reload: false,
         }
     );
     assert_eq!(
         setting("theme.style").after_write("modern", RoomStyle::Rimz),
         AfterWrite {
-            sentence: "theme.style = \"modern\" · sidebars repaint within 2 s".into(),
+            sentence: "Theme style modern · sidebars repaint within 2 s".into(),
             offers_reload: false,
         }
     );
     assert_eq!(
         setting("theme.mode").after_write("256", RoomStyle::Rimz),
         AfterWrite {
-            sentence: "theme.mode = \"256\" · sidebars repaint within 2 s".into(),
+            sentence: "Colour depth 256 · sidebars repaint within 2 s".into(),
             offers_reload: false,
         }
     );
@@ -497,8 +497,7 @@ fn after_write_sentences_and_reload_offers_match_round5_table() {
     assert_eq!(
         setting("theme.display.card_density").after_write("compact", RoomStyle::Rimz),
         AfterWrite {
-            sentence: "theme.display.card_density = \"compact\" · sidebars redraw within 2 s"
-                .into(),
+            sentence: "Card density compact · sidebars redraw within 2 s".into(),
             offers_reload: false,
         }
     );
@@ -519,21 +518,21 @@ fn after_write_sentences_and_reload_offers_match_round5_table() {
     assert_eq!(
         setting("room.style").after_write("rimz", RoomStyle::Native),
         AfterWrite {
-            sentence: "room.style = \"rimz\" · open rooms rebind on reload".into(),
+            sentence: "Room style rimz · open rooms rebind on reload".into(),
             offers_reload: true,
         }
     );
     assert_eq!(
         setting("keys.keymap").after_write("vim", RoomStyle::Rimz),
         AfterWrite {
-            sentence: "keys.keymap = \"vim\" · open rooms rebind on reload".into(),
+            sentence: "Keymap vim · open rooms rebind on reload".into(),
             offers_reload: true,
         }
     );
     assert_eq!(
         setting("keys.keymap").after_write("vim", RoomStyle::Native),
         AfterWrite {
-            sentence: "keys.keymap = \"vim\" · used once room style is rimz".into(),
+            sentence: "Keymap vim · used once room style is rimz".into(),
             offers_reload: false,
         }
     );

@@ -1404,7 +1404,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
 
             let check_x = find_substring_x(&reload, 14, "✓");
             assert_eq!(reload[(check_x, 14)].fg, accent);
-            let key_x = find_substring_x(&reload, 14, "keys.keymap");
+            let key_x = find_substring_x(&reload, 14, "Keymap");
             assert_eq!(reload[(key_x, 14)].fg, body);
             let reload_y = (2..reload.area.height)
                 .find(|&y| row_text(&reload, y).contains("↻ reload"))

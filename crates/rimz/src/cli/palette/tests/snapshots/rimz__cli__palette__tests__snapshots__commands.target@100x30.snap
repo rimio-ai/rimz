@@ -10,19 +10,19 @@ expression: buffer_text(&buffer)
   agents logs -n 40    Show the messages to and from on…  │ resuming its session; an agent stopped
   agents show          Show one agent card                │ mid-turn gets one continue
   pane capture         Print what a pane shows right now  │ ───────────────────────────────────────
-  agents compact       Compact an agent's context at it…  │   refere… @level-kernel#root
-▶ agents restart       Stop an agent and relaunch it in…  │   flags   none set               2 more
-  agents stop          Stop a supervised run or close a…  │   filter  default
- RECENT                                                   │   account default
-  worktree list        List RimZ-owned worktrees          │ ───────────────────────────────────────
-  stats --window week  Spend, token activity, and agent…  │   target  @level-kernel · claude
-  doctor               Environment and backend report     │           ⢿ working
- SETTINGS                                                 │   then    Replaces @level-kernel's
-  Theme                TokyoNight Night · default         │           process in its pane and
-  Theme style          default                            │           resumes the same provider
-  Colour depth         auto · default                     │           session when it can, else
-  Sidebar width        auto · default                     │           starts fresh.
-  Card density         auto · default                     │   key     none bound
+  agents compact       Compact an agent's context at it…  │   reference @level-kernel#root · claude
+▶ agents restart       Stop an agent and relaunch it in…  │             ⢿ working
+  agents stop          Stop a supervised run or close a…  │   flags     none of 2 set
+ RECENT                                                   │   filter    default
+  worktree list        List RimZ-owned worktrees          │   account   default
+  stats --window week  Spend, token activity, and agent…  │ ───────────────────────────────────────
+  doctor               Environment and backend report     │   then      Replaces @level-kernel's
+ SETTINGS                                                 │             process in its pane and
+  Theme                TokyoNight Night · default         │             resumes the same provider
+  Theme style          default                            │             session when it can, else
+  Colour depth         auto · default                     │             starts fresh.
+  Sidebar width        auto · default                     │   key       none bound
+  Card density         auto · default                     │
   Pets                 off · default                      │
   Room style           native · default                   │
   Keymap               rimz · unused under native         │

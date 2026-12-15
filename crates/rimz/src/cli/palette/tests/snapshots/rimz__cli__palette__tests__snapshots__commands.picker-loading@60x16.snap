@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ⇥ [name] · 10
+ ⇥ [name]
  $ rimz loop logs                               esc for j/k

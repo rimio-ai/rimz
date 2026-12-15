@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ✓ keys.keymap = "vim" · open rooms rebind on reload
+ ✓ Keymap vim · open rooms rebind on reload
  $ rimz reload                           ⏎ run  esc for j/k

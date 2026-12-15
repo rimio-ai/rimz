@@ -8,13 +8,13 @@ expression: buffer_text(&buffer)
   teams focus …        Focus the member of a team cohor… ↑│ sidebar walk
   teams restart …      Restart every live member of a t…  │ Next card
   teams flip …         Hand the board to the next stage…  │ ───────────────────────────────────────
-  teams record …       Append a stamped entry to the bo…  │   direct… next
-  teams wait …         Block until team cohorts' boards…  │   flags   none set               1 more
+  teams record …       Append a stamped entry to the bo…  │   direction next
+  teams wait …         Block until team cohorts' boards…  │   flags     none of 1 set
   asks list            List open asks                     │ ───────────────────────────────────────
-  asks show …          Show one open ask by id or agent…  │   then    closes the palette when it
-  message list         List message records for the cur…  │           succeeds; a failure stays
-  message show …       Show one message record with tim…  │           open and shows why
-  message cancel …     Cancel queued messages; the reco…  │   key     Alt+j
+  asks show …          Show one open ask by id or agent…  │   then      closes the palette when it
+  message list         List message records for the cur…  │             succeeds; a failure stays
+  message show …       Show one message record with tim…  │             open and shows why
+  message cancel …     Cancel queued messages; the reco…  │   key       Alt+j
   message clear        Cancel open messages for an agen…  │
   transcript           Inspect agent or channel convers…  │
   notes add …          Save stdin, or --file, as a note…  │

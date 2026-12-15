@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
    --overlap-limit  Maximum waiting triggers with --overl…
    --timeout        Cap for a shell task's command; a com…
    --workflow       Each fire runs `rimz workflow run <NA… ↓
- ⇥ .
+
  $ rimz loop add       ⏎ pick  ⇥ next  ⇧⇥ back  esc for j/k

@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents   + New  [> Commands]  ? Keys            rimz-7552
  > loop logs › name: █
  NAME for loop logs
-   ✗ tasks: loop.toml: parse error at line 4
+   ✗ tasks: loop.toml: parse error at line 4 · type a name
 
 
 
@@ -16,5 +16,5 @@ expression: buffer_text(&buffer)
 
 
 
- ⇥ [name] · 10
- $ rimz loop logs                  ⏎ done  ⇥ next  esc done
+ ⇥ [name]
+ $ rimz loop logs                            ⏎ done  ⇥ next

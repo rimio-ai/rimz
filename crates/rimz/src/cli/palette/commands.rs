@@ -1327,6 +1327,11 @@ pub(super) fn build_command_entries(
                     .unwrap_or(Effect::Show),
             });
             recent_exact_argvs.insert(item.argv.clone());
+            let about = cache
+                .rows
+                .iter()
+                .find(|tpl| tpl.base_args == item.argv)
+                .map_or_else(|| cat_entry.about.clone(), |tpl| tpl.about.clone());
             let row = CommandRowData {
                 group: CommandGroup::Recent,
                 kind: CommandRowKind::Recent {
@@ -1334,7 +1339,7 @@ pub(super) fn build_command_entries(
                 },
                 entry: Some(cat_entry),
                 path_display: label.clone(),
-                about: cat_entry.about.clone(),
+                about,
                 about_prefix: None,
                 base_args: item.argv.clone(),
                 missing_required,

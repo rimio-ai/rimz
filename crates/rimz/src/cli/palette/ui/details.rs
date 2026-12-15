@@ -15,11 +15,14 @@ use super::{
     FrameView, PaletteTheme, StyledSeg, cut_to_width, put_str, put_styled_segments, put_truncated,
     split_wrap_tokens, wrap_lines, wrap_lines_capped,
 };
+use crate::cli::catalog::Domain;
 use crate::cli::palette::Mode;
 use crate::cli::palette::actions::{
     ActionTarget, CardActionsState, CardPlace, ContinueStatus, TargetActionKind, TeamSeatLoadState,
 };
-use crate::cli::palette::command_form::{CommandFormRow, CommandFormView, ParsedCommandLine};
+use crate::cli::palette::command_form::{
+    CommandFormFieldId, CommandFormRow, CommandFormView, ParsedCommandLine,
+};
 use crate::cli::palette::commands::{CommandRowKind, run_kind_details_then, run_kind_strip_then};
 use crate::cli::palette::keys::{KeyRowData, KeyRowKind};
 use crate::cli::palette::launch::{
@@ -44,6 +47,7 @@ struct PaneCursor {
     y: u16,
     bottom: u16,
     inner_w: usize,
+    label_w: usize,
 }
 
 impl PaneCursor {
@@ -56,15 +60,30 @@ impl PaneCursor {
             y: area.y,
             bottom: area.bottom(),
             inner_w: usize::from(area.width - 2),
+            label_w: 7,
         })
+    }
+
+    fn set_label_width<'a>(&mut self, labels: impl IntoIterator<Item = &'a str>) {
+        let max_cap = if self.inner_w < 35 { 9 } else { 12 };
+        let longest = labels
+            .into_iter()
+            .map(UnicodeWidthStr::width)
+            .max()
+            .unwrap_or(0);
+        self.label_w = longest.clamp(7, max_cap);
     }
 
     fn has_space(&self) -> bool {
         self.y < self.bottom
     }
 
+    fn val_x(&self) -> u16 {
+        self.x + 2 + self.label_w as u16 + 1
+    }
+
     fn val_width(&self) -> usize {
-        self.inner_w.saturating_sub(10)
+        self.inner_w.saturating_sub(self.label_w + 3)
     }
 
     fn rule(&mut self, buf: &mut Buffer, theme: &PaletteTheme) {
@@ -188,7 +207,7 @@ impl PaneCursor {
         if active {
             put_str(buf, self.x, self.y, self.x + 2, "› ", theme.accent());
         }
-        put_truncated(buf, self.x + 2, self.y, 7, label, theme.muted());
+        put_truncated(buf, self.x + 2, self.y, self.label_w, label, theme.muted());
     }
 
     fn kv_single(
@@ -205,7 +224,7 @@ impl PaneCursor {
         }
         self.write_kv_prefix(buf, active, label, theme);
         let val_w = self.val_width();
-        put_truncated(buf, self.x + 10, self.y, val_w, value, value_style);
+        put_truncated(buf, self.val_x(), self.y, val_w, value, value_style);
         self.y += 1;
     }
 
@@ -224,7 +243,7 @@ impl PaneCursor {
             self.write_kv_prefix(buf, active, label, theme);
         }
         let val_w = self.val_width();
-        put_styled_segments(buf, self.x + 10, self.y, val_w, segments, theme.muted());
+        put_styled_segments(buf, self.val_x(), self.y, val_w, segments, theme.muted());
         self.y += 1;
     }
 
@@ -286,32 +305,15 @@ impl PaneCursor {
         } else {
             theme.muted()
         };
-        let (val_x, val_w) = if label == "+ option" {
-            let shift = 2u16;
-            (
-                self.x + 10 + shift,
-                self.val_width().saturating_sub(usize::from(shift)),
-            )
-        } else {
-            (self.x + 10, self.val_width())
-        };
-        let write_prefix = |cursor: &PaneCursor, buf: &mut Buffer| {
-            if label == "+ option" {
-                if active {
-                    put_str(buf, cursor.x, cursor.y, cursor.x + 2, "› ", theme.accent());
-                }
-                put_truncated(buf, cursor.x + 2, cursor.y, 8, label, theme.muted());
-            } else {
-                cursor.write_kv_prefix(buf, active, label, theme);
-            }
-        };
+        let val_x = self.val_x();
+        let val_w = self.val_width();
         let left_w: usize = segments
             .iter()
             .map(|seg| UnicodeWidthStr::width(seg.text))
             .sum();
 
         if left_w <= val_w {
-            write_prefix(self, buf);
+            self.write_kv_prefix(buf, active, label, theme);
             if let Some(mark) = mark {
                 let mark_w = UnicodeWidthStr::width(mark);
                 if left_w + 2 + mark_w <= val_w {
@@ -334,7 +336,7 @@ impl PaneCursor {
                 break;
             }
             if idx == 0 {
-                write_prefix(self, buf);
+                self.write_kv_prefix(buf, active, label, theme);
             }
             let segs: Vec<StyledSeg<'_>> = line
                 .iter()
@@ -381,7 +383,7 @@ impl PaneCursor {
             return;
         }
         let val_w = self.val_width();
-        put_truncated(buf, self.x + 10, self.y, val_w, text, style);
+        put_truncated(buf, self.val_x(), self.y, val_w, text, style);
         self.y += 1;
     }
 
@@ -406,7 +408,7 @@ impl PaneCursor {
             if idx == 0 {
                 self.write_kv_prefix(buf, active, label, theme);
             }
-            put_truncated(buf, self.x + 10, self.y, val_w, &line, value_style);
+            put_truncated(buf, self.val_x(), self.y, val_w, &line, value_style);
             self.y += 1;
         }
     }
@@ -1582,6 +1584,127 @@ fn render_keys_details(
     }
 }
 
+fn form_row_holds_target(
+    entry: Option<&crate::cli::catalog::CatalogEntry>,
+    form_row: &CommandFormRow,
+    target: &ActionTarget,
+) -> bool {
+    let CommandFormFieldId::Arg(arg_id) = &form_row.id else {
+        return false;
+    };
+    let is_target_arg = entry.is_some_and(|spec| {
+        spec.args.iter().any(|arg| {
+            arg.id == *arg_id && (arg.domain == Domain::AgentRef || arg.positional_index.is_some())
+        })
+    });
+    if !is_target_arg || form_row.segments.len() != 1 || form_row.segments[0].tone != FormTone::Body
+    {
+        return false;
+    }
+    let val = form_row.segments[0].text.as_str();
+    match target {
+        ActionTarget::LiveCard(card) => {
+            val == card.target || val == card.focus_target() || val == card.label
+        }
+        ActionTarget::Closed { row, .. } => {
+            val == format!("@{}", row.agent.session) || val == row.display_handle()
+        }
+        ActionTarget::RowlessGroup(_) => false,
+    }
+}
+
+fn render_merged_target_form_row(
+    buf: &mut Buffer,
+    cur: &mut PaneCursor,
+    form_row: &CommandFormRow,
+    target: &ActionTarget,
+    now: Timestamp,
+    active: bool,
+    theme: &PaletteTheme,
+) {
+    let arg_val = form_row.segments[0].text.as_str();
+    let val_w = cur.val_width();
+    match target {
+        ActionTarget::LiveCard(card) => {
+            let kind = card.kind.as_str();
+            let fits_inline = !kind.is_empty()
+                && UnicodeWidthStr::width(arg_val) + 3 + UnicodeWidthStr::width(kind) <= val_w;
+            if fits_inline {
+                let line1 = [
+                    StyledSeg::plain(arg_val, theme.body()),
+                    StyledSeg::plain(" · ", theme.muted()),
+                    StyledSeg::plain(kind, theme.brand(kind, false)),
+                ];
+                cur.kv_segments(buf, active, Some(&form_row.label), &line1, theme);
+            } else {
+                cur.kv_command_form_row(buf, form_row, active, theme);
+            }
+            let status_owned = card_status_segments(card, now, theme);
+            let mut status_segs: Vec<StyledSeg<'_>> = Vec::with_capacity(status_owned.len() + 2);
+            if !fits_inline && !kind.is_empty() {
+                status_segs.push(StyledSeg::plain(kind, theme.brand(kind, false)));
+                status_segs.push(StyledSeg::plain(" · ", theme.muted()));
+            }
+            for (text, style) in &status_owned {
+                status_segs.push(StyledSeg::plain(text.as_str(), *style));
+            }
+            cur.kv_segments(buf, false, None, &status_segs, theme);
+            match card.status_head {
+                RowStatusHead::Agent(AnimationRole::Failed | AnimationRole::Paused) => {
+                    if let Some(reason) = card.error_or_pause_reason.as_deref() {
+                        cur.kv_continuation(buf, reason, theme.body());
+                    }
+                }
+                RowStatusHead::Agent(AnimationRole::Waiting) => {
+                    if let Some(ask) = card.ask_detail.as_deref() {
+                        cur.kv_continuation(buf, ask, theme.body());
+                    }
+                }
+                _ => {}
+            }
+        }
+        ActionTarget::Closed { row: closed, .. } => {
+            let kind = closed.agent.kind.as_str();
+            let fits_inline = !kind.is_empty()
+                && UnicodeWidthStr::width(arg_val) + 3 + UnicodeWidthStr::width(kind) <= val_w;
+            if fits_inline {
+                let line1 = [
+                    StyledSeg::plain(arg_val, theme.body()),
+                    StyledSeg::plain(" · ", theme.muted()),
+                    StyledSeg::plain(kind, theme.brand(kind, false)),
+                ];
+                cur.kv_segments(buf, active, Some(&form_row.label), &line1, theme);
+            } else {
+                cur.kv_command_form_row(buf, form_row, active, theme);
+            }
+            let closed_line = format!(
+                "closed {}",
+                format_closed_details_ago(closed.agent.closed, now)
+            );
+            if !fits_inline && !kind.is_empty() {
+                let segs = [
+                    StyledSeg::plain(kind, theme.brand(kind, false)),
+                    StyledSeg::plain(" · ", theme.muted()),
+                    StyledSeg::plain(&closed_line, theme.muted()),
+                ];
+                cur.kv_segments(buf, false, None, &segs, theme);
+            } else {
+                cur.kv_continuation(buf, &closed_line, theme.muted());
+            }
+        }
+        ActionTarget::RowlessGroup(_) => {
+            cur.kv_command_form_row(buf, form_row, active, theme);
+        }
+    }
+}
+
+fn setting_strip_effect(setting: &QuickSetting) -> &'static str {
+    match setting.key {
+        "theme.scheme" | "theme.style" | "theme.mode" => "sidebars in 2 s; this palette at once",
+        _ => setting.takes_effect,
+    }
+}
+
 fn render_command_details(
     buf: &mut Buffer,
     cur: &mut PaneCursor,
@@ -1621,21 +1744,41 @@ fn render_command_details(
     }
     cur.rule(buf, theme);
 
+    let command_target = matches!(row.kind, CommandRowKind::Target { .. })
+        .then(|| state.command_target())
+        .flatten();
+    let mut merged_target = false;
+
     if let Some(form) = command_form
         && !form.rows.is_empty()
     {
+        cur.set_label_width(form.rows.iter().map(|form_row| form_row.label.as_str()));
         let active_id = state.command_field().map(|field| &field.field_id);
         for form_row in &form.rows {
             let active = active_id == Some(&form_row.id);
-            cur.kv_command_form_row(buf, form_row, active, theme);
+            if !merged_target
+                && let Some(target) = command_target.as_ref()
+                && form_row_holds_target(row.entry, form_row, target)
+            {
+                render_merged_target_form_row(
+                    buf,
+                    cur,
+                    form_row,
+                    target,
+                    state.now(),
+                    active,
+                    theme,
+                );
+                merged_target = true;
+            } else {
+                cur.kv_command_form_row(buf, form_row, active, theme);
+            }
         }
         cur.rule(buf, theme);
     }
 
-    if matches!(row.kind, CommandRowKind::Target { .. })
-        && let Some(target) = state.command_target()
-    {
-        match &target {
+    if !merged_target && let Some(target) = command_target.as_ref() {
+        match target {
             ActionTarget::LiveCard(card) => {
                 let mut segments = vec![StyledSeg::plain(&card.label, theme.body())];
                 if !card.kind.is_empty() {
@@ -2470,7 +2613,11 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
                 strip_now_display(sp.setting, current)
             ));
         }
-        return Some(format!("{} · {}", sp.setting.key, sp.setting.takes_effect));
+        return Some(format!(
+            "{} · {}",
+            sp.setting.key,
+            setting_strip_effect(sp.setting)
+        ));
     }
     let entries = view.entries;
     match state.mode() {
@@ -2501,7 +2648,11 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
             let entry = entries.get(state.selected)?;
             let row = entry.command_row.as_deref()?;
             if let CommandRowKind::Setting(setting) = row.kind {
-                return Some(format!("{} · {}", setting.key, setting.takes_effect));
+                return Some(format!(
+                    "{} · {}",
+                    setting.key,
+                    setting_strip_effect(setting)
+                ));
             }
             if matches!(row.kind, CommandRowKind::Reload) {
                 return Some("rebinds open rooms now".to_owned());
@@ -2553,6 +2704,11 @@ fn strip_text(state: &PaletteState, view: &FrameView<'_>, theme: &PaletteTheme) 
                         };
                         return Some(format!("{target_handle} · {msg}"));
                     }
+                }
+                if *action_kind == TargetActionKind::Compact {
+                    return Some(format!(
+                        "{target_handle} · compacts at its next turn boundary"
+                    ));
                 }
                 if *action_kind == TargetActionKind::Stop && *resumable {
                     return Some(format!(
