@@ -77,6 +77,7 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
         reports_start_on_resume: false,
         local_session_discovery: LocalSessionDiscovery::Unsupported,
         daemon_hooked_sessions: false,
+        transcript_origin_override: false,
         direct_account_usage: false,
         same_pane_session: crate::agents::SamePaneSessionPolicy::KeepPrimary,
         remote_control: RemoteControlCapability {

@@ -7,7 +7,7 @@ use crate::forge::pr_state::PrLink;
 use crate::ids::LinkTier;
 use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
 use crate::remote::link::{LinkStats, LinkStatsFile};
-use crate::sidebar::refresh::daemon_reap::{CodexDaemonReap, codex_daemon_reap_path};
+use crate::sidebar::refresh::daemon_reap::{DaemonReap, daemon_reap_path};
 use crate::sidebar::refresh::git_stats::{DiffStatsCache, DiffStatsCacheEntry};
 use crate::sidebar::test_support::{activity_row, pane, root_agent, worktree_group};
 use crate::utils::time::unix_now_ms;

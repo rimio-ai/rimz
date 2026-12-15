@@ -230,6 +230,7 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
         reports_start_on_resume: false,
         local_session_discovery: LocalSessionDiscovery::PerPane,
         daemon_hooked_sessions: true,
+        transcript_origin_override: true,
         direct_account_usage: true,
         same_pane_session: super::SamePaneSessionPolicy::KeepPrimary,
         remote_control: RemoteControlCapability {

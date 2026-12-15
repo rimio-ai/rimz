@@ -206,10 +206,10 @@ fn cached_enrich_uses_published_codex_daemon_reap_inputs() {
         Timestamp::now(),
     );
     atomic::write_temp_then_rename_cache(
-        &codex_daemon_reap_path(&runtime_paths),
-        &CodexDaemonReap {
+        &daemon_reap_path(&runtime_paths),
+        &DaemonReap {
             produced_at_ms: crate::utils::time::unix_now_ms()
-                - crate::sidebar::timing::CODEX_DAEMON_REAP_TTL.as_millis() as u64
+                - crate::sidebar::timing::DAEMON_REAP_TTL.as_millis() as u64
                 - 1,
             daemon_pids: BTreeSet::from([77]),
             loaded: Some(BTreeSet::from(["open".to_owned()])),
@@ -229,10 +229,10 @@ fn cached_enrich_uses_published_codex_daemon_reap_inputs() {
     );
 
     atomic::write_temp_then_rename_cache(
-        &codex_daemon_reap_path(&runtime_paths),
-        &CodexDaemonReap {
+        &daemon_reap_path(&runtime_paths),
+        &DaemonReap {
             produced_at_ms: crate::utils::time::unix_now_ms()
-                - crate::sidebar::timing::CODEX_DAEMON_REAP_STALE.as_millis() as u64
+                - crate::sidebar::timing::DAEMON_REAP_STALE.as_millis() as u64
                 - 1,
             daemon_pids: BTreeSet::from([77]),
             loaded: Some(BTreeSet::from(["open".to_owned()])),
@@ -266,8 +266,8 @@ fn cached_enrich_uses_published_codex_daemon_reap_inputs() {
 fn project_lane_enrich_reads_stale_codex_daemon_reap_without_rewriting() {
     let (_dir, runtime_paths, _) = runtime();
     atomic::write_temp_then_rename_cache(
-        &codex_daemon_reap_path(&runtime_paths),
-        &CodexDaemonReap {
+        &daemon_reap_path(&runtime_paths),
+        &DaemonReap {
             produced_at_ms: 1,
             daemon_pids: BTreeSet::new(),
             loaded: None,
@@ -283,8 +283,8 @@ fn project_lane_enrich_reads_stale_codex_daemon_reap_without_rewriting() {
     let _ = fold_producing(snapshot, None, &runtime_paths);
 
     assert_eq!(
-        atomic::read_json_cache::<Option<CodexDaemonReap>>(&codex_daemon_reap_path(&runtime_paths))
-            .expect("codex reap cache")
+        atomic::read_json_cache::<Option<DaemonReap>>(&daemon_reap_path(&runtime_paths))
+            .expect("daemon reap cache")
             .produced_at_ms,
         1
     );

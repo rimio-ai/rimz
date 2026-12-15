@@ -24,7 +24,6 @@ Everything left of the boundary is provider knowledge, and everything right of i
 
 The invariant matches module paths and type names, not kind strings, so it does not see a branch on `kind == "codex"`. Such branches exist outside `agents`. The production ones that change behaviour include:
 
-- `crates/rimz/src/sidebar/refresh/mod.rs::codex_origin_overrides` and `crates/rimz/src/sidebar/refresh/sessions.rs::codex_turn_death_retry_due` serve Codex alone.
 - `crates/rimz/src/sidebar/enrich.rs::RemoteControlServerHealth::for_kind` reads server health for Claude and Codex only, and `crates/rimz/src/pane.rs::command_is_claude_host` recognizes a `claude remote-control` host command line.
 - `crates/rimz/src/config/accounts.rs::AccountsConfig::named` lists the kinds that take named accounts (Claude, Codex, Pi, Antigravity, Grok).
 - `crates/rimz/src/harness/budget.rs` names Claude's and Codex's extra-usage surfaces in its subscription warning.
@@ -102,6 +101,7 @@ The checked-in support report ([`crates/rimz/src/agents/support_report/report.js
 | `reports_start_on_resume` | a resume fires the provider's start hook under the resumed session id before its first prompt, so a resume follow-up waits for that report instead of one delivery window, and fails at its deadline without it ([messaging.md](../harness/messaging.md#ended-receivers)). Claude, Amp, Grok, Kimi, Pi, and DeepSeek declare it |
 | `local_session_discovery` | `Unsupported` reads no provider-local sessions, `FullScan` scans admitted workspaces, and `PerPane` reads only what `PaneSessionDemand` names (each pane's `own` and `named` sessions, unsettled-window candidates, and `PaneSessionDemand::recorded` live workspace rows when `awaiting_input` is false so transcript-only waits stay visible). Observations may supply identity alone or lifecycle |
 | `daemon_hooked_sessions` | hooks fire from a per-user daemon that outlives any one conversation |
+| `transcript_origin_override` | live or headless transcripts can omit a workspace origin header, so the sidebar supplies snapshot worktree overrides for spend attribution. Codex alone declares it |
 | `direct_account_usage` | an authoritative identity-bearing account-usage probe exists ([providers.md](./providers.md#refresh-cadences)) |
 | `same_pane_session` | how co-resident roots are ordered: with on-screen evidence, `FollowLatest` prefers open asks, then the later claim. Without that evidence, open turns use earliest registration for `KeepPrimary` and latest for `FollowLatest`. Rested roots follow latest activity ([ownership](./instances.md#same-pane-ownership)) |
 | `remote_control` | which remote-control surfaces the provider hosts (pane sessions, background sessions) |

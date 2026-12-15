@@ -1662,7 +1662,7 @@ fn pane_auto_use_invariant_allows_marked_run_failure_capture_only() {
         &codex_allowed,
         concat!(
             "fn f(backend: &dyn MuxBackend, pane: &PaneId) {\n",
-            "    // rimz-invariant: codex-turn-death-confirmation\n",
+            "    // rimz-invariant: turn-death-confirmation\n",
             "    backend.capture_pane(pane, Some(60), false);\n",
             "}\n",
         ),
@@ -2367,7 +2367,7 @@ fn comment_check_admits_each_allowed_kind_and_ignores_strings_and_out_of_scope()
         &sessions,
         concat!(
             "fn f(backend: &Backend) {\n",
-            "    // rimz-invariant: codex-turn-death-confirmation\n",
+            "    // rimz-invariant: turn-death-confirmation\n",
             "    if let Ok(_) = backend.capture_pane() {}\n",
             "}\n",
         ),

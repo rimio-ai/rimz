@@ -43,7 +43,7 @@ mod trunk;
 pub mod usage;
 
 pub use accounts::{query_provider_accounts, read_provider_accounts};
-pub(super) use daemon_reap::read_codex_daemon_reap;
+pub(super) use daemon_reap::read_daemon_reap;
 pub use live_spend::apply_live_day_spend;
 pub use pr::{PrRefreshErr, refresh_pr_state};
 pub use sessions::{
@@ -57,7 +57,7 @@ pub use usage::{
 
 use self::accounts::{merge_live_accounts, produce_accounts};
 use self::cohort_spend::refresh_cohort_spend_for;
-use self::daemon_reap::refresh_codex_daemon_reap_cache;
+use self::daemon_reap::refresh_daemon_reap_cache;
 use self::git_stats::refresh_diff_stats_for;
 use self::pr::produce_pr_states;
 use self::rate_limits::refresh_rate_limits_panels;
@@ -161,7 +161,7 @@ fn compute_fleet_spending_via_service(
         snapshot.project_root.clone(),
         snapshot.worktree_roots.clone(),
         snapshot.worktree_home.clone(),
-        codex_origin_overrides(snapshot),
+        transcript_origin_overrides(snapshot),
         spec.clone(),
     );
     match crate::agents::spending::service::request(runtime, request, startup) {
@@ -231,31 +231,45 @@ fn sole_published_workspace_cache(runtime: &RuntimePaths) -> Option<WorkspaceSpe
     is_current_workspace_cache(&cache, None).then_some(cache)
 }
 
-fn codex_origin_overrides(snapshot: &SidebarSnapshot) -> HashMap<PathBuf, PathBuf> {
-    let row_worktrees: HashMap<&str, &str> = snapshot
+fn transcript_origin_overrides(snapshot: &SidebarSnapshot) -> HashMap<PathBuf, PathBuf> {
+    let row_worktrees: HashMap<(&str, &str), &str> = snapshot
         .worktree_groups
         .iter()
         .flat_map(|group| group.rows.iter())
-        .filter(|row| row.name == "codex")
-        .filter_map(|row| Some((row.id.as_str(), row.lane_path()?)))
+        .filter(|row| {
+            crate::agents::spec_by_kind(row.name.as_str())
+                .is_some_and(|spec| spec.capabilities.transcript_origin_override)
+        })
+        .filter_map(|row| Some(((row.name.as_str(), row.id.as_str()), row.lane_path()?)))
         .collect();
     snapshot
         .agents
         .iter()
-        .filter(|agent| agent.kind.as_str() == "codex")
+        .filter(|agent| {
+            crate::agents::spec_by_kind(agent.kind.as_str())
+                .is_some_and(|spec| spec.capabilities.transcript_origin_override)
+        })
         .filter_map(|agent| {
             let transcript = PathBuf::from(agent.transcript_path.as_deref()?);
             if !transcript.is_absolute() {
                 return None;
             }
-            let worktree = agent
-                .lane_path()
-                .or_else(|| row_worktrees.get(agent.agent_id.as_str()).copied());
+            let worktree = agent.lane_path().or_else(|| {
+                row_worktrees
+                    .get(&(agent.kind.as_str(), agent.agent_id.as_str()))
+                    .copied()
+            });
             let origin = worktree
                 .and_then(|worktree| crate::agents::spending::origin_path(Some(worktree)))?;
             Some((transcript, origin))
         })
         .collect()
+}
+
+fn remote_control_daemon_reap_wanted(
+    room_remote_control: &crate::config::RemoteControlConfig,
+) -> bool {
+    room_remote_control.enabled_for("codex")
 }
 
 #[allow(
@@ -286,13 +300,13 @@ pub(super) fn refresh_heavy_lanes(
     );
     let mut steps = std::mem::take(&mut state.pass_steps);
     steps.clear();
-    steps.step("codex_daemon_reap", || {
-        refresh_codex_daemon_reap_cache(
+    steps.step("daemon_reap", || {
+        refresh_daemon_reap_cache(
             daemon_probe_agents,
             runtime,
             &logins,
             unix_now_ms(),
-            room_remote_control.enabled_for("codex"),
+            remote_control_daemon_reap_wanted(&room_remote_control),
         )
     });
 

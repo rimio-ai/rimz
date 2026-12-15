@@ -280,19 +280,16 @@ impl SidebarRow {
     }
 
     pub fn context_window(&self) -> Option<u64> {
+        let default_window =
+            crate::agents::context::ResolvedContextLimits::default_window(self.name.as_str());
         self.as_agent()
-            .and_then(|agent| {
-                agent.context_window().or_else(|| {
-                    crate::agents::spec_by_kind(self.name.as_str())
-                        .and_then(|definition| definition.default_context_window)
-                })
-            })
+            .and_then(|agent| agent.context_window().or(default_window))
             .filter(|window| *window > 0)
     }
 
     pub fn context_fill(&self) -> Option<ContextFill> {
-        let default_window = crate::agents::spec_by_kind(self.name.as_str())
-            .and_then(|definition| definition.default_context_window);
+        let default_window =
+            crate::agents::context::ResolvedContextLimits::default_window(self.name.as_str());
         self.as_agent()?.context_fill_with_default(default_window)
     }
 
@@ -300,42 +297,25 @@ impl SidebarRow {
         let Some(agent) = self.as_agent() else {
             return ContextMeterReading::default();
         };
-        let window = self.context_window();
-        let compaction = window.and_then(|window| {
-            let limits = agent.context.as_ref().and_then(|context| {
-                context
-                    .model_context_limits
-                    .as_ref()
-                    .filter(|limits| context.model_id.as_deref() == Some(limits.model.as_str()))
-            });
-            crate::agents::registry::native_compaction(
-                &self.name,
-                agent.auto_compact,
-                window,
-                agent.usage.context_capacity,
-                limits,
-            )
-        });
-        let capacity = compaction.map(|limits| limits.capacity).or(window);
-        let target = compaction
-            .filter(|_| scale == ContextMeterScale::Compaction)
-            .map(|limits| limits.point);
-        let fill = self.context_fill();
-        let (compact_at, fill) = match (target, fill) {
-            (Some(point), Some(fill)) => match fill.rebased(point) {
-                Some(rebased) => (Some(point), Some(rebased)),
-                None => (None, Some(fill)),
-            },
-            (target, fill) => (target, fill),
-        };
-        ContextMeterReading {
-            window,
-            capacity,
-            compact_at,
-            percent: fill.and_then(ContextFill::display_percent),
-            precise_percent: fill.and_then(ContextFill::precise_percent),
-            estimated_percent: fill.and_then(ContextFill::estimated_percent),
-        }
+        let limits = crate::agents::context::ResolvedContextLimits::for_kind(
+            self.name.as_str(),
+            agent.context_window(),
+            agent.auto_compact,
+            agent.usage.context_capacity,
+            agent.context.as_ref(),
+        );
+        agent.context_meter_with(limits, scale)
+    }
+
+    pub(crate) fn display_model(&self) -> Option<crate::agents::model_display::RenderedModel> {
+        let agent = self.as_agent()?;
+        let context = agent.context.as_ref();
+        crate::agents::model_display::RenderedModel::from_observation(
+            self.name.as_str(),
+            context.and_then(|context| context.model_display_name.as_deref()),
+            context.and_then(|context| context.model_id.as_deref()),
+            agent.model.as_deref(),
+        )
     }
 
     pub fn call_split(&self) -> Option<RowCallSplit> {
@@ -1313,6 +1293,37 @@ impl AgentCard {
                 .is_some_and(|cost| cost > 0.0)
             || self.delegated_cost_usd.is_some_and(|cost| cost > 0.0)
     }
+
+    fn context_meter_with(
+        &self,
+        limits: crate::agents::context::ResolvedContextLimits,
+        scale: ContextMeterScale,
+    ) -> ContextMeterReading {
+        let capacity = limits
+            .compaction
+            .map(|compaction| compaction.capacity)
+            .or(limits.window);
+        let target = limits
+            .compaction
+            .filter(|_| scale == ContextMeterScale::Compaction)
+            .map(|compaction| compaction.point);
+        let fill = self.context_fill_with_default(limits.default_window);
+        let (compact_at, fill) = match (target, fill) {
+            (Some(point), Some(fill)) => match fill.rebased(point) {
+                Some(rebased) => (Some(point), Some(rebased)),
+                None => (None, Some(fill)),
+            },
+            (target, fill) => (target, fill),
+        };
+        ContextMeterReading {
+            window: limits.window,
+            capacity,
+            compact_at,
+            percent: fill.and_then(ContextFill::display_percent),
+            precise_percent: fill.and_then(ContextFill::precise_percent),
+            estimated_percent: fill.and_then(ContextFill::estimated_percent),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1541,6 +1552,14 @@ impl SidebarSubAgent {
             return None;
         };
         Some(ContextFill::from_tokens(used, self.context_window))
+    }
+
+    pub(crate) fn display_model(&self) -> Option<crate::agents::model_display::RenderedModel> {
+        let model = self.model.as_deref()?;
+        Some(crate::agents::model_display::RenderedModel::for_kind(
+            model,
+            self.kind.as_str(),
+        ))
     }
 }
 

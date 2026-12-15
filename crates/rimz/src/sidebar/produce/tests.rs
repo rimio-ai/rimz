@@ -2099,7 +2099,7 @@ fn oneshot_sidebar_enrich_binds_antigravity_pane_own_conversation_via_pane_deman
 
 #[test]
 fn fast_fold_builds_pane_index_and_pane_refs_once_per_group() {
-    use crate::sidebar::refresh::daemon_reap::{CodexDaemonReap, codex_daemon_reap_path};
+    use crate::sidebar::refresh::daemon_reap::{DaemonReap, daemon_reap_path};
     use crate::testkit::host_pass::{Counter, thread_counters};
 
     let pane = crate::sidebar::test_support::pane("terminal_1", "claude", "/repo/main");
@@ -2120,8 +2120,8 @@ fn fast_fold_builds_pane_index_and_pane_refs_once_per_group() {
     );
 
     crate::disk::atomic::write_temp_then_rename_cache(
-        &codex_daemon_reap_path(&rig.runtime),
-        &CodexDaemonReap {
+        &daemon_reap_path(&rig.runtime),
+        &DaemonReap {
             produced_at_ms: crate::utils::time::unix_now_ms(),
             daemon_pids: std::collections::BTreeSet::from([77]),
             loaded: Some(std::collections::BTreeSet::new()),

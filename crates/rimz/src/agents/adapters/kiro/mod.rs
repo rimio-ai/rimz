@@ -92,6 +92,7 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
         reports_start_on_resume: false,
         local_session_discovery: LocalSessionDiscovery::FullScan,
         daemon_hooked_sessions: false,
+        transcript_origin_override: false,
         direct_account_usage: false,
         same_pane_session: super::SamePaneSessionPolicy::KeepPrimary,
         remote_control: RemoteControlCapability {

@@ -5,9 +5,7 @@
 //! absent data only fills that skeleton. The card anatomy is drawn in docs/interface/sidebar.md;
 //! the density and expansion invariants live in docs/internals/sidebar/sidebar.md.
 
-use crate::agents::model_display::{
-    ParsedModel, RenderedModel, home_series, home_series_owner, window_short,
-};
+use crate::agents::model_display::{RenderedModel, home_series_owner, window_short};
 use crate::agents::{AgentContext, CacheHealth, TurnPhase};
 use crate::agents::{AgentStatus, ContextSeverity};
 use crate::config::{AnimationRole, CardDensityMode, ContextMeterConfig, GlyphRole};
@@ -1046,8 +1044,7 @@ fn append_sub_agent_tokens(
 
 /// One shared subagent model render for both column measurement and drawing.
 fn sub_agent_model_spans(theme: &Theme, sub: &SidebarSubAgent) -> Option<Vec<Span<'static>>> {
-    let model = sub.model.as_deref()?;
-    let rendered = ParsedModel::parse(model).render(home_series(sub.kind.as_str()));
+    let rendered = sub.display_model()?;
     let mut spans = Vec::with_capacity(2);
     if let Some(series) = rendered.series.as_deref() {
         spans.push(Span::styled(

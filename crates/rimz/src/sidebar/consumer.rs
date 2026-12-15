@@ -208,7 +208,7 @@ fn reap_cached_daemon_sessions_with(
     runtime: &RuntimePaths,
     frame_panes: Option<&[crate::pane::PaneRef]>,
 ) {
-    let cache = super::refresh::read_codex_daemon_reap(runtime, crate::utils::time::unix_now_ms())
+    let cache = super::refresh::read_daemon_reap(runtime, crate::utils::time::unix_now_ms())
         .unwrap_or_default();
     snapshot.reap_runtime(crate::store::snapshot::RuntimeReapInputs {
         daemon_pids: &cache.daemon_pids,

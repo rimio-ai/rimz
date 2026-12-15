@@ -3392,3 +3392,51 @@ fn finished_subagent_draws_one_line_with_lead_name_text_and_cost_only() {
         "below drop width omits headline and seam: {below:?}"
     );
 }
+
+#[test]
+fn subagent_display_model_pins_every_adapter() {
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    let kinds: Vec<&'static str> = crate::agents::all_definitions()
+        .map(|definition| definition.spec().kind)
+        .collect();
+    assert!(kinds.contains(&"testbot"));
+
+    let theme = Theme::fixed(false);
+    let cases = [
+        ("claude-opus-4-8", "claude", "Opus 4.8", "Claude Opus 4.8"),
+        ("gpt-6-sol", "codex", "Sol 6", "GPT Sol 6"),
+        ("gemini-3-neon", "antigravity", "Neon 3", "Gemini Neon 3"),
+        ("deepseek-r1", "", "DeepSeek R1", "DeepSeek R1"),
+    ];
+    for kind in kinds {
+        for (model_id, home_kind, hidden, shown) in cases {
+            let mut snapshot = fast_child_snapshot(AgentStatus::Running, false);
+            let child = &mut fast_children_mut(&mut snapshot)[0];
+            child.kind = crate::ids::AgentKind::new_unchecked(kind);
+            child.fast = false;
+            child.effort = None;
+            child.model = Some(model_id.to_owned());
+            let lines = group_lines_at_width(&snapshot, &theme, 0, 60);
+            let texts: Vec<String> = lines
+                .iter()
+                .map(|line| line.to_string().trim_matches(['▌', '▐', ' ']).to_owned())
+                .collect();
+            let expected = if kind == home_kind { hidden } else { shown };
+            let meta = texts
+                .iter()
+                .find(|line| line.contains(expected))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{kind} {model_id} expected `{expected}` in:\n{}",
+                        texts.join("\n")
+                    )
+                });
+            if kind == home_kind {
+                assert!(
+                    !meta.contains(shown),
+                    "{kind} {model_id} must hide home series in {meta:?}"
+                );
+            }
+        }
+    }
+}

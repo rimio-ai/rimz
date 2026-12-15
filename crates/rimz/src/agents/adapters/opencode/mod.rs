@@ -121,6 +121,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
         reports_start_on_resume: false,
         local_session_discovery: LocalSessionDiscovery::Unsupported,
         daemon_hooked_sessions: false,
+        transcript_origin_override: false,
         direct_account_usage: true,
         same_pane_session: super::SamePaneSessionPolicy::FollowLatest,
         remote_control: RemoteControlCapability {

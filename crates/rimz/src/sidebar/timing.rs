@@ -253,14 +253,14 @@ pub(super) const METRICS_BACKGROUND_SAMPLE_TTL: Duration = Duration::from_secs(3
 /// sustained stall rather than that ordinary I/O window.
 pub(super) const PROCESS_D_STATE_STUCK_AFTER: Duration = Duration::from_secs(10);
 
-/// Minimum gap between Codex daemon ghost-reap probes. A failed daemon control
+/// Minimum gap between daemon-hooked session ghost-reap probes. A failed daemon control
 /// socket attempt can burn the full 2s deadline, so success and failure share
 /// one coarse cache stamp and the fetch lane only reads it.
-pub(super) const CODEX_DAEMON_REAP_TTL: Duration = Duration::from_secs(30);
+pub(super) const DAEMON_REAP_TTL: Duration = Duration::from_secs(30);
 
 /// Reader acceptance allows two missed re-probes plus slack before frozen daemon-reap evidence
 /// falls back to keeping every session.
-pub(super) const CODEX_DAEMON_REAP_STALE: Duration = Duration::from_secs(90);
+pub(super) const DAEMON_REAP_STALE: Duration = Duration::from_secs(90);
 
 /// Link stats are stale after three missed two-second publishes plus slack.
 /// Stale renders as dim `⇄ stale` rather than red: during a hard
