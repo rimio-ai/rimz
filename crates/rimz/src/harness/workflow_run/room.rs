@@ -82,6 +82,26 @@ pub(crate) struct StepFacts {
     pub at_timeout: Option<TimeoutSnapshot>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnerTier {
+    Repo,
+    Machine,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StepScope {
+    #[default]
+    Doorway,
+    Workflow {
+        name: String,
+        tier: OwnerTier,
+    },
+    PathUnder {
+        name: String,
+        tier: OwnerTier,
+    },
+}
+
 pub(crate) trait Room {
     fn now(&self) -> Timestamp;
     /// The time zone a calendar `give_up` resolves in.
@@ -90,11 +110,6 @@ pub(crate) trait Room {
     fn me(&self) -> Process;
     fn alive(&self, process: &Process) -> bool;
     fn admit(&self) -> Admit;
-    /// Launch an agent or a team as the script passed it, into `base`, under `pin`, with no
-    /// calling agent: the run is its owner, and a checkout whose earlier agents have closed gets
-    /// a fresh start. An agent's `schema` reaches the launch's call record; its `timeout` does
-    /// not, since the run enforces it. `owner` is the installed workflow name that owns the step,
-    /// or `None` when none does.
     fn launch(
         &self,
         block: BlockName,
@@ -102,7 +117,7 @@ pub(crate) trait Room {
         base: &Path,
         pin: &Pin,
         skip: bool,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> Launched;
     /// Every launch under a pin of `run`: each that carries the pin, and each seat of a team
     /// whose leader carries it.
@@ -120,15 +135,12 @@ pub(crate) trait Room {
     /// One look at the condition `when` from `dir`, for a watch that started at `since`: a forge
     /// reading taken before then reads nothing.
     fn look(&self, when: &str, dir: &Path, since: Timestamp) -> Look;
-    /// Book a `schedule` call for the run: the booking's id, or the sentence that refuses it.
-    /// `base` is the step body's working directory; `owner` is the installed workflow name that
-    /// owns the step, or `None` when none does.
     fn book(
         &self,
         run: &WorkflowRunId,
         object: &Value,
         base: &Path,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> Result<String, String>;
     /// The directory of the installed workflow `name` and whether it resolved to a repository
     /// workflow folder, or the refusal sentence when lookup fails (for example a held repository

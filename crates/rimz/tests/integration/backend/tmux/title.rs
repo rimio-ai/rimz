@@ -228,6 +228,7 @@ fn in_place_claim_pins_the_pane_name_not_the_scoped_tab_title() {
                     workflow: "nightly".into(),
                     step: "build".into(),
                     depth: None,
+                    tier: None,
                 }),
                 ..Default::default()
             },

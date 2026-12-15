@@ -13,7 +13,7 @@ use super::{LaunchOutcome, Preparation, Unattended};
 use crate::harness::block::{self, BlockName, Caller};
 use crate::harness::throttle::ThrottleError;
 use crate::harness::workflow_run::{
-    Admit, LaunchEnding, Launched, Look, Pin, Room, Seen, StepFacts,
+    Admit, LaunchEnding, Launched, Look, OwnerTier, Pin, Room, Seen, StepFacts, StepScope,
 };
 use crate::ids::{RunId, WorkflowRunId};
 use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
@@ -57,6 +57,58 @@ pub(super) fn seat_headroom(
             .unwrap_or_else(|| cell.kind.to_string());
         (label, clause)
     })
+}
+
+pub(super) fn step_admission<'a>(
+    scope: &'a StepScope,
+    effective: &crate::config::effective::LaunchAgents,
+) -> std::result::Result<
+    crate::harness::plan::EmbeddedAdmission<'a>,
+    crate::config::effective::EffectiveConfigErr,
+> {
+    match scope {
+        StepScope::Doorway => Ok(crate::harness::plan::EmbeddedAdmission::None),
+        StepScope::Workflow {
+            name,
+            tier: OwnerTier::Repo,
+        } => {
+            if let Some(refusal) = effective.held_workflow(name) {
+                return Err(crate::config::effective::EffectiveConfigErr::Held(
+                    refusal.clone(),
+                ));
+            }
+            if effective.is_repo_workflow(name) {
+                Ok(crate::harness::plan::EmbeddedAdmission::Workflow(name))
+            } else {
+                Ok(crate::harness::plan::EmbeddedAdmission::None)
+            }
+        }
+        StepScope::Workflow {
+            name,
+            tier: OwnerTier::Machine,
+        } => {
+            if effective.repo_claims_workflow(name) {
+                Ok(crate::harness::plan::EmbeddedAdmission::Machine)
+            } else {
+                Ok(crate::harness::plan::EmbeddedAdmission::Workflow(name))
+            }
+        }
+        StepScope::PathUnder {
+            name,
+            tier: OwnerTier::Repo,
+        } => {
+            if let Some(refusal) = effective.held_workflow(name) {
+                return Err(crate::config::effective::EffectiveConfigErr::Held(
+                    refusal.clone(),
+                ));
+            }
+            Ok(crate::harness::plan::EmbeddedAdmission::None)
+        }
+        StepScope::PathUnder {
+            tier: OwnerTier::Machine,
+            ..
+        } => Ok(crate::harness::plan::EmbeddedAdmission::Machine),
+    }
 }
 
 pub(super) fn check_accepted_headroom(
@@ -205,11 +257,11 @@ impl WorkflowRoom {
         base: &Path,
         pin: &Pin,
         skip: bool,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> std::result::Result<super::LayoutRequest, String> {
         let machine = crate::config::MachineConfig::load_lenient();
         let ctx = self.ctx().map_err(|error| format!("{error:#}"))?;
-        let mut launch = layout_launch(block, object, base, owner)?;
+        let mut launch = layout_launch(block, object, base, scope)?;
         let fire = self.task_fire();
         if let Some(fire) = &fire {
             if let (Some(evidence), Some(prompt)) = (&fire.evidence, launch.prompt.as_mut())
@@ -231,7 +283,7 @@ impl WorkflowRoom {
             .map_err(|error| format!("{:#}", error.source))?
             .mux;
         let cwd = launch.cwd.clone();
-        let automation = self.step_stamp(block, object)?;
+        let automation = self.step_stamp(block, object, scope)?;
         Ok(super::LayoutRequest {
             context: super::LaunchContext {
                 workspace: ctx.workspace,
@@ -277,7 +329,7 @@ impl WorkflowRoom {
                 launched_at: None,
                 completion: super::RunCompletion::Detached,
             }),
-            embedded_workflow: owner.map(str::to_owned),
+            workflow_scope: scope.clone(),
             skip_capacity: skip,
             workflow_base: Some(base.to_path_buf()),
         })
@@ -291,9 +343,9 @@ impl WorkflowRoom {
         base: &Path,
         pin: &Pin,
         skip: bool,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> std::result::Result<super::LayoutRequest, String> {
-        self.build_open_request(block, object, base, pin, skip, owner)
+        self.build_open_request(block, object, base, pin, skip, scope)
     }
 
     /// A launch of an agent or team call as the script passed it: `Err` before anything opened.
@@ -304,9 +356,9 @@ impl WorkflowRoom {
         base: &Path,
         pin: &Pin,
         skip: bool,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> std::result::Result<Launched, String> {
-        let request = self.build_open_request(block, object, base, pin, skip, owner)?;
+        let request = self.build_open_request(block, object, base, pin, skip, scope)?;
         let mut interaction = Unattended;
         let prepared = match super::prepare_layout(request, &mut interaction) {
             Ok(prepared) => prepared,
@@ -378,20 +430,39 @@ impl WorkflowRoom {
         })
     }
 
-    /// The automation stamp of a launch the step calling `block` with `object` opens: the run's
-    /// workflow, the step, and the run's depth, which the launch's own peers and children inherit.
     fn step_stamp(
         &self,
         block: BlockName,
         object: &Value,
+        scope: &StepScope,
     ) -> std::result::Result<crate::agents::Automation, String> {
         let record = crate::store::workflow_run::load(&self.state.workflow_run(&self.run))
             .map_err(|error| format!("{error:#}"))?
             .ok_or_else(|| format!("workflow run {} has no record", self.run))?;
+        let tier = match scope {
+            StepScope::Doorway => crate::agents::WorkflowTier::Doorway,
+            StepScope::Workflow {
+                tier: OwnerTier::Repo,
+                ..
+            }
+            | StepScope::PathUnder {
+                tier: OwnerTier::Repo,
+                ..
+            } => crate::agents::WorkflowTier::Repo,
+            StepScope::Workflow {
+                tier: OwnerTier::Machine,
+                ..
+            }
+            | StepScope::PathUnder {
+                tier: OwnerTier::Machine,
+                ..
+            } => crate::agents::WorkflowTier::Machine,
+        };
         Ok(crate::agents::Automation::Workflow {
             workflow: record.origin.label(),
             step: block::summary(block, object),
             depth: Some(record.depth),
+            tier: Some(tier),
         })
     }
 
@@ -576,9 +647,9 @@ impl Room for WorkflowRoom {
         base: &Path,
         pin: &Pin,
         skip: bool,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> Launched {
-        self.open(block, object, base, pin, skip, owner)
+        self.open(block, object, base, pin, skip, scope)
             .unwrap_or_else(Launched::Refused)
     }
 
@@ -829,13 +900,13 @@ impl Room for WorkflowRoom {
         run: &WorkflowRunId,
         object: &Value,
         base: &Path,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> std::result::Result<String, String> {
         let record = crate::store::workflow_run::load(&self.state.workflow_run(run))
             .map_err(|error| format!("{error:#}"))?
             .ok_or_else(|| format!("no record of run {run}"))?;
-        if let Some(workflow) = owner {
-            refuse_embedded_schedule(workflow, object, || {
+        if let StepScope::Workflow { name, tier } = scope {
+            refuse_embedded_schedule(name, *tier, object, || {
                 let machine = crate::config::MachineConfig::load_lenient();
                 let project_root = self.project_root().map_err(|error| format!("{error:#}"))?;
                 let effective = crate::config::effective::load(&machine, &project_root)
@@ -1027,12 +1098,9 @@ fn assists(
     assists
 }
 
-/// Refuses a script `schedule` call whose target profile would qualify into its owning
-/// `workflow`: a scheduled launch fires outside the run and takes shared profiles.
-/// Non-`agent` schedules return before `load` runs so a broken project agent config never blocks
-/// them.
 fn refuse_embedded_schedule(
     workflow: &str,
+    tier: OwnerTier,
     object: &Value,
     load: impl FnOnce() -> std::result::Result<
         (
@@ -1048,6 +1116,11 @@ fn refuse_embedded_schedule(
     }
     let agent: block::Agent = schedule.booked()?;
     let (effective, commands) = load()?;
+    match tier {
+        OwnerTier::Machine if effective.repo_claims_workflow(workflow) => return Ok(()),
+        OwnerTier::Repo if !effective.is_repo_workflow(workflow) => return Ok(()),
+        _ => {}
+    }
     let profile = agent.profile.trim();
     if crate::config::qualify_profile_spec(
         crate::config::ProfileReferrer::MachineWorkflow(workflow),
@@ -1069,16 +1142,20 @@ fn layout_launch(
     block: BlockName,
     object: &Value,
     base: &Path,
-    embedded: Option<&str>,
+    scope: &StepScope,
 ) -> std::result::Result<super::LayoutLaunch, String> {
     Ok(match block {
         BlockName::Agent => {
             let agent: block::Agent = block::parse(object.clone(), Caller::Script)?;
             let raw_profile = agent.profile.trim();
-            let admission = embedded.map_or(
-                crate::harness::plan::EmbeddedAdmission::None,
-                crate::harness::plan::EmbeddedAdmission::Workflow,
-            );
+            let admission = match scope {
+                StepScope::Workflow { name, .. } => {
+                    crate::harness::plan::EmbeddedAdmission::Workflow(name)
+                }
+                StepScope::Doorway | StepScope::PathUnder { .. } => {
+                    crate::harness::plan::EmbeddedAdmission::None
+                }
+            };
             admission.check_spec(raw_profile)?;
             let cwd = agent
                 .cwd

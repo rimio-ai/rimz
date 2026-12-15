@@ -101,7 +101,7 @@ upward-dependencies = [
     # and preflight caller then agrees on a worktree whatever repository root it passes.
     "worktree",
 ]
-surface-budget = 1622
+surface-budget = 1623
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 454
+surface-budget = 455
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1545
+surface-budget = 1547
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -400,7 +400,7 @@ surface-budget = 14
 
 [[module]]
 path = "crates/rimz/src/store"
-surface-budget = 723
+surface-budget = 725
 
 [[module]]
 path = "crates/rimz/src/theme"
@@ -983,7 +983,7 @@ allowed-dependencies = [
     "proc",
     "store",
 ]
-surface-budget = 22
+surface-budget = 24
 
 [[module]]
 path = "crates/rimz/src/harness/check_run"

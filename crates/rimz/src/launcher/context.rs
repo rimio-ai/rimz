@@ -292,6 +292,7 @@ fn step_command_automation(state: &crate::StatePaths) -> Result<Option<crate::ag
         workflow: record.origin.label(),
         step: crate::harness::block::BlockName::Shell.as_str().to_owned(),
         depth: Some(record.depth),
+        tier: None,
     }))
 }
 
@@ -509,11 +510,13 @@ mod tests {
                 workflow: "caller-flow".to_owned(),
                 step: "claude".to_owned(),
                 depth: Some(1),
+                tier: None,
             });
             let explicit = Automation::Workflow {
                 workflow: "explicit-flow".to_owned(),
                 step: "coder".to_owned(),
                 depth: Some(3),
+                tier: None,
             };
             match case.as_str() {
                 "explicit-wins-over-bad-env" => {
@@ -530,6 +533,7 @@ mod tests {
                             workflow: "nightly".to_owned(),
                             step: "shell".to_owned(),
                             depth: Some(2),
+                            tier: None,
                         })
                     );
                 }
@@ -542,6 +546,7 @@ mod tests {
                             workflow: "nightly".to_owned(),
                             step: "shell".to_owned(),
                             depth: Some(2),
+                            tier: None,
                         })
                     );
                 }
@@ -554,6 +559,7 @@ mod tests {
                             workflow: "nightly".to_owned(),
                             step: "shell".to_owned(),
                             depth: Some(2),
+                            tier: None,
                         })
                     );
                 }

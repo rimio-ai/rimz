@@ -260,6 +260,20 @@ impl std::fmt::Display for TierSkipReason {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowTier {
+    Doorway,
+    Repo,
+    Machine,
+}
+
+impl WorkflowTier {
+    pub fn allows_repo(self) -> bool {
+        matches!(self, Self::Doorway | Self::Repo)
+    }
+}
+
 /// The automation that started an agent, inherited by its launched children and peers.
 ///
 /// Adding a variant makes an older binary drop the whole event that carries it, so the variants
@@ -276,6 +290,8 @@ pub enum Automation {
         /// 0, a run started before the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         depth: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tier: Option<WorkflowTier>,
     },
 }
 

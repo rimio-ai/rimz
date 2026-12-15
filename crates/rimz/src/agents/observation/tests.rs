@@ -1,7 +1,8 @@
 use serde_json::json;
 
 use super::{
-    AgentLifecycleObservation, AgentUsageSummary, Automation, payload_has_context_observation,
+    AgentLifecycleObservation, AgentUsageSummary, Automation, WorkflowTier,
+    payload_has_context_observation,
 };
 use crate::agents::context::reading::{CallSplit, ContextReading};
 
@@ -17,14 +18,25 @@ fn workflow_depth_decodes_both_ways_across_the_older_shape() {
     let older = json!({"by": "workflow", "workflow": "land", "step": "build"});
     let decoded: Automation = serde_json::from_value(older).unwrap();
     assert_eq!(decoded.workflow_depth(), 1, "{decoded:?}");
+    assert_eq!(
+        decoded,
+        Automation::Workflow {
+            workflow: "land".into(),
+            step: "build".into(),
+            depth: None,
+            tier: None,
+        }
+    );
     assert_eq!(Automation::Loop.workflow_depth(), 0);
     let newer = serde_json::to_value(Automation::Workflow {
         workflow: "land".into(),
         step: "build".into(),
         depth: Some(2),
+        tier: Some(WorkflowTier::Machine),
     })
     .unwrap();
     assert_eq!(newer["depth"], 2);
+    assert_eq!(newer["tier"], "machine");
     assert_eq!(
         serde_json::from_value::<DepthlessAutomation>(newer.clone()).unwrap(),
         DepthlessAutomation::Workflow {
@@ -32,11 +44,16 @@ fn workflow_depth_decodes_both_ways_across_the_older_shape() {
             step: "build".into(),
         }
     );
+    let decoded_newer: Automation = serde_json::from_value(newer).unwrap();
+    assert_eq!(decoded_newer.workflow_depth(), 3);
     assert_eq!(
-        serde_json::from_value::<Automation>(newer)
-            .unwrap()
-            .workflow_depth(),
-        3
+        decoded_newer,
+        Automation::Workflow {
+            workflow: "land".into(),
+            step: "build".into(),
+            depth: Some(2),
+            tier: Some(WorkflowTier::Machine),
+        }
     );
 }
 

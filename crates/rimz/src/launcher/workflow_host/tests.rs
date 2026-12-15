@@ -1,5 +1,19 @@
 use super::*;
 
+fn machine_scope(name: &str) -> StepScope {
+    StepScope::Workflow {
+        name: name.to_owned(),
+        tier: OwnerTier::Machine,
+    }
+}
+
+fn repo_scope(name: &str) -> StepScope {
+    StepScope::Workflow {
+        name: name.to_owned(),
+        tier: OwnerTier::Repo,
+    }
+}
+
 /// A team step's seats are its leader's cohort: every live seat but the leader, found even once
 /// the leader has ended, and none of another team's seats, an ended seat, or an agent step's.
 #[test]
@@ -217,17 +231,14 @@ fn resolve_call_seats(
     machine: &crate::config::MachineConfig,
     block: BlockName,
     object: &Value,
-    owner: Option<&str>,
+    scope: &StepScope,
 ) -> Result<Vec<Seat>> {
     let tmp = tempfile::tempdir()?;
-    let launch = layout_launch(block, object, tmp.path(), owner).map_err(anyhow::Error::msg)?;
+    let launch = layout_launch(block, object, tmp.path(), scope).map_err(anyhow::Error::msg)?;
     let crate::launcher::LayoutAsk::Fresh { seat, knobs } = &launch.ask else {
         anyhow::bail!("workflow call must produce a fresh launch");
     };
-    let embedded = owner.map_or(
-        crate::harness::plan::EmbeddedAdmission::None,
-        crate::harness::plan::EmbeddedAdmission::Workflow,
-    );
+    let embedded = step_admission(scope, effective)?;
     let pass_request = crate::launcher::seat_resolver::LayoutPassRequest {
         seat,
         knobs,
@@ -304,16 +315,17 @@ fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
     );
     let effective = crate::config::effective::load(&machine, dir.path()).unwrap();
     let read = |block, object: Value| {
-        let mut seats = resolve_call_seats(&effective, &machine, block, &object, None)
-            .unwrap()
-            .into_iter()
-            .map(|seat| {
-                (
-                    seat.kind.as_str().to_owned(),
-                    seat.headroom.map(|(profile, _)| profile),
-                )
-            })
-            .collect::<Vec<_>>();
+        let mut seats =
+            resolve_call_seats(&effective, &machine, block, &object, &StepScope::Doorway)
+                .unwrap()
+                .into_iter()
+                .map(|seat| {
+                    (
+                        seat.kind.as_str().to_owned(),
+                        seat.headroom.map(|(profile, _)| profile),
+                    )
+                })
+                .collect::<Vec<_>>();
         seats.sort();
         seats
     };
@@ -322,7 +334,7 @@ fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
         &machine,
         BlockName::Agent,
         &serde_json::json!({"profile": "lead", "prompt": "p", "harness": "codex"}),
-        None,
+        &StepScope::Doorway,
     )
     .err()
     .expect("workflow agent block with harness alone must refuse")
@@ -368,7 +380,8 @@ fn a_runs_launch_starts_fresh_in_a_closed_checkout() {
             serde_json::json!({ "team": "crew", "prompt": "p", "worktree": "w" }),
         ),
     ] {
-        let launch = layout_launch(block, &object, Path::new("/repo"), None).unwrap();
+        let launch =
+            layout_launch(block, &object, Path::new("/repo"), &StepScope::Doorway).unwrap();
         assert!(launch.cohort.existing, "{}", block.as_str());
     }
 }
@@ -384,7 +397,7 @@ fn layout_launch_normalizes_padded_and_blank_model_and_effort() {
             "effort": " high ",
         }),
         Path::new("/repo"),
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     let crate::launcher::LayoutAsk::Fresh { seat, .. } = &padded.ask else {
@@ -402,7 +415,7 @@ fn layout_launch_normalizes_padded_and_blank_model_and_effort() {
             "effort": "\t ",
         }),
         Path::new("/repo"),
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     let crate::launcher::LayoutAsk::Fresh { seat, .. } = &blank.ask else {
@@ -570,12 +583,14 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     let (machine, effective) = load_embedded_workflow_fixture(dir.path());
 
     let triager = serde_json::json!({ "profile": "triager", "prompt": "p" });
+    let land_scope = machine_scope("land");
+    let child_scope = machine_scope("child");
     let land_seats = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Agent,
         &triager,
-        Some("land"),
+        &land_scope,
     )
     .unwrap();
     assert_eq!(land_seats.len(), 1);
@@ -590,7 +605,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         &machine,
         BlockName::Agent,
         &triager,
-        Some("child"),
+        &child_scope,
     )
     .unwrap();
     assert_eq!(child_seats.len(), 1);
@@ -606,7 +621,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         "prompt": "p",
     });
     let land_launch =
-        layout_launch(BlockName::Agent, &with_harness, dir.path(), Some("land")).unwrap();
+        layout_launch(BlockName::Agent, &with_harness, dir.path(), &land_scope).unwrap();
     assert_eq!(land_launch.ask.spec(), Some("triager"));
     assert_eq!(
         land_launch
@@ -638,7 +653,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     );
 
     let child_launch =
-        layout_launch(BlockName::Agent, &with_harness, dir.path(), Some("child")).unwrap();
+        layout_launch(BlockName::Agent, &with_harness, dir.path(), &child_scope).unwrap();
     assert_eq!(child_launch.ask.spec(), Some("triager"));
     assert_eq!(
         child_launch
@@ -672,7 +687,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     for bad_profile in ["~triager", "child~triager"] {
         let bad = serde_json::json!({ "profile": bad_profile, "prompt": "p" });
         assert!(
-            layout_launch(BlockName::Agent, &bad, dir.path(), Some("land")).is_err(),
+            layout_launch(BlockName::Agent, &bad, dir.path(), &land_scope).is_err(),
             "land must refuse {bad_profile}"
         );
     }
@@ -688,7 +703,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
             BlockName::Agent,
             &profile_as_harness,
             dir.path(),
-            Some("land")
+            &land_scope
         )
         .is_err(),
         "harness slot must never resolve an embedded profile name"
@@ -696,14 +711,14 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
 
     // A workflow cannot resolve another workflow's embedded profile, bare or qualified.
     for (owner, profile) in [
-        (Some("land"), "child_only"),
-        (Some("land"), "child~child_only"),
-        (Some("land"), "child~triager"),
-        (Some("child"), "land_only"),
-        (Some("child"), "land~land_only"),
-        (Some("child"), "land~triager"),
-        (None, "land~triager"),
-        (None, "child~triager"),
+        (&land_scope, "child_only"),
+        (&land_scope, "child~child_only"),
+        (&land_scope, "child~triager"),
+        (&child_scope, "land_only"),
+        (&child_scope, "land~land_only"),
+        (&child_scope, "land~triager"),
+        (&StepScope::Doorway, "land~triager"),
+        (&StepScope::Doorway, "child~triager"),
     ] {
         let call = serde_json::json!({ "profile": profile, "prompt": "p" });
         assert!(
@@ -712,44 +727,38 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         );
     }
 
-    let unowned_seats =
-        resolve_call_seats(&effective, &machine, BlockName::Agent, &triager, None).unwrap();
+    let unowned_seats = resolve_call_seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &triager,
+        &StepScope::Doorway,
+    )
+    .unwrap();
     assert_eq!(unowned_seats.len(), 1);
     assert_eq!(unowned_seats[0].kind.as_str(), "claude");
     assert_eq!(unowned_seats[0].headroom, None);
 
-    let unowned_launch = layout_launch(BlockName::Agent, &triager, dir.path(), None).unwrap();
+    let unowned_launch =
+        layout_launch(BlockName::Agent, &triager, dir.path(), &StepScope::Doorway).unwrap();
     assert_eq!(unowned_launch.ask.spec(), Some("triager"));
 
     let team_call = serde_json::json!({ "team": "forge", "prompt": "p", "worktree": "w" });
-    for owner in ["land", "child"] {
-        let team_seats = resolve_call_seats(
-            &effective,
-            &machine,
-            BlockName::Team,
-            &team_call,
-            Some(owner),
-        )
-        .unwrap();
+    for (owner, scope) in [("land", &land_scope), ("child", &child_scope)] {
+        let team_seats =
+            resolve_call_seats(&effective, &machine, BlockName::Team, &team_call, scope).unwrap();
         assert_eq!(team_seats.len(), 1, "{owner}");
         assert_eq!(team_seats[0].kind.as_str(), "claude", "{owner}");
         assert_eq!(team_seats[0].headroom, None, "{owner}");
-        let team_launch =
-            layout_launch(BlockName::Team, &team_call, dir.path(), Some(owner)).unwrap();
+        let team_launch = layout_launch(BlockName::Team, &team_call, dir.path(), scope).unwrap();
         assert_eq!(team_launch.ask.spec(), Some("forge"), "{owner}");
     }
 
     let broken = serde_json::json!({ "profile": "broken", "prompt": "p" });
-    let err = resolve_call_seats(
-        &effective,
-        &machine,
-        BlockName::Agent,
-        &broken,
-        Some("land"),
-    )
-    .err()
-    .expect("broken embedded profile must fail instead of falling back to shared namesake")
-    .to_string();
+    let err = resolve_call_seats(&effective, &machine, BlockName::Agent, &broken, &land_scope)
+        .err()
+        .expect("broken embedded profile must fail instead of falling back to shared namesake")
+        .to_string();
     assert!(
         err.contains("broken.md") && err.contains("nonexistent_parent"),
         "expected broken embedded definition detail: {err}"
@@ -763,7 +772,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
             &machine,
             BlockName::Agent,
             &with_role,
-            Some("land"),
+            &land_scope,
         )
         .unwrap();
         assert_eq!(role_seats.len(), 1, "{raw}");
@@ -774,7 +783,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
             "{raw}"
         );
         let role_launch =
-            layout_launch(BlockName::Agent, &with_role, dir.path(), Some("land")).unwrap();
+            layout_launch(BlockName::Agent, &with_role, dir.path(), &land_scope).unwrap();
         assert_eq!(role_launch.ask.spec(), Some(raw), "{raw}");
         let resolved = crate::harness::plan::resolve_launch(
             &effective,
@@ -800,7 +809,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         &machine,
         BlockName::Agent,
         &broken_role,
-        Some("land"),
+        &land_scope,
     )
     .err()
     .expect("broken embedded profile with inline role must fail")
@@ -828,6 +837,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
 
     let err = refuse_embedded_schedule(
         "land",
+        OwnerTier::Machine,
         &booking(
             "agent",
             serde_json::json!({ "profile": "triager", "prompt": "p" }),
@@ -846,6 +856,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     for raw in ["triager-fast", "triager:critic", "triager-fast:critic"] {
         let err = refuse_embedded_schedule(
             "land",
+            OwnerTier::Machine,
             &booking(
                 "agent",
                 serde_json::json!({ "profile": raw, "prompt": "p" }),
@@ -859,6 +870,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     assert!(
         refuse_embedded_schedule(
             "land",
+            OwnerTier::Machine,
             &booking(
                 "agent",
                 serde_json::json!({ "profile": "shared_only", "prompt": "p" }),
@@ -869,6 +881,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     );
     let child_err = refuse_embedded_schedule(
         "child",
+        OwnerTier::Machine,
         &booking(
             "agent",
             serde_json::json!({ "profile": "child_only", "prompt": "p" }),
@@ -886,6 +899,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     assert!(
         refuse_embedded_schedule(
             "child",
+            OwnerTier::Machine,
             &booking(
                 "agent",
                 serde_json::json!({ "profile": "land_only", "prompt": "p" }),
@@ -897,6 +911,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     assert!(
         refuse_embedded_schedule(
             "land",
+            OwnerTier::Machine,
             &booking("shell", serde_json::json!({ "command": "echo hi" })),
             || Err("effective config must not load for non-agent schedules".to_owned()),
         )
@@ -905,6 +920,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     assert!(
         refuse_embedded_schedule(
             "land",
+            OwnerTier::Machine,
             &booking("workflow", serde_json::json!({ "name": "land" })),
             || Err("effective config must not load for non-agent schedules".to_owned()),
         )
@@ -912,6 +928,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     );
     let path_booking_err = refuse_embedded_schedule(
         "land",
+        OwnerTier::Machine,
         &booking("workflow", serde_json::json!({ "path": "child.js" })),
         || Err("effective config must not load for non-agent schedules".to_owned()),
     )
@@ -929,7 +946,7 @@ fn layout_launch_places_agent_from_base_and_leaves_team_and_worktree_untouched()
         BlockName::Agent,
         &serde_json::json!({ "profile": "claude", "prompt": "p" }),
         base,
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     assert_eq!(plain.cwd.as_deref(), Some(base));
@@ -939,7 +956,7 @@ fn layout_launch_places_agent_from_base_and_leaves_team_and_worktree_untouched()
         BlockName::Agent,
         &serde_json::json!({ "profile": "claude", "prompt": "p", "cwd": "pkg" }),
         base,
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     assert_eq!(sub.cwd.as_deref(), Some(Path::new("/other/checkout/pkg")));
@@ -948,7 +965,7 @@ fn layout_launch_places_agent_from_base_and_leaves_team_and_worktree_untouched()
         BlockName::Agent,
         &serde_json::json!({ "profile": "claude", "prompt": "p", "worktree": "feat" }),
         base,
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     assert_eq!(agent_wt.cwd, None);
@@ -958,7 +975,7 @@ fn layout_launch_places_agent_from_base_and_leaves_team_and_worktree_untouched()
         BlockName::Team,
         &serde_json::json!({ "team": "forge", "prompt": "p", "worktree": "feat" }),
         base,
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     assert_eq!(team.cwd, None);
@@ -2257,7 +2274,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
         &machine,
         BlockName::Agent,
         &serde_json::json!({ "profile": "reviewer", "prompt": "check" }),
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     assert_eq!(unpinned.len(), 1);
@@ -2278,7 +2295,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
             "model": "gpt-5.4",
             "prompt": "check",
         }),
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     assert_eq!(pinned.len(), 1);
@@ -2294,7 +2311,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
         &machine,
         BlockName::Agent,
         &serde_json::json!({ "profile": "codex", "prompt": "check" }),
-        None,
+        &StepScope::Doorway,
     )
     .unwrap();
     assert_eq!(bare.len(), 1);
@@ -2337,7 +2354,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
         &machine,
         BlockName::Agent,
         &serde_json::json!({ "profile": "reviewer", "model": "gpt-5", "prompt": "check" }),
-        None,
+        &StepScope::Doorway,
     )
     .expect("model-switched seat resolves");
     assert_eq!(by_model[0].kind.as_str(), "codex");
@@ -2356,7 +2373,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
             "harness": "codex",
             "prompt": "check"
         }),
-        None,
+        &StepScope::Doorway,
     )
     .err()
     .expect("codex cannot run opus");
@@ -2376,7 +2393,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
             "prompt": "check"
         }),
         &project,
-        None,
+        &StepScope::Doorway,
     )
     .expect("layout_launch accepts model/effort/harness");
     let crate::launcher::LayoutAsk::Fresh { seat, .. } = &launched.ask else {
@@ -2394,7 +2411,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
             "prompt": "ship",
         }),
         &project,
-        None,
+        &StepScope::Doorway,
     )
     .expect("layout_launch builds team SeatRequest");
     let crate::launcher::LayoutAsk::Fresh { seat, .. } = &team_launched.ask else {
@@ -2413,7 +2430,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
             "prompt": "check"
         }),
         &project,
-        None,
+        &StepScope::Doorway,
     )
     .err()
     .expect("tier name in workflow model must refuse at request build");
@@ -2428,7 +2445,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
             "prompt": "check"
         }),
         &project,
-        None,
+        &StepScope::Doorway,
     )
     .err()
     .expect("no-model harness with tier name in model must refuse on harness first");
@@ -2439,7 +2456,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
         BlockName::Agent,
         &serde_json::json!({ "profile": "reviewer", "agent": "codex", "prompt": "check" }),
         &project,
-        None,
+        &StepScope::Doorway,
     )
     .err()
     .expect("retired agent field must refuse");
@@ -2504,8 +2521,11 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
         "prompt": "build it",
     });
 
+    let home_scope = machine_scope("ship");
+    let repo_wf_scope = repo_scope("repo_ship");
+
     let home_seats =
-        resolve_call_seats(&effective, &machine, BlockName::Team, &call, Some("ship")).unwrap();
+        resolve_call_seats(&effective, &machine, BlockName::Team, &call, &home_scope).unwrap();
     assert!(
         home_seats.iter().all(|seat| seat.kind.as_str() == "claude"),
         "home workflow team() must resolve home forge (claude), got: {:?}",
@@ -2515,14 +2535,8 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
             .collect::<Vec<_>>()
     );
 
-    let repo_seats = resolve_call_seats(
-        &effective,
-        &machine,
-        BlockName::Team,
-        &call,
-        Some("repo_ship"),
-    )
-    .unwrap();
+    let repo_seats =
+        resolve_call_seats(&effective, &machine, BlockName::Team, &call, &repo_wf_scope).unwrap();
     assert!(
         repo_seats.iter().all(|seat| seat.kind.as_str() == "codex"),
         "repo workflow team() must resolve repo forge (codex), got: {:?}",
@@ -2545,18 +2559,16 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
         attempt: 1,
     };
     let home_req = room
-        .build_open_request_for_test(BlockName::Team, &call, &project, &pin, false, Some("ship"))
+        .build_open_request_for_test(BlockName::Team, &call, &project, &pin, false, &home_scope)
         .unwrap();
-    assert_eq!(home_req.embedded_workflow.as_deref(), Some("ship"));
+    assert_eq!(home_req.workflow_scope, home_scope);
     let home_resolved = crate::harness::plan::resolve_launch(
         &effective,
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
         home_req.launch.ask.spec(),
         &crate::config::Selection::new(&machine.tiers),
-        crate::harness::plan::EmbeddedAdmission::Workflow(
-            home_req.embedded_workflow.as_deref().unwrap(),
-        ),
+        step_admission(&home_req.workflow_scope, &effective).unwrap(),
     )
     .unwrap();
     let home_seat_profiles: Vec<_> = home_resolved
@@ -2580,19 +2592,17 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
             &project,
             &pin,
             false,
-            Some("repo_ship"),
+            &repo_wf_scope,
         )
         .unwrap();
-    assert_eq!(repo_req.embedded_workflow.as_deref(), Some("repo_ship"));
+    assert_eq!(repo_req.workflow_scope, repo_wf_scope);
     let repo_resolved = crate::harness::plan::resolve_launch(
         &effective,
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
         repo_req.launch.ask.spec(),
         &crate::config::Selection::new(&machine.tiers),
-        crate::harness::plan::EmbeddedAdmission::Workflow(
-            repo_req.embedded_workflow.as_deref().unwrap(),
-        ),
+        step_admission(&repo_req.workflow_scope, &effective).unwrap(),
     )
     .unwrap();
     let repo_seat_profiles: Vec<_> = repo_resolved
@@ -2618,7 +2628,7 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
         &machine,
         BlockName::Team,
         &call,
-        Some("ship"),
+        &home_scope,
     )
     .unwrap();
     assert!(
@@ -2632,7 +2642,7 @@ fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo()
         &machine,
         BlockName::Team,
         &call,
-        Some("repo_ship"),
+        &repo_wf_scope,
     )
     .err()
     .expect("repo workflow team() must fail on broken repo forge")
@@ -2701,12 +2711,15 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
         "prompt": "build it",
     });
 
+    let repo_wf_scope = repo_scope("repo_ship");
+    let home_wf_scope = machine_scope("ship");
+
     let repo_wf_seats = resolve_call_seats(
         &effective,
         &machine,
         BlockName::Team,
         &forge_call,
-        Some("repo_ship"),
+        &repo_wf_scope,
     )
     .unwrap();
     assert_eq!(
@@ -2723,7 +2736,7 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
         &machine,
         BlockName::Team,
         &forge_call,
-        Some("ship"),
+        &home_wf_scope,
     )
     .unwrap();
     assert_eq!(
@@ -2740,7 +2753,7 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
         &machine,
         BlockName::Team,
         &serde_json::json!({ "team": "solo", "worktree": "feat", "prompt": "p" }),
-        Some("repo_ship"),
+        &repo_wf_scope,
     )
     .err()
     .expect("team() call naming solo agent must fail")
@@ -2752,10 +2765,757 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
         &machine,
         BlockName::Team,
         &serde_json::json!({ "team": "claude", "worktree": "feat", "prompt": "p" }),
-        Some("ship"),
+        &home_wf_scope,
     )
     .err()
     .expect("team() call naming provider kind must fail")
     .to_string();
     assert!(kind_err.contains("unknown team `claude`"), "{kind_err}");
+}
+
+#[test]
+fn home_workflow_path_helper_isolates_from_repo_while_repo_path_and_doorway_resolve_repo() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    type RecordedStep = (String, Vec<String>, Option<crate::agents::Automation>);
+
+    struct InspectRoom {
+        inner: WorkflowRoom,
+        state: StatePaths,
+        recorded: RefCell<Vec<RecordedStep>>,
+    }
+
+    impl Room for InspectRoom {
+        fn now(&self) -> Timestamp {
+            self.inner.now()
+        }
+        fn zone(&self) -> jiff::tz::TimeZone {
+            self.inner.zone()
+        }
+        fn me(&self) -> Process {
+            self.inner.me()
+        }
+        fn alive(&self, process: &Process) -> bool {
+            self.inner.alive(process)
+        }
+        fn admit(&self) -> Admit {
+            self.inner.admit()
+        }
+        fn launch(
+            &self,
+            block: BlockName,
+            object: &Value,
+            base: &Path,
+            pin: &Pin,
+            skip: bool,
+            scope: &StepScope,
+        ) -> Launched {
+            let label = object
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let machine = crate::config::MachineConfig::load_lenient();
+            let project_root = match self.inner.project_root() {
+                Ok(root) => root,
+                Err(error) => return Launched::Refused(format!("{error:#}")),
+            };
+            let effective = match crate::config::effective::load(&machine, &project_root) {
+                Ok(effective) => effective,
+                Err(error) => return Launched::Refused(format!("{error:#}")),
+            };
+            let resolved = match resolve_call_seats(&effective, &machine, block, object, scope) {
+                Ok(seats) => seats
+                    .into_iter()
+                    .map(|seat| seat.kind.as_str().to_owned())
+                    .collect(),
+                Err(error) => return Launched::Refused(format!("{error:#}")),
+            };
+            let req = match self
+                .inner
+                .build_open_request_for_test(block, object, base, pin, skip, scope)
+            {
+                Ok(req) => req,
+                Err(error) => return Launched::Refused(error),
+            };
+            self.recorded
+                .borrow_mut()
+                .push((label.clone(), resolved, req.automation));
+            Launched::Started {
+                launches: vec![format!("L-{}", pin.step)],
+                handle: Some(format!("@{label}")),
+            }
+        }
+        fn launches(
+            &self,
+            _run: &WorkflowRunId,
+        ) -> Result<Vec<crate::harness::workflow_run::Seen>> {
+            let record =
+                crate::store::workflow_run::load(&self.state.workflow_run(&self.inner.run))
+                    .unwrap()
+                    .unwrap();
+            let mut seen = Vec::new();
+            for step in record.open.values() {
+                if let crate::store::workflow_run::Work::Launch { launches, handle } = &step.work {
+                    for launch in launches {
+                        seen.push(crate::harness::workflow_run::Seen {
+                            pin: Pin {
+                                run: self.inner.run.clone(),
+                                step: step.number,
+                                attempt: step.attempt,
+                            },
+                            launch: launch.clone(),
+                            handle: handle.clone(),
+                            alive: false,
+                            ending: Some(crate::harness::workflow_run::LaunchEnding::Completed {
+                                message: "done".to_owned(),
+                                answer: None,
+                            }),
+                            asking: None,
+                        });
+                    }
+                }
+            }
+            Ok(seen)
+        }
+        fn board(&self, _pin: &Pin) -> Option<String> {
+            Some("board-done".to_owned())
+        }
+        fn step_facts(
+            &self,
+            _block: BlockName,
+            _pin: &Pin,
+            _timeout: bool,
+        ) -> crate::harness::workflow_run::StepFacts {
+            Default::default()
+        }
+        fn stop_launches(&self, _launches: &[String]) -> Result<()> {
+            Ok(())
+        }
+        fn kill(&self, _process: &Process, _group: bool) -> Result<()> {
+            Ok(())
+        }
+        fn start_host(&self, _pin: &Pin) -> Result<Process> {
+            anyhow::bail!("unexpected host start")
+        }
+        fn look(&self, _when: &str, _dir: &Path, _since: Timestamp) -> Look {
+            Look {
+                truth: Some(true),
+                readings: Default::default(),
+            }
+        }
+        fn book(
+            &self,
+            run: &WorkflowRunId,
+            object: &Value,
+            base: &Path,
+            scope: &StepScope,
+        ) -> std::result::Result<String, String> {
+            self.inner.book(run, object, base, scope)
+        }
+        fn installed(&self, name: &str) -> std::result::Result<Option<(PathBuf, bool)>, String> {
+            self.inner.installed(name)
+        }
+    }
+
+    struct Cleanup(Vec<PathBuf>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                if path.is_dir() {
+                    let _ = std::fs::remove_dir_all(path);
+                } else {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, runtime, _store, project) = test_room_store(dir.path());
+    let home = crate::disk::paths::rimz_home();
+    let _cleanup = Cleanup(vec![
+        home.join("agents/w1_reviewer.md"),
+        home.join("agents/w1_claude_dev.md"),
+        home.join("teams/w1_forge.md"),
+        home.join("workflows/w1_ship"),
+    ]);
+
+    for rel in [
+        "agents",
+        "teams",
+        "workflows/w1_ship/agents",
+        "workflows/w1_ship/sub",
+    ] {
+        std::fs::create_dir_all(home.join(rel)).unwrap();
+    }
+    for rel in [
+        ".rimz/agents",
+        ".rimz/teams",
+        ".rimz/workflows/w1_repo_ship/agents",
+        ".rimz/workflows/w1_repo_ship/sub",
+        "doorway",
+    ] {
+        std::fs::create_dir_all(project.join(rel)).unwrap();
+    }
+
+    std::fs::write(
+        home.join("agents/w1_reviewer.md"),
+        "---\ndescription: Home reviewer\nharness: claude\n---\nHome reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/w1_claude_dev.md"),
+        "---\ndescription: Home claude dev\nharness: claude\n---\nHome claude dev.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("teams/w1_forge.md"),
+        "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: w1_claude_dev\n    owns: [HomeStage]\n---\nHome forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("workflows/w1_ship/agents/triager.md"),
+        "---\ndescription: Ship embedded triager\nharness: pi\n---\nShip triager.\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        project.join(".rimz/agents/w1_reviewer.md"),
+        "---\ndescription: Repo reviewer\nharness: codex\n---\nRepo reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/agents/w1_codex_dev.md"),
+        "---\ndescription: Repo codex dev\nharness: codex\n---\nRepo codex dev.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/teams/w1_forge.md"),
+        "---\ndescription: Repo forge\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: w1_codex_dev\n    owns: [RepoStage]\n---\nRepo forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/workflows/w1_repo_ship/agents/triager.md"),
+        "---\ndescription: Repo ship embedded triager\nharness: pi\n---\nRepo ship triager.\n",
+    )
+    .unwrap();
+
+    let helper_script = |embedded_ref: &str| {
+        let nested_script = serde_json::to_string(
+            "export default async function () {\n\
+               await agent({ profile: 'w1_reviewer', prompt: 'script-agent' })\n\
+               await team({ team: 'w1_forge', worktree: 'w', prompt: 'script-team' })\n\
+               return 'script-ok'\n\
+             }",
+        )
+        .unwrap();
+        format!(
+            "export const meta = {{ name: 'helper', description: 'Helper' }}\n\
+             export default async function () {{\n\
+               await agent({{ profile: 'w1_reviewer', prompt: 'path-agent' }})\n\
+               await team({{ team: 'w1_forge', worktree: 'w', prompt: 'path-team' }})\n\
+               let emb = null\n\
+               try {{ await agent({{ profile: '{embedded_ref}', prompt: 'emb' }}) }} catch (e) {{ emb = e.reason }}\n\
+               await workflow({{ script: {nested_script} }})\n\
+               return {{ emb }}\n\
+             }}\n"
+        )
+    };
+
+    std::fs::write(
+        home.join("workflows/w1_ship/workflow.js"),
+        "export const meta = { name: 'w1_ship', description: 'Home ship' }\n\
+         export default async function () { return await workflow({ path: './sub/helper.js' }) }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("workflows/w1_ship/sub/helper.js"),
+        helper_script("w1_ship~triager"),
+    )
+    .unwrap();
+
+    std::fs::write(
+        project.join(".rimz/workflows/w1_repo_ship/workflow.js"),
+        "export const meta = { name: 'w1_repo_ship', description: 'Repo ship' }\n\
+         export default async function () { return await workflow({ path: './sub/helper.js' }) }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/workflows/w1_repo_ship/sub/helper.js"),
+        helper_script("w1_repo_ship~triager"),
+    )
+    .unwrap();
+
+    std::fs::write(
+        project.join("doorway/workflow.js"),
+        "export const meta = { name: 'doorway', description: 'Doorway' }\n\
+         export default async function () {\n\
+           let agent_err = null\n\
+           try { await agent({ profile: 'w1_reviewer', prompt: 'doorway-agent' }) } catch (e) { agent_err = e.reason }\n\
+           let team_err = null\n\
+           try { await team({ team: 'w1_forge', worktree: 'w', prompt: 'doorway-team' }) } catch (e) { team_err = e.reason }\n\
+           let emb_err = null\n\
+           try { await agent({ profile: 'w1_ship~triager', prompt: 'doorway-emb' }) } catch (e) { emb_err = e.reason }\n\
+           return { agent_err, team_err, emb_err }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let run_origin = |origin: crate::store::workflow_run::Origin| {
+        let wf_id = WorkflowRunId::new();
+        let inspector = Rc::new(InspectRoom {
+            inner: WorkflowRoom::new(&state, &wf_id),
+            state: state.clone(),
+            recorded: RefCell::new(Vec::new()),
+        });
+        let room: Rc<dyn Room> = inspector.clone();
+        let status = crate::harness::workflow_run::start(
+            &state,
+            &room,
+            crate::harness::workflow_run::Start {
+                id: wf_id,
+                origin,
+                args: None,
+                checkout: project.clone(),
+                max_launches: None,
+                timeout: None,
+                give_up: None,
+                skip_capacity: true,
+                starter: Starter::Hand,
+                parent_run: None,
+                depth: 0,
+                check_loads: true,
+            },
+        )
+        .unwrap();
+        let recorded = inspector.recorded.borrow().clone();
+        (status, recorded)
+    };
+
+    let (home_ungranted_status, home_ungranted_recorded) = run_origin(
+        crate::store::workflow_run::Origin::Name("w1_ship".to_owned()),
+    );
+    let (doorway_ungranted_status, _) = run_origin(crate::store::workflow_run::Origin::Path(
+        project.join("doorway"),
+    ));
+
+    crate::trust::grant_with_roots(&project, &home).unwrap();
+
+    let (home_granted_status, home_granted_recorded) = run_origin(
+        crate::store::workflow_run::Origin::Name("w1_ship".to_owned()),
+    );
+    let (repo_granted_status, repo_granted_recorded) = run_origin(
+        crate::store::workflow_run::Origin::Name("w1_repo_ship".to_owned()),
+    );
+    let (doorway_granted_status, doorway_granted_recorded) = run_origin(
+        crate::store::workflow_run::Origin::Path(project.join("doorway")),
+    );
+
+    let machine = crate::config::MachineConfig::load().unwrap();
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    let team_reminder_stage = |automation: Option<crate::agents::Automation>,
+                               kind: &str,
+                               profile: &str| {
+        let mut request = crate::harness::launch::ExecRequest::bare_launch(
+            crate::ids::AgentKind::new_unchecked(kind),
+            Vec::new(),
+        );
+        request.identity.name = Some("lead".to_owned());
+        request.identity.params.team = Some("w1_forge".to_owned());
+        request.identity.params.role = Some("lead".to_owned());
+        request.identity.params.profile = Some(profile.to_owned());
+        request.identity.params.automation = automation;
+        request.identity.params.profile_scope =
+            Some(crate::config::effective::ProfileScope::Agents);
+        let plan =
+            crate::harness::launch_plan::compile(crate::harness::launch_plan::LaunchPlanInputs {
+                request: &request,
+                cwd: &project,
+                project_root: &project,
+                rimz_bin: Path::new("/bin/rimz"),
+                runtime: &runtime,
+                state: &state,
+                machine: &machine,
+                effective: Some(&effective),
+                accounts: &machine.accounts,
+                isolation: crate::config::Isolation::Host,
+                bwrap: None,
+                agents: Ok(&crate::store::runtime::AuditRows::default()),
+                ambient_env: &std::collections::BTreeMap::new(),
+                agent_shell: None,
+                hibernate: false,
+                recorded_system_prompt_digest: None,
+                host_mnt_ns: None,
+                host_relay: None,
+            })
+            .unwrap();
+        plan.process().reminder.clone()
+    };
+
+    let home_team_stamp = home_granted_recorded
+        .iter()
+        .find(|(label, _, _)| label == "path-team")
+        .and_then(|(_, _, stamp)| stamp.clone());
+    let doorway_team_stamp = doorway_granted_recorded
+        .iter()
+        .find(|(label, _, _)| label == "doorway-team")
+        .and_then(|(_, _, stamp)| stamp.clone());
+    let repo_team_stamp = repo_granted_recorded
+        .iter()
+        .find(|(label, _, _)| label == "path-team")
+        .and_then(|(_, _, stamp)| stamp.clone());
+
+    let mut problems = Vec::new();
+    match &home_ungranted_status.ended {
+        Some(Ending::Done { result }) => {
+            if !result["emb"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("w1_ship~triager"))
+            {
+                problems.push(format!("home ungranted emb refusal missing: {result:#}"));
+            }
+        }
+        other => problems.push(format!(
+            "home ungranted path helper must succeed without HeldItemRefusal: {other:?}"
+        )),
+    }
+    let home_ungranted_kinds: Vec<_> = home_ungranted_recorded
+        .iter()
+        .map(|(label, kinds, _)| (label.as_str(), kinds.clone()))
+        .collect();
+    if home_ungranted_kinds
+        != vec![
+            ("path-agent", vec!["claude".to_owned()]),
+            ("path-team", vec!["claude".to_owned()]),
+            ("script-agent", vec!["claude".to_owned()]),
+            ("script-team", vec!["claude".to_owned()]),
+        ]
+    {
+        problems.push(format!(
+            "home ungranted path helper kinds wrong: {home_ungranted_kinds:?}"
+        ));
+    }
+
+    match &doorway_ungranted_status.ended {
+        Some(Ending::Done { result }) => {
+            if !result["agent_err"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("rimz trust grant agent:w1_reviewer"))
+            {
+                problems.push(format!(
+                    "doorway ungranted must refuse held repo agent: {result:#}"
+                ));
+            }
+            if !result["team_err"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("rimz trust grant team:w1_forge"))
+            {
+                problems.push(format!(
+                    "doorway ungranted must refuse held repo team: {result:#}"
+                ));
+            }
+        }
+        other => problems.push(format!("doorway ungranted unexpected ending: {other:?}")),
+    }
+
+    let home_granted_kinds: Vec<_> = home_granted_recorded
+        .iter()
+        .map(|(label, kinds, _)| (label.as_str(), kinds.clone()))
+        .collect();
+    if !matches!(home_granted_status.ended, Some(Ending::Done { .. }))
+        || home_granted_kinds
+            != vec![
+                ("path-agent", vec!["claude".to_owned()]),
+                ("path-team", vec!["claude".to_owned()]),
+                ("script-agent", vec!["claude".to_owned()]),
+                ("script-team", vec!["claude".to_owned()]),
+            ]
+    {
+        problems.push(format!(
+            "home granted path helper kinds wrong: status={home_granted_status:?}, kinds={home_granted_kinds:?}"
+        ));
+    }
+
+    match &repo_granted_status.ended {
+        Some(Ending::Done { result }) => {
+            if !result["emb"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("w1_repo_ship~triager"))
+            {
+                problems.push(format!("repo granted emb refusal missing: {result:#}"));
+            }
+        }
+        other => problems.push(format!("repo granted unexpected ending: {other:?}")),
+    }
+    let repo_granted_kinds: Vec<_> = repo_granted_recorded
+        .iter()
+        .map(|(label, kinds, _)| (label.as_str(), kinds.clone()))
+        .collect();
+    if repo_granted_kinds
+        != vec![
+            ("path-agent", vec!["codex".to_owned()]),
+            ("path-team", vec!["codex".to_owned()]),
+            ("script-agent", vec!["codex".to_owned()]),
+            ("script-team", vec!["codex".to_owned()]),
+        ]
+    {
+        problems.push(format!(
+            "repo granted path helper kinds wrong: {repo_granted_kinds:?}"
+        ));
+    }
+
+    match &doorway_granted_status.ended {
+        Some(Ending::Done { result }) => {
+            if !result["agent_err"].is_null()
+                || !result["team_err"].is_null()
+                || !result["emb_err"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("w1_ship~triager"))
+            {
+                problems.push(format!("doorway granted result wrong: {result:#}"));
+            }
+        }
+        other => problems.push(format!("doorway granted unexpected ending: {other:?}")),
+    }
+    let doorway_granted_kinds: Vec<_> = doorway_granted_recorded
+        .iter()
+        .map(|(label, kinds, _)| (label.as_str(), kinds.clone()))
+        .collect();
+    if doorway_granted_kinds
+        != vec![
+            ("doorway-agent", vec!["codex".to_owned()]),
+            ("doorway-team", vec!["codex".to_owned()]),
+        ]
+    {
+        problems.push(format!(
+            "doorway granted kinds wrong: {doorway_granted_kinds:?}"
+        ));
+    }
+
+    let home_prompt = team_reminder_stage(home_team_stamp, "claude", "w1_forge.lead");
+    if !home_prompt.contains("HomeStage") || home_prompt.contains("RepoStage") {
+        problems.push(format!(
+            "home path team stamp must select HomeStage in seat_teams: {home_prompt}"
+        ));
+    }
+    let doorway_prompt = team_reminder_stage(doorway_team_stamp, "codex", "~w1_forge.lead");
+    if !doorway_prompt.contains("RepoStage") || doorway_prompt.contains("HomeStage") {
+        problems.push(format!(
+            "doorway path team stamp must select RepoStage in seat_teams: {doorway_prompt}"
+        ));
+    }
+    let repo_prompt = team_reminder_stage(repo_team_stamp, "codex", "~w1_forge.lead");
+    if !repo_prompt.contains("RepoStage") || repo_prompt.contains("HomeStage") {
+        problems.push(format!(
+            "repo path team stamp must select RepoStage in seat_teams: {repo_prompt}"
+        ));
+    }
+
+    assert!(
+        problems.is_empty(),
+        "W1 / stamp failures:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn step_admission_isolates_machine_owner_claimed_by_repo_and_refuses_held_repo_path_under() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    for rel in ["agents", "teams", "workflows/helper/agents"] {
+        std::fs::create_dir_all(home.join(rel)).unwrap();
+    }
+    for rel in [
+        ".rimz/agents",
+        ".rimz/teams",
+        ".rimz/workflows/helper/agents",
+        ".rimz/workflows/repo_only",
+    ] {
+        std::fs::create_dir_all(project.join(rel)).unwrap();
+    }
+    std::fs::write(
+        home.join("agents/reviewer.md"),
+        "---\ndescription: Home reviewer\nharness: claude\n---\nHome reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/triager.md"),
+        "---\ndescription: Home shared triager\nharness: claude\n---\nHome shared triager.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("teams/forge.md"),
+        "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [HomeStage]\n---\nHome forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("workflows/helper/workflow.js"),
+        "export default async function () { return 'home' }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("workflows/helper/agents/triager.md"),
+        "---\ndescription: Home embedded triager\nharness: pi\n---\nHome embedded.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/agents/reviewer.md"),
+        "---\ndescription: Repo reviewer\nharness: codex\n---\nRepo reviewer.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/teams/forge.md"),
+        "---\ndescription: Repo forge\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [RepoStage]\n---\nRepo forge.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/workflows/helper/workflow.js"),
+        "export default async function () { return 'repo' }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/workflows/helper/agents/triager.md"),
+        "---\ndescription: Repo embedded triager\nharness: codex\n---\nRepo embedded.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/workflows/helper/agents/repo_emb.md"),
+        "---\ndescription: Repo only embedded\nharness: codex\n---\nRepo only.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".rimz/workflows/repo_only/workflow.js"),
+        "export default async function () { return 'repo-only' }\n",
+    )
+    .unwrap();
+
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    let held_effective =
+        crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+
+    let machine_helper = machine_scope("helper");
+    assert_eq!(
+        step_admission(&machine_helper, &held_effective).unwrap(),
+        crate::harness::plan::EmbeddedAdmission::Machine
+    );
+    let reviewer_call = serde_json::json!({ "profile": "reviewer", "prompt": "p" });
+    let team_call = serde_json::json!({ "team": "forge", "worktree": "w", "prompt": "p" });
+    let held_machine_agent = resolve_call_seats(
+        &held_effective,
+        &machine,
+        BlockName::Agent,
+        &reviewer_call,
+        &machine_helper,
+    )
+    .unwrap();
+    assert_eq!(held_machine_agent[0].kind.as_str(), "claude");
+    let held_machine_team = resolve_call_seats(
+        &held_effective,
+        &machine,
+        BlockName::Team,
+        &team_call,
+        &machine_helper,
+    )
+    .unwrap();
+    assert_eq!(held_machine_team[0].kind.as_str(), "claude");
+
+    let repo_path_under = StepScope::PathUnder {
+        name: "repo_only".to_owned(),
+        tier: OwnerTier::Repo,
+    };
+    let held_path_err = step_admission(&repo_path_under, &held_effective)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        held_path_err.contains("rimz trust grant workflow:repo_only"),
+        "{held_path_err}"
+    );
+
+    crate::trust::grant_with_roots(&project, &home).unwrap();
+    let granted_effective =
+        crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+
+    assert_eq!(
+        step_admission(&machine_helper, &granted_effective).unwrap(),
+        crate::harness::plan::EmbeddedAdmission::Machine
+    );
+    let granted_machine_agent = resolve_call_seats(
+        &granted_effective,
+        &machine,
+        BlockName::Agent,
+        &reviewer_call,
+        &machine_helper,
+    )
+    .unwrap();
+    assert_eq!(granted_machine_agent[0].kind.as_str(), "claude");
+    let granted_machine_team = resolve_call_seats(
+        &granted_effective,
+        &machine,
+        BlockName::Team,
+        &team_call,
+        &machine_helper,
+    )
+    .unwrap();
+    assert_eq!(granted_machine_team[0].kind.as_str(), "claude");
+    let granted_machine_triager = resolve_call_seats(
+        &granted_effective,
+        &machine,
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "triager", "prompt": "p" }),
+        &machine_helper,
+    )
+    .unwrap();
+    assert_eq!(granted_machine_triager[0].kind.as_str(), "claude");
+    assert!(
+        resolve_call_seats(
+            &granted_effective,
+            &machine,
+            BlockName::Agent,
+            &serde_json::json!({ "profile": "repo_emb", "prompt": "p" }),
+            &machine_helper,
+        )
+        .is_err()
+    );
+    assert!(
+        resolve_call_seats(
+            &granted_effective,
+            &machine,
+            BlockName::Agent,
+            &serde_json::json!({ "profile": "helper~repo_emb", "prompt": "p" }),
+            &machine_helper,
+        )
+        .is_err()
+    );
+
+    let booking = serde_json::json!({
+        "name": "later",
+        "trigger": "at",
+        "value": "5m",
+        "tool": "agent",
+        "arguments": { "profile": "triager", "prompt": "p" },
+    });
+    assert!(
+        refuse_embedded_schedule("helper", OwnerTier::Machine, &booking, || {
+            Ok((granted_effective.clone(), machine.agents.commands.clone()))
+        })
+        .is_ok()
+    );
+    assert!(
+        refuse_embedded_schedule("helper", OwnerTier::Repo, &booking, || {
+            Ok((granted_effective.clone(), machine.agents.commands.clone()))
+        })
+        .is_err()
+    );
+
+    std::fs::remove_dir_all(project.join(".rimz/workflows/helper")).unwrap();
+    let deleted_repo_effective =
+        crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+    assert_eq!(
+        step_admission(&repo_scope("helper"), &deleted_repo_effective).unwrap(),
+        crate::harness::plan::EmbeddedAdmission::None
+    );
 }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 use serde_json::Value;
 
-use super::room::{Admit, Ending, Launched, Look, Pin, Room, Seen, StepFacts};
+use super::room::{Admit, Ending, Launched, Look, Pin, Room, Seen, StepFacts, StepScope};
 use crate::harness::block::BlockName;
 use crate::ids::WorkflowRunId;
 use crate::store::workflow_run::{Process, Record, StepAgent, StepSeat, TimeoutSnapshot};
@@ -29,7 +29,7 @@ pub(super) struct Launch {
     /// `None` when not waiting; `Some(Some(at))` when waiting since `at`; `Some(None)` when
     /// waiting with no stamp (counted from `Fake::now`).
     pub asking: Option<Option<Timestamp>>,
-    pub owner: Option<String>,
+    pub scope: StepScope,
     pub dir: PathBuf,
 }
 
@@ -71,7 +71,7 @@ struct Inner {
     looks: BTreeMap<String, Look>,
     look_dirs: Vec<(String, PathBuf)>,
     bookings: Vec<Value>,
-    booking_owners: Vec<(String, Option<String>)>,
+    booking_owners: Vec<(String, StepScope)>,
     booking_dirs: Vec<(String, PathBuf)>,
     booking_refusal: Option<String>,
     installed: BTreeMap<String, (PathBuf, bool)>,
@@ -326,7 +326,7 @@ impl Fake {
             alive: true,
             ending: None,
             asking: None,
-            owner: None,
+            scope: StepScope::Doorway,
             dir: PathBuf::new(),
         });
     }
@@ -348,7 +348,7 @@ impl Fake {
             alive: true,
             ending: None,
             asking: None,
-            owner: None,
+            scope: StepScope::Doorway,
             dir: PathBuf::new(),
         });
     }
@@ -398,7 +398,7 @@ impl Fake {
         self.inner.borrow().bookings.clone()
     }
 
-    pub fn launch_owners(&self) -> Vec<(String, Option<String>)> {
+    pub fn launch_owners(&self) -> Vec<(String, StepScope)> {
         self.inner
             .borrow()
             .launches
@@ -411,7 +411,7 @@ impl Fake {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                (target, launch.owner.clone())
+                (target, launch.scope.clone())
             })
             .collect()
     }
@@ -438,7 +438,7 @@ impl Fake {
         self.inner.borrow().look_dirs.clone()
     }
 
-    pub fn booking_owners(&self) -> Vec<(String, Option<String>)> {
+    pub fn booking_owners(&self) -> Vec<(String, StepScope)> {
         self.inner.borrow().booking_owners.clone()
     }
 
@@ -533,7 +533,7 @@ impl Room for Fake {
         checkout: &Path,
         pin: &Pin,
         skip: bool,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> Launched {
         self.at("launch", false);
         let profile = object
@@ -580,7 +580,7 @@ impl Room for Fake {
                             alive: true,
                             ending: None,
                             asking: None,
-                            owner: owner.map(str::to_owned),
+                            scope: scope.clone(),
                             dir: checkout.to_path_buf(),
                         });
                         ids.push(id);
@@ -784,15 +784,13 @@ impl Room for Fake {
         _run: &WorkflowRunId,
         object: &Value,
         base: &Path,
-        owner: Option<&str>,
+        scope: &StepScope,
     ) -> Result<String, String> {
         self.at("book", false);
         let answer = {
             let mut inner = self.inner.borrow_mut();
             let name = object.get("name").and_then(Value::as_str).unwrap_or("?");
-            inner
-                .booking_owners
-                .push((name.to_owned(), owner.map(str::to_owned)));
+            inner.booking_owners.push((name.to_owned(), scope.clone()));
             inner
                 .booking_dirs
                 .push((name.to_owned(), base.to_path_buf()));

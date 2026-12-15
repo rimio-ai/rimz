@@ -9,7 +9,9 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::pass::run_failure;
-use super::room::{Admit, Ending as LaunchEnding, Launched, Pin, Seen, StepFacts};
+use super::room::{
+    Admit, Ending as LaunchEnding, Launched, OwnerTier, Pin, Seen, StepFacts, StepScope,
+};
 use super::{
     Change, Run, STARTS, Status, block_of, failed, failure, files, first_attempt, pass, to_value,
 };
@@ -17,8 +19,8 @@ use crate::harness::block::{
     AgentResult, BlockName, Cause, ScheduleResult, TeamResult, WatchResult,
 };
 use crate::store::workflow_run::{
-    DroppedStep, Ending, Entry, Event, Hold, OpenStep, Origin, Paused, Process, Record, Settled,
-    Stop, WatchLook, Work,
+    CopyTier, DroppedStep, Ending, Entry, Event, Hold, OpenStep, Origin, Paused, Process, Record,
+    Settled, Stop, WatchLook, Work,
 };
 
 type TimerState = (Option<Timestamp>, Option<Paused>);
@@ -916,23 +918,54 @@ fn now(run: &Run<'_>, step: &OpenStep) -> Result<bool> {
     settle_unchanged(run, step, Settled::Result(json!(now.as_millisecond())), now)
 }
 
-/// The installed workflow that owns `step`: the nearest enclosing `name` call, inheriting across
-/// `script` calls, `None` under a `path` call, and the run's `Origin::Name` at the root. An
-/// enclosing open `workflow` call carrying none of `name`, `path`, or `script` (recorded under
-/// the old call shape) is refused so the step never launches or books unowned.
-fn owner<'a>(record: &'a Record, step: &OpenStep) -> std::result::Result<Option<&'a str>, String> {
+fn sealed_owner_tier(run: &Run<'_>, files_gen: u32, key: &str) -> OwnerTier {
+    let dir = files::generation(&run.paths.home, files_gen).join(key);
+    match crate::store::workflow_run::sealed(&dir).ok().flatten() {
+        Some(sealed) => match sealed.tier {
+            Some(CopyTier::Repo) => OwnerTier::Repo,
+            Some(CopyTier::Machine) => OwnerTier::Machine,
+            Some(CopyTier::Doorway) | None => {
+                if sealed.sealed_root.is_some() {
+                    OwnerTier::Repo
+                } else {
+                    OwnerTier::Machine
+                }
+            }
+        },
+        None => OwnerTier::Machine,
+    }
+}
+
+fn owner(
+    run: &Run<'_>,
+    record: &Record,
+    step: &OpenStep,
+) -> std::result::Result<StepScope, String> {
+    let mut via_path = false;
     for number in ancestors(record, step.number) {
         let Some(call) = record.open.get(&number) else {
-            return Ok(None);
+            return Ok(StepScope::Doorway);
         };
         if let Some(name) = call.object.get("name").and_then(Value::as_str) {
-            return Ok(Some(name));
+            let tier = sealed_owner_tier(run, record.files, &number.to_string());
+            return Ok(if via_path {
+                StepScope::PathUnder {
+                    name: name.to_owned(),
+                    tier,
+                }
+            } else {
+                StepScope::Workflow {
+                    name: name.to_owned(),
+                    tier,
+                }
+            });
         }
         if call.object.get("script").and_then(Value::as_str).is_some() {
             continue;
         }
         if call.object.get("path").and_then(Value::as_str).is_some() {
-            return Ok(None);
+            via_path = true;
+            continue;
         }
         return Err(format!(
             "enclosing workflow call {number} uses the old call shape without `name`, `path`, or \
@@ -940,16 +973,29 @@ fn owner<'a>(record: &'a Record, step: &OpenStep) -> std::result::Result<Option<
         ));
     }
     Ok(match &record.origin {
-        Origin::Name(name) => Some(name.as_str()),
-        Origin::Path(_) | Origin::Script(_) => None,
+        Origin::Name(name) => {
+            let tier = sealed_owner_tier(run, record.files, "root");
+            if via_path {
+                StepScope::PathUnder {
+                    name: name.clone(),
+                    tier,
+                }
+            } else {
+                StepScope::Workflow {
+                    name: name.clone(),
+                    tier,
+                }
+            }
+        }
+        Origin::Path(_) | Origin::Script(_) => StepScope::Doorway,
     })
 }
 
 /// R2: a booking, under the call's name, so a booking again replaces it.
 fn schedule(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool> {
     let base = record.base(step);
-    let settled = match owner(record, step)
-        .and_then(|owner| run.room.book(run.id, &step.object, &base, owner))
+    let settled = match owner(run, record, step)
+        .and_then(|scope| run.room.book(run.id, &step.object, &base, &scope))
     {
         Ok(id) => Settled::Result(to_value(&ScheduleResult { id })),
         Err(reason) => failed(&failure(step, Cause::Invalid, reason)),
@@ -991,8 +1037,8 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     // Some: this is a launch step (`begin` matched its block).
     let block = block_of(step).expect("a launch step names its block");
     let base = record.base(step);
-    let owner = match owner(record, step) {
-        Ok(owner) => owner,
+    let scope = match owner(run, record, step) {
+        Ok(scope) => scope,
         Err(reason) => {
             let settled = failed(&failure(step, Cause::Invalid, reason));
             return settle_unchanged(run, step, settled, now);
@@ -1043,7 +1089,7 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     };
     match run
         .room
-        .launch(block, &step.object, &base, &pin, skip, owner)
+        .launch(block, &step.object, &base, &pin, skip, &scope)
     {
         Launched::Held { reason, kind, key } => {
             let restored = run.publish(|on_disk, change| {

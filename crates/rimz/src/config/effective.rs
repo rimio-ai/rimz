@@ -1019,6 +1019,10 @@ impl LaunchAgents {
         self.repo_workflow_failures.contains_key(workflow)
     }
 
+    pub(crate) fn repo_claims_workflow(&self, workflow: &str) -> bool {
+        self.claimed_repo_workflows.contains(workflow)
+    }
+
     pub fn workflow_embedded_failures(&self, workflow: &str) -> &[String] {
         self.repo_workflow_failures
             .get(workflow)
