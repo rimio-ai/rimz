@@ -1748,6 +1748,7 @@ pub(super) fn check_loop_launch(
         timeout: launch.timeout,
         account: launch.overrides.account.clone(),
         kinds,
+        resumes_session: matches!(launch.resume, Some(Some(_))),
         ..Default::default()
     })
 }

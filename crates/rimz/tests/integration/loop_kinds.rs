@@ -4324,3 +4324,151 @@ fn loop_launch_middleware_refusals_are_neutral_while_unchanged_resolver_refusals
         "unchanged refusal without chain must strike"
     );
 }
+
+#[test]
+fn loop_add_receipt_notes_pre_middleware_check_for_seat_launches_when_chain_enabled() {
+    let env = live_room();
+    kinds_fixture(&env);
+    let config = env.rimz_home().join("config.toml");
+    let expected = "note: booking check describes the launch before middleware; launch middleware may change the target at fire time";
+
+    let run_add = |args: &[&str]| {
+        let output = env
+            .rimz()
+            .args([&["loop", "add"][..], args].concat())
+            .output()
+            .expect("run rimz loop add");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            output.status.success(),
+            "loop add {args:?} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        stdout
+    };
+
+    for (label, args) in [
+        (
+            "agent without chain",
+            &[
+                "agent-none",
+                "--agent",
+                "worker",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "-p",
+                "go",
+            ][..],
+        ),
+        (
+            "team without chain",
+            &["team-none", "--team", "forge", "--cron", "0 * * * *"][..],
+        ),
+        (
+            "shell without chain",
+            &["shell-none", "--cron", "0 * * * *", "--", "true"][..],
+        ),
+        (
+            "workflow without chain",
+            &["wf-none", "--workflow", "smoke", "--cron", "0 * * * *"][..],
+        ),
+    ] {
+        let receipt = run_add(args);
+        assert!(
+            !receipt.contains("before middleware"),
+            "{label}: unexpected middleware note in:\n{receipt}"
+        );
+    }
+
+    std::fs::write(&config, "[middleware]\nlaunch = []\n").unwrap();
+    let empty_chain_receipt = run_add(&[
+        "agent-empty",
+        "--agent",
+        "worker",
+        "--cron",
+        "0 * * * *",
+        "--",
+        "-p",
+        "go",
+    ]);
+    assert!(
+        !empty_chain_receipt.contains("before middleware"),
+        "empty chain must not print middleware note:\n{empty_chain_receipt}"
+    );
+
+    std::fs::write(
+        &config,
+        "[agents.commands]\ntailer = \"true\"\n[middleware]\nlaunch = [\"route\"]\n",
+    )
+    .unwrap();
+    for (label, args, expect_note) in [
+        (
+            "agent with chain",
+            &[
+                "agent-mw",
+                "--agent",
+                "worker",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "-p",
+                "go",
+            ][..],
+            true,
+        ),
+        (
+            "agent --continue with chain",
+            &[
+                "agent-cont-mw",
+                "--agent",
+                "worker",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "--continue",
+            ][..],
+            true,
+        ),
+        (
+            "agent --resume=<id> with chain",
+            &[
+                "agent-resume-mw",
+                "--agent",
+                "worker",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "--resume=sess-1",
+            ][..],
+            false,
+        ),
+        (
+            "command-only agent with chain",
+            &["agent-cmd-mw", "--agent", "tailer", "--cron", "0 * * * *"][..],
+            false,
+        ),
+        (
+            "team with chain",
+            &["team-mw", "--team", "forge", "--cron", "0 * * * *"][..],
+            true,
+        ),
+        (
+            "shell with chain",
+            &["shell-mw", "--cron", "0 * * * *", "--", "true"][..],
+            false,
+        ),
+        (
+            "workflow with chain",
+            &["wf-mw", "--workflow", "smoke", "--cron", "0 * * * *"][..],
+            false,
+        ),
+    ] {
+        let receipt = run_add(args);
+        assert_eq!(
+            receipt.lines().any(|line| line == expected),
+            expect_note,
+            "{label}: unexpected middleware note state in:\n{receipt}"
+        );
+    }
+}

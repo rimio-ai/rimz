@@ -42,6 +42,7 @@ pub(super) struct LoopLaunch {
     /// The agent kinds the target resolves to as the launch resolves it, each once, in layout
     /// order; empty where the check resolves none (a team, a workflow).
     pub(super) kinds: Vec<String>,
+    pub(super) resumes_session: bool,
 }
 
 /// Check the launch a fire of `kind` makes with `target` and `args`. A shell task's argv is
