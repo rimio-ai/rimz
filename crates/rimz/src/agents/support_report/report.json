@@ -1916,6 +1916,26 @@
       "not_replay_provable": null
     },
     {
+      "id": "asks.permission_tool",
+      "row": "A73",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected waiting card permission tool (AgentCard::permission_tool()) surfaces the tool name (and optional target) for a blocking permission ask.",
+      "check": {
+        "scenario": "permission_waiting",
+        "witnesses": [
+          {
+            "status": "waiting"
+          },
+          {
+            "permission_tool": true
+          }
+        ]
+      },
+      "not_replay_provable": null
+    },
+    {
       "id": "subagents.child_appears_at_start",
       "row": "B1",
       "area": "subagents",
@@ -2577,8 +2597,8 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 21,
-          "applicable": 25
+          "supplied": 22,
+          "applicable": 26
         },
         "subagents": {
           "supplied": 19,
@@ -3467,6 +3487,11 @@
             "asks.detail_free_question_waits": {
               "state": "untested"
             },
+            "asks.permission_tool": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "captured"
+            },
             "subagents.child_appears_at_start": {
               "state": "observed",
               "scenario": "native_subagent",
@@ -3603,8 +3628,8 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 7,
-          "applicable": 27
+          "supplied": 8,
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -4174,6 +4199,11 @@
             "asks.detail_free_question_waits": {
               "state": "untested"
             },
+            "asks.permission_tool": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "source-derived"
+            },
             "subagents.child_appears_at_start": {
               "state": "untested"
             },
@@ -4308,7 +4338,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -4570,7 +4600,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -4827,7 +4857,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -5071,7 +5101,7 @@
         },
         "asks": {
           "supplied": 1,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -5652,6 +5682,10 @@
             "asks.detail_free_question_waits": {
               "state": "untested"
             },
+            "asks.permission_tool": {
+              "state": "unsupported",
+              "reason": "no_permission_tool"
+            },
             "subagents.child_appears_at_start": {
               "state": "untested"
             },
@@ -5765,8 +5799,8 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 12,
-          "applicable": 27
+          "supplied": 13,
+          "applicable": 28
         },
         "subagents": {
           "supplied": 7,
@@ -6577,6 +6611,11 @@
             "asks.detail_free_question_waits": {
               "state": "untested"
             },
+            "asks.permission_tool": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "captured"
+            },
             "subagents.child_appears_at_start": {
               "state": "observed",
               "scenario": "native_subagent",
@@ -6692,7 +6731,7 @@
         },
         "asks": {
           "supplied": 8,
-          "applicable": 25
+          "applicable": 26
         },
         "subagents": {
           "supplied": 11,
@@ -7267,6 +7306,10 @@
             },
             "asks.detail_free_question_waits": {
               "state": "untested"
+            },
+            "asks.permission_tool": {
+              "state": "unsupported",
+              "reason": "no_permission_tool"
             },
             "subagents.child_appears_at_start": {
               "state": "untested"
@@ -7915,6 +7958,10 @@
             "asks.detail_free_question_waits": {
               "state": "untested"
             },
+            "asks.permission_tool": {
+              "state": "unsupported",
+              "reason": "no_permission_tool"
+            },
             "subagents.child_appears_at_start": {
               "state": "observed",
               "scenario": "native_subagent",
@@ -8071,7 +8118,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -8327,7 +8374,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -8586,7 +8633,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -8807,7 +8854,7 @@
         },
         "asks": {
           "supplied": 9,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 9,
@@ -9590,6 +9637,10 @@
             "asks.detail_free_question_waits": {
               "state": "untested"
             },
+            "asks.permission_tool": {
+              "state": "unsupported",
+              "reason": "no_permission_tool"
+            },
             "subagents.child_appears_at_start": {
               "state": "observed",
               "scenario": "native_subagent",
@@ -9742,7 +9793,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -10001,7 +10052,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -10257,7 +10308,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -10512,7 +10563,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -10771,7 +10822,7 @@
         },
         "asks": {
           "supplied": 0,
-          "applicable": 27
+          "applicable": 28
         },
         "subagents": {
           "supplied": 0,
@@ -10996,8 +11047,8 @@
           "applicable": 14
         },
         "asks": {
-          "supplied": 11,
-          "applicable": 27
+          "supplied": 12,
+          "applicable": 28
         },
         "subagents": {
           "supplied": 4,
@@ -11804,6 +11855,11 @@
             },
             "asks.detail_free_question_waits": {
               "state": "untested"
+            },
+            "asks.permission_tool": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "captured"
             },
             "subagents.child_appears_at_start": {
               "state": "observed",

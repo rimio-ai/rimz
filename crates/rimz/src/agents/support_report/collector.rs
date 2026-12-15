@@ -391,6 +391,7 @@ pub(super) struct CheckpointProjected {
     pub(super) tool_calls: Option<BTreeMap<String, u32>>,
     pub(super) tool_repeat: Option<CheckpointToolRepeat>,
     pub(super) current_tool: Option<CheckpointTool>,
+    pub(super) permission_tool: Option<CheckpointTool>,
     pub(super) compacting: Option<bool>,
     pub(super) compaction_count: Option<u32>,
     pub(super) model: Option<String>,
@@ -558,6 +559,7 @@ pub(super) struct HookStepTrace {
     pub(super) ask_kind: Option<AskKind>,
     pub(super) routing: TracedHookRouting,
     pub(super) tool_start: Option<crate::agent_activity::ToolUse>,
+    pub(super) permission_tool: Option<crate::agent_activity::ToolUse>,
     pub(super) admitted: bool,
     pub(super) provider_rest: Option<ProviderRest>,
     pub(super) is_state_snapshot: bool,
@@ -1068,6 +1070,14 @@ fn replay_sample_inner(
                                     }
                                     None => None,
                                 };
+                                let permission_tool = match decoded.permission_tool() {
+                                    Some(tool) => Some(
+                                        trace
+                                            .normalizer
+                                            .normalize_serde(tool, "hook permission tool")?,
+                                    ),
+                                    None => None,
+                                };
                                 Some(HookStepTrace {
                                     offset_ms: input.offset_ms,
                                     event: event.clone(),
@@ -1076,6 +1086,7 @@ fn replay_sample_inner(
                                     ask_kind: hook_ask_kind,
                                     routing,
                                     tool_start,
+                                    permission_tool,
                                     admitted: true,
                                     provider_rest,
                                     is_state_snapshot,
@@ -2160,6 +2171,7 @@ fn project_checkpoint(
                 count: repeat.count,
             }),
         current_tool: card.map(|card| CheckpointTool::from_tool(card.current_tool())),
+        permission_tool: card.map(|card| CheckpointTool::from_tool(card.permission_tool())),
         compacting: card.map(|card| card.compacting),
         compaction_count: card.map(|card| card.compaction_count),
         model: card.and_then(|card| {
@@ -4061,6 +4073,10 @@ fn checkpoint_met(checkpoint: &Checkpoint, projected: &CheckpointProjected) -> b
             .current_tool
             .as_ref()
             .is_none_or(|expected| projected.current_tool.as_ref() == Some(expected))
+        && checkpoint
+            .permission_tool
+            .as_ref()
+            .is_none_or(|expected| projected.permission_tool.as_ref() == Some(expected))
         && checkpoint
             .compacting
             .is_none_or(|expected| projected.compacting == Some(expected))

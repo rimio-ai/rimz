@@ -406,6 +406,7 @@ pub(super) enum CheckWitness {
     /// current started turn settled via an interrupt rather than a startup or resume reset.
     IdleAfterTurnInterrupted,
     CurrentTool,
+    PermissionTool,
 }
 
 impl CheckWitness {
@@ -1164,6 +1165,10 @@ impl CheckWitness {
                     Some(CheckpointTool::Present { .. })
                 )
             }
+            Self::PermissionTool => matches!(
+                checkpoint.permission_tool,
+                Some(CheckpointTool::Present { .. })
+            ),
         }
     }
 
@@ -1327,6 +1332,7 @@ impl Serialize for CheckWitness {
             Self::ToolCalls => map.serialize_entry("tool_calls", &true)?,
             Self::ToolRepeat => map.serialize_entry("tool_repeat", &true)?,
             Self::CurrentTool => map.serialize_entry("current_tool", &true)?,
+            Self::PermissionTool => map.serialize_entry("permission_tool", &true)?,
             Self::Compacting(compacting) => map.serialize_entry("compacting", compacting)?,
             Self::CompactionCount => map.serialize_entry("compaction_count", &true)?,
             Self::Model => map.serialize_entry("model", &true)?,
@@ -1563,6 +1569,7 @@ pub(super) enum ObservationUnsupportedReason {
     NoAutoReviewPermission,
     NoPreToolActivity,
     NoCurrentTool,
+    NoPermissionTool,
     NoPlanApprovalAsk,
     NoQuestionAsk,
     NoQueuedQuestions,
@@ -1577,7 +1584,7 @@ pub(super) enum ObservationUnsupportedReason {
 impl ObservationUnsupportedReason {
     /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 17] = [
+    pub(super) const ALL: [Self; 18] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1586,6 +1593,7 @@ impl ObservationUnsupportedReason {
         Self::NoAutoReviewPermission,
         Self::NoPreToolActivity,
         Self::NoCurrentTool,
+        Self::NoPermissionTool,
         Self::NoPlanApprovalAsk,
         Self::NoQuestionAsk,
         Self::NoQueuedQuestions,
@@ -1608,6 +1616,7 @@ impl ObservationUnsupportedReason {
             Self::NoAutoReviewPermission => "no_auto_review_permission",
             Self::NoPreToolActivity => "no_pre_tool_activity",
             Self::NoCurrentTool => "no_current_tool",
+            Self::NoPermissionTool => "no_permission_tool",
             Self::NoPlanApprovalAsk => "no_plan_approval_ask",
             Self::NoQuestionAsk => "no_question_ask",
             Self::NoQueuedQuestions => "no_queued_questions",
@@ -1638,6 +1647,7 @@ impl ObservationUnsupportedReason {
             Self::NoAutoReviewPermission => !spec.capabilities.permission_before_auto_review,
             Self::NoPreToolActivity => !spec.capabilities.observations.pre_tool_activity,
             Self::NoCurrentTool => !spec.may_supply(ValueClass::Card(CardValue::CurrentTool)),
+            Self::NoPermissionTool => !spec.may_supply(ValueClass::Card(CardValue::PermissionTool)),
             Self::NoPlanApprovalAsk => !spec.capabilities.observations.plan_approval_ask,
             Self::NoQuestionAsk => !spec.capabilities.observations.question_ask,
             Self::NoQueuedQuestions => {
@@ -2574,7 +2584,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "Projected provider panel (SidebarProviderPanel::account_key and SidebarProviderPanel::windows) excludes readings from a prior account_key or before the credential-change floor.",
     )
     .with_check("credential_switch", &[CheckWitness::AccountCredentialSwitch]),
-    // Asks (24)
+    // Asks (25)
     ObservationElement::new(
         "asks.waiting_clears",
         "S64",
@@ -2809,6 +2819,20 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         &[CheckWitness::WaitingDetailFreeQuestion],
     )
     .unsupported_if(ObservationUnsupportedReason::NoQuestionAsk),
+    ObservationElement::new(
+        "asks.permission_tool",
+        "A73",
+        Area::Asks,
+        "Projected waiting card permission tool (AgentCard::permission_tool()) surfaces the tool name (and optional target) for a blocking permission ask.",
+    )
+    .with_check(
+        "permission_waiting",
+        &[
+            CheckWitness::Status(AgentStatus::Waiting),
+            CheckWitness::PermissionTool,
+        ],
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoPermissionTool),
     // Subagents (22; B10, B21, B30 reach no surface)
     ObservationElement::new(
         "subagents.child_appears_at_start",

@@ -107,6 +107,9 @@
 //! - `current_tool` (`{ state: "absent" }` or `{ state: "present", name, target? }`, non-empty
 //!   `name` and non-empty `target` when present): running tool projected from
 //!   `AgentCard::current_tool()`.
+//! - `permission_tool` (`{ state: "absent" }` or `{ state: "present", name, target? }`, non-empty
+//!   `name` and non-empty `target` when present): permission tool projected from
+//!   `AgentCard::permission_tool()`.
 //! - `compacting` (`bool`): `AgentCard::compacting`.
 //! - `compaction_count` (`u32`): `AgentCard::compaction_count`.
 //! - `model` (`String`, non-empty): active card model (`AgentContext::model_id` falling back to
@@ -1160,6 +1163,8 @@ pub(crate) struct Checkpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) current_tool: Option<CheckpointTool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) permission_tool: Option<CheckpointTool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_count: Option<u32>,
@@ -2130,19 +2135,24 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                         )));
                     }
                 }
-                if let Some(CheckpointTool::Present { name, target }) = &checkpoint.current_tool {
-                    if name.trim().is_empty() {
-                        return Err(SampleErr::Invalid(format!(
-                            "step {index}: checkpoint `current_tool.name` must not be empty"
-                        )));
-                    }
-                    if target
-                        .as_deref()
-                        .is_some_and(|value| value.trim().is_empty())
-                    {
-                        return Err(SampleErr::Invalid(format!(
-                            "step {index}: checkpoint `current_tool.target` must not be empty"
-                        )));
+                for (field, tool) in [
+                    ("current_tool", &checkpoint.current_tool),
+                    ("permission_tool", &checkpoint.permission_tool),
+                ] {
+                    if let Some(CheckpointTool::Present { name, target }) = tool {
+                        if name.trim().is_empty() {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `{field}.name` must not be empty"
+                            )));
+                        }
+                        if target
+                            .as_deref()
+                            .is_some_and(|value| value.trim().is_empty())
+                        {
+                            return Err(SampleErr::Invalid(format!(
+                                "step {index}: checkpoint `{field}.target` must not be empty"
+                            )));
+                        }
                     }
                 }
                 if let Some(path) = checkpoint.history_transcript_path.as_deref() {

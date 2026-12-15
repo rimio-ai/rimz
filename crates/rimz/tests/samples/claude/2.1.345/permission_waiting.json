@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; the Bash permission dialog was held, then dismissed with Escape. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T14:49:15Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "04300a03f787dde3",
+  "trim_stamp": "9b4cf7d47c6ad51b",
   "steps": [
     {
       "kind": "input",
@@ -238,7 +238,12 @@
           "delivery": "blocking",
           "detail": "Bash: touch capture-probe.txt"
         }
-      ]
+      ],
+      "permission_tool": {
+        "state": "present",
+        "name": "Bash",
+        "target": "touch capture-probe.txt"
+      }
     },
     {
       "kind": "input",
@@ -314,7 +319,12 @@
           "delivery": "blocking",
           "detail": "Bash: touch capture-probe.txt"
         }
-      ]
+      ],
+      "permission_tool": {
+        "state": "present",
+        "name": "Bash",
+        "target": "touch capture-probe.txt"
+      }
     },
     {
       "kind": "input",

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501, #permissions-sandboxing-and-approval-flow); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12 on deepseek-account/deepseek-flash (effort low, read-only), truncated at approval_request after edit retries with sandbox_permissions=workspace-write. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "a70527ff4e939de7",
+  "trim_stamp": "5ddffe440aefec19",
   "steps": [
     {
       "kind": "input",
@@ -292,7 +292,11 @@
           "delivery": "blocking",
           "detail": "edit: escalate sandbox to workspace-write: The task requires updating note.txt from \"hello\" to \"world\", and the standing read-only policy blocked the edit."
         }
-      ]
+      ],
+      "permission_tool": {
+        "state": "present",
+        "name": "edit"
+      }
     }
   ]
 }

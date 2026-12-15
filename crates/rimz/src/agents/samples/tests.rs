@@ -3514,6 +3514,16 @@ fn rejects_blank_checkpoint_tool_and_plan_fields() {
             json!({ "state": "present", "name": "Bash", "target": "  " }),
             "invalid sample: step 1: checkpoint `current_tool.target` must not be empty",
         ),
+        (
+            "permission_tool",
+            json!({ "state": "present", "name": "  " }),
+            "invalid sample: step 1: checkpoint `permission_tool.name` must not be empty",
+        ),
+        (
+            "permission_tool",
+            json!({ "state": "present", "name": "Bash", "target": "  " }),
+            "invalid sample: step 1: checkpoint `permission_tool.target` must not be empty",
+        ),
     ] {
         let mut doc = valid_sample_json();
         doc["steps"][1][field] = value;
