@@ -157,7 +157,7 @@ impl InstalledWorkflows {
 
 enum EntryFile {
     Absent,
-    File(PathBuf),
+    File,
     NonFile,
 }
 
@@ -173,7 +173,7 @@ fn check_entry_file(
     };
     if !meta.file_type().is_symlink() {
         return Ok(if meta.is_file() {
-            EntryFile::File(path.to_path_buf())
+            EntryFile::File
         } else {
             EntryFile::NonFile
         });
@@ -202,7 +202,7 @@ fn check_entry_file(
         Err(error) => return Err(format!("reading {}: {error}", path.display())),
     };
     match std::fs::metadata(&target) {
-        Ok(target_meta) if target_meta.is_file() => Ok(EntryFile::File(target)),
+        Ok(target_meta) if target_meta.is_file() => Ok(EntryFile::File),
         Ok(_) => Ok(EntryFile::NonFile),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(format!(
             "{} links outside the workflow's directory",
@@ -218,10 +218,10 @@ pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
     let table = crate::disk::paths::workflow_spec_file(dir);
     let script_entry = check_entry_file(dir, &mut canon_dir, &script)?;
     let table_entry = check_entry_file(dir, &mut canon_dir, &table)?;
-    if let EntryFile::File(resolved) = script_entry {
-        return Ok(resolved);
+    if matches!(script_entry, EntryFile::File) {
+        return Ok(script);
     }
-    if matches!(table_entry, EntryFile::File(_)) {
+    if matches!(table_entry, EntryFile::File) {
         return Err(format!(
             "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a \
              script in {} (`rimz workflow types` prints the globals a script calls)",
@@ -635,7 +635,7 @@ mod tests {
                     escaping_js_beside_toml.join("workflow.js").display()
                 )),
             ),
-            ("contained_file", Ok(target_js.canonicalize().unwrap())),
+            ("contained_file", Ok(contained_file.join("workflow.js"))),
             (
                 "contained_non_file",
                 Err(format!(
