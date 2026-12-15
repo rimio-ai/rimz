@@ -3690,3 +3690,617 @@ fn wheel_coalescing_drains_burst_into_one_draw_and_stashes_trailing_non_wheel() 
     );
     assert_eq!(driver.take_pending_event(), None);
 }
+
+fn chdir_isolated_home() {
+    fixtures::assert_isolated_test_home();
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("isolated HOME"));
+    std::env::set_current_dir(&home).expect("chdir into isolated HOME");
+}
+
+fn build_fixture_in_isolated_home(item: &fixtures::PaletteFixture) -> PaletteState {
+    if item.isolated_home {
+        fixtures::assert_isolated_test_home();
+        let home = rimz::disk::paths::rimz_home();
+        if home.exists() {
+            std::fs::remove_dir_all(&home).expect("reset isolated RIMZ_HOME");
+        }
+        std::fs::create_dir_all(&home).expect("recreate isolated RIMZ_HOME");
+        if let Some(parent) = home.parent() {
+            let run_dir = parent.join("run");
+            if run_dir.exists() {
+                std::fs::remove_dir_all(&run_dir).expect("reset isolated run dir");
+            }
+        }
+    }
+    (item.build)()
+}
+
+fn selected_row_hit_id(state: &PaletteState) -> Option<RowHitId> {
+    if let Some(ask) = state.launch_ask() {
+        return Some(RowHitId::LaunchAsk(ask.selected));
+    }
+    if let Some(refused) = state.launch_refused() {
+        return refused
+            .selected_option()
+            .cloned()
+            .map(RowHitId::LaunchRefused);
+    }
+    if let Some(outcome) = state.continue_outcome() {
+        return outcome
+            .selected_seat()
+            .map(|seat| RowHitId::ContinueOutcome(seat.id()));
+    }
+    if let Some(actions) = state.card_actions() {
+        return actions
+            .selected_action()
+            .map(|act| RowHitId::CardAction(act.kind));
+    }
+    if state.prompt_history().is_some() {
+        return state
+            .selected_prompt_history_entry()
+            .map(|entry| RowHitId::PromptHistory(PromptHistoryId::from_entry(entry)));
+    }
+    if state.takeover().is_some() {
+        return None;
+    }
+    if let Some(view) = state.resolve_setting_picker() {
+        return view
+            .selected_row()
+            .map(|row| RowHitId::SettingPicker(view.setting.key, row.value.clone()));
+    }
+    if let Some(active) = state.command_field() {
+        if active.is_text_editor() {
+            return None;
+        }
+        let entries = state.entries();
+        let (_, _, picker) = state.resolve_command_view(&entries);
+        return picker?
+            .selected_row()
+            .map(|opt| RowHitId::CommandPicker(active.field_id.clone(), opt.id()));
+    }
+    if let Some(active) = state.field.as_ref() {
+        if active.kind.is_text() {
+            return None;
+        }
+        let entries = state.entries();
+        let (_, picker) = state.resolve_new_draft_and_picker(&entries);
+        let picker = picker?;
+        let idx = picker.selected.unwrap_or(0);
+        return picker
+            .choices
+            .get(idx)
+            .cloned()
+            .map(|choice| RowHitId::NewPicker(active.kind, choice));
+    }
+    let entries = state.entries();
+    entries
+        .get(state.selected)
+        .map(|entry| RowHitId::Entry(entry.id.clone()))
+}
+
+fn navigate_arrows_to_row(
+    state: &mut PaletteState,
+    target: &RowHitId,
+    prefer_up: bool,
+    page_size: usize,
+    t0: Instant,
+) {
+    if selected_row_hit_id(state).as_ref() == Some(target) {
+        return;
+    }
+    let mut step = 0u64;
+    let dirs = if prefer_up {
+        [KeyCode::Up, KeyCode::Down]
+    } else {
+        [KeyCode::Down, KeyCode::Up]
+    };
+    for dir in dirs {
+        for _ in 0..400 {
+            let before = selected_row_hit_id(state);
+            step += 1;
+            let _ = state.handle_key_at(
+                dir,
+                KeyModifiers::NONE,
+                page_size,
+                Some(t0 + Duration::from_millis(step * 20)),
+            );
+            let after = selected_row_hit_id(state);
+            if after.as_ref() == Some(target) {
+                return;
+            }
+            if after == before {
+                break;
+            }
+        }
+    }
+    panic!(
+        "arrows could not reach target {target:?}; landed on {:?}",
+        selected_row_hit_id(state)
+    );
+}
+
+fn dispatched_effect_signature(state: &PaletteState, outcome: KeyOutcome) -> String {
+    match outcome {
+        KeyOutcome::Activate => {
+            if state.mode() == Mode::Commands && state.takeover().is_none() {
+                if let Some(exec) = state.selected_command_exec() {
+                    return format!("CommandExec({exec:?})");
+                }
+                if !state.selected_is_continue_launch() {
+                    return "ActivateNoop".to_owned();
+                }
+            } else if state.mode() == Mode::Keys && state.takeover().is_none() {
+                return match state.selected_key_exec() {
+                    Some((exec, hist)) => format!("KeyExec({exec:?}, {hist:?})"),
+                    None => "ActivateNoop".to_owned(),
+                };
+            }
+            match state.selected_action() {
+                Some(action) => format!("Action({:?}, {:?})", action.effect, action.args),
+                None => "ActivateNoop".to_owned(),
+            }
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+fn takeover_signature(state: &PaletteState) -> String {
+    if let Some(out) = state.output_view() {
+        format!("Output({}, {:?})", out.command_path, out.args)
+    } else if state.plan_view().is_some() {
+        "Plan".to_owned()
+    } else if let Some(ask) = state.launch_ask() {
+        format!("LaunchAsk({:?})", ask.selected)
+    } else if let Some(refused) = state.launch_refused() {
+        format!("LaunchRefused({:?})", refused.selected_option())
+    } else if let Some(outcome) = state.continue_outcome() {
+        format!(
+            "ContinueOutcome({:?})",
+            outcome.selected_seat().map(|s| s.id())
+        )
+    } else if let Some(actions) = state.card_actions() {
+        format!(
+            "CardActions({:?})",
+            actions.selected_action().map(|a| a.kind)
+        )
+    } else if state.prompt_editor().is_some() {
+        "PromptEditor".to_owned()
+    } else if state.prompt_history().is_some() {
+        "PromptHistory".to_owned()
+    } else {
+        "None".to_owned()
+    }
+}
+
+fn is_running_click_blocked(state: &PaletteState) -> bool {
+    let in_launch_ask = state.launch_ask().is_some();
+    (!in_launch_ask && (state.is_launching() || state.is_act_running() || state.is_checking()))
+        || state
+            .output_view()
+            .is_some_and(|view| view.status.is_running())
+}
+
+#[test]
+fn double_click_matches_arrows_and_enter_across_all_fixtures() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_MOUSE_PROP_DBLCLICK";
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(
+            "cli::palette::tests::mouse::double_click_matches_arrows_and_enter_across_all_fixtures",
+            CASE_ENV,
+            "1",
+        );
+        return;
+    }
+    chdir_isolated_home();
+
+    let mut pairs_checked = 0usize;
+    let mut rows_checked = 0usize;
+    let mut flags_pairs_checked = 0usize;
+
+    for item in fixtures::FIXTURES {
+        let base = build_fixture_in_isolated_home(item);
+        if is_running_click_blocked(&base) {
+            continue;
+        }
+        let t0 = Instant::now() + Duration::from_secs(10);
+        for &size in item.sizes {
+            let (w, h) = size.dimensions();
+            let page_size = usize::from(h.saturating_sub(4)).max(1);
+            let mut probe = base.clone();
+            let _ = fixtures::render_state_buffer_at(&mut probe, w, h, true, Some(t0), true);
+            let rows = probe.frame_hits().list_rows.clone();
+            if rows.is_empty() {
+                continue;
+            }
+            pairs_checked += 1;
+
+            if probe
+                .command_field()
+                .is_some_and(|field| matches!(field.kind, CommandPickerKind::Flags))
+            {
+                let mut mouse_state = probe.clone();
+                let first = &rows[0];
+                let (x, y) = (first.columns.start + 1, first.y);
+                let initial_query = mouse_state.query.clone();
+                assert_eq!(
+                    send_left_click(&mut mouse_state, x, y, t0),
+                    Some(KeyOutcome::Continue),
+                    "{}@{} flags single click must toggle",
+                    item.name,
+                    size.label()
+                );
+                assert_ne!(mouse_state.query, initial_query);
+                assert!(mouse_state.command_field().is_some());
+                assert_eq!(
+                    send_left_click(&mut mouse_state, x, y, t0 + Duration::from_millis(120)),
+                    Some(KeyOutcome::Continue),
+                    "{}@{} flags second click must toggle back",
+                    item.name,
+                    size.label()
+                );
+                assert_eq!(mouse_state.query, initial_query);
+                assert!(mouse_state.command_field().is_some());
+
+                let mut key_state = probe.clone();
+                let _ = key_state.handle_key_at(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE,
+                    page_size,
+                    Some(t0 + Duration::from_millis(120)),
+                );
+                assert!(
+                    key_state.command_field().is_none(),
+                    "{}@{} flags Enter closes the picker",
+                    item.name,
+                    size.label()
+                );
+                flags_pairs_checked += 1;
+                continue;
+            }
+
+            let initial_selected_pos =
+                selected_row_hit_id(&probe).and_then(|sel| rows.iter().position(|r| r.id == sel));
+            for (row_idx, row_hit) in rows.iter().take(5).enumerate() {
+                rows_checked += 1;
+                let ctx = format!(
+                    "{}@{} row[{row_idx}]={:?}",
+                    item.name,
+                    size.label(),
+                    row_hit.id
+                );
+                let prefer_up = initial_selected_pos.is_some_and(|sel_pos| row_idx < sel_pos);
+
+                let mut key_state = probe.clone();
+                navigate_arrows_to_row(&mut key_state, &row_hit.id, prefer_up, page_size, t0);
+                let t_enter = t0 + Duration::from_secs(20);
+                let key_outcome = key_state.handle_key_at(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE,
+                    page_size,
+                    Some(t_enter),
+                );
+                let key_effect = dispatched_effect_signature(&key_state, key_outcome);
+
+                let mut mouse_state = probe.clone();
+                let x = row_hit.columns.start + 1;
+                let y = row_hit.y;
+                let first_outcome = send_left_click(&mut mouse_state, x, y, t0);
+                if first_outcome.is_some() {
+                    let _ = fixtures::render_state_buffer_at(
+                        &mut mouse_state,
+                        w,
+                        h,
+                        true,
+                        Some(t0),
+                        true,
+                    );
+                }
+                let mouse_outcome =
+                    send_left_click(&mut mouse_state, x, y, t0 + Duration::from_millis(120));
+                let mouse_effect = dispatched_effect_signature(
+                    &mouse_state,
+                    mouse_outcome.unwrap_or(KeyOutcome::Continue),
+                );
+
+                assert_eq!(
+                    mouse_effect, key_effect,
+                    "{ctx}: double-click effect must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.active_notice(),
+                    key_state.active_notice(),
+                    "{ctx}: double-click notice must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.mode(),
+                    key_state.mode(),
+                    "{ctx}: double-click mode must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.query, key_state.query,
+                    "{ctx}: double-click query must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.selected, key_state.selected,
+                    "{ctx}: double-click selected index must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.active_form_field(),
+                    key_state.active_form_field(),
+                    "{ctx}: double-click New form field must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.command_field().map(|f| (
+                        &f.field_id,
+                        &f.kind,
+                        f.editing_new_worktree
+                    )),
+                    key_state.command_field().map(|f| (
+                        &f.field_id,
+                        &f.kind,
+                        f.editing_new_worktree
+                    )),
+                    "{ctx}: double-click Commands form field must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.setting_picker().map(|p| p.setting.key),
+                    key_state.setting_picker().map(|p| p.setting.key),
+                    "{ctx}: double-click setting picker must match arrows+Enter"
+                );
+                assert_eq!(
+                    takeover_signature(&mouse_state),
+                    takeover_signature(&key_state),
+                    "{ctx}: double-click takeover must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.is_checking(),
+                    key_state.is_checking(),
+                    "{ctx}: double-click checking state must match arrows+Enter"
+                );
+                assert_eq!(
+                    mouse_state.is_launching(),
+                    key_state.is_launching(),
+                    "{ctx}: double-click launching state must match arrows+Enter"
+                );
+            }
+        }
+    }
+
+    assert!(
+        pairs_checked >= 150,
+        "expected broad fixture coverage, checked {pairs_checked} fixture-size pairs"
+    );
+    assert!(
+        rows_checked >= 500,
+        "expected broad row coverage, checked {rows_checked} rows"
+    );
+    assert!(
+        flags_pairs_checked >= 2,
+        "expected Flags picker exception verified across flags fixtures, got {flags_pairs_checked}"
+    );
+}
+
+fn assert_running_state_ignores_mouse_clicks(
+    label: &str,
+    mut state: PaletteState,
+    w: u16,
+    h: u16,
+    t0: Instant,
+) {
+    let before = fixtures::render_state_buffer_at(&mut state, w, h, true, Some(t0), true);
+    let hits = state.frame_hits().clone();
+    let is_output_running = state
+        .output_view()
+        .is_some_and(|view| view.status.is_running());
+
+    let mut points: Vec<(u16, u16)> = Vec::new();
+    for tab in &hits.tabs {
+        points.push((tab.columns.start, tab.y));
+    }
+    for crumb in &hits.breadcrumbs {
+        points.push((crumb.columns.start, crumb.y));
+    }
+    for row in hits.list_rows.iter().take(10) {
+        points.push((row.columns.start + 1, row.y));
+    }
+    for form in &hits.form_rows {
+        points.push((form.columns.start + 1, form.rows.start));
+    }
+    if let Some(strip) = hits.strip {
+        points.push((strip.rect.x + 1, strip.rect.y));
+    }
+    if let Some(input) = hits.input_field {
+        points.push((input.x, input.y));
+    }
+    points.extend([
+        (0, 0),
+        (w / 4, 1.min(h.saturating_sub(1))),
+        (w / 2, 1.min(h.saturating_sub(1))),
+        (w / 4, h / 2),
+        ((w * 3) / 4, h / 2),
+        (w / 2, h.saturating_sub(1)),
+    ]);
+
+    for (idx, (x, y)) in points.into_iter().enumerate() {
+        let t = t0 + Duration::from_millis((idx as u64 + 1) * 500);
+        assert_eq!(
+            send_left_click(&mut state, x, y, t),
+            None,
+            "{label}: left click at ({x},{y}) must be ignored"
+        );
+        assert_eq!(
+            send_left_click(&mut state, x, y, t + Duration::from_millis(80)),
+            None,
+            "{label}: double click at ({x},{y}) must be ignored"
+        );
+        assert_eq!(
+            send_right_click(&mut state, x, y, t + Duration::from_millis(160)),
+            None,
+            "{label}: right click at ({x},{y}) must be ignored"
+        );
+        if !is_output_running {
+            assert_eq!(
+                send_wheel(&mut state, x, y, true, t + Duration::from_millis(200)),
+                None,
+                "{label}: wheel down at ({x},{y}) must be ignored"
+            );
+            assert_eq!(
+                send_wheel(&mut state, x, y, false, t + Duration::from_millis(240)),
+                None,
+                "{label}: wheel up at ({x},{y}) must be ignored"
+            );
+            assert_eq!(
+                send_horiz_wheel(
+                    &mut state,
+                    x,
+                    y,
+                    true,
+                    KeyModifiers::NONE,
+                    t + Duration::from_millis(280),
+                ),
+                None,
+                "{label}: wheel right at ({x},{y}) must be ignored"
+            );
+            assert_eq!(
+                send_horiz_wheel(
+                    &mut state,
+                    x,
+                    y,
+                    false,
+                    KeyModifiers::NONE,
+                    t + Duration::from_millis(320),
+                ),
+                None,
+                "{label}: wheel left at ({x},{y}) must be ignored"
+            );
+        }
+    }
+
+    let after = fixtures::render_state_buffer_at(
+        &mut state,
+        w,
+        h,
+        true,
+        Some(t0 + Duration::from_secs(60)),
+        true,
+    );
+    assert_eq!(
+        after, before,
+        "{label}: re-rendered buffer must be byte-identical after mouse probes"
+    );
+}
+
+#[test]
+fn running_states_ignore_all_clicks_right_clicks_and_breadcrumbs() {
+    const CASE_ENV: &str = "RIMZ_TEST_PALETTE_MOUSE_PROP_RUNNING";
+    if std::env::var_os(CASE_ENV).is_none() {
+        fixtures::run_isolated_test_case(
+            "cli::palette::tests::mouse::running_states_ignore_all_clicks_right_clicks_and_breadcrumbs",
+            CASE_ENV,
+            "1",
+        );
+        return;
+    }
+    chdir_isolated_home();
+
+    let mut matched_fixtures: HashSet<&'static str> = HashSet::new();
+
+    for item in fixtures::FIXTURES {
+        let base = build_fixture_in_isolated_home(item);
+        if !is_running_click_blocked(&base) {
+            continue;
+        }
+        matched_fixtures.insert(item.name);
+        let t0 = Instant::now() + Duration::from_secs(10);
+        for &size in item.sizes {
+            let (w, h) = size.dimensions();
+            assert_running_state_ignores_mouse_clicks(
+                &format!("{}@{}", item.name, size.label()),
+                base.clone(),
+                w,
+                h,
+                t0,
+            );
+        }
+    }
+
+    for required in [
+        "new.launching",
+        "enter_checking",
+        "agents.closed-reopening",
+        "commands.act-running",
+        "mouse.act-running",
+        "output.running",
+        "output.scrolled",
+        "mouse.output-running-click",
+    ] {
+        assert!(
+            matched_fixtures.contains(required),
+            "running-state property test must cover fixture {required}; covered={matched_fixtures:?}"
+        );
+    }
+
+    let t0 = Instant::now() + Duration::from_secs(10);
+    let mut canceling_output = fixture_state("output.running");
+    if let Some(view) = canceling_output.output_view_mut() {
+        view.status = super::super::output::OutputStatus::Running {
+            elapsed: Duration::from_secs(4),
+            frame: 2,
+            canceling: true,
+        };
+    }
+    assert_running_state_ignores_mouse_clicks(
+        "synthetic:output-canceling@100x30",
+        canceling_output,
+        100,
+        30,
+        t0,
+    );
+
+    let mut setting_write = fixture_state("commands.catalog");
+    let theme_setting = QUICK_SETTINGS
+        .iter()
+        .find(|s| s.key == "theme.scheme")
+        .expect("theme.scheme setting");
+    setting_write.begin_setting_write(PendingSettingWrite {
+        setting: theme_setting,
+        display_value: "Catppuccin Mocha".to_owned(),
+        is_unset: false,
+    });
+    assert!(setting_write.is_act_running());
+    assert_running_state_ignores_mouse_clicks(
+        "synthetic:setting-write@100x30",
+        setting_write,
+        100,
+        30,
+        t0,
+    );
+
+    let mut waiting_focus = fixture_state("agents.populated");
+    let summary = LaunchingSummary::for_continue("forge".to_owned(), "main".to_owned());
+    waiting_focus.begin_launch(summary);
+    let report = ContinueReport {
+        team: "forge".to_owned(),
+        lane: "main".to_owned(),
+        opener_label: "forge".to_owned(),
+        kind: ContinueRunKind::Continue,
+        seats: vec![ContinueSeatOutcome {
+            seat: "forge.coder".to_owned(),
+            focus_target: ContinueFocusTarget::team_seat("forge", "coder", "main"),
+            kind: SeatOutcomeKind::Resumed,
+        }],
+        stop: ContinueStopKind::Completed,
+    };
+    waiting_focus.finish_launch_at(LaunchChildOutcome::ContinueClean(Box::new(report)), t0);
+    assert!(
+        waiting_focus.is_waiting_continue_focus(),
+        "synthetic WaitingFocus state must enter WaitingFocus"
+    );
+    assert_running_state_ignores_mouse_clicks(
+        "synthetic:waiting-continue-focus@100x30",
+        waiting_focus,
+        100,
+        30,
+        t0,
+    );
+}
