@@ -22,5 +22,6 @@ Before a change of one of these kinds, read the section named beside it and do w
 - A provider's launch surface (argv, `--settings` JSON, permission arguments, `process_names`, `bin_names`) or a routine `rimz` verb an agent runs from its pane: [Launch surface and routine verbs](../../../../docs/contributing/agent-adapters.md#launch-surface-and-routine-verbs).
 - A hook's decoder, reply, catalog, install, or installed timeout: [Hook wire and install](../../../../docs/contributing/agent-adapters.md#step-5--implement-the-hook-wire-and-install).
 - A context refresh or a hook-path sidecar or store read: [Context refresh and the hook path](../../../../docs/contributing/agent-adapters.md#context-refresh-and-the-hook-path).
+- A decoder, reader, or replay-projection change (`cargo xtask support-report` and `cargo xtask sample-trim --check`): [Coverage and conformance](../../../../docs/contributing/agent-adapters.md#coverage-and-conformance).
 - A reading of a login's plan, metering, account id, or version, or a surface that shows one: [The account record](../../../../docs/internals/agents/providers.md#the-account-record).
 - A new write to a provider cache, each of which has one writer: [The shared caches](../../../../docs/internals/agents/providers.md#the-shared-caches).
