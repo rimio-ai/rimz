@@ -4261,7 +4261,7 @@ fn workflow_reader_containment_refuses_post_grant_swap_dir_try_and_home_escaping
     let result = &shown["record"]["ended"]["ending"]["result"];
     assert_eq!(
         result["nested"],
-        json!(["invalid", "no installed workflow is named `home_evil`"]),
+        json!(["invalid", expected_home_link_err]),
         "nested workflow({{ name: 'home_evil' }}) during run: {shown:#}"
     );
     assert_eq!(result["sched"][0], "invalid", "{shown:#}");
@@ -4296,7 +4296,8 @@ fn workflow_reader_containment_refuses_post_grant_swap_dir_try_and_home_escaping
     let try_home_nested_out = text(&try_home_nested);
     assert!(
         try_home_nested.status.success()
-            && try_home_nested_out.contains("no installed workflow is named `home_evil`")
+            && try_home_nested_out.contains(&expected_home_link_err)
+            && !try_home_nested_out.contains("no installed workflow")
             && !try_home_nested_out.contains("Outside secret"),
         "nested workflow({{ name: 'home_evil' }}) in try: {try_home_nested_out}"
     );
