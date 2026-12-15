@@ -46,9 +46,9 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_inventory() {
-    assert_eq!(FIXTURES.len(), 221);
+    assert_eq!(FIXTURES.len(), 227);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 221);
+    assert_eq!(unique.len(), 227);
 
     let mut expected_pairs: HashSet<(&str, &str)> = HashSet::new();
     let mut expected_snaps: HashSet<String> = HashSet::new();
@@ -67,7 +67,7 @@ fn fixture_table_matches_inventory() {
             ));
         }
     }
-    assert_eq!(expected_pairs.len(), 294);
+    assert_eq!(expected_pairs.len(), 300);
 
     let snap_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/cli/palette/tests/snapshots");
     let on_disk: HashSet<String> = std::fs::read_dir(&snap_dir)
@@ -1452,6 +1452,48 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
             let footer_x = find_substring_x(&custom_excluded, 29, "press Alt+y in your pane");
             assert_eq!(custom_excluded[(footer_x, 29)].fg, muted);
             assert!(!row_text(&custom_excluded, 29).contains("⏎"));
+        }
+    }
+
+    let day_config = ThemeConfig {
+        scheme: Some("3024 Day".to_owned()),
+        ..ThemeConfig::default()
+    };
+    let day_palette = Palette::resolve(&day_config, day_config.effective_theme_mode().depth(true));
+    let day_accent = tui_color(day_palette.accent);
+    let day_selection_bg = tui_color(day_palette.selection_bg);
+    assert_ne!(
+        day_accent, accent,
+        "3024 Day wheel preview must differ visibly from default scheme"
+    );
+    for no_color in [false, true] {
+        let prompt_cursor =
+            render_fixture_buffer(fixture("mouse.prompt-cursor"), FixtureSize::L, no_color);
+        let wheel_preview = render_fixture_buffer(
+            fixture("mouse.settings-wheel-preview"),
+            FixtureSize::L,
+            no_color,
+        );
+        let line2_y = (3..prompt_cursor.area.height)
+            .find(|&y| row_text(&prompt_cursor, y).contains("place cursor here"))
+            .expect("mouse.prompt-cursor must render line 2");
+        let line2_x = find_substring_x(&prompt_cursor, line2_y, "place cursor here");
+        let cursor_cell = &prompt_cursor[(line2_x + 4, line2_y)];
+        assert_eq!(cursor_cell.symbol(), "e");
+        assert!(
+            cursor_cell.modifier.contains(Modifier::REVERSED),
+            "mouse.prompt-cursor must paint reversed cursor cell at line 2 col 5"
+        );
+        if no_color {
+            assert_all_reset(&prompt_cursor);
+            assert_all_reset(&wheel_preview);
+        } else {
+            let footer_x = find_substring_x(&wheel_preview, 29, "$ rimz config set");
+            assert_eq!(wheel_preview[(footer_x, 29)].fg, day_accent);
+            let day_y = (3..wheel_preview.area.height)
+                .find(|&y| row_text(&wheel_preview, y).contains("3024 Day"))
+                .expect("mouse.settings-wheel-preview must render 3024 Day row");
+            assert_eq!(wheel_preview[(0, day_y)].bg, day_selection_bg);
         }
     }
 }

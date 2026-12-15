@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys                                                    rimz-7552
+ + brain -w engine-dedup › prompt
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ PROMPT                              3 lines · 132 chars  │ brainstormer · claude
+ check every mouse target against keyboard Enter          │ Talks a fuzzy problem, hunch, or
+ place cursor here on line two at column five             │ direction through with the user,
+ and confirm double-click never launches                  │ arguing its own view, until they can
+                                                          │ say what they want and what to do next.
+                                                          │ For a question not yet a defined…
+                                                          │ ───────────────────────────────────────
+                                                          │   model   opus
+                                                          │   effort  high
+                                                          │   account —
+                                                          │   where   engine-dedup  worktree
+                                                          │   open    new tab
+                                                          │   mode    profile default
+                                                          │   fast    profile default
+                                                          │   name    generated
+                                                          │ › prompt  3 lines · 132 chars
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer -w engine-dedup --prompt 'che…'  ⏎ launch  ^j newline  ^g editor

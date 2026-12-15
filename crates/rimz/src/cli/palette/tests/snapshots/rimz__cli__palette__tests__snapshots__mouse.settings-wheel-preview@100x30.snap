@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]  ? Keys                                                    rimz-7552
+ > Theme › scheme: █                                                                            533
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ THEME                                               533  │ Theme · theme.scheme
+ ✓ TokyoNight Night                               ██████  │ Colours for every sidebar and this
+   0x96f                                          ██████  │ palette.
+   12-bit Rainbow                                 ██████  │ ───────────────────────────────────────
+▶  3024 Day                                       ██████  │   now     TokyoNight Night · default
+   3024 Night                                     ██████  │   showing 3024 Day
+   Aardvark Blue                                  ██████  │ ───────────────────────────────────────
+   Aardvark Ink                                   ██████  │   then    every sidebar repaints within
+   Abernathy                                      ██████  │           2 s; this palette repaints
+   Adventure                                      ██████  │           now
+   Adventure Time                                 ██████  │   undo    pick TokyoNight Night, or
+   Adwaita                                        ██████  │           rimz config unset
+   Adwaita Dark                                   ██████  │           theme.scheme
+   Afterglow                                      ██████  │
+   Aizen Dark                                     ██████  │
+   Aizen Light                                    ██████  │
+   Alabaster                                      ██████  │
+   Alien Blood                                    ██████  │
+   Andromeda                                      ██████  │
+   Apple Classic                                  ██████  │
+   Apple System Colors                            ██████  │
+   Apple System Colors Light                      ██████  │
+   Arcoiris                                       ██████  │
+   Ardoise                                        ██████  │
+   Argonaut                                       ██████ ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz config set theme.scheme '3024 Day'                                       ⏎ set  esc for j/k

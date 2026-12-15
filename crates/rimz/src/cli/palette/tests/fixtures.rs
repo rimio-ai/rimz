@@ -44,7 +44,9 @@ use crate::cli::agents_cmd::draft::{
 };
 use crate::cli::complete::Candidate as CompleteCandidate;
 use crate::cli::palette::actions::{CardPlace, load_team_seats};
-use crate::cli::palette::command_form::{CommandPickerKind, CompleterLoadState};
+use crate::cli::palette::command_form::{
+    CommandFormFieldId, CommandPickerKind, CompleterLoadState,
+};
 use crate::cli::palette::commands::CommandCatalogCache;
 use crate::cli::palette::keys::KeysData;
 use crate::cli::palette::launch::{
@@ -57,9 +59,10 @@ use crate::cli::palette::model::{
     LaunchChildOutcome, PaletteState, PreviewApplyOutcome, RevalidationDecision, RoomRoster,
     RowAgeClock, candidates, rest_inbox_key, room_roster_with_root_at, status_head_from_str,
 };
-use crate::cli::palette::mouse::{HitTarget, RowHitId};
+use crate::cli::palette::mouse::{FormRowTarget, HitTarget, RowHitId};
 use crate::cli::palette::new_draft::{PreviewOutcome, PreviewResult};
 use crate::cli::palette::output::{ActOutcome, OutputStatus, format_act_failure_notice};
+use crate::cli::palette::picker::FormField;
 use crate::cli::palette::plan::ExplainPlan;
 use crate::cli::palette::settings::PendingSettingWrite;
 use crate::cli::palette::ui::{PaletteTheme, render};
@@ -1558,6 +1561,42 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         sizes: &[FixtureSize::L],
         isolated_home: false,
         build: build_mouse_catalog_late,
+    },
+    PaletteFixture {
+        name: "mouse.form-click-model",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_form_click_model,
+    },
+    PaletteFixture {
+        name: "mouse.strip-tab",
+        sizes: &[FixtureSize::S],
+        isolated_home: false,
+        build: build_mouse_strip_tab,
+    },
+    PaletteFixture {
+        name: "mouse.output-wheel",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_output_wheel,
+    },
+    PaletteFixture {
+        name: "mouse.prompt-cursor",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_prompt_cursor,
+    },
+    PaletteFixture {
+        name: "mouse.commands-arg-click",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_commands_arg_click,
+    },
+    PaletteFixture {
+        name: "mouse.settings-wheel-preview",
+        sizes: &[FixtureSize::L],
+        isolated_home: false,
+        build: build_mouse_settings_wheel_preview,
     },
 ];
 
@@ -8031,5 +8070,281 @@ fn build_mouse_catalog_late() -> PaletteState {
         Some(KeyOutcome::Continue)
     );
     assert_eq!(state.entries()[state.selected].id, "setting:theme.style");
+    state
+}
+
+fn build_mouse_form_click_model() -> PaletteState {
+    let mut state = build_new_profiles();
+    let t0 = Instant::now();
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    let hit = state
+        .frame_hits()
+        .form_rows
+        .iter()
+        .find(|row| row.target == FormRowTarget::NewField(FormField::Model))
+        .expect("model form row in New details")
+        .clone();
+    assert_eq!(
+        click_at(&mut state, hit.columns.start + 1, hit.rows.start, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.active_form_field(), Some(FormField::Model));
+    state
+}
+
+fn build_mouse_strip_tab() -> PaletteState {
+    let mut state = build_new_profiles();
+    let t0 = Instant::now();
+    let _ = render_state_buffer_at(&mut state, 60, 16, true, Some(t0), false);
+    let strip = state.frame_hits().strip.expect("New strip at 60x16");
+    assert!(strip.opens_tab);
+    assert_eq!(
+        click_at(&mut state, strip.rect.x + 1, strip.rect.y, t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert_eq!(state.active_form_field(), Some(FormField::Model));
+    state
+}
+
+fn fixture_worktree_list_lines_tall() -> Vec<String> {
+    let mut lines = fixture_worktree_list_lines();
+    lines.extend(
+        [
+            "guard-window         guard-window         -   landed            @yagni#guard-window",
+            "handoff-modes        handoff-modes        -   landed            @coder#handoff-modes",
+            "history-rank         history-rank         -   unlanded          @scout#history-rank",
+            "inbox-ages           inbox-ages           -   landed            @triager#inbox-ages",
+            "key-registry         key-registry         -   landed            @yagni#key-registry",
+            "lane-badge           lane-badge           -   unlanded          @coder#lane-badge",
+            "launch-receipt       launch-receipt       -   landed            team forge",
+            "layout-fold          layout-fold          -   landed            @yagni#layout-fold",
+            "list-scroll          list-scroll          -   unlanded          -",
+            "loop-columns         loop-columns         -   landed            @reviewer#loop-columns",
+            "modal-footer         modal-footer         -   landed            -",
+            "mouse-coalesce       mouse-coalesce       -   unlanded          @coder#mouse-coalesce",
+            "native-keys          native-keys          -   landed            @triager#native-keys",
+            "notice-owner         notice-owner         -   landed            @yagni#notice-owner",
+            "output-wrap          output-wrap          -   unlanded          @scout#output-wrap",
+            "palette-mouse        palette-mouse        -   unlanded          team forge",
+            "picker-identities    picker-identities    -   landed            @coder#picker-identities",
+            "plan-scroll          plan-scroll          -   landed            -",
+            "prompt-cursor        prompt-cursor        -   unlanded          @coder#prompt-cursor",
+            "quick-settings       quick-settings       -   landed            @yagni#quick-settings",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    lines
+}
+
+fn build_mouse_output_wheel() -> PaletteState {
+    let mut state = build_output_done();
+    let view = state.output_view_mut().expect("output view");
+    view.set_lines_for_test(fixture_worktree_list_lines_tall(), 0);
+    let t0 = Instant::now();
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    for step in 0..5u64 {
+        assert_eq!(
+            wheel_at(
+                &mut state,
+                20,
+                10,
+                true,
+                t0 + Duration::from_millis(step * 30),
+            ),
+            Some(KeyOutcome::Continue)
+        );
+    }
+    for step in 0..2u64 {
+        assert_eq!(
+            wheel_at(
+                &mut state,
+                20,
+                10,
+                false,
+                t0 + Duration::from_millis((5 + step) * 30),
+            ),
+            Some(KeyOutcome::Continue)
+        );
+    }
+    let view = state.output_view().expect("output view");
+    assert_eq!(view.scroll.offset, 9);
+    assert!(!view.follow);
+    assert!(matches!(
+        view.status,
+        OutputStatus::Exited { code: Some(0), .. }
+    ));
+    state
+}
+
+fn build_mouse_prompt_cursor() -> PaletteState {
+    let mut state = ready_new_with(FoldedHistory::default());
+    type_chars(&mut state, "brain -w engine-dedup");
+    press_key(&mut state, KeyCode::BackTab, KeyModifiers::SHIFT);
+    type_chars(
+        &mut state,
+        "check every mouse target against keyboard Enter",
+    );
+    press_key(&mut state, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    type_chars(&mut state, "place cursor here on line two at column five");
+    press_key(&mut state, KeyCode::Char('j'), KeyModifiers::CONTROL);
+    type_chars(&mut state, "and confirm double-click never launches");
+
+    let t0 = Instant::now();
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    let rect = state
+        .frame_hits()
+        .prompt_text_rect
+        .expect("prompt text rect");
+    let (cx, cy) = (rect.x + 4, rect.y + 1);
+    assert_eq!(click_at(&mut state, cx, cy, t0), Some(KeyOutcome::Continue));
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), true);
+    assert_eq!(
+        click_at(&mut state, cx, cy, t0 + Duration::from_millis(120)),
+        None
+    );
+    let editor = state.prompt_editor().expect("prompt editor stays open");
+    assert_eq!(editor.area.cursor_position(rect), Some((cx, cy)));
+    assert!(!state.is_launching());
+    state
+}
+
+fn build_mouse_commands_arg_click() -> PaletteState {
+    let mut state = build_commands_fresh();
+    type_chars(&mut state, "stats");
+    let t0 = Instant::now();
+    let _ = render_state_buffer_at(&mut state, 100, 30, true, Some(t0), false);
+    let window_hit = state
+        .frame_hits()
+        .form_rows
+        .iter()
+        .find(|row| {
+            row.target == FormRowTarget::CommandField(CommandFormFieldId::Arg("window".to_owned()))
+        })
+        .expect("window form row in Commands details")
+        .clone();
+    assert_eq!(
+        click_at(
+            &mut state,
+            window_hit.columns.start + 1,
+            window_hit.rows.start,
+            t0,
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        state.command_field().is_some_and(|field| {
+            field.field_id == CommandFormFieldId::Arg("window".to_owned())
+        })
+    );
+    let _ = render_state_buffer_at(
+        &mut state,
+        100,
+        30,
+        true,
+        Some(t0 + Duration::from_millis(50)),
+        true,
+    );
+    assert_eq!(
+        click_text(&mut state, 100, 30, "week", t0 + Duration::from_millis(100)),
+        Some(KeyOutcome::Continue)
+    );
+    let flags_hit = state
+        .frame_hits()
+        .form_rows
+        .iter()
+        .find(|row| row.target == FormRowTarget::CommandField(CommandFormFieldId::Flags))
+        .expect("flags form row in Commands details")
+        .clone();
+    assert_eq!(
+        click_at(
+            &mut state,
+            flags_hit.columns.start + 1,
+            flags_hit.rows.start,
+            t0 + Duration::from_millis(200),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.query.contains("--window week"));
+    assert!(
+        state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::Flags))
+    );
+    let _ = render_state_buffer_at(
+        &mut state,
+        100,
+        30,
+        true,
+        Some(t0 + Duration::from_millis(200)),
+        true,
+    );
+    assert_eq!(
+        click_text(
+            &mut state,
+            100,
+            30,
+            "--json",
+            t0 + Duration::from_millis(300),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(state.query.contains("--json"));
+    assert_eq!(
+        click_text(
+            &mut state,
+            100,
+            30,
+            "--json",
+            t0 + Duration::from_millis(400),
+        ),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(!state.query.contains("--json"));
+    assert!(state.query.contains("--window week"));
+    assert!(
+        state
+            .command_field()
+            .is_some_and(|field| matches!(field.kind, CommandPickerKind::Flags))
+    );
+    state
+}
+
+fn build_mouse_settings_wheel_preview() -> PaletteState {
+    let mut state = build_commands_catalog();
+    let t0 = Instant::now();
+    assert_eq!(
+        double_click_text(&mut state, 100, 30, "Theme", t0),
+        Some(KeyOutcome::Continue)
+    );
+    assert!(
+        state
+            .setting_picker()
+            .is_some_and(|picker| picker.setting.key == "theme.scheme")
+    );
+    let _ = render_state_buffer_at(
+        &mut state,
+        100,
+        30,
+        true,
+        Some(t0 + Duration::from_millis(200)),
+        true,
+    );
+    for step in 0..3u64 {
+        assert_eq!(
+            wheel_at(
+                &mut state,
+                15,
+                10,
+                true,
+                t0 + Duration::from_millis(250 + step * 30),
+            ),
+            Some(KeyOutcome::Continue)
+        );
+    }
+    let preview = state
+        .preview_theme_scheme()
+        .expect("wheeling theme picker previews a scheme");
+    assert_ne!(preview, "TokyoNight Night");
     state
 }
