@@ -276,6 +276,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
             if rerouted {
                 rimz::harness::assist_log::record_tier_fallbacks(launch_batch.identities());
             }
+            rimz::harness::assist_log::record_middleware_changes(launch_batch.identities());
             report_fork(&seed, &source_name, &launch.name)
         },
     )

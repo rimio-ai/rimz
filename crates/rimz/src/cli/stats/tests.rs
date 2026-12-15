@@ -2995,6 +2995,71 @@ fn tier_fallback_has_its_own_assist_category_and_forensic_line() {
 }
 
 #[test]
+fn middleware_change_has_its_own_assist_category_and_forensic_line() {
+    let record = serde_json::from_value(serde_json::json!({
+        "at": "2026-06-02T12:00:00Z",
+        "assist": "middleware_change",
+        "kind": "claude",
+        "agent_id": "launch-1",
+        "label": "bright-otter",
+        "profile": "worker",
+        "changes": [
+            {"field": "model", "before": null, "after": "sonnet"},
+            {"field": "maxTurns", "before": 5, "after": 12}
+        ],
+        "notes": ["shifted to sonnet"]
+    }))
+    .unwrap();
+    let stats = assists::AssistStats::from_records("all", vec![record]);
+    assert_eq!(stats.rollup.middleware_changes, 1);
+    assert_eq!(
+        serde_json::to_value(&stats.rollup).unwrap()["middleware_changes"],
+        1
+    );
+    let rows = assists::category_rows(&stats.rollup, assists::CategoryMode::Timeline).join("\n");
+    assert!(rows.contains("Middleware change:"), "{rows}");
+    let benefit = assists::benefit_line(&stats.events[0], &jiff::tz::TimeZone::UTC);
+    assert!(
+        benefit.contains("worker: middleware changed model unset → sonnet, maxTurns 5 → 12"),
+        "{benefit}"
+    );
+    let forensic = assists::forensic_line(&stats.events[0], &jiff::tz::TimeZone::UTC);
+    for expected in [
+        "worker: middleware changed model unset → sonnet, maxTurns 5 → 12",
+        "@bright-otter",
+        "agent launch-1",
+        "note shifted to sonnet",
+    ] {
+        assert!(forensic.contains(expected), "{forensic}");
+    }
+    let wire = serde_json::to_value(&stats).unwrap();
+    assert_eq!(wire["events"][0]["assist"], "middleware_change");
+    assert_eq!(
+        wire["events"][0]["notes"],
+        serde_json::json!(["shifted to sonnet"])
+    );
+
+    let without_notes = serde_json::from_value(serde_json::json!({
+        "at": "2026-06-02T12:05:00Z",
+        "assist": "middleware_change",
+        "kind": "claude",
+        "agent_id": "launch-2",
+        "profile": "worker",
+        "changes": [{"field": "fast", "before": null, "after": true}]
+    }))
+    .unwrap();
+    let stats = assists::AssistStats::from_records("all", vec![without_notes]);
+    let wire = serde_json::to_value(&stats).unwrap();
+    assert!(wire["events"][0].get("notes").is_none());
+    let forensic = assists::forensic_line(&stats.events[0], &jiff::tz::TimeZone::UTC);
+    assert!(
+        forensic.contains("fast unset → true · agent launch-2"),
+        "{forensic}"
+    );
+    assert!(!forensic.contains("note "), "{forensic}");
+}
+
+#[test]
 fn stall_notice_names_child_parent_and_silence_in_stats() {
     let record = serde_json::from_value(serde_json::json!({
         "at": "2026-06-02T12:00:00Z", "assist": "stall_notice",
@@ -3356,6 +3421,7 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
             empty_dir_grants: 0,
             untrusted_cwd_fallbacks: 0,
             tier_fallbacks: 0,
+            middleware_changes: 0,
             redeems: 1,
             resets: 1,
             manual_redeems: 0,

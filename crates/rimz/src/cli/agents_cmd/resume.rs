@@ -1222,6 +1222,7 @@ pub(super) fn resume_lane(
                 }
                 if let Some(launch) = plan.team_launches.iter().find(|launch| launch.tab == index) {
                     rimz::harness::assist_log::record_tier_fallbacks(launch.batch.identities());
+                    rimz::harness::assist_log::record_middleware_changes(launch.batch.identities());
                 }
             }
             Ok(())

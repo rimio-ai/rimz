@@ -6380,11 +6380,492 @@ mod agent_ref {
             let tier = request.identity.params.tier.as_ref().unwrap();
             assert_eq!(tier.model, "sonnet");
             assert_eq!(tier.skipped[0].model, "opus");
+            let mw = request
+                .identity
+                .params
+                .middleware
+                .as_ref()
+                .expect("fork rewrite must stamp middleware");
+            assert_eq!(
+                mw.changes,
+                vec![rimz::agents::MiddlewareFieldChange {
+                    field: "model".to_owned(),
+                    before: Some(rimz::agents::MiddlewareValue::String("sonnet".to_owned())),
+                    after: Some(rimz::agents::MiddlewareValue::String("senior".to_owned())),
+                }]
+            );
             let assists =
                 rimz::harness::assist_log::recent(&fixture.env.rimz_home().join("logs"), None);
-            assert_eq!(assists.len(), usize::from(!failed_tab));
+            if failed_tab {
+                assert!(
+                    assists.is_empty(),
+                    "failed placement writes no assists: {assists:#?}"
+                );
+            } else {
+                assert_eq!(
+                    assists.len(),
+                    2,
+                    "expected tier_fallback and middleware_change: {assists:#?}"
+                );
+                assert!(assists.iter().any(|record| matches!(
+                    &record.assist,
+                    rimz::harness::assist_log::Assist::TierFallback { model, .. } if model == "sonnet"
+                )));
+                assert!(assists.iter().any(|record| matches!(
+                    &record.assist,
+                    rimz::harness::assist_log::Assist::MiddlewareChange { changes, .. }
+                        if changes == &mw.changes
+                )));
+            }
             assert!(fixture.trace().contains("assists-before-new-tab\t0"));
         }
+    }
+
+    #[test]
+    fn middleware_stamp_and_assist_lifecycle_across_launch_resume_fork_and_stats() {
+        use rimz::agents::{MiddlewareFieldChange, MiddlewareStamp, MiddlewareValue};
+
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        write_definition(
+            &fixture.env,
+            "agents",
+            "worker",
+            "description: Worker\nharness: claude\nmode: ask\ntools: []",
+            "Work.",
+        );
+        let config = fixture.env.rimz_home().join("config.toml");
+
+        write_launch_middleware(
+            &fixture.env,
+            "pass",
+            "export default (req, _ctx, next) => next(req);\n",
+        );
+        std::fs::write(
+            &config,
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['pass']\n",
+        )
+        .unwrap();
+        let out = fixture.command_args(&["worker"]).bounded_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(fixture.request().identity.params.middleware.is_none());
+        assert!(
+            rimz::harness::assist_log::recent(&fixture.env.rimz_home().join("logs"), None)
+                .is_empty()
+        );
+
+        write_launch_middleware(
+            &fixture.env,
+            "note-only",
+            "export default (req, _ctx, next) => note(next(req), 'checked room');\n",
+        );
+        std::fs::write(
+            &config,
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['note-only']\n",
+        )
+        .unwrap();
+        let out = fixture.command_args(&["worker"]).bounded_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let note_mw = fixture
+            .request()
+            .identity
+            .params
+            .middleware
+            .expect("note-only launch must be stamped");
+        assert!(note_mw.changes.is_empty());
+        assert_eq!(note_mw.notes, vec!["checked room"]);
+        assert!(
+            rimz::harness::assist_log::recent(&fixture.env.rimz_home().join("logs"), None)
+                .is_empty()
+        );
+
+        write_launch_middleware(
+            &fixture.env,
+            "rewrite",
+            "export default (req, _ctx, next) => note(next({ ...req, model: 'sonnet', fast: true }), 'routed');\n",
+        );
+        std::fs::write(
+            &config,
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['rewrite']\n",
+        )
+        .unwrap();
+        let fail_out = fixture
+            .command_args(&["worker"])
+            .env("RIMZ_TEST_ZELLIJ_FAIL_NEW_TAB", "1")
+            .bounded_output()
+            .unwrap();
+        assert!(!fail_out.status.success());
+        assert!(
+            rimz::harness::assist_log::recent(&fixture.env.rimz_home().join("logs"), None)
+                .is_empty()
+        );
+
+        let ok_out = fixture.command_args(&["worker"]).bounded_output().unwrap();
+        assert!(
+            ok_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok_out.stderr)
+        );
+        let launch_mw = fixture
+            .request()
+            .identity
+            .params
+            .middleware
+            .expect("edited launch must be stamped");
+        assert_eq!(
+            launch_mw.changes,
+            vec![
+                MiddlewareFieldChange {
+                    field: "model".to_owned(),
+                    before: None,
+                    after: Some(MiddlewareValue::String("sonnet".to_owned())),
+                },
+                MiddlewareFieldChange {
+                    field: "fast".to_owned(),
+                    before: None,
+                    after: Some(MiddlewareValue::Bool(true)),
+                },
+            ]
+        );
+        assert_eq!(launch_mw.notes, vec!["routed"]);
+        let assists =
+            rimz::harness::assist_log::recent(&fixture.env.rimz_home().join("logs"), None);
+        assert_eq!(assists.len(), 1);
+
+        let stats_json_out = fixture
+            .subcommand_args("stats", &["--assists", "--json"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            stats_json_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stats_json_out.stderr)
+        );
+        let stats_json: serde_json::Value = serde_json::from_slice(&stats_json_out.stdout).unwrap();
+        assert_eq!(stats_json["rollup"]["middleware_changes"], 1);
+        assert_eq!(stats_json["events"][0]["assist"], "middleware_change");
+        assert_eq!(
+            stats_json["events"][0]["notes"],
+            serde_json::json!(["routed"])
+        );
+
+        let stats_text_out = fixture
+            .subcommand_args("stats", &["--assists"])
+            .bounded_output()
+            .unwrap();
+        assert!(stats_text_out.status.success());
+        let stats_text = String::from_utf8_lossy(&stats_text_out.stdout);
+        assert!(stats_text.contains("Middleware change: 1"), "{stats_text}");
+        assert!(
+            stats_text
+                .contains("worker: middleware changed model unset → sonnet, fast unset → true"),
+            "{stats_text}"
+        );
+
+        let prior_stamp = MiddlewareStamp::new(
+            vec![MiddlewareFieldChange {
+                field: "model".to_owned(),
+                before: None,
+                after: Some(MiddlewareValue::String("opus".to_owned())),
+            }],
+            vec!["prior".to_owned()],
+        );
+        let replay_fixture = Fixture::new(
+            LaunchParams {
+                profile: Some("worker".to_owned()),
+                middleware: Some(Box::new(prior_stamp.clone())),
+                record: Some(Box::new(rimz::agents::LaunchRecord {
+                    model: Some("opus".to_owned()),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            false,
+            None,
+        );
+        write_definition(
+            &replay_fixture.env,
+            "agents",
+            "worker",
+            "description: Worker\nharness: claude\nmode: ask\ntools: []",
+            "Work.",
+        );
+        let replay_config = replay_fixture.env.rimz_home().join("config.toml");
+        std::fs::write(&replay_config, "[agents]\nisolation = 'host'\n").unwrap();
+
+        let plain_resume = replay_fixture.output("@bright-otter");
+        assert!(
+            plain_resume.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plain_resume.stderr)
+        );
+        assert_eq!(
+            replay_fixture
+                .request()
+                .identity
+                .params
+                .middleware
+                .as_deref(),
+            Some(&prior_stamp)
+        );
+        assert!(
+            rimz::harness::assist_log::recent(&replay_fixture.env.rimz_home().join("logs"), None)
+                .is_empty()
+        );
+
+        let override_resume = replay_fixture
+            .command_args(&["resume", "@bright-otter", "--model", "sonnet"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            override_resume.status.success(),
+            "{}",
+            String::from_utf8_lossy(&override_resume.stderr)
+        );
+        assert_eq!(
+            replay_fixture
+                .request()
+                .identity
+                .params
+                .middleware
+                .as_deref(),
+            Some(&prior_stamp)
+        );
+        assert!(
+            rimz::harness::assist_log::recent(&replay_fixture.env.rimz_home().join("logs"), None)
+                .is_empty()
+        );
+
+        let iso_resume = replay_fixture
+            .command_args(&["resume", "@bright-otter", "--isolation", "host"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            iso_resume.status.success(),
+            "{}",
+            String::from_utf8_lossy(&iso_resume.stderr)
+        );
+        assert_eq!(
+            replay_fixture
+                .request()
+                .identity
+                .params
+                .middleware
+                .as_deref(),
+            Some(&prior_stamp)
+        );
+
+        write_launch_middleware(
+            &replay_fixture.env,
+            "fork-fast",
+            "export default (req, _ctx, next) => next({ ...req, fast: true });\n",
+        );
+        std::fs::write(
+            &replay_config,
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['fork-fast']\n",
+        )
+        .unwrap();
+        let fork_out = replay_fixture
+            .command_args(&["fork", "@bright-otter", "--new-tab", "--name", "twin-fast"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            fork_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fork_out.stderr)
+        );
+        let fork_mw = replay_fixture
+            .request()
+            .identity
+            .params
+            .middleware
+            .expect("non-routing fork edit must be stamped");
+        assert_eq!(
+            fork_mw.changes,
+            vec![MiddlewareFieldChange {
+                field: "fast".to_owned(),
+                before: None,
+                after: Some(MiddlewareValue::Bool(true)),
+            }]
+        );
+        assert!(fork_mw.notes.is_empty());
+        let fork_assists =
+            rimz::harness::assist_log::recent(&replay_fixture.env.rimz_home().join("logs"), None);
+        assert_eq!(fork_assists.len(), 1);
+    }
+
+    #[test]
+    fn override_molt_without_middleware_changes_clears_prior_stamp_after_attach() {
+        use rimz::agents::{MiddlewareFieldChange, MiddlewareStamp, MiddlewareValue};
+
+        let prior_stamp = MiddlewareStamp::new(
+            vec![MiddlewareFieldChange {
+                field: "model".to_owned(),
+                before: None,
+                after: Some(MiddlewareValue::String("claude-opus-4-6".to_owned())),
+            }],
+            vec!["prior".to_owned()],
+        );
+        let initial_params = || LaunchParams {
+            profile: Some("worker".to_owned()),
+            middleware: Some(Box::new(prior_stamp.clone())),
+            record: Some(Box::new(rimz::agents::LaunchRecord {
+                model: Some("claude-opus-4-6".to_owned()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+
+        let split_request = |fixture: &Fixture| -> ExecRequest {
+            let trace = fixture.trace();
+            let argv: Vec<String> = trace
+                .lines()
+                .rev()
+                .find(|line| line.contains("action\tnew-pane"))
+                .expect("molt new-pane trace line")
+                .split('\t')
+                .map(str::to_owned)
+                .collect();
+            super::decode_exec_request(&argv)
+        };
+
+        let plain_fixture = Fixture::new(initial_params(), true, None);
+        std::fs::write(
+            plain_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n",
+        )
+        .unwrap();
+        let plain_out = plain_fixture
+            .command_args(&["molt", "keep posture"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        assert!(
+            plain_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&plain_out.stderr)
+        );
+        assert_eq!(
+            split_request(&plain_fixture)
+                .identity
+                .params
+                .middleware
+                .as_deref(),
+            Some(&prior_stamp)
+        );
+        let plain_rows = plain_fixture.env.store().audit_rows().unwrap();
+        let plain_replacement = plain_rows
+            .iter()
+            .find(|row| row.launch_id.as_deref() == Some("saved-launch") && row.epoch == 1)
+            .expect("plain molt replacement row");
+        assert_eq!(plain_replacement.middleware.as_deref(), Some(&prior_stamp));
+        assert!(
+            !rimz::harness::assist_log::recent(&plain_fixture.env.rimz_home().join("logs"), None)
+                .iter()
+                .any(|entry| matches!(
+                    entry.assist,
+                    rimz::harness::assist_log::Assist::MiddlewareChange { .. }
+                ))
+        );
+
+        let override_fixture = Fixture::new(initial_params(), true, None);
+        write_launch_middleware(
+            &override_fixture.env,
+            "pass",
+            "export default (req, _ctx, next) => next(req);\n",
+        );
+        std::fs::write(
+            override_fixture.env.rimz_home().join("config.toml"),
+            "[agents]\nisolation = 'host'\n[middleware]\nlaunch = ['pass']\n",
+        )
+        .unwrap();
+        let override_out = override_fixture
+            .command_args(&["molt", "--model", "claude-sonnet-4-6", "continue"])
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "saved-launch")
+            .bounded_output()
+            .unwrap();
+        assert!(
+            override_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&override_out.stderr)
+        );
+        let replacement_req = split_request(&override_fixture);
+        assert!(replacement_req.identity.params.record.is_some());
+        assert!(replacement_req.identity.params.middleware.is_none());
+        let workspace = override_fixture
+            .env
+            .resolve_workspace(&override_fixture.env.project_root);
+        let store = override_fixture.env.store();
+        let rows = store.audit_rows().unwrap();
+        let bound = rows
+            .iter()
+            .find(|row| row.launch_id.as_deref() == Some("saved-launch") && row.epoch == 1)
+            .expect("override molt replacement row");
+        assert!(bound.middleware.is_none());
+
+        let attached_pane = rimz::ids::PaneId::from_parts(rimz::MuxName::Zellij, "terminal_9999");
+        let real_session = rimz::ids::AgentSessionId::from("molt-replacement-session");
+        let attached_owner = rimz::store::runtime::current_process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            real_session.as_str(),
+        );
+        let mut start_obs = rimz::agents::AgentLifecycleObservation::new(
+            Some(real_session.clone()),
+            rimz::agents::LifecycleSignal::Registered,
+        );
+        start_obs.launch_id = bound.launch_id.clone();
+        start_obs.launch.epoch = Some(bound.epoch);
+        start_obs.pane_id = Some(attached_pane.clone());
+        start_obs.runtime_owner = Some(attached_owner.clone());
+        store
+            .append_event(&rimz::store::event::EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                bound.kind.as_str(),
+                "SessionStart",
+                &start_obs,
+            ))
+            .unwrap();
+        store
+            .attach_agent_pane(
+                &bound.kind,
+                &real_session,
+                bound.launch_id.as_ref(),
+                &bound.login.clone().unwrap_or_default(),
+                &workspace.session_name,
+                &attached_pane,
+                attached_owner,
+                replacement_req.identity.params.isolation,
+                None,
+                Some(&replacement_req.identity.params),
+            )
+            .unwrap();
+        let after_attach = store.audit_rows().unwrap();
+        let attached_row = after_attach
+            .iter()
+            .find(|row| row.agent_id == real_session)
+            .expect("attached replacement row");
+        assert!(attached_row.middleware.is_none());
+        assert!(
+            !rimz::harness::assist_log::recent(
+                &override_fixture.env.rimz_home().join("logs"),
+                None
+            )
+            .iter()
+            .any(|entry| matches!(
+                entry.assist,
+                rimz::harness::assist_log::Assist::MiddlewareChange { .. }
+            ))
+        );
     }
 
     #[test]

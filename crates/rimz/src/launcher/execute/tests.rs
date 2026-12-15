@@ -1133,3 +1133,120 @@ fn open_fresh_records_team_history_once_for_multi_seat_layout_and_skips_failure_
         },
     );
 }
+
+#[test]
+fn open_fresh_records_middleware_assist_once_and_skips_retry_while_keeping_stamp() {
+    use crate::agents::{MiddlewareFieldChange, MiddlewareStamp, MiddlewareValue};
+
+    run_with_isolated_rimz_home(
+        "launcher::execute::tests::open_fresh_records_middleware_assist_once_and_skips_retry_while_keeping_stamp",
+        "RIMZ_TEST_MW_ASSIST_RETRY",
+        || {
+            let fixture = Fixture::new();
+            let stamp = MiddlewareStamp::from_evaluation(
+                vec![MiddlewareFieldChange {
+                    field: "model".to_owned(),
+                    before: None,
+                    after: Some(MiddlewareValue::String("sonnet".to_owned())),
+                }],
+                vec!["routed".to_owned()],
+            );
+            let mut fresh = fixture.fresh.clone();
+            for cell in fresh.layout.agent_cells_mut() {
+                cell.launch.middleware = Some(Box::new(stamp.clone()));
+            }
+            let mut failing_fresh = fresh.clone();
+            failing_fresh.name = Some("mw-fail".into());
+            let failing = fake_backend::Backend::default();
+            *failing.tab_error.lock().unwrap() = Some(crate::mux::MuxErr::Command {
+                program: "fake".into(),
+                args: "new-window".into(),
+                stderr: "mux down".into(),
+            });
+            assert!(
+                open_fresh(
+                    failing_fresh,
+                    Some(fixture.leader()),
+                    &mut Unattended,
+                    &failing
+                )
+                .is_err()
+            );
+            let logs = crate::disk::paths::logs_dir();
+            assert!(crate::harness::assist_log::recent(&logs, None).is_empty());
+
+            fresh.name = Some("mw-ok".into());
+            let backend = fake_backend::Backend::default();
+            let LaunchOutcome::Opened(opened) =
+                open_fresh(fresh, Some(fixture.leader()), &mut Unattended, &backend).unwrap()
+            else {
+                panic!("fresh launch did not open");
+            };
+            assert_eq!(
+                opened.identities[0].launch.middleware.as_deref(),
+                Some(&stamp)
+            );
+            let assists = crate::harness::assist_log::recent(&logs, None);
+            assert_eq!(
+                assists.len(),
+                1,
+                "fresh placement writes 1 assist: {assists:#?}"
+            );
+            assert!(matches!(
+                &assists[0].assist,
+                crate::harness::assist_log::Assist::MiddlewareChange { changes, notes, .. }
+                    if changes == &stamp.changes && notes == &stamp.notes
+            ));
+
+            let run = opened.run.expect("supervised run");
+            let retry_of = run.record.run_id.clone();
+            let prepared_retry = run.retry("try again".to_owned(), retry_of);
+            let PreparedState::Ready(retry_fresh) = prepared_retry.state else {
+                panic!("retry must be ready");
+            };
+            let LaunchOutcome::Opened(retried) = open_fresh(
+                *retry_fresh,
+                prepared_retry.leader_run,
+                &mut Unattended,
+                &backend,
+            )
+            .unwrap() else {
+                panic!("retry launch did not open");
+            };
+            let retry_stamp = retried.identities[0]
+                .launch
+                .middleware
+                .as_deref()
+                .expect("retry must carry middleware stamp");
+            assert_eq!(retry_stamp, &stamp);
+            let assists_after_retry = crate::harness::assist_log::recent(&logs, None);
+            assert_eq!(
+                assists_after_retry.len(),
+                1,
+                "supervised retry must not write a second assist"
+            );
+
+            let mut note_only_fresh = fixture.fresh.clone();
+            note_only_fresh.name = Some("mw-note".into());
+            let note_stamp =
+                MiddlewareStamp::from_evaluation(Vec::new(), vec!["audit note".to_owned()]);
+            for cell in note_only_fresh.layout.agent_cells_mut() {
+                cell.launch.middleware = Some(Box::new(note_stamp.clone()));
+            }
+            let LaunchOutcome::Opened(note_opened) =
+                open_fresh(note_only_fresh, None, &mut Unattended, &backend).unwrap()
+            else {
+                panic!("note-only launch did not open");
+            };
+            assert_eq!(
+                note_opened.identities[0].launch.middleware.as_deref(),
+                Some(&note_stamp)
+            );
+            assert_eq!(
+                crate::harness::assist_log::recent(&logs, None).len(),
+                1,
+                "note-only launch must not write an assist"
+            );
+        },
+    );
+}
