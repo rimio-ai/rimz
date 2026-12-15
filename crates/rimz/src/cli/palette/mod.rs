@@ -64,8 +64,8 @@ use launch::{
     RunningLaunch, place_flag_text, same_path,
 };
 use model::{
-    Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, ChildOutcome, ClosedRow, ClosedState,
-    ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone,
+    Action, CLOSED_WINDOW, CONTINUE_FOCUS_POLL_INTERVAL, CatalogLoadApply, ChildOutcome, ClosedRow,
+    ClosedState, ContinueFocusDecision, Effect, KeyOutcome, LaunchChildOutcome, Notice, NoticeTone,
     PaletteState, RevalidationDecision, RevalidationTick, RoomRoster, command_line,
     room_roster_with_root_at,
 };
@@ -344,10 +344,22 @@ impl CatalogLoader {
         };
         let keys_generation = *keys_generation;
         match rx.try_recv() {
-            Ok((cache, keys)) => {
-                *self = Self::Done;
-                state.finish_catalog_load(cache, keys, keys_generation)
-            }
+            Ok((cache, keys)) => match state.finish_catalog_load(cache, keys, keys_generation) {
+                CatalogLoadApply::Applied { dirty } => {
+                    *self = Self::Done;
+                    dirty
+                }
+                CatalogLoadApply::StaleKeymap(current_keys) => {
+                    *self = Self::Idle;
+                    let room_keymap = current_keys.room_keymap.clone();
+                    self.start_with(state, Instant::now(), move || {
+                        (
+                            Arc::new(CommandCatalogCache::build(room_keymap)),
+                            current_keys,
+                        )
+                    })
+                }
+            },
             Err(TryRecvError::Empty) => false,
             Err(TryRecvError::Disconnected) => {
                 *self = Self::Done;
