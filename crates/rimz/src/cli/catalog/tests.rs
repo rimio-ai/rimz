@@ -473,54 +473,137 @@ fn flag_overrides_reference_real_visible_args_and_change_effective_run() {
     );
 }
 
+fn has_hidden_subcommand_prefix(cmd: &Command, argv: &[&str]) -> bool {
+    let mut current = cmd;
+    for token in argv {
+        let Some(sub) = current
+            .get_subcommands()
+            .find(|sub| sub.get_name() == *token)
+        else {
+            break;
+        };
+        if sub.is_hide_set() {
+            return true;
+        }
+        current = sub;
+    }
+    false
+}
+
+fn catalog_entry_covers_rest(entry: &CatalogEntry, rest: &[&str]) -> bool {
+    if rest.is_empty() {
+        return !entry.omit_bare;
+    }
+    entry.variants.iter().any(|variant| match variant {
+        Variant::Fixed { args, .. } => args.iter().map(String::as_str).eq(rest.iter().copied()),
+        Variant::Numbered { range, .. } => {
+            rest.len() == 1
+                && rest[0]
+                    .parse::<u8>()
+                    .ok()
+                    .is_some_and(|n| range.contains(&n))
+        }
+    })
+}
+
 #[test]
 fn variants_cover_key_bound_command_families() {
-    let walk = entry(&["sidebar", "walk"]);
-    assert!(walk.omit_bare);
-    assert!(walk.variants.iter().any(|v| matches!(
-        v,
-        Variant::Fixed { args, .. } if args == &["next"]
-    )));
-    assert!(walk.variants.iter().any(|v| matches!(
-        v,
-        Variant::Fixed { args, .. } if args == &["prev"]
-    )));
-    assert!(walk.variants.iter().any(|v| matches!(
-        v,
-        Variant::Fixed { args, .. } if args == &["next", "--worktree"]
-    )));
-    assert!(walk.variants.iter().any(|v| matches!(
-        v,
-        Variant::Fixed { args, .. } if args == &["prev", "--worktree"]
-    )));
+    use rimz::config::keys::KeyPaletteMode;
+    use rimz::config::keys::registry::{ActionRuns, actions};
 
-    let slot = entry(&["sidebar", "slot"]);
-    assert!(slot.omit_bare);
+    const HIDDEN_KEYBIND_EXCLUSIONS: &[&[&str]] = &[
+        &["sidebar", "focus", "--toggle"],
+        &["sidebar", "split", "down"],
+        &["sidebar", "split", "right"],
+    ];
+
+    let cat = catalog();
+    let raw = raw_cli_command();
+    let mut seen_hidden: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut checked_argvs = 0usize;
+
+    let mut verify_argv = |action_id: &str, argv: &[&str]| {
+        checked_argvs += 1;
+        let owned: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
+        if HIDDEN_KEYBIND_EXCLUSIONS.contains(&argv) {
+            assert!(
+                has_hidden_subcommand_prefix(raw, argv),
+                "named hidden keybind exclusion `{}` ({action_id}) is not hidden in clap",
+                argv.join(" ")
+            );
+            let matched = (1..=argv.len())
+                .rev()
+                .find_map(|len| cat.lookup(&argv[..len]));
+            assert!(
+                matched.is_none(),
+                "named hidden keybind exclusion `{}` ({action_id}) appeared in catalog",
+                argv.join(" ")
+            );
+            seen_hidden.insert(owned);
+            return;
+        }
+        if exclusion_for_argv(&owned).is_some() {
+            return;
+        }
+        let Some((entry, rest)) = (1..=argv.len())
+            .rev()
+            .find_map(|len| cat.lookup(&argv[..len]).map(|entry| (entry, &argv[len..])))
+        else {
+            panic!(
+                "key-bound action `{action_id}` runs `{}` with no catalog entry or named exclusion",
+                argv.join(" ")
+            );
+        };
+        assert!(
+            catalog_entry_covers_rest(entry, rest),
+            "key-bound action `{action_id}` runs `{}` which is not covered by catalog entry `{}` (omit_bare={}, variants={:?})",
+            argv.join(" "),
+            entry.path.join(" "),
+            entry.omit_bare,
+            entry.variants
+        );
+    };
+
+    for action in actions() {
+        match &action.runs {
+            ActionRuns::Rimz(argv) => verify_argv(action.id, argv),
+            ActionRuns::Mux {
+                on_sidebar: Some(argv),
+            } => verify_argv(action.id, argv),
+            ActionRuns::KeysHelp => {
+                assert_eq!(entry(&["keys"]).run, RunKind::OpenKeys);
+                let cmd = KeyPaletteMode::Keys.command();
+                assert_eq!(
+                    exclusion_for_argv(&cmd.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()),
+                    Some(ExclusionClass::ThisPalette)
+                );
+            }
+            ActionRuns::PaletteTab(mode) => {
+                let cmd = mode.command();
+                assert_eq!(
+                    exclusion_for_argv(&cmd.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()),
+                    Some(ExclusionClass::ThisPalette)
+                );
+            }
+            ActionRuns::Custom(argv) => {
+                let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+                verify_argv(action.id, &refs);
+            }
+            ActionRuns::Mode(_) | ActionRuns::Mux { on_sidebar: None } => {}
+        }
+    }
+
+    assert!(checked_argvs > 0, "expected key-bound rimz actions");
     assert_eq!(
-        slot.variants,
-        vec![Variant::Numbered {
-            placeholder: "N".to_owned(),
-            range: 1..=9,
-        }]
+        seen_hidden.len(),
+        HIDDEN_KEYBIND_EXCLUSIONS.len(),
+        "stale hidden keybind exclusions: expected {HIDDEN_KEYBIND_EXCLUSIONS:?}, saw {seen_hidden:?}"
     );
 
-    let terminal = entry(&["tab", "terminal"]);
-    assert!(terminal.omit_bare);
-    assert_eq!(
-        terminal.variants,
-        vec![Variant::Numbered {
-            placeholder: "N".to_owned(),
-            range: 1..=9,
-        }]
-    );
-
-    let filter = entry(&["sidebar", "filter"]);
-    assert!(!filter.omit_bare);
-    assert!(filter.variants.iter().any(|v| matches!(
-        v,
-        Variant::Fixed { args, .. } if args == &["needs-you", "--toggle"]
-    )));
-
+    assert!(entry(&["sidebar", "walk"]).omit_bare);
+    assert!(entry(&["sidebar", "slot"]).omit_bare);
+    assert!(entry(&["tab", "terminal"]).omit_bare);
+    assert!(!entry(&["sidebar", "filter"]).omit_bare);
     let close = entry(&["sidebar", "close"]);
     assert!(!close.omit_bare);
     assert_eq!(
