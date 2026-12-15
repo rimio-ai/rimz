@@ -105,9 +105,7 @@ pub(super) fn run(args: ListArgs, globals: &GlobalFlags) -> Result<()> {
     if args.json {
         return ui::json(&serde_json::json!({"rooms": rooms}));
     }
-    let width = std::io::stdout()
-        .is_terminal()
-        .then(|| ui::terminal_columns(100));
+    let width = list_width_for_stdout();
     text::write(
         &mut ui::out(),
         &model,
@@ -119,6 +117,27 @@ pub(super) fn run(args: ListArgs, globals: &GlobalFlags) -> Result<()> {
             .map(|workspace| workspace.worktree_root.as_path()),
         globals.mux,
     )
+}
+
+fn list_width_for_stdout() -> Option<usize> {
+    let tty = std::io::stdout().is_terminal();
+    list_width(
+        tty,
+        tty.then(|| ui::terminal_columns(100)),
+        (!tty).then(ui::columns_env).flatten(),
+    )
+}
+
+fn list_width(
+    stdout_is_tty: bool,
+    probed: Option<usize>,
+    columns_env: Option<usize>,
+) -> Option<usize> {
+    if stdout_is_tty {
+        Some(probed.unwrap_or(100))
+    } else {
+        columns_env
+    }
 }
 
 pub(super) fn render_watch_frame(

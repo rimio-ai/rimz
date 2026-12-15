@@ -36,18 +36,22 @@ pub(in crate::cli) struct RenderOpts {
     pub(crate) full: bool,
 }
 
-/// Terminal width when stdout is a TTY, else fixed 100 columns for pipes.
 pub(in crate::cli) fn stdout_width() -> usize {
     let tty = io::stdout().is_terminal();
     let probed = tty.then(|| render::terminal_columns(PIPE_WIDTH));
-    width_for_tty(tty, probed)
+    let columns_env = (!tty).then(render::columns_env).flatten();
+    width_for_tty(tty, probed, columns_env)
 }
 
-pub(super) fn width_for_tty(stdout_is_tty: bool, probed: Option<usize>) -> usize {
+pub(super) fn width_for_tty(
+    stdout_is_tty: bool,
+    probed: Option<usize>,
+    columns_env: Option<usize>,
+) -> usize {
     if stdout_is_tty {
         probed.unwrap_or(PIPE_WIDTH)
     } else {
-        PIPE_WIDTH
+        columns_env.unwrap_or(PIPE_WIDTH)
     }
 }
 
