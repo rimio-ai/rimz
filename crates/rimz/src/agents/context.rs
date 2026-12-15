@@ -881,13 +881,15 @@ fn merge_local_reading(
             }
         }
     };
-    if prior_tokens.reading_rejected(update, fallback_reading_at) {
-        tokens.copy_reading_from(prior_tokens);
+    let mut resolved = prior_tokens.clone();
+    let outcome = resolved.apply_reading_update(update, fallback_reading_at);
+    tokens.copy_reading_from(&resolved);
+    if matches!(
+        outcome,
+        reading::ReadingUpdateOutcome::Rejected | reading::ReadingUpdateOutcome::Enriched
+    ) {
         tokens.context_window_size = prior_tokens.context_window_size;
         return true;
-    }
-    if clear_when_absent && incoming_reading.is_none() && explicit_clear.is_none() {
-        tokens.clear_reading_at(observed_at);
     }
     false
 }

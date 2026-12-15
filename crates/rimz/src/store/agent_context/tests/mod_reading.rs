@@ -492,3 +492,172 @@ fn the_marks_survive_a_local_refresh_and_an_unmarked_record_loads() {
         "a record written before the marks loads with none"
     );
 }
+
+fn count_only_reading(
+    observed_at: Timestamp,
+    tokens: u64,
+    companion_percent: Option<f64>,
+    window: Option<u64>,
+) -> AgentContext {
+    let mut reading = ContextReading::occupancy_only(
+        Occupancy::tokens(tokens),
+        OccupancyMeasure::CallInput,
+        observed_at,
+    );
+    if let Some(percent) = companion_percent {
+        reading = reading.with_companion_percent(percent);
+    }
+    AgentContext {
+        tokens: Some(AgentTokenUsage::from_reading(reading).with_context_window(window)),
+        ..AgentContext::new("claude", observed_at)
+    }
+}
+
+#[test]
+fn equal_count_turn_complete_keeps_step_split_and_clear_retires_it() {
+    let (_dir, runtime) = runtime();
+    let step_split = split(3, 20_000);
+    assert!(
+        merge_mod_reading(
+            &runtime,
+            "claude",
+            "s",
+            step_reading(at(10), step_split),
+            None,
+        )
+        .unwrap()
+    );
+
+    assert!(
+        merge_mod_reading(
+            &runtime,
+            "claude",
+            "s",
+            count_only_reading(at(20), 20_103, Some(2.0), Some(1_000_000)),
+            None,
+        )
+        .unwrap()
+    );
+    let joined = read_one(&runtime, "claude", "s").unwrap().context;
+    let tokens = joined.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading_tokens(), Some(20_103));
+    assert_eq!(tokens.reading_call(), Some(step_split));
+    assert_eq!(tokens.reading_observed_at(), Some(at(20)));
+    assert_eq!(tokens.reading_percent(), Some(2));
+    assert_eq!(joined.observed_at, at(20));
+
+    assert!(
+        merge_mod_reading(
+            &runtime,
+            "claude",
+            "s",
+            count_only_reading(at(30), 25_000, None, Some(1_000_000)),
+            None,
+        )
+        .unwrap()
+    );
+    let replaced = read_one(&runtime, "claude", "s").unwrap().context;
+    let tokens = replaced.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading_tokens(), Some(25_000));
+    assert_eq!(tokens.reading_call(), None);
+    assert_eq!(tokens.reading_observed_at(), Some(at(30)));
+
+    let next_split = split(5, 30_000);
+    assert!(
+        merge_mod_reading(
+            &runtime,
+            "claude",
+            "s",
+            step_reading(at(40), next_split),
+            None,
+        )
+        .unwrap()
+    );
+    assert!(
+        merge_mod_reading(
+            &runtime,
+            "claude",
+            "s",
+            count_only_reading(at(50), 30_105, None, Some(1_000_000)),
+            None,
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        read_one(&runtime, "claude", "s")
+            .unwrap()
+            .context
+            .tokens
+            .unwrap()
+            .reading_call(),
+        Some(next_split)
+    );
+
+    let mut cleared = AgentContext::new("claude", at(60));
+    cleared.tokens = Some(AgentTokenUsage::cleared(at(60)).with_context_window(Some(1_000_000)));
+    assert!(merge_mod_reading(&runtime, "claude", "s", cleared, None).unwrap());
+    let after_clear = read_one(&runtime, "claude", "s").unwrap().context;
+    let tokens = after_clear.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading(), None);
+    assert_eq!(tokens.reading_observed_at(), Some(at(60)));
+
+    assert!(
+        !merge_mod_reading(
+            &runtime,
+            "claude",
+            "s",
+            step_reading(at(45), next_split),
+            None,
+        )
+        .unwrap()
+    );
+    let after_stale = read_one(&runtime, "claude", "s").unwrap().context;
+    let tokens = after_stale.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading(), None);
+    assert_eq!(tokens.reading_observed_at(), Some(at(60)));
+    assert_eq!(after_stale.observed_at, at(60));
+}
+
+#[test]
+fn out_of_order_turn_step_enriches_stored_count_only_without_moving_window_or_clock() {
+    let (_dir, runtime) = runtime();
+    let step_split = split(3, 20_000);
+    assert!(
+        merge_mod_reading(
+            &runtime,
+            "claude",
+            "s",
+            count_only_reading(at(20), 20_103, Some(2.4), Some(200_000)),
+            None,
+        )
+        .unwrap()
+    );
+
+    let mut late_step = step_reading(at(10), step_split);
+    late_step.rate_limits = None;
+    late_step.cost = None;
+    late_step.model_id = None;
+    late_step.agent_version = None;
+    late_step.tokens = Some(
+        AgentTokenUsage::from_reading(
+            ContextReading::provider_and_call(Occupancy::tokens(20_103), step_split, at(10))
+                .with_companion_percent(9.0),
+        )
+        .with_context_window(Some(1_000_000)),
+    );
+    assert!(merge_mod_reading(&runtime, "claude", "s", late_step.clone(), None).unwrap());
+
+    let enriched = read_one(&runtime, "claude", "s").unwrap().context;
+    let tokens = enriched.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading_tokens(), Some(20_103));
+    assert_eq!(tokens.reading_call(), Some(step_split));
+    assert_eq!(tokens.reading_observed_at(), Some(at(20)));
+    assert_eq!(
+        tokens.reading().and_then(ContextReading::companion_percent),
+        Some(2.4)
+    );
+    assert_eq!(tokens.context_window_size, Some(200_000));
+    assert_eq!(enriched.observed_at, at(20));
+
+    assert!(!merge_mod_reading(&runtime, "claude", "s", late_step, None).unwrap());
+}

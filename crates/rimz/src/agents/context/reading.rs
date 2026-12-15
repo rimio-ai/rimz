@@ -466,6 +466,7 @@ pub(super) enum ReadingUpdate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReadingUpdateOutcome {
     Applied,
+    Enriched,
     Unchanged,
     Rejected,
 }
@@ -501,16 +502,27 @@ impl ReadingUpdate {
             Self::Replace(incoming) => {
                 let incoming_at = incoming.observed_at();
                 if effective_fence.is_some_and(|at| incoming_at < at) {
+                    if let Some(enriched) = target
+                        .zip(incoming.call())
+                        .and_then(|(stored, call)| stored.join_matching_call(call))
+                    {
+                        *target = Some(enriched);
+                        return ReadingUpdateOutcome::Enriched;
+                    }
                     return ReadingUpdateOutcome::Rejected;
                 }
+                let resolved = target
+                    .and_then(ContextReading::call)
+                    .and_then(|split| incoming.join_matching_call(split))
+                    .unwrap_or(incoming);
                 let advanced_fence = fence.is_none_or(|at| incoming_at > at);
                 if advanced_fence {
                     *fence = Some(incoming_at);
                 }
-                if *target == Some(incoming) && !advanced_fence {
+                if *target == Some(resolved) && !advanced_fence {
                     return ReadingUpdateOutcome::Unchanged;
                 }
-                *target = Some(incoming);
+                *target = Some(resolved);
                 ReadingUpdateOutcome::Applied
             }
         }

@@ -2726,3 +2726,492 @@ fn context_reading_shape_for_channel_routes_every_channel() {
         ChannelReadingShape::PluginWire
     );
 }
+
+#[test]
+fn reading_update_apply_joins_equal_count_forward_and_enriches_out_of_order() {
+    use reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingUpdate, ReadingUpdateOutcome,
+    };
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let split = CallSplit::new(Some(1_500), Some(500), Some(8_000), Some(400)).unwrap();
+    let other_split = CallSplit::new(Some(2_000), Some(0), Some(8_000), Some(250)).unwrap();
+    let count_only = |tokens: u64, secs: i64| {
+        ContextReading::occupancy_only(
+            Occupancy::tokens(tokens),
+            OccupancyMeasure::CallInput,
+            t(secs),
+        )
+    };
+    let provider_fig = |tokens: u64, secs: i64| {
+        ContextReading::occupancy_only(
+            Occupancy::tokens(tokens),
+            OccupancyMeasure::ProviderFigure,
+            t(secs),
+        )
+    };
+    let percent_only = |pct: f64, secs: i64| {
+        ContextReading::occupancy_only(
+            Occupancy::percent(pct).unwrap(),
+            OccupancyMeasure::CallInput,
+            t(secs),
+        )
+    };
+    let step = |occ: u64, call: CallSplit, secs: i64| {
+        ContextReading::provider_and_call(Occupancy::tokens(occ), call, t(secs))
+    };
+
+    struct Case {
+        name: &'static str,
+        slot: Option<ContextReading>,
+        fence: Option<Timestamp>,
+        update: ReadingUpdate,
+        outcome: ReadingUpdateOutcome,
+        after_slot: Option<ContextReading>,
+        after_fence: Option<Timestamp>,
+    }
+
+    let cases = [
+        Case {
+            name: "forward_join_over_provider_and_call",
+            slot: Some(step(10_000, split, 10).with_companion_percent(5.0)),
+            fence: Some(t(10)),
+            update: ReadingUpdate::Replace(count_only(10_000, 20).with_companion_percent(1.5)),
+            outcome: ReadingUpdateOutcome::Applied,
+            after_slot: Some(step(10_000, split, 20).with_companion_percent(1.5)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "forward_join_over_call",
+            slot: Some(ContextReading::from_call(split, t(10))),
+            fence: Some(t(10)),
+            update: ReadingUpdate::Replace(count_only(10_000, 20)),
+            outcome: ReadingUpdateOutcome::Applied,
+            after_slot: Some(step(10_000, split, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "forward_join_equal_timestamp_unchanged",
+            slot: Some(step(10_000, split, 10)),
+            fence: Some(t(10)),
+            update: ReadingUpdate::Replace(count_only(10_000, 10)),
+            outcome: ReadingUpdateOutcome::Unchanged,
+            after_slot: Some(step(10_000, split, 10)),
+            after_fence: Some(t(10)),
+        },
+        Case {
+            name: "forward_different_count_replaces_whole",
+            slot: Some(step(10_000, split, 10)),
+            fence: Some(t(10)),
+            update: ReadingUpdate::Replace(count_only(12_500, 20)),
+            outcome: ReadingUpdateOutcome::Applied,
+            after_slot: Some(count_only(12_500, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "forward_provider_figure_equal_count_replaces_whole",
+            slot: Some(step(10_000, split, 10)),
+            fence: Some(t(10)),
+            update: ReadingUpdate::Replace(provider_fig(10_000, 20)),
+            outcome: ReadingUpdateOutcome::Applied,
+            after_slot: Some(provider_fig(10_000, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "forward_estimate_equal_count_replaces_whole",
+            slot: Some(step(10_000, split, 10)),
+            fence: Some(t(10)),
+            update: ReadingUpdate::Replace(ContextReading::post_compaction_estimate(
+                Occupancy::tokens(10_000),
+                t(20),
+            )),
+            outcome: ReadingUpdateOutcome::Applied,
+            after_slot: Some(ContextReading::post_compaction_estimate(
+                Occupancy::tokens(10_000),
+                t(20),
+            )),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "forward_percent_only_replaces_whole",
+            slot: Some(step(10_000, split, 10)),
+            fence: Some(t(10)),
+            update: ReadingUpdate::Replace(percent_only(50.0, 20)),
+            outcome: ReadingUpdateOutcome::Applied,
+            after_slot: Some(percent_only(50.0, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "forward_new_split_same_sum_replaces_whole",
+            slot: Some(step(10_000, split, 10)),
+            fence: Some(t(10)),
+            update: ReadingUpdate::Replace(ContextReading::from_call(other_split, t(20))),
+            outcome: ReadingUpdateOutcome::Applied,
+            after_slot: Some(ContextReading::from_call(other_split, t(20))),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_provider_and_call_enriches_count_only",
+            slot: Some(count_only(10_000, 20).with_companion_percent(2.4)),
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(step(10_000, split, 10).with_companion_percent(9.0)),
+            outcome: ReadingUpdateOutcome::Enriched,
+            after_slot: Some(step(10_000, split, 20).with_companion_percent(2.4)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_call_enriches_count_only",
+            slot: Some(count_only(10_000, 20)),
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(ContextReading::from_call(split, t(10))),
+            outcome: ReadingUpdateOutcome::Enriched,
+            after_slot: Some(step(10_000, split, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_different_count_rejected",
+            slot: Some(count_only(12_500, 20)),
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(step(10_000, split, 10)),
+            outcome: ReadingUpdateOutcome::Rejected,
+            after_slot: Some(count_only(12_500, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_stored_provider_figure_rejected",
+            slot: Some(provider_fig(10_000, 20)),
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(step(10_000, split, 10)),
+            outcome: ReadingUpdateOutcome::Rejected,
+            after_slot: Some(provider_fig(10_000, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_stored_estimate_rejected",
+            slot: Some(ContextReading::post_compaction_estimate(
+                Occupancy::tokens(10_000),
+                t(20),
+            )),
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(step(10_000, split, 10)),
+            outcome: ReadingUpdateOutcome::Rejected,
+            after_slot: Some(ContextReading::post_compaction_estimate(
+                Occupancy::tokens(10_000),
+                t(20),
+            )),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_stored_percent_only_rejected",
+            slot: Some(percent_only(50.0, 20)),
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(step(10_000, split, 10)),
+            outcome: ReadingUpdateOutcome::Rejected,
+            after_slot: Some(percent_only(50.0, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_already_split_rejected",
+            slot: Some(step(10_000, split, 20)),
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(step(10_000, other_split, 10)),
+            outcome: ReadingUpdateOutcome::Rejected,
+            after_slot: Some(step(10_000, split, 20)),
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_after_clear_rejected",
+            slot: None,
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(step(10_000, split, 10)),
+            outcome: ReadingUpdateOutcome::Rejected,
+            after_slot: None,
+            after_fence: Some(t(20)),
+        },
+        Case {
+            name: "out_of_order_count_only_rejected",
+            slot: Some(count_only(10_000, 20)),
+            fence: Some(t(20)),
+            update: ReadingUpdate::Replace(count_only(10_000, 10)),
+            outcome: ReadingUpdateOutcome::Rejected,
+            after_slot: Some(count_only(10_000, 20)),
+            after_fence: Some(t(20)),
+        },
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|case| {
+            let mut slot = case.slot;
+            let mut fence = case.fence;
+            let outcome = case.update.apply(&mut slot, &mut fence);
+            (case.name, outcome, slot, fence)
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|case| (case.name, case.outcome, case.after_slot, case.after_fence))
+        .collect();
+    assert_eq!(actual, expected);
+
+    let mut slot = Some(step(10_000, split, 10));
+    let mut fence = Some(t(10));
+    assert_eq!(
+        ReadingUpdate::Replace(count_only(10_000, 20)).apply(&mut slot, &mut fence),
+        ReadingUpdateOutcome::Applied
+    );
+    assert_eq!(slot, Some(step(10_000, split, 20)));
+    assert_eq!(
+        ReadingUpdate::ClearAt(t(30)).apply(&mut slot, &mut fence),
+        ReadingUpdateOutcome::Applied
+    );
+    assert_eq!((slot, fence), (None, Some(t(30))));
+    assert_eq!(
+        ReadingUpdate::Replace(step(10_000, split, 15)).apply(&mut slot, &mut fence),
+        ReadingUpdateOutcome::Rejected
+    );
+    assert_eq!((slot, fence), (None, Some(t(30))));
+}
+
+#[test]
+fn sidecar_writers_land_joined_and_enriched_readings_without_regressing_window_or_reading_time() {
+    use reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingShapeMarker, ReadingUpdate,
+        ReadingUpdateOutcome,
+    };
+    use record::AgentContextRecord;
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let split = CallSplit::new(Some(1_500), Some(500), Some(8_000), Some(400)).unwrap();
+    let count_only = |secs: i64| {
+        ContextReading::occupancy_only(
+            Occupancy::tokens(10_000),
+            OccupancyMeasure::CallInput,
+            t(secs),
+        )
+    };
+    let step =
+        |secs: i64| ContextReading::provider_and_call(Occupancy::tokens(10_000), split, t(secs));
+
+    let mut usage = AgentTokenUsage::from_reading(count_only(20).with_companion_percent(2.4))
+        .with_context_window(Some(200_000));
+    assert_eq!(
+        usage.apply_reading_update(
+            ReadingUpdate::Replace(step(10).with_companion_percent(9.0)),
+            t(20),
+        ),
+        ReadingUpdateOutcome::Enriched
+    );
+    assert_eq!(usage.reading(), Some(step(20).with_companion_percent(2.4)));
+    assert_eq!(usage.reading_observed_at(), Some(t(20)));
+    assert_eq!(usage.context_window_size, Some(200_000));
+
+    let mut push_forward = AgentContextRecord::new(
+        "claude",
+        "sess-push-fwd",
+        AgentContext::new("claude", t(10)),
+    );
+    let mut initial = AgentContext::new("claude", t(10));
+    initial.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(split, t(10)))
+            .with_context_window(Some(200_000)),
+    );
+    assert!(push_forward.apply_context_refresh("claude", "sess-push-fwd", initial, None, false));
+    let mut equal_push = AgentContext::new("claude", t(20));
+    equal_push.tokens = Some(
+        AgentTokenUsage::from_reading(count_only(20).with_companion_percent(1.5))
+            .with_context_window(Some(1_000_000)),
+    );
+    assert!(push_forward.apply_context_refresh("claude", "sess-push-fwd", equal_push, None, false));
+    let tokens = push_forward.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading(), Some(step(20).with_companion_percent(1.5)));
+    assert_eq!(tokens.context_window_size, Some(1_000_000));
+
+    let mut push_enrich = AgentContextRecord::new(
+        "claude",
+        "sess-push-ooo",
+        AgentContext::new("claude", t(20)),
+    );
+    let mut newer_obs = AgentContext::new("claude", t(20));
+    newer_obs.tokens = Some(
+        AgentTokenUsage::from_reading(count_only(20).with_companion_percent(2.4))
+            .with_context_window(Some(200_000)),
+    );
+    assert!(push_enrich.merge_observed("claude", newer_obs, t(20)));
+    let mut older_push = AgentContext::new("claude", t(10));
+    older_push.tokens = Some(
+        AgentTokenUsage::from_reading(ContextReading::from_call(split, t(10)))
+            .with_context_window(Some(1_000_000)),
+    );
+    assert!(push_enrich.apply_context_refresh("claude", "sess-push-ooo", older_push, None, false));
+    let tokens = push_enrich.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.reading(), Some(step(20).with_companion_percent(2.4)));
+    assert_eq!(tokens.reading_observed_at(), Some(t(20)));
+    assert_eq!(tokens.context_window_size, Some(200_000));
+
+    let mut never_read =
+        AgentContextRecord::new("claude", "sess-empty", AgentContext::new("claude", t(10)));
+    never_read.context.tokens = Some(AgentTokenUsage::default().with_context_window(Some(200_000)));
+    assert!(never_read.apply_context_refresh(
+        "claude",
+        "sess-empty",
+        AgentContext::new("claude", t(20)),
+        None,
+        false,
+    ));
+    assert_eq!(never_read.context.tokens, None);
+
+    let spec = crate::agents::spec_by_kind("claude").unwrap();
+    let local_refresh = |tokens: Option<AgentTokenUsage>, replace_mode: bool| LocalContextRefresh {
+        context: LocalContextPatch {
+            tokens: if replace_mode {
+                LocalTokenPatch::ReplaceCurrentPreservingSession(tokens)
+            } else {
+                LocalTokenPatch::PreserveEstablished(tokens)
+            },
+            ..LocalContextPatch::default()
+        },
+        ..LocalContextRefresh::default()
+    };
+    for replace_mode in [false, true] {
+        let mut local_fwd = AgentContextRecord::new(
+            "claude",
+            "sess-local-fwd",
+            AgentContext::new("claude", t(10)),
+        );
+        local_fwd.context.tokens = Some(
+            AgentTokenUsage::from_reading(ContextReading::from_call(split, t(10)))
+                .with_context_window(Some(200_000)),
+        );
+        let incoming = Some(
+            AgentTokenUsage::from_reading(count_only(20)).with_context_window(Some(1_000_000)),
+        );
+        assert!(local_fwd.apply_local_refresh(spec, local_refresh(incoming, replace_mode), t(20)));
+        let tokens = local_fwd.context.tokens.as_ref().unwrap();
+        assert_eq!(
+            tokens.reading(),
+            Some(step(20)),
+            "replace_mode={replace_mode}"
+        );
+        assert_eq!(
+            tokens.reading_shape(),
+            Some(ReadingShapeMarker::ProviderAndCall),
+            "replace_mode={replace_mode}"
+        );
+        assert_eq!(
+            tokens.context_window_size,
+            Some(1_000_000),
+            "replace_mode={replace_mode}"
+        );
+
+        let mut local_ooo = AgentContextRecord::new(
+            "claude",
+            "sess-local-ooo",
+            AgentContext::new("claude", t(20)),
+        );
+        local_ooo.context.tokens = Some(
+            AgentTokenUsage::from_reading(count_only(20).with_companion_percent(2.4))
+                .with_context_window(Some(200_000)),
+        );
+        let stale_incoming = Some(
+            AgentTokenUsage::from_reading(ContextReading::from_call(split, t(10)))
+                .with_context_window(Some(1_000_000)),
+        );
+        assert!(local_ooo.apply_local_refresh(
+            spec,
+            local_refresh(stale_incoming, replace_mode),
+            t(10)
+        ));
+        let tokens = local_ooo.context.tokens.as_ref().unwrap();
+        assert_eq!(
+            tokens.reading(),
+            Some(step(20).with_companion_percent(2.4)),
+            "replace_mode={replace_mode}"
+        );
+        assert_eq!(
+            tokens.reading_observed_at(),
+            Some(t(20)),
+            "replace_mode={replace_mode}"
+        );
+        assert_eq!(
+            tokens.context_window_size,
+            Some(200_000),
+            "replace_mode={replace_mode}"
+        );
+
+        let mut local_absent = AgentContextRecord::new(
+            "claude",
+            "sess-local-absent",
+            AgentContext::new("claude", t(10)),
+        );
+        let stored = ContextReading::from_call(split, t(10));
+        local_absent.context.tokens =
+            Some(AgentTokenUsage::from_reading(stored).with_context_window(Some(200_000)));
+        let window_only = Some(AgentTokenUsage::default().with_context_window(Some(1_000_000)));
+        assert!(local_absent.apply_local_refresh(
+            spec,
+            local_refresh(window_only, replace_mode),
+            t(20)
+        ));
+        let tokens = local_absent.context.tokens.as_ref().unwrap();
+        let expected = if replace_mode {
+            (None, Some(t(20)))
+        } else {
+            (Some(stored), Some(t(10)))
+        };
+        assert_eq!(
+            (tokens.reading(), tokens.reading_observed_at()),
+            expected,
+            "replace_mode={replace_mode}"
+        );
+    }
+}
+
+#[test]
+fn retired_reading_strips_forward_joined_reading() {
+    use reading::{
+        CallSplit, ContextReading, Occupancy, OccupancyMeasure, ReadingUpdate,
+        ReadingUpdateOutcome, RetiredReading, RetiredReadings,
+    };
+
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let split = CallSplit::new(Some(1_500), Some(500), Some(8_000), Some(400)).unwrap();
+    let mut slot = Some(ContextReading::provider_and_call(
+        Occupancy::tokens(10_000),
+        split,
+        t(10),
+    ));
+    let mut fence = Some(t(10));
+    assert_eq!(
+        ReadingUpdate::Replace(ContextReading::occupancy_only(
+            Occupancy::tokens(10_000),
+            OccupancyMeasure::CallInput,
+            t(20),
+        ))
+        .apply(&mut slot, &mut fence),
+        ReadingUpdateOutcome::Applied
+    );
+    let joined = slot.unwrap();
+    assert_eq!(joined.call(), Some(split));
+
+    let retired_both = RetiredReadings::from_one(RetiredReading::from_reading(joined).unwrap());
+    assert_eq!(retired_both.filter_reading(joined), None);
+
+    let retired_occ =
+        RetiredReadings::from_one(RetiredReading::from_occupancy_tokens(10_000).unwrap());
+    assert_eq!(retired_occ.filter_reading(joined), None);
+
+    let retired_call_only = RetiredReadings::from_one(RetiredReading {
+        occupancy_tokens: None,
+        occupancy_pct: None,
+        call: Some(split.to_current_usage()),
+    });
+    assert_eq!(
+        retired_call_only.filter_reading(joined),
+        Some(ContextReading::occupancy_only(
+            Occupancy::tokens(10_000),
+            OccupancyMeasure::ProviderFigure,
+            t(20),
+        ))
+    );
+}
