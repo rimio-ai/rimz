@@ -712,8 +712,15 @@ fn concurrent_records_serialize_under_lock_without_lost_updates() {
             let shared = argv(&["agents", "logs", &format!("@worker-{idx}")]);
             let unique = argv(&["stats", "--worker", &idx.to_string()]);
             barrier.wait();
-            record_under(&home_path, &shared, Some(&format!("@worker-{idx}")), now).unwrap();
-            record_under(&home_path, &unique, None, now).unwrap();
+            record_under_with_timeout(
+                &home_path,
+                &shared,
+                Some(&format!("@worker-{idx}")),
+                now,
+                None,
+            )
+            .unwrap();
+            record_under_with_timeout(&home_path, &unique, None, now, None).unwrap();
         }));
     }
 
