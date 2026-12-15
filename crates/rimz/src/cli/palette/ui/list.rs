@@ -1090,9 +1090,7 @@ fn render_command_picker_list(
         rows.push(CmdPickerRow::Option(idx, opt));
     }
 
-    let selected_idx = state
-        .command_field()
-        .map(|f| f.selected.min(picker.rows.len().saturating_sub(1)));
+    let selected_idx = (!picker.rows.is_empty()).then_some(picker.selected);
     let selected_row = (!picker.rows.is_empty()).then(|| selected_idx.unwrap_or(0) + 1);
     let prev_scroll = state.command_field().map_or(0, |f| f.scroll);
     let mut scroll =
@@ -3148,7 +3146,14 @@ pub(super) fn render_launch_ask(
         label: ask.yes_label(),
         right_tag: None,
     });
-    render_launch_takeover_rows(buf, area, &rows, ask.selected, &mut ask.scroll, theme);
+    render_launch_takeover_rows(
+        buf,
+        area,
+        &rows,
+        ask.selected.index(),
+        &mut ask.scroll,
+        theme,
+    );
 }
 
 pub(super) fn render_launch_refused(
@@ -3183,7 +3188,7 @@ pub(super) fn render_launch_refused(
         buf,
         area,
         &rows,
-        refused.selected,
+        refused.selected_index(),
         &mut refused.scroll,
         theme,
     );
@@ -3217,13 +3222,13 @@ pub(super) fn render_continue_outcome(
         .max()
         .unwrap_or(0)
         .min(24);
-    let selected_row = (!outcome.report.seats.is_empty()).then_some(outcome.selected + 1);
+    let selected_idx = outcome.selected_index();
+    let selected_row = (!outcome.report.seats.is_empty()).then_some(selected_idx + 1);
     let mut scroll =
         PaletteState::clamped_scroll(outcome.scroll, rows.len(), selected_row, viewport_h);
-    if outcome.selected == 0 && selected_row == Some(1) && viewport_h > 1 && scroll == 1 {
+    if selected_idx == 0 && selected_row == Some(1) && viewport_h > 1 && scroll == 1 {
         scroll = 0;
     }
-    let selected_idx = outcome.selected;
     let report = &outcome.report;
     render_viewport_rows(
         buf,

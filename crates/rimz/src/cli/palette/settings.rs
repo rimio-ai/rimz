@@ -253,7 +253,7 @@ pub(super) struct SettingPickerState {
     pub(super) return_mode: Mode,
     pub(super) return_input_mode: InputMode,
     pub(super) filter: String,
-    pub(super) selected: usize,
+    pub(super) selected: Option<QuickValue>,
     pub(super) scroll: usize,
 }
 
@@ -266,9 +266,8 @@ impl SettingPickerState {
     ) -> Self {
         let selected = setting
             .values()
-            .iter()
-            .position(|val| is_current_value(current, val))
-            .unwrap_or(0);
+            .into_iter()
+            .find(|val| is_current_value(current, val));
         Self {
             setting,
             return_mode,
@@ -374,7 +373,11 @@ pub(super) fn build_setting_picker_view(
     let selected = if rows.is_empty() {
         0
     } else {
-        picker.selected.min(rows.len() - 1)
+        picker
+            .selected
+            .as_ref()
+            .and_then(|target| rows.iter().position(|row| row.value == *target))
+            .unwrap_or(0)
     };
     let header_right = if !filter.is_empty() && rows.len() != total_count {
         Some(format!("{} of {total_count}", rows.len()))

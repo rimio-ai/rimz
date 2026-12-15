@@ -1618,6 +1618,12 @@ pub(super) enum SeatOutcomeKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ContinueSeatId {
+    pub(super) seat: String,
+    pub(super) focus_target: ContinueFocusTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ContinueSeatOutcome {
     pub(super) seat: String,
     pub(super) focus_target: ContinueFocusTarget,
@@ -1625,6 +1631,13 @@ pub(super) struct ContinueSeatOutcome {
 }
 
 impl ContinueSeatOutcome {
+    pub(super) fn id(&self) -> ContinueSeatId {
+        ContinueSeatId {
+            seat: self.seat.clone(),
+            focus_target: self.focus_target.clone(),
+        }
+    }
+
     pub(super) fn from_step(step: &ContinueSeatStep, kind: SeatOutcomeKind) -> Self {
         Self {
             seat: step.seat.clone(),

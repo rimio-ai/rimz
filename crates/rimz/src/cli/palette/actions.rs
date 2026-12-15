@@ -172,6 +172,7 @@ pub(super) enum TeamSeatLoadState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CardActionRow {
+    pub(super) kind: TargetActionKind,
     pub(super) label: String,
     pub(super) right: String,
     pub(super) muted: bool,
@@ -1126,10 +1127,21 @@ impl CardActionsState {
         ))
     }
 
+    #[cfg(test)]
+    pub(super) fn select_kind(&mut self, kind: TargetActionKind) -> bool {
+        let actions = self.actions();
+        let Some(pos) = actions.iter().position(|action| action.kind == kind) else {
+            return false;
+        };
+        self.selected = pos;
+        true
+    }
+
     pub(super) fn rows(&self) -> Vec<CardActionRow> {
         self.actions()
             .into_iter()
             .map(|action| CardActionRow {
+                kind: action.kind,
                 label: action.label,
                 right: action.right,
                 muted: action.muted,

@@ -27,11 +27,44 @@ pub(super) struct PromptEditorState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PromptHistoryId {
+    pub(super) at: Timestamp,
+    pub(super) text: String,
+}
+
+impl PromptHistoryId {
+    pub(super) fn from_entry(entry: &PromptEntry) -> Self {
+        Self {
+            at: entry.at,
+            text: entry.text.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PromptHistoryState {
     pub(super) editor: PromptEditorState,
     pub(super) filter: String,
-    pub(super) selected: usize,
+    pub(super) selected: Option<PromptHistoryId>,
     pub(super) scroll: usize,
+}
+
+pub(super) fn resolve_history_selected(
+    entries: &[PromptEntry],
+    matches: &[usize],
+    selected: Option<&PromptHistoryId>,
+) -> usize {
+    let Some(target) = selected else {
+        return 0;
+    };
+    matches
+        .iter()
+        .position(|&entry_idx| {
+            entries
+                .get(entry_idx)
+                .is_some_and(|entry| entry.at == target.at && entry.text == target.text)
+        })
+        .unwrap_or(0)
 }
 
 pub(super) fn matching_history_indices(entries: &[PromptEntry], filter: &str) -> Vec<usize> {
@@ -244,13 +277,9 @@ pub(super) fn render_prompt_history(
         return;
     }
 
-    history.selected = history.selected.min(matches.len() - 1);
-    history.scroll = PaletteState::clamped_scroll(
-        history.scroll,
-        matches.len(),
-        Some(history.selected),
-        rows_h,
-    );
+    let selected_idx = resolve_history_selected(entries, &matches, history.selected.as_ref());
+    history.scroll =
+        PaletteState::clamped_scroll(history.scroll, matches.len(), Some(selected_idx), rows_h);
 
     let content_x = area.x + 3;
     let gutter_x = area.right() - 1;
@@ -259,7 +288,7 @@ pub(super) fn render_prompt_history(
 
     for (vis_idx, &entry_idx) in matches.iter().skip(history.scroll).take(rows_h).enumerate() {
         let abs_idx = history.scroll + vis_idx;
-        let selected = abs_idx == history.selected;
+        let selected = abs_idx == selected_idx;
         let y = area.y + 1 + vis_idx as u16;
         if selected {
             let sel_bg = theme.selection_bg();

@@ -111,7 +111,7 @@ impl FormField {
 pub(super) struct ActiveField {
     pub(super) kind: FormField,
     pub(super) text: String,
-    pub(super) selected: usize,
+    pub(super) selected: Option<PickerChoice>,
     pub(super) scroll: usize,
     pub(super) return_input_mode: InputMode,
     pub(super) touched: bool,
@@ -241,14 +241,27 @@ pub(super) struct PickerContext<'a> {
     pub(super) worktree_classes: &'a HashMap<String, CachedWorktreeClass>,
 }
 
+fn resolve_picker_selected(
+    choices: &[PickerChoice],
+    selected: Option<&PickerChoice>,
+) -> Option<usize> {
+    if choices.is_empty() {
+        return None;
+    }
+    selected
+        .and_then(|target| choices.iter().position(|choice| choice == target))
+        .or(Some(0))
+}
+
 pub(super) fn build_picker_view(ctx: &PickerContext<'_>, active: &ActiveField) -> PickerView {
+    let selected = active.selected.as_ref();
     match active.kind {
-        FormField::Model => build_model_picker(ctx, &active.text, active.selected),
-        FormField::Effort => build_effort_picker(ctx, &active.text, active.selected),
-        FormField::Where => build_where_picker(ctx, &active.text, active.selected),
-        FormField::Open => build_open_picker(ctx, &active.text, active.selected),
-        FormField::Mode => build_mode_picker(ctx, &active.text, active.selected),
-        FormField::Fast => build_fast_picker(ctx, &active.text, active.selected),
+        FormField::Model => build_model_picker(ctx, &active.text, selected),
+        FormField::Effort => build_effort_picker(ctx, &active.text, selected),
+        FormField::Where => build_where_picker(ctx, &active.text, selected),
+        FormField::Open => build_open_picker(ctx, &active.text, selected),
+        FormField::Mode => build_mode_picker(ctx, &active.text, selected),
+        FormField::Fast => build_fast_picker(ctx, &active.text, selected),
         FormField::Name => PickerView {
             rows: vec![
                 PickerDisplayRow::Header {
@@ -310,7 +323,11 @@ fn tier_group_header(group_idx: usize) -> &'static str {
     }
 }
 
-fn build_model_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+fn build_model_picker(
+    ctx: &PickerContext<'_>,
+    filter: &str,
+    selected_in: Option<&PickerChoice>,
+) -> PickerView {
     let catalog = &ctx.setup.catalog;
     let Some(profile) = ctx.selected_row.profile() else {
         return PickerView {
@@ -495,7 +512,7 @@ fn build_model_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
         });
     }
 
-    let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
+    let selected = resolve_picker_selected(&choices, selected_in);
     let details_extra = selected
         .and_then(|idx| choices.get(idx))
         .map(|choice| model_facts_lines(catalog, profile, choice))
@@ -595,7 +612,11 @@ fn model_facts_lines(
     }
 }
 
-fn build_effort_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+fn build_effort_picker(
+    ctx: &PickerContext<'_>,
+    filter: &str,
+    selected_in: Option<&PickerChoice>,
+) -> PickerView {
     let model_label = if ctx.summary.effective_model_label.is_empty() {
         "model"
     } else {
@@ -682,7 +703,7 @@ fn build_effort_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize
     }
 
     let empty_message = choices.is_empty().then_some("no matching effort");
-    let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
+    let selected = resolve_picker_selected(&choices, selected_in);
     let details_extra = if authoritative {
         vec![format!("levels checked by RimZ for {model_label}")]
     } else {
@@ -772,7 +793,11 @@ fn is_checked_where(ctx: &PickerContext<'_>, choice: &PickerChoice) -> bool {
     }
 }
 
-fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+fn build_where_picker(
+    ctx: &PickerContext<'_>,
+    filter: &str,
+    selected_in: Option<&PickerChoice>,
+) -> PickerView {
     if let SelectedNewRow::Team(team) = ctx.selected_row {
         return build_team_where_picker(ctx, team, filter, selected_in);
     }
@@ -1188,7 +1213,7 @@ fn build_where_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize)
         }
     }
 
-    let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
+    let selected = resolve_picker_selected(&choices, selected_in);
     let empty_message = (choices.is_empty() && !invalid_where_name).then_some("no matching place");
 
     PickerView {
@@ -1247,7 +1272,7 @@ fn build_team_where_picker(
     ctx: &PickerContext<'_>,
     team: &Team,
     filter: &str,
-    selected_in: usize,
+    selected_in: Option<&PickerChoice>,
 ) -> PickerView {
     let trees = ctx.setup.trees.as_deref().unwrap_or_default();
     let root_name = root_checkout_name(&ctx.setup.root);
@@ -1603,7 +1628,7 @@ fn build_team_where_picker(
         }
     }
 
-    let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
+    let selected = resolve_picker_selected(&choices, selected_in);
     let empty_message = (choices.is_empty() && !invalid_where_name).then_some("no matching place");
 
     PickerView {
@@ -1618,7 +1643,11 @@ fn build_team_where_picker(
     }
 }
 
-fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+fn build_open_picker(
+    ctx: &PickerContext<'_>,
+    filter: &str,
+    selected_in: Option<&PickerChoice>,
+) -> PickerView {
     let is_team = matches!(ctx.selected_row, SelectedNewRow::Team(_));
     let items = if is_team {
         [
@@ -1704,7 +1733,7 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
         rows.push(PickerDisplayRow::Info(info));
     }
 
-    let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
+    let selected = resolve_picker_selected(&choices, selected_in);
     let empty_message = (choices.is_empty() && !has_info_row).then_some("no matching option");
 
     PickerView {
@@ -1719,7 +1748,11 @@ fn build_open_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
     }
 }
 
-fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+fn build_mode_picker(
+    ctx: &PickerContext<'_>,
+    filter: &str,
+    selected_in: Option<&PickerChoice>,
+) -> PickerView {
     let show_default = ctx
         .selected_row
         .row_key()
@@ -1778,7 +1811,7 @@ fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
         });
     }
 
-    let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
+    let selected = resolve_picker_selected(&choices, selected_in);
     let empty_message = choices.is_empty().then_some("no matching option");
 
     PickerView {
@@ -1793,7 +1826,11 @@ fn build_mode_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
     }
 }
 
-fn build_fast_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) -> PickerView {
+fn build_fast_picker(
+    ctx: &PickerContext<'_>,
+    filter: &str,
+    selected_in: Option<&PickerChoice>,
+) -> PickerView {
     let show_default = ctx.summary.query_slots.overrides_model
         || ctx
             .selected_row
@@ -1845,7 +1882,7 @@ fn build_fast_picker(ctx: &PickerContext<'_>, filter: &str, selected_in: usize) 
         });
     }
 
-    let selected = (!choices.is_empty()).then(|| selected_in.min(choices.len() - 1));
+    let selected = resolve_picker_selected(&choices, selected_in);
     let empty_message = choices.is_empty().then_some("no matching option");
 
     PickerView {

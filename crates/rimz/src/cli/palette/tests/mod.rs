@@ -1,4 +1,5 @@
 pub(crate) mod fixtures;
+mod mouse;
 mod snapshots;
 
 use clap::Parser;
@@ -11579,7 +11580,7 @@ fn picker_choices_across_row_kinds_and_draft_states_parse_ready_and_preview_ok()
                         open_picker(&mut state, &base_query, field);
                     }
                     if let Some(active) = state.field.as_mut() {
-                        active.selected = choice_idx;
+                        active.selected = Some(choices[choice_idx].clone());
                         active.touched = true;
                     }
                     state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
@@ -14718,12 +14719,15 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
         (KeyCode::Char('n'), KeyModifiers::CONTROL),
     ] {
         state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
-        assert_eq!(state.launch_ask().expect("ask").selected, 0);
+        assert_eq!(
+            state.launch_ask().expect("ask").selected,
+            AskChoice::Decline
+        );
         assert_eq!(
             state.handle_key(down_code, down_mods, 10),
             KeyOutcome::Continue
         );
-        assert_eq!(state.launch_ask().expect("ask").selected, 1);
+        assert_eq!(state.launch_ask().expect("ask").selected, AskChoice::Accept);
     }
     for (up_code, up_mods) in [
         (KeyCode::Up, KeyModifiers::NONE),
@@ -14732,9 +14736,12 @@ fn launch_ask_navigation_yes_no_and_rendering_at_large_and_small() {
         (KeyCode::Char('p'), KeyModifiers::CONTROL),
     ] {
         state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
-        assert_eq!(state.launch_ask().expect("ask").selected, 1);
+        assert_eq!(state.launch_ask().expect("ask").selected, AskChoice::Accept);
         assert_eq!(state.handle_key(up_code, up_mods, 10), KeyOutcome::Continue);
-        assert_eq!(state.launch_ask().expect("ask").selected, 0);
+        assert_eq!(
+            state.launch_ask().expect("ask").selected,
+            AskChoice::Decline
+        );
     }
 
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
@@ -34504,7 +34511,11 @@ fn commands_form_picking_default_option_keeps_command_line_mode() {
             "window".to_owned()
         ))
     );
-    while state.command_field().is_some_and(|f| f.selected > 0) {
+    while state
+        .resolve_command_view(&state.entries())
+        .2
+        .is_some_and(|v| v.selected > 0)
+    {
         state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
     }
     state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
