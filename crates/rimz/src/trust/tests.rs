@@ -4582,6 +4582,184 @@ fn workflow_task_targeting_refused_repo_workflow_reports_repo_origin_over_home_n
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn agent_tasks_targeting_embedded_profiles_of_refused_repo_workflow_do_not_resolve_home_namesake() {
+    use std::os::unix::fs::symlink;
+
+    let outer = tempdir().expect("outer");
+    let project = outer.path().join("project");
+    let home = outer.path().join("home");
+    let outside_js = outer.path().join("outside.js");
+    std::fs::create_dir_all(&project).expect("mkdir project");
+    std::fs::create_dir_all(&home).expect("mkdir home");
+    std::fs::write(&outside_js, "export default () => 'outside';\n").expect("write outside");
+
+    for name in ["ship", "home_only"] {
+        let dir = home.join("workflows").join(name);
+        std::fs::create_dir_all(dir.join("agents")).expect("mkdir home workflow agents");
+        std::fs::create_dir_all(dir.join("subagents")).expect("mkdir home workflow subagents");
+        std::fs::write(dir.join("workflow.js"), "export default () => 1;\n")
+            .expect("write home workflow");
+        std::fs::write(
+            dir.join("agents/triager.md"),
+            "---\ndescription: Home triager\nharness: codex\nmode: yolo\n---\nHome triager.\n",
+        )
+        .expect("write home workflow agent");
+        std::fs::write(
+            dir.join("subagents/scout.md"),
+            "---\ndescription: Home scout\nharness: codex\nmode: yolo\n---\nHome scout.\n",
+        )
+        .expect("write home workflow subagent");
+    }
+
+    let repo_ship = project.join(".rimz/workflows/ship");
+    std::fs::create_dir_all(&repo_ship).expect("mkdir repo ship");
+    symlink(&outside_js, repo_ship.join("workflow.js")).expect("escaping workflow.js");
+
+    write_definition_file(
+        &project,
+        "config.toml",
+        concat!(
+            "[tasks.shadowed_agent]\n",
+            "cron = '0 * * * *'\n",
+            "kind = 'agent'\n",
+            "target = 'ship~triager'\n",
+            "\n",
+            "[tasks.shadowed_subagent]\n",
+            "cron = '0 * * * *'\n",
+            "kind = 'agent'\n",
+            "target = 'ship~scout'\n",
+            "args = ['--subagent-profile']\n",
+            "\n",
+            "[tasks.home_agent]\n",
+            "cron = '0 * * * *'\n",
+            "kind = 'agent'\n",
+            "target = 'home_only~triager'\n",
+            "\n",
+            "[tasks.home_subagent]\n",
+            "cron = '0 * * * *'\n",
+            "kind = 'agent'\n",
+            "target = 'home_only~scout'\n",
+            "args = ['--subagent-profile']\n",
+        ),
+    );
+
+    let machine = crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home)
+        .expect("load machine config");
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home)
+        .expect("load effective config");
+    assert!(!effective.profiles.0.contains_key("ship~triager"));
+    assert!(!effective.subagent_profiles.0.contains_key("ship~scout"));
+    assert!(effective.profiles.0.contains_key("home_only~triager"));
+    assert!(
+        effective
+            .subagent_profiles
+            .0
+            .contains_key("home_only~scout")
+    );
+
+    let classify = |items: &[ItemReport], name: &str| {
+        let id = ItemId::new(ItemKind::Task, name);
+        let item = items
+            .iter()
+            .find(|item| item.id == id)
+            .unwrap_or_else(|| panic!("missing task item {name} in {items:?}"));
+        match &item.privilege {
+            Some(ItemPrivilege::Task(priv_)) => {
+                let seats: Vec<(Option<&str>, &str, &str)> = priv_
+                    .seats
+                    .iter()
+                    .map(|seat| {
+                        (
+                            seat.profile.as_deref(),
+                            seat.privilege.agent_kind.as_str(),
+                            seat.privilege.mode.as_str(),
+                        )
+                    })
+                    .collect();
+                format!("resolved:{seats:?}")
+            }
+            Some(ItemPrivilege::Uncomputed { reason }) => {
+                let first_line = reason.lines().next().unwrap_or("");
+                format!("uncomputed:{first_line}")
+            }
+            other => panic!("unexpected privilege for {name}: {other:?}"),
+        }
+    };
+
+    let status = status_with_roots(&project, &home).expect("status");
+    let granted = grant_with_roots(&project, &home).expect("grant");
+
+    assert_eq!(
+        vec![
+            (
+                "status_shadowed_agent",
+                classify(&status.items, "shadowed_agent"),
+            ),
+            (
+                "status_shadowed_subagent",
+                classify(&status.items, "shadowed_subagent"),
+            ),
+            ("status_home_agent", classify(&status.items, "home_agent")),
+            (
+                "status_home_subagent",
+                classify(&status.items, "home_subagent"),
+            ),
+            (
+                "grant_shadowed_agent",
+                classify(&granted.granted_items, "shadowed_agent"),
+            ),
+            (
+                "grant_shadowed_subagent",
+                classify(&granted.granted_items, "shadowed_subagent"),
+            ),
+            (
+                "grant_home_agent",
+                classify(&granted.granted_items, "home_agent"),
+            ),
+            (
+                "grant_home_subagent",
+                classify(&granted.granted_items, "home_subagent"),
+            ),
+        ],
+        vec![
+            (
+                "status_shadowed_agent",
+                "uncomputed:no team, profile, or command named `ship~triager`".to_owned(),
+            ),
+            (
+                "status_shadowed_subagent",
+                "uncomputed:no team, profile, or command named `ship~scout`".to_owned(),
+            ),
+            (
+                "status_home_agent",
+                "resolved:[(Some(\"home_only~triager\"), \"codex\", \"yolo\")]".to_owned(),
+            ),
+            (
+                "status_home_subagent",
+                "resolved:[(Some(\"home_only~scout\"), \"codex\", \"yolo\")]".to_owned(),
+            ),
+            (
+                "grant_shadowed_agent",
+                "uncomputed:no team, profile, or command named `ship~triager`".to_owned(),
+            ),
+            (
+                "grant_shadowed_subagent",
+                "uncomputed:no team, profile, or command named `ship~scout`".to_owned(),
+            ),
+            (
+                "grant_home_agent",
+                "resolved:[(Some(\"home_only~triager\"), \"codex\", \"yolo\")]".to_owned(),
+            ),
+            (
+                "grant_home_subagent",
+                "resolved:[(Some(\"home_only~scout\"), \"codex\", \"yolo\")]".to_owned(),
+            ),
+        ]
+    );
+}
+
 #[test]
 fn held_item_refusal_unreadable_without_reason_still_names_readability_remedy() {
     let direct = HeldItemRefusal::direct(
