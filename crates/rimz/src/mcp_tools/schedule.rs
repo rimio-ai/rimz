@@ -293,7 +293,7 @@ fn book_as(
         root: root.clone(),
         repeat: args.repeat,
         booked_by: booked_by.clone(),
-        booked_tier,
+        booked_tier: booked_tier.filter(|_| launch.kind != LaunchKind::Shell),
         ..TaskEntry::default()
     };
     set_trigger(&mut entry, args, machine)?;

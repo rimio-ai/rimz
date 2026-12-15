@@ -4191,3 +4191,129 @@ fn workflow_room_book_writes_booked_tier_for_machine_scopes_and_validates_by_tie
         );
     }
 }
+
+#[test]
+fn workflow_room_book_omits_booked_tier_on_shell_rows() {
+    if crate::harness::schedule::test_homes::reexec_with_private_homes(
+        "launcher::workflow_host::tests::workflow_room_book_omits_booked_tier_on_shell_rows",
+    ) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let state = StatePaths::for_project_root(&project).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let _store = Store::open(state.clone(), runtime).unwrap();
+    let ws_record = crate::workspace::record::WorkspaceRecord {
+        layout: crate::disk::paths::WORKSPACE_LAYOUT,
+        workspace_id: state.workspace_id.clone(),
+        project_root: project.clone(),
+        worktree_root: Some(project.clone()),
+        session_name: "test-session".to_owned(),
+        root_class: crate::workspace::RootClass::Repo,
+        rimz_bin: None,
+        rimz_build: None,
+        host_pid_ns: None,
+        pins: Default::default(),
+        remote_control_off: Default::default(),
+        agent_shell: None,
+        terminal_path: None,
+        skipped: Vec::new(),
+        updated_at: Timestamp::now(),
+    };
+    crate::workspace::record::write(&state, &ws_record).unwrap();
+    let home = crate::disk::paths::rimz_home();
+
+    let run_id = WorkflowRunId::new();
+    let run_paths = state.workflow_run(&run_id);
+    std::fs::create_dir_all(&run_paths.home).unwrap();
+    let record = Record::sample(run_id.clone(), &project);
+    std::fs::write(&run_paths.record, serde_json::to_vec(&record).unwrap()).unwrap();
+    let room = WorkflowRoom::new(&state, &run_id);
+
+    let wf_machine = machine_scope("owner");
+    let path_under_machine = StepScope::PathUnder {
+        name: "owner".to_owned(),
+        tier: WorkflowTier::Machine,
+    };
+
+    for (scope, prefix) in [(&wf_machine, "m-wf"), (&path_under_machine, "m-path")] {
+        let standing_shell = serde_json::json!({
+            "name": format!("{prefix}-shell-standing"),
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "shell",
+            "arguments": { "command": "true" },
+        });
+        room.book(&run_id, &standing_shell, &project, scope)
+            .unwrap();
+
+        let ephemeral_shell = serde_json::json!({
+            "name": format!("{prefix}-shell-once"),
+            "trigger": "at",
+            "value": "5m",
+            "tool": "shell",
+            "arguments": { "command": "true" },
+        });
+        room.book(&run_id, &ephemeral_shell, &project, scope)
+            .unwrap();
+    }
+
+    let loop_toml = std::fs::read_to_string(home.join("loop.toml")).unwrap();
+    assert!(!loop_toml.contains("booked-tier"), "{loop_toml}");
+    let instances_raw =
+        std::fs::read_to_string(state.root.join("records/loop-instances.json")).unwrap();
+    assert!(!instances_raw.contains("booked-tier"), "{instances_raw}");
+
+    let catalog = crate::harness::schedule::catalog::TaskCatalog::load(Some(&project)).unwrap();
+    for name in [
+        "m-wf-shell-standing",
+        "m-wf-shell-once",
+        "m-path-shell-standing",
+        "m-path-shell-once",
+    ] {
+        assert_eq!(catalog.visible()[name].entry().booked_tier, None, "{name}");
+    }
+
+    let task = catalog.visible()["m-wf-shell-standing"].clone();
+    let mut fire = crate::harness::schedule::runner::TaskFire::new(
+        "m-wf-shell-standing",
+        task,
+        &catalog,
+        crate::harness::schedule::run_log::LoopRunMode::Manual,
+        Timestamp::now(),
+        std::sync::Arc::new(crate::config::MachineConfig::default()),
+        None,
+        std::time::Instant::now(),
+    )
+    .unwrap();
+    let mut captured_starter = None;
+    let plan = fire
+        .prepare(
+            &mut |_| Ok(()),
+            &mut |cmd| {
+                captured_starter = Some(cmd.starter.clone());
+                Ok(WorkflowRunId::new())
+            },
+            &mut |_, _, _| {},
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            plan,
+            crate::harness::schedule::runner::TaskFirePlan::Done(_)
+        ),
+        "{plan:?}"
+    );
+    assert!(
+        matches!(
+            captured_starter,
+            Some(crate::store::workflow_run::Starter::Task {
+                booked_tier: None,
+                ..
+            })
+        ),
+        "{captured_starter:?}"
+    );
+}
