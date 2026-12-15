@@ -840,7 +840,7 @@ fn resolve_fork_seat(
             selection_harness,
             default_mode: ctx.base_posture.launch.mode,
             check_subagent_spec: true,
-            availability: Some((&facts.availability, Some(ctx.login.name()))),
+            availability: None,
             machine: ctx.machine,
             effective: &effective,
         },
