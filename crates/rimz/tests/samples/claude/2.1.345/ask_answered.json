@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; the AskUserQuestion dialog was answered in the pane with its first option (Tabs), and the turn then ended on its own. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T18:07:22Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "b7df771009ef37ff",
+  "trim_stamp": "de8427e6102c0a49",
   "steps": [
     {
       "kind": "input",
@@ -207,9 +207,7 @@
               "output_tokens": 5,
               "cache_creation_input_tokens": 12551,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -496,9 +494,7 @@
               "output_tokens": 227,
               "cache_creation_input_tokens": 12551,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -632,9 +628,7 @@
               "output_tokens": 13,
               "cache_creation_input_tokens": 296,
               "cache_read_input_tokens": 31687
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -702,9 +696,7 @@
               "output_tokens": 13,
               "cache_creation_input_tokens": 296,
               "cache_read_input_tokens": 31687
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,

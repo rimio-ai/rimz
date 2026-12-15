@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; two-turn session creating and hitting prompt cache with mid-turn tool_after telemetry and 2.5.1 SQLite history; free model has zero stored and catalog cost so dollar witnesses stay untested).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "ebe0e15f8ba77598",
+  "trim_stamp": "8efcf441ad42daa0",
   "steps": [
     {
       "kind": "input",
@@ -118,7 +118,6 @@
           "output_tokens": 11,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5005,
           "is_error": false
         }
       }
@@ -144,7 +143,6 @@
           "output_tokens": 11,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5005,
           "prompt": "Read README.md again using the read tool and reply with only its line count."
         }
       }
@@ -170,7 +168,6 @@
           "output_tokens": 11,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5005,
           "tool_name": "read",
           "is_error": false,
           "reads_reply": true
@@ -375,7 +372,6 @@
           "output_tokens": 4,
           "cache_read_input_tokens": 4992,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5124,
           "is_error": false
         }
       }

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-native-requests, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; asker subagent invoked the question tool and held at the prompt in opencode.db while index.ts dropped child form.created; parent idle status, listed_asks, and post-ask child status/phase are omitted so asks.child_question_ask_id stays untested without asserting a misread).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "7ed11f14cd13557b",
+  "trim_stamp": "fd6586bba5cf9fcb",
   "steps": [
     {
       "kind": "input",
@@ -129,7 +129,6 @@
           "output_tokens": 34,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5250,
           "is_error": false
         }
       }

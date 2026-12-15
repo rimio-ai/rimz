@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; the Write permission dialog was approved in the pane with its first option (Yes), and the turn then ended on its own. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T18:08:37Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "f784e5740804246b",
+  "trim_stamp": "5d978cf6b5037e7a",
   "steps": [
     {
       "kind": "input",
@@ -350,9 +350,7 @@
               "output_tokens": 94,
               "cache_creation_input_tokens": 9624,
               "cache_read_input_tokens": 22044
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -519,9 +517,7 @@
               "output_tokens": 41,
               "cache_creation_input_tokens": 171,
               "cache_read_input_tokens": 31668
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -589,9 +585,7 @@
               "output_tokens": 41,
               "cache_creation_input_tokens": 171,
               "cache_read_input_tokens": 31668
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,

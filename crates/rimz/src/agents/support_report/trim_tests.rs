@@ -1335,6 +1335,7 @@ const KEEP_RULES: &[KeepRule] = &[
     keep_exact("pi", KeepChannel::Hook, &["model_provider"]),
     keep_exact("pi", KeepChannel::Hook, &["model"]),
     keep_exact("pi", KeepChannel::Hook, &["cwd"]),
+    keep_exact("pi", KeepChannel::Hook, &["total_tokens"]),
     keep_exact("pi", KeepChannel::FileSuffix("auth.json"), &["*", "type"]),
 ];
 

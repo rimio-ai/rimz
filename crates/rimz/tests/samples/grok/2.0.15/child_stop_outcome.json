@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#event-catalog, #turn-end-reports-and-notifications); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, auto mode; two foreground subagents in one session: general-purpose completes via SubagentStop while project agent bad-child on claude-haiku-5-5 fails via child StopFailure error=rate_limit).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "6062ed5ccd3fec55",
+  "trim_stamp": "1bb13522c40a7f9d",
   "steps": [
     {
       "kind": "input",
@@ -330,9 +330,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 16879,
-            "context_window_size": 256000,
-            "remaining_percentage": 93,
-            "used_percentage": 7
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -442,9 +440,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 17156,
-            "context_window_size": 256000,
-            "remaining_percentage": 93,
-            "used_percentage": 7
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -468,9 +464,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 17156,
-            "context_window_size": 256000,
-            "remaining_percentage": 93,
-            "used_percentage": 7
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

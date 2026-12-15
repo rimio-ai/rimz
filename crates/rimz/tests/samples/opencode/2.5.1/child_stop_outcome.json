@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; two subagents in one session: explore finishing cleanly and broken failing with provider.no-route).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "b668530925046b3d",
+  "trim_stamp": "30e122420fd11d00",
   "steps": [
     {
       "kind": "input",
@@ -210,7 +210,6 @@
           "output_tokens": 44,
           "cache_read_input_tokens": 1792,
           "cache_write_input_tokens": 0,
-          "total_tokens": 1990,
           "parent_session_id": "ses_sample_1",
           "is_error": false
         }
@@ -273,7 +272,6 @@
           "output_tokens": 76,
           "cache_read_input_tokens": 5376,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5771,
           "is_error": false
         }
       }

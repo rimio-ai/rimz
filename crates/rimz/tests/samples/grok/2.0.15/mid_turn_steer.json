@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#common-input-envelope, #event-catalog, #terminal-control-keys, #stdin-json-payload); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, bypassPermissions mode; running shell turn steered mid-turn via Enter/send_now delivering second UserPromptSubmit before Stop; statusline deduplicated to state transitions).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "30a48c29e9a119ae",
+  "trim_stamp": "a07fe15d162b73c2",
   "steps": [
     {
       "kind": "input",
@@ -206,9 +206,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15351,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -241,9 +239,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15550,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -295,9 +291,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15550,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

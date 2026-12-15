@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl, #launch-flags); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default; one turn, then /branch: SessionEnd reason resume closes the first session and SessionStart source fork opens a second session id in the same pane, whose transcript repeats the first turn's rows with their message and request ids before its own turn. Both transcripts are staged. The sample holds the whole session through SessionEnd. A SubagentStop hook with an empty agent_type follows the Stop of the turn in the fork: it names an agent transcript file that never reached the disk, so no step stages that file. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T16:25:16Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "d03ada91d8d2454f",
+  "trim_stamp": "eff539348a7de291",
   "steps": [
     {
       "kind": "input",
@@ -278,9 +278,7 @@
               "output_tokens": 3,
               "cache_creation_input_tokens": 12517,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -324,9 +322,7 @@
               "output_tokens": 3,
               "cache_creation_input_tokens": 12517,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -450,9 +446,7 @@
               "output_tokens": 3,
               "cache_creation_input_tokens": 12517,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -604,9 +598,7 @@
               "output_tokens": 3,
               "cache_creation_input_tokens": 9608,
               "cache_read_input_tokens": 22516
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -699,9 +691,7 @@
               "output_tokens": 3,
               "cache_creation_input_tokens": 9608,
               "cache_read_input_tokens": 22516
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,

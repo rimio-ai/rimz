@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low with compaction.buffer=192000; reader subagent read large.txt and completed auto-compaction in opencode.db while parent did not compact; index.ts dropped child session.compaction.* events so child compaction_count is omitted and subagents.child_compacting_isolated and subagents.child_compaction_count stay untested).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "731f7f7dead028c0",
+  "trim_stamp": "6c501cca38848380",
   "steps": [
     {
       "kind": "input",
@@ -149,7 +149,6 @@
           "output_tokens": 57,
           "cache_read_input_tokens": 4992,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5358,
           "is_error": false
         }
       }
@@ -173,7 +172,6 @@
           "output_tokens": 4,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5175,
           "parent_session_id": "ses_sample_1",
           "is_error": false
         }
@@ -201,7 +199,6 @@
           "output_tokens": 28,
           "cache_read_input_tokens": 5248,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5436,
           "is_error": false
         }
       }

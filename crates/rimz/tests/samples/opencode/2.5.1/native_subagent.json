@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; explore subagent spawned asynchronously via subagent tool emitting SubagentStart and SubagentStop with child tokens).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "7ecefe8b6d8a325b",
+  "trim_stamp": "8978594e7902ed93",
   "steps": [
     {
       "kind": "input",
@@ -147,7 +147,6 @@
           "output_tokens": 30,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5188,
           "is_error": false
         }
       }
@@ -171,7 +170,6 @@
           "output_tokens": 29,
           "cache_read_input_tokens": 1792,
           "cache_write_input_tokens": 0,
-          "total_tokens": 1995,
           "parent_session_id": "ses_sample_1",
           "is_error": false
         }
@@ -251,7 +249,6 @@
           "output_tokens": 17,
           "cache_read_input_tokens": 5120,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5279,
           "is_error": false
         }
       }

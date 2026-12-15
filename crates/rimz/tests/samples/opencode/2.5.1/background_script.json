@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low with OPENCODE_FLAGS=full_codemode; execute script ran sleep 32 past the 30 s display threshold before pausing on shell permission_ask for echo script-gated, approved, then completed with tool_after for shell and execute; index.ts omits script-start and script-yielding signals).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "ec3fca1e315e4b2f",
+  "trim_stamp": "3aad0064873242ee",
   "steps": [
     {
       "kind": "input",
@@ -248,7 +248,6 @@
           "output_tokens": 4,
           "cache_read_input_tokens": 4480,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4688,
           "is_error": false
         }
       }

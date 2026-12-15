@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low with agents.build.steps=2; step 1 reads a.txt, step 2 injects MAX_STEPS_PROMPT and ends via session.execution.succeeded -> session_idle is_error=false without reading b.txt; status at limit-end idle is omitted to avoid asserting success misread).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "62eebce237d4709b",
+  "trim_stamp": "9dcecfd4a0916cae",
   "steps": [
     {
       "kind": "input",
@@ -119,7 +119,6 @@
           "output_tokens": 215,
           "cache_read_input_tokens": 1536,
           "cache_write_input_tokens": 0,
-          "total_tokens": 2125,
           "is_error": false
         }
       }

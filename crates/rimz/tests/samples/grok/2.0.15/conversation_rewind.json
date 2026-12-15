@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#unified-session-storage, #usagejson-and-grok-usage-session-id, #transcripts-agent-transcripts, #key-slash-commands); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode, Turn 1 then Turn 2 then /rewind firing no hook and lowering statusline context_tokens back to Turn 1's 15174, followed by Turn 3 on the same session ID rewriting the transcript to [Turn 1, Turn 3] while usage.json retains all 3 turns; Turn 2's overwritten transcript rows are not fabricated).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "ce4e122b20fc2781",
+  "trim_stamp": "d9e2f4773d71786f",
   "steps": [
     {
       "kind": "input",
@@ -113,9 +113,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15174,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -168,9 +166,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15174,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -194,9 +190,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15174,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -239,9 +233,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15174,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -274,9 +266,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15324,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -321,9 +311,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15324,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -356,9 +344,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15324,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -382,9 +368,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15174,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -427,9 +411,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15174,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -462,9 +444,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15244,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -509,9 +489,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15244,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

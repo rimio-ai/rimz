@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#event-catalog, #stdin-json-payload, #usagejson-and-grok-usage-session-id, #sidecar-files-and-sessionsqlite, #transcripts-agent-transcripts); Grok Build 2.0.15 live capture dated 2026-12-12 (two-turn session on grok-4.6, effort low, default mode; statusline deduplicated to state transitions, session.sqlite sanitized to ItemTable).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "1fb74a18795cba7d",
+  "trim_stamp": "fa018f1c65217b63",
   "steps": [
     {
       "kind": "input",
@@ -207,9 +207,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15288,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -252,9 +250,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15288,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -325,9 +321,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15448,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -351,9 +345,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15448,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

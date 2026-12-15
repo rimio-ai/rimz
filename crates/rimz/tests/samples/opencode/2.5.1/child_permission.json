@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-native-requests, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; worker subagent triggered a shell permission prompt and held in opencode.db while index.ts dropped child permission.asked; parent idle status, listed_asks, and post-ask child status/phase are omitted so asks.child_permission_attributed stays untested without asserting a misread).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "27df7459140c732c",
+  "trim_stamp": "d574b6e527a2897a",
   "steps": [
     {
       "kind": "input",
@@ -148,7 +148,6 @@
           "output_tokens": 28,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5223,
           "is_error": false
         }
       }

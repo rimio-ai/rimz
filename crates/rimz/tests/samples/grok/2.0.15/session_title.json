@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#metajson, #stdin-json-payload, #key-slash-commands); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode, Turn 1 then /rename Sample Custom Title updating meta.json title, grok-manual-title, and statusline session_name).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "8dfd19229f351721",
+  "trim_stamp": "60794d2b827e2d71",
   "steps": [
     {
       "kind": "input",
@@ -145,9 +145,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15211,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -201,9 +199,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15211,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -235,9 +231,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15211,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #observed-event-sequences, #schema, #field-reference, #transcript-jsonl); captured 2026-12-12 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default --allowedTools \"Bash(bash loop.sh)\"; one turn runs a twenty-second shell script with the Bash tool, and the side question /btw What is two plus two? is typed while the tool runs. Its answer (Four.) shows in an overlay over the running turn, and its only hook is one SubagentStop with an empty agent_type, an agent_id, the running turn's prompt_id and the answer as last_assistant_message, 2.1 s after the PreToolUse and 18.1 s before the PostToolUse; no SessionStart, UserPromptSubmit, SubagentStart, Stop, statusline frame or mod report comes with it, and the transcript gains no row of a kept type for it. The turn then ends on its own; the overlay was closed with Escape after the Stop. The sample holds the whole session through SessionEnd. A second SubagentStop hook with an empty agent_type follows the Stop. Each SubagentStop names an agent transcript file that never reached the disk, so no step stages that file. Captured with the RimZ mod 1.2.0 that `rimz hooks install claude` writes (docs/internals/agents/adapter_claude.md#rimz-mod-reports), loaded through CLAUDE_CODE_PLUGIN_DIRS. Holds every installed hook event, statusline frame and RimZ mod report of the capture in receive order; a mod report is the envelope the mod sent to `rimz mod feed`. Statusline frames leave out the rate_limits key and mod reports the usage.rateLimits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message, request and agent ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-12T05:53:32Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "d2f0b01dafafdc60",
+  "trim_stamp": "874c30d9b20cb521",
   "steps": [
     {
       "kind": "input",
@@ -206,8 +206,7 @@
           "usage": {
             "context": {
               "tokens": 31668,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00286886
@@ -302,9 +301,7 @@
               "output_tokens": 81,
               "cache_creation_input_tokens": 12530,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -405,8 +402,7 @@
           "usage": {
             "context": {
               "tokens": 31668,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00324972
@@ -446,8 +442,7 @@
           "usage": {
             "context": {
               "tokens": 31780,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00357571
@@ -508,8 +503,7 @@
           "usage": {
             "context": {
               "tokens": 31780,
-              "window": 1000000,
-              "percent": 3
+              "window": 1000000
             },
             "cost": {
               "usd": 0.00357571
@@ -598,9 +592,7 @@
               "output_tokens": 5,
               "cache_creation_input_tokens": 29,
               "cache_read_input_tokens": 31749
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -673,9 +665,7 @@
               "output_tokens": 5,
               "cache_creation_input_tokens": 29,
               "cache_read_input_tokens": 31749
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,

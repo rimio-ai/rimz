@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/grok-reference.md (#unified-session-storage, #event-catalog, #stdin-json-payload); Grok Build 2.0.15 live capture dated 2026-12-12 (grok-4.6, effort low, default mode, Turn 1 then /quit then --resume <id> preserved before second prompt).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "5261b371cfa48998",
+  "trim_stamp": "614960e3d0042e75",
   "steps": [
     {
       "kind": "input",
@@ -122,9 +122,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15194,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -177,9 +175,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15194,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"
@@ -269,9 +265,7 @@
         "payload": {
           "context_window": {
             "context_tokens": 15194,
-            "context_window_size": 256000,
-            "remaining_percentage": 94,
-            "used_percentage": 6
+            "context_window_size": 256000
           },
           "effort": {
             "level": "low"

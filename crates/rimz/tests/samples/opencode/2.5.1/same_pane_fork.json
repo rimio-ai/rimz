@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http, #opencode-2-storage-and-credentials); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; Turn 1 then /fork and Turn 2 switching to forked session id in the same pane with copied history rows).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "dc47567751e2796d",
+  "trim_stamp": "3ea6b9738bc13b4d",
   "steps": [
     {
       "kind": "input",
@@ -123,7 +123,6 @@
           "output_tokens": 3,
           "cache_read_input_tokens": 1408,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4900,
           "is_error": false
         }
       }
@@ -185,7 +184,6 @@
           "output_tokens": 4,
           "cache_read_input_tokens": 4864,
           "cache_write_input_tokens": 0,
-          "total_tokens": 5143,
           "is_error": false
         }
       }

@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default --allowedTools \"Bash(bash loop.sh)\"; one turn runs a twelve-second shell script with the Bash tool; a second message typed while the tool runs fires its own UserPromptSubmit before the PostToolUse and the Stop, and the reply honors it. The sample holds the whole session through SessionEnd. A SubagentStop hook with an empty agent_type follows the Stop: it names an agent transcript file that never reached the disk, so no step stages that file. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T16:22:20Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "bffb6cc851b96bbb",
+  "trim_stamp": "b46b86ce1def959d",
   "steps": [
     {
       "kind": "input",
@@ -277,9 +277,7 @@
               "output_tokens": 85,
               "cache_creation_input_tokens": 12534,
               "cache_read_input_tokens": 19136
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,
@@ -460,9 +458,7 @@
               "output_tokens": 6,
               "cache_creation_input_tokens": 211,
               "cache_read_input_tokens": 31670
-            },
-            "used_percentage": 0,
-            "remaining_percentage": 0
+            }
           },
           "exceeds_200k_tokens": false,
           "fast_mode": false,

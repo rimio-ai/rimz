@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/opencode-reference.md (#opencode-2-plugins-and-runtime, #opencode-2-events-and-http); OpenCode 2.5.1 standalone capture dated 2026-12-12 (deepseek-v4.1-flash-free#low; explicit edit ask rule without --auto holding at permission_ask for notes.txt).",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "0c91a4aee6ef7a10",
+  "trim_stamp": "89ac240b099ef953",
   "steps": [
     {
       "kind": "input",
@@ -118,7 +118,6 @@
           "output_tokens": 39,
           "cache_read_input_tokens": 1152,
           "cache_write_input_tokens": 0,
-          "total_tokens": 4946,
           "request_id": "per_sample_1",
           "tool_name": "edit",
           "title": "edit"
