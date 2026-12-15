@@ -6988,6 +6988,8 @@ fn silent_child_tells_its_parent_once_and_records_the_queued_assist() {
         at: fixture.now - std::time::Duration::from_secs(1_920),
         tool_at: None,
         repeat: None,
+        running_tool: None,
+        running_tool_at: None,
     };
     rimz::disk::atomic::write_temp_then_rename_cache(&heartbeat_path, &heartbeat).unwrap();
     fixture.notify(3_000);

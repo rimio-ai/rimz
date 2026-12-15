@@ -416,6 +416,8 @@ fn folded_hook_frames(
                     activity.as_ref().and_then(|touch| touch.tool_at)
                 },
                 repeat: None,
+                running_tool: None,
+                running_tool_at: None,
             });
         } else if tool_used && let Some(touch) = activity.as_mut() {
             touch.tool_at = Some(ts(*at));

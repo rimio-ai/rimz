@@ -168,6 +168,50 @@ const PERMISSION_TARGETS: [(&str, TargetKind); 8] = [
 /// Longest permission summary after the tool name, in characters.
 const PERMISSION_SUMMARY_CHARS: usize = 160;
 
+pub(super) fn extract_tool_target(input: &Value, cwd: Option<&Path>) -> Option<String> {
+    if input.is_null() || input.as_object().is_some_and(|fields| fields.is_empty()) {
+        return None;
+    }
+    permission_target(input, cwd).map(|summary| bounded_summary(&summary))
+}
+
+pub(super) fn tool_name_and_target(
+    name: Option<&str>,
+    input: Option<&Value>,
+    cwd: Option<&Path>,
+) -> Option<crate::agent_activity::ToolUse> {
+    let name = name.and_then(super::single_line_description)?;
+    let target = input.and_then(|input| extract_tool_target(input, cwd));
+    Some(crate::agent_activity::ToolUse { name, target })
+}
+
+impl crate::agent_activity::ToolUse {
+    pub(in crate::agents) fn from_parts(
+        name: Option<&str>,
+        input: Option<&Value>,
+        cwd: Option<&str>,
+    ) -> Option<Self> {
+        let cwd = cwd
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(Path::new);
+        tool_name_and_target(name, input, cwd)
+    }
+
+    pub(in crate::agents) fn from_payload(payload: &Value) -> Option<Self> {
+        Self::from_parts(
+            payload.get("tool_name").and_then(Value::as_str),
+            payload.get("tool_input"),
+            payload.get("cwd").and_then(Value::as_str),
+        )
+    }
+
+    pub(in crate::agents) fn name_only(name: Option<&str>) -> Option<Self> {
+        let name = name.and_then(super::single_line_description)?;
+        Some(Self { name, target: None })
+    }
+}
+
 /// The one-line detail of a permission ask: the tool name, then the target
 /// the call acts on, or the input's compact JSON when no field in
 /// [`PERMISSION_TARGETS`] holds a nonblank string.
@@ -179,24 +223,28 @@ pub(super) fn permission_detail(payload: &Value) -> Option<String> {
         return Some(tool);
     };
     let cwd = payload.get("cwd").and_then(Value::as_str).map(Path::new);
-    let summary = permission_target(input, cwd).unwrap_or_else(|| input.to_string());
-    Some(format!("{tool}: {}", bounded_summary(&summary)))
+    let summary =
+        extract_tool_target(input, cwd).unwrap_or_else(|| bounded_summary(&input.to_string()));
+    Some(format!("{tool}: {summary}"))
 }
 
 fn permission_target(input: &Value, cwd: Option<&Path>) -> Option<String> {
     PERMISSION_TARGETS.iter().find_map(|&(field, kind)| {
         let value = input.get(field)?.as_str()?;
         match kind {
-            TargetKind::Text => {
-                let text = value.split_whitespace().collect::<Vec<_>>().join(" ");
-                (!text.is_empty()).then_some(text)
-            }
+            TargetKind::Text => super::single_line_description(value),
             TargetKind::Path => {
-                let path = non_empty(Some(value))?;
+                let path = single_line_path(value)?;
                 Some(display_path(&path, cwd))
             }
         }
     })
+}
+
+fn single_line_path(text: &str) -> Option<String> {
+    let cleaned: String = text.trim().chars().filter(|ch| !ch.is_control()).collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 fn display_path(path: &str, cwd: Option<&Path>) -> String {
@@ -548,5 +596,117 @@ mod tests {
         assert_eq!(summary.chars().count(), 160);
         assert!(summary.starts_with(r#"{"prompt":"#));
         assert!(summary.ends_with('…'));
+    }
+
+    #[test]
+    fn tool_name_and_target_extracts_targets_without_json_fallback() {
+        let cwd = Path::new("/work/tree");
+        for (input, expected) in [
+            (
+                json!({"command": "cargo test \\\n  --all", "description": "Run tests"}),
+                Some("cargo test \\ --all"),
+            ),
+            (
+                json!({"file_path": "/work/tree/src/main.rs"}),
+                Some("src/main.rs"),
+            ),
+            (
+                json!({"notebook_path": "/work/tree/nb.ipynb"}),
+                Some("nb.ipynb"),
+            ),
+            (
+                json!({"absolute_path": "/elsewhere/file.rs"}),
+                Some("/elsewhere/file.rs"),
+            ),
+            (
+                json!({"url": "https://docs.rs/serde"}),
+                Some("https://docs.rs/serde"),
+            ),
+            (
+                json!({"pattern": "fn main", "path": "/work/tree/src"}),
+                Some("fn main"),
+            ),
+            (json!({"query": "  rust\tserde "}), Some("rust serde")),
+            (json!({"path": "/work/tree/crates"}), Some("crates")),
+            (json!({}), None),
+            (json!({"description": "Read second line"}), None),
+            (json!({"prompt": "review it"}), None),
+            (json!({"command": 7}), None),
+            (json!(["ls"]), None),
+        ] {
+            let extracted = tool_name_and_target(Some("  Read "), Some(&input), Some(cwd));
+            assert_eq!(
+                extracted,
+                Some(crate::agent_activity::ToolUse {
+                    name: "Read".to_owned(),
+                    target: expected.map(str::to_owned),
+                }),
+                "{input}"
+            );
+        }
+
+        let long = tool_name_and_target(
+            Some("Bash"),
+            Some(&json!({"command": "x".repeat(200)})),
+            None,
+        )
+        .expect("long target");
+        let target = long.target.expect("bounded target");
+        assert_eq!(target.chars().count(), 160);
+        assert!(target.ends_with('…'));
+
+        assert_eq!(
+            tool_name_and_target(Some("Read"), None, Some(cwd)),
+            Some(crate::agent_activity::ToolUse {
+                name: "Read".to_owned(),
+                target: None,
+            })
+        );
+        assert_eq!(
+            tool_name_and_target(
+                Some("  Read\n\x07Tool  "),
+                Some(&json!({"file_path": "/work/tree/src/\x1bmain.rs\n"})),
+                Some(cwd)
+            ),
+            Some(crate::agent_activity::ToolUse {
+                name: "Read Tool".to_owned(),
+                target: Some("src/main.rs".to_owned()),
+            })
+        );
+        assert_eq!(tool_name_and_target(Some("   "), None, Some(cwd)), None);
+        assert_eq!(tool_name_and_target(None, None, Some(cwd)), None);
+    }
+
+    #[test]
+    fn permission_target_preserves_spaces_inside_paths() {
+        let cwd = Path::new("/repo");
+        let input = json!({"file_path": "/repo/a  b.rs"});
+        assert_eq!(
+            tool_name_and_target(Some("Read"), Some(&input), Some(cwd)),
+            Some(crate::agent_activity::ToolUse {
+                name: "Read".to_owned(),
+                target: Some("a  b.rs".to_owned()),
+            })
+        );
+        assert_eq!(
+            permission_detail(&json!({
+                "tool_name": "Read",
+                "cwd": "/repo",
+                "tool_input": input,
+            }))
+            .as_deref(),
+            Some("Read: a  b.rs")
+        );
+        assert_eq!(
+            tool_name_and_target(
+                Some("Read"),
+                Some(&json!({"file_path": "  /repo/a  b.rs\n"})),
+                None
+            ),
+            Some(crate::agent_activity::ToolUse {
+                name: "Read".to_owned(),
+                target: Some("/repo/a  b.rs".to_owned()),
+            })
+        );
     }
 }

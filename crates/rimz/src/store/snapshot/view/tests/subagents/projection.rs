@@ -201,6 +201,8 @@ fn silent_native_child_is_labelled_and_recovers_on_a_fresh_heartbeat() {
         at: epoch(),
         tool_at: None,
         repeat: None,
+        running_tool: None,
+        running_tool_at: None,
     };
     let snapshot = room_with_agent_panes(vec![parent, child]);
     let projected = &row(&snapshot, "root").sub_agents()[0];
@@ -234,6 +236,8 @@ fn silent_launched_child_is_labelled_and_recovers_on_a_fresh_heartbeat() {
         at: epoch(),
         tool_at: None,
         repeat: None,
+        running_tool: None,
+        running_tool_at: None,
     };
     let snapshot = room_with_agent_panes(vec![parent, child]);
     let projected = &row(&snapshot, "root").sub_agents()[0];

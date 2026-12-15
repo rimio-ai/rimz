@@ -197,6 +197,7 @@ enum CanonicalHookFact {
     Error(AgentTurnError),
     Context(Box<ContextObservation>),
     ProviderRest(ProviderRest),
+    ToolStart(crate::agent_activity::ToolUse),
     NativeSubagentOpener,
     Progress,
     SessionEnded,
@@ -433,6 +434,37 @@ impl HookOutput {
         })
     }
 
+    pub(super) fn tool_start(&self) -> Option<&crate::agent_activity::ToolUse> {
+        self.event.facts.iter().find_map(|fact| match fact {
+            CanonicalHookFact::ToolStart(start) => Some(start),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn tool_activity_change<'a>(
+        &'a self,
+        signal: Option<&'a LifecycleSignal>,
+    ) -> crate::agent_activity::ToolActivityChange<'a> {
+        if let Some(tool) = self.tool_start() {
+            return crate::agent_activity::ToolActivityChange::Start(tool);
+        }
+        if self.ends_session() {
+            return crate::agent_activity::ToolActivityChange::Clear;
+        }
+        match signal {
+            Some(
+                LifecycleSignal::TurnStarted { .. }
+                | LifecycleSignal::TurnEnded { .. }
+                | LifecycleSignal::TurnInterrupted { .. }
+                | LifecycleSignal::Registered
+                | LifecycleSignal::Ended
+                | LifecycleSignal::Lost
+                | LifecycleSignal::ToolUsed { .. },
+            ) => crate::agent_activity::ToolActivityChange::Clear,
+            _ => crate::agent_activity::ToolActivityChange::Keep,
+        }
+    }
+
     /// What this frame reports about the provider resting ([`PROVIDER_REST_EVENT`]), if anything.
     pub(super) fn provider_rest(&self) -> Option<ProviderRest> {
         self.event.facts.iter().find_map(|fact| match fact {
@@ -513,6 +545,15 @@ impl HookOutput {
 
     pub(super) fn set_routing(&mut self, routing: HookRouting) {
         self.routing = routing;
+    }
+
+    pub(super) fn set_tool_start(&mut self, start: Option<crate::agent_activity::ToolUse>) {
+        self.event
+            .facts
+            .retain(|fact| !matches!(fact, CanonicalHookFact::ToolStart(_)));
+        if let Some(start) = start {
+            self.event.facts.push(CanonicalHookFact::ToolStart(start));
+        }
     }
 
     pub(super) fn set_ask(&mut self, questions: Vec<AskQuestion>, detail: Option<String>) {

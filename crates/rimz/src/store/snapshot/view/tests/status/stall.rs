@@ -92,6 +92,8 @@ fn repeated_tool_loop_escalates_and_self_clears() {
         at: epoch(),
         tool_at: None,
         repeat: Some(repeat),
+        running_tool: None,
+        running_tool_at: None,
     };
 
     for last_activity in [ago(1), epoch()] {
@@ -129,6 +131,8 @@ fn stale_activity_repeat_does_not_override_a_newer_turn_boundary() {
             count: 20,
             since: ago(21),
         }),
+        running_tool: None,
+        running_tool_at: None,
     };
 
     let snapshot = room(vec![session])
@@ -160,6 +164,8 @@ fn stalled_running_agent_recovers_when_activity_resumes() {
         at: epoch(),
         tool_at: None,
         repeat: None,
+        running_tool: None,
+        running_tool_at: None,
     };
     let snapshot = room(vec![session])
         .with_agent_activity(&[touch])
