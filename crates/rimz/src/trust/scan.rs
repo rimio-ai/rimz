@@ -447,18 +447,22 @@ fn extract_config_kind(
             }
         }
         ItemKind::Env => {
-            if let Some(agents_value) = doc.get("agents")
-                && let Some(entries) = agents_value.as_array()
-            {
-                let (merged, bad_kinds) = merge_agent_env_tables(entries);
-                for (kind_name, env_map) in merged {
-                    let env_table = env_map
-                        .into_iter()
-                        .map(|(key, val)| (key, toml::Value::String(val)))
-                        .collect();
-                    on_item(&kind_name, &toml::Value::Table(env_table));
+            if let Some(agents_value) = doc.get("agents") {
+                if let Some(entries) = agents_value.as_array() {
+                    let (merged, bad_kinds) = merge_agent_env_tables(entries);
+                    for (kind_name, env_map) in merged {
+                        let env_table = env_map
+                            .into_iter()
+                            .map(|(key, val)| (key, toml::Value::String(val)))
+                            .collect();
+                        on_item(&kind_name, &toml::Value::Table(env_table));
+                    }
+                    errors.bad_items = bad_kinds;
+                } else if !agents_value.is_table() {
+                    errors.unreadable_scope = Some(scope_error(
+                        "invalid type for `agents`: expected an array or table",
+                    ));
                 }
-                errors.bad_items = bad_kinds;
             }
         }
         ItemKind::Account => {
