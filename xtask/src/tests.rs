@@ -294,8 +294,10 @@ fn sample_trim_is_registered_with_check_and_selector_arguments() {
     );
     for argv in [
         args(&["sample-trim", "--check"]),
+        args(&["sample-trim", "--dry-run"]),
         args(&["sample-trim", "codex/0.163.0"]),
         args(&["sample-trim", "--check", "codex/0.163.0"]),
+        args(&["sample-trim", "--dry-run", "codex/0.163.0"]),
     ] {
         assert_eq!(
             parse_args(&argv).unwrap(),
@@ -443,6 +445,7 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["support-report"], true),
         (&["sample-trim"], true),
         (&["sample-trim", "--check"], true),
+        (&["sample-trim", "--dry-run"], true),
         (&["sample-trim", "codex/0.163.0"], true),
         (
             &[

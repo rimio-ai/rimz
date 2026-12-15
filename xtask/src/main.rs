@@ -221,8 +221,8 @@ const TASKS: &[TaskInfo] = &[
     },
     TaskInfo {
         name: "sample-trim",
-        summary: "Minimize checked-in adapter samples against the replay trace oracle; --check fails if any sample would shrink.",
-        runs: "run `checked_in_samples_are_minimal` via isolated nextest (`--run-ignored all --no-capture`) with `RIMZ_SAMPLE_TRIM=trim|check[:<adapter>[/<version>]]` in the task sandbox env",
+        summary: "Minimize checked-in adapter samples against the replay trace oracle; --check fails if any sample would shrink; --dry-run lists changes without writing.",
+        runs: "run `checked_in_samples_are_minimal` via isolated nextest (`--run-ignored all --no-capture`) with `RIMZ_SAMPLE_TRIM=trim|check|dry-run[:<adapter>[/<version>]]` in the task sandbox env",
     },
     TaskInfo {
         name: "support-diff",

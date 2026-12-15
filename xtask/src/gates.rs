@@ -1461,24 +1461,53 @@ pub(crate) fn support_report(root: &Path) -> Result<()> {
     )
 }
 
-fn parse_sample_trim_args(root: &Path, args: &[String]) -> Result<(bool, Option<String>)> {
-    let mut check = false;
+const SAMPLE_TRIM_USAGE: &str =
+    "usage: cargo xtask sample-trim [--check | --dry-run] [<adapter>[/<version>]]";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SampleTrimMode {
+    Trim,
+    Check,
+    DryRun,
+}
+
+impl SampleTrimMode {
+    fn env_name(self) -> &'static str {
+        match self {
+            Self::Trim => "trim",
+            Self::Check => "check",
+            Self::DryRun => "dry-run",
+        }
+    }
+}
+
+fn parse_sample_trim_args(
+    root: &Path,
+    args: &[String],
+) -> Result<(SampleTrimMode, Option<String>)> {
+    let mut mode: Option<SampleTrimMode> = None;
     let mut selector: Option<String> = None;
     for arg in args {
-        if arg == "--check" {
-            if check {
-                bail!("usage: cargo xtask sample-trim [--check] [<adapter>[/<version>]]");
+        let flag_mode = match arg.as_str() {
+            "--check" => Some(SampleTrimMode::Check),
+            "--dry-run" => Some(SampleTrimMode::DryRun),
+            _ => None,
+        };
+        if let Some(next_mode) = flag_mode {
+            match mode {
+                None => mode = Some(next_mode),
+                Some(prev) if prev == next_mode => bail!("{SAMPLE_TRIM_USAGE}"),
+                Some(_) => {
+                    bail!("cannot combine `--check` and `--dry-run`; {SAMPLE_TRIM_USAGE}")
+                }
             }
-            check = true;
             continue;
         }
         if arg.starts_with('-') {
-            bail!(
-                "unknown flag `{arg}`; usage: cargo xtask sample-trim [--check] [<adapter>[/<version>]]"
-            );
+            bail!("unknown flag `{arg}`; {SAMPLE_TRIM_USAGE}");
         }
         if selector.is_some() {
-            bail!("usage: cargo xtask sample-trim [--check] [<adapter>[/<version>]]");
+            bail!("{SAMPLE_TRIM_USAGE}");
         }
         let segments: Vec<&str> = arg.split('/').collect();
         if segments.is_empty()
@@ -1498,12 +1527,12 @@ fn parse_sample_trim_args(root: &Path, args: &[String]) -> Result<(bool, Option<
         }
         selector = Some(arg.clone());
     }
-    Ok((check, selector))
+    Ok((mode.unwrap_or(SampleTrimMode::Trim), selector))
 }
 
 pub(crate) fn sample_trim(root: &Path, args: &[String]) -> Result<()> {
-    let (check, selector) = parse_sample_trim_args(root, args)?;
-    let mode = if check { "check" } else { "trim" };
+    let (mode, selector) = parse_sample_trim_args(root, args)?;
+    let mode = mode.env_name();
     let env_value = match &selector {
         Some(sel) => format!("{mode}:{sel}"),
         None => mode.to_owned(),
