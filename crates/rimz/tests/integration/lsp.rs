@@ -7648,3 +7648,198 @@ fn lsp_malformed_granted_row_warns_on_admission_and_refuses_when_named() {
         "attach --server broken must refuse with unreadable reason: {attach_stderr}"
     );
 }
+
+#[derive(Default)]
+struct RecordLspIgnored(Vec<String>);
+
+impl rimz::launcher::Interaction for RecordLspIgnored {
+    fn cross_repo(&mut self, _workspace: &rimz::ResolvedWorkspace) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    fn unmanaged_checkout(&mut self, _name: &str, _cwd: &Path) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    fn notice(&mut self, notice: rimz::launcher::Notice<'_>) -> anyhow::Result<()> {
+        if let rimz::launcher::Notice::LspIgnored(message) = notice {
+            self.0.push(message.to_owned());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn lsp_admit_non_table_lsp_stops_sibling_broker_and_emits_ignored_notice() {
+    let cases = [
+        (
+            "non-table lsp string",
+            "lsp = \"bad\"\n",
+            "invalid type for `lsp`: expected a table",
+        ),
+        (
+            "non-table lsp array",
+            "lsp = []\n",
+            "invalid type for `lsp`: expected a table",
+        ),
+        (
+            "non-table lsp.servers control",
+            "[lsp]\nservers = \"bad\"\n",
+            "invalid type for `lsp.servers`: expected a table",
+        ),
+    ];
+    let stub = crate::common::cargo_bin("lsp-server-stub", env!("CARGO_BIN_EXE_lsp-server-stub"));
+
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+
+    for (label, malformed_toml, expected_reason) in cases {
+        let env = Env::new();
+        crate::common::git::init_repo(&env.project_root);
+        std::fs::write(env.project_root.join("Cargo.toml"), "").unwrap();
+        std::fs::write(env.project_root.join("lib.rs"), "fn work() {}\n").unwrap();
+        crate::common::git::git(&env.project_root, &["add", "Cargo.toml", "lib.rs"]);
+        crate::common::git::git(&env.project_root, &["commit", "-m", "fixture sources"]);
+
+        let sibling_wt = env.home_root.join("sibling-wt");
+        crate::common::git::git(
+            &env.project_root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "sibling",
+                sibling_wt.to_str().unwrap(),
+            ],
+        );
+        let root = env.project_root.canonicalize().unwrap();
+        let sibling_wt = sibling_wt.canonicalize().unwrap();
+
+        let mut empty_machine = MachineConfig::default();
+        empty_machine.lsp.reserve_percent = 0;
+        empty_machine.lsp.reserve_min = "0".into();
+        assert!(empty_machine.lsp.servers.is_empty());
+
+        env.write_config(
+            &env.project_root,
+            &format!(
+                "[lsp.servers.rust]\ncommand = [{stub:?}]\nextensions = ['rs']\nroot-markers = ['Cargo.toml']\nmemory-estimate = '1M'\n"
+            ),
+        );
+        rimz::trust::grant(&env.project_root).unwrap();
+        let granted_effective = effective::load(&empty_machine, &env.project_root).unwrap();
+        let rust_cfg = granted_effective
+            .lsp_servers
+            .get("rust")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{label}: granted rust server missing from ambient effective::load: held={:?}",
+                    granted_effective.held_lsp_servers
+                )
+            })
+            .clone();
+
+        let request = rimz::lsp::admission::ServeRequest {
+            root: sibling_wt.clone(),
+            project: root.clone(),
+            server: "rust".into(),
+            settings_hash: rimz::lsp::history::settings_hash(&rust_cfg),
+            config: rust_cfg,
+            policy: empty_machine.lsp.clone(),
+            eager: false,
+        };
+        let in_proc_dir = rimz::lsp::registry::directory(&request.root, &request.server).unwrap();
+        let in_proc_broker = std::process::Command::new(env.rimz_bin())
+            .args([
+                "lsp",
+                "serve",
+                "--request",
+                &serde_json::to_string(&request).unwrap(),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut in_proc_broker = BrokerGuard {
+            broker: in_proc_broker,
+            directory: in_proc_dir.clone(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !in_proc_dir.join("entry.json").exists() {
+            assert!(
+                in_proc_broker.broker.try_wait().unwrap().is_none(),
+                "{label}: sibling broker exited before publishing entry.json"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "{label}: timed out waiting for sibling broker entry.json"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let holder = env.agent_owner_pid();
+        assert_eq!(
+            editor_rpc(
+                &in_proc_dir,
+                json!({"op": "lease", "pid": holder, "start_token": rimz::proc::process_start_token(holder).unwrap()})
+            )["ok"],
+            true,
+            "{label}: sibling broker refused lease"
+        );
+
+        env.write_config(&env.project_root, malformed_toml);
+
+        let mut recorder = RecordLspIgnored::default();
+        rimz::launcher::lsp_admission::admit(&env.project_root, &empty_machine, &mut recorder)
+            .unwrap();
+
+        let exit_deadline = Instant::now() + Duration::from_secs(1);
+        let broker_exited = loop {
+            if in_proc_broker.broker.try_wait().unwrap().is_some() {
+                break true;
+            }
+            if Instant::now() >= exit_deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let sock_removed = !in_proc_dir.join("sock").exists();
+        let entry: Value =
+            serde_json::from_slice(&std::fs::read(in_proc_dir.join("entry.json")).unwrap())
+                .unwrap();
+        let dormant_reason = entry["state"]["dormant"]["reason"]
+            .as_str()
+            .map(str::to_owned);
+
+        let after_effective = effective::load(&empty_machine, &env.project_root).unwrap();
+        assert!(
+            after_effective.held_lsp_servers.contains_key("rust"),
+            "{label}: ambient effective::load must hold granted lsp:rust as unreadable; held={:?}",
+            after_effective.held_lsp_servers
+        );
+
+        drop(in_proc_broker);
+        let _ = std::fs::remove_dir_all(&in_proc_dir);
+
+        let expected_notice = format!(
+            "project config declares language server rust: project entry ignored (unreadable: {}: {expected_reason}); fix readability, then run `rimz trust grant lsp:rust`",
+            root.join(".rimz/config.toml").display()
+        );
+        actual.push((
+            label,
+            broker_exited,
+            sock_removed,
+            dormant_reason,
+            recorder.0,
+        ));
+        expected.push((
+            label,
+            true,
+            true,
+            Some("untrusted".to_owned()),
+            vec![expected_notice],
+        ));
+    }
+
+    assert_eq!(actual, expected);
+}
