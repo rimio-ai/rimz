@@ -544,6 +544,8 @@ pub(super) struct PaletteArgs {
     /// Opener pane whose card Commands targets and New uses for the default checkout.
     #[arg(long)]
     from_pane: Option<PaneId>,
+    #[arg(long, hide = true)]
+    focus_pane: Option<PaneId>,
     /// Open in a centred multiplexer popup.
     #[arg(long)]
     popup: bool,
@@ -698,10 +700,7 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
         )?,
         None => rimz::mux::auto_detect_backend(globals.mux.or(ctx.workspace.mux_hint))?,
     };
-    let opener = args
-        .from_pane
-        .clone()
-        .or_else(|| rimz::mux::own_pane_id(mux));
+    let (opener, focus_source) = resolve_palette_panes(&args, rimz::mux::own_pane_id(mux));
     if !args.popup {
         let mode = if args.repeat {
             SeedMode::New
@@ -753,7 +752,8 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
         args: popup_args(&args, &ctx.workspace.session_name, mux, opener.as_ref()),
         cwd: ctx.workspace.project_root.clone(),
         client,
-        anchor_pane: opener,
+        anchor_pane: focus_source,
+        runtime_paths: Some(ctx.store.runtime_paths().clone()),
         size: ThemeConfig::load_lenient().display.popup,
     };
     if let Some(pane) = &typing_pane {
@@ -763,8 +763,25 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
     if let Some(pane) = &typing_pane {
         rimz::mux::exclude_pane_input(ctx.store.runtime_paths(), pane);
     }
-    result?;
+    let _outcome = result?;
     Ok(())
+}
+
+fn resolve_palette_panes(
+    args: &PaletteArgs,
+    own_pane: Option<PaneId>,
+) -> (Option<PaneId>, Option<PaneId>) {
+    let opener_source = if args.focus_pane.is_some() {
+        args.from_pane.clone()
+    } else {
+        args.from_pane.clone().or_else(|| own_pane.clone())
+    };
+    let focus_source = args
+        .focus_pane
+        .clone()
+        .or_else(|| args.from_pane.clone())
+        .or(own_pane);
+    (opener_source, focus_source)
 }
 
 fn require_terminal(terminal: bool, popup: bool) -> Result<()> {

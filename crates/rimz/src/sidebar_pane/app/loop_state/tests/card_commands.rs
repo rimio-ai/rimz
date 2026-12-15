@@ -1040,9 +1040,17 @@ fn close_and_palette_keys_spawn_their_rimz_commands_for_the_selected_card() {
         &room,
         MuxName::Tmux,
     )];
+    let own = rig.state.pane.config.own_pane.clone();
     expected.extend(modes.map(|mode| {
         let mode: Vec<String> = mode.iter().map(|&arg| arg.to_owned()).collect();
-        super::super::super::key_spawn::palette_argv(&mode, &room, MuxName::Tmux, Some(&card), None)
+        super::super::super::key_spawn::palette_argv(
+            &mode,
+            &room,
+            MuxName::Tmux,
+            &own,
+            Some(&card),
+            None,
+        )
     }));
     assert_eq!(
         super::super::super::key_spawn::take_spawned(),
@@ -1059,5 +1067,72 @@ fn close_and_palette_keys_spawn_their_rimz_commands_for_the_selected_card() {
     assert!(
         super::super::super::key_spawn::take_spawned().is_empty(),
         "a play clock runs no command"
+    );
+}
+
+#[test]
+fn zellij_sidebar_palette_keys_pass_own_pane_as_focus_pane_with_and_without_selected_card() {
+    let _ = super::super::super::key_spawn::take_spawned();
+    let mut rig = Rig::new();
+    rig.state.pane.config.room.mux = MuxName::Zellij;
+    rig.view().ctx().current = agent_snapshot(&rig.ws);
+    let card = rig
+        .state
+        .views
+        .mirror()
+        .rows()
+        .next()
+        .unwrap()
+        .pane
+        .clone()
+        .unwrap()
+        .pane_id;
+    let own = rig.state.pane.config.own_pane.to_string();
+
+    rig.view().ui().selected_index = Some(0);
+    rig.view().ui().selected_pane = Some(card.clone());
+    let press_commands = Wakeup::Press {
+        code: ratatui::crossterm::event::KeyCode::Char(':'),
+        mods: ratatui::crossterm::event::KeyModifiers::NONE,
+    };
+    rig.state
+        .on_wakeup(&mut rig.terminal, press_commands)
+        .unwrap();
+
+    rig.view().ui().selected_index = None;
+    rig.view().ui().selected_pane = None;
+    let press_new = Wakeup::Press {
+        code: ratatui::crossterm::event::KeyCode::Char('o'),
+        mods: ratatui::crossterm::event::KeyModifiers::NONE,
+    };
+    rig.state.on_wakeup(&mut rig.terminal, press_new).unwrap();
+
+    let spawned = super::super::super::key_spawn::take_spawned();
+    assert_eq!(spawned.len(), 2);
+    assert!(
+        spawned[0]
+            .windows(2)
+            .any(|pair| pair == ["--from-pane", &card.to_string()]),
+        "selected card remains --from-pane: {:?}",
+        spawned[0]
+    );
+    assert!(
+        spawned[0]
+            .windows(2)
+            .any(|pair| pair == ["--focus-pane", &own]),
+        "sidebar passes its own pane as --focus-pane: {:?}",
+        spawned[0]
+    );
+    assert!(
+        !spawned[1].iter().any(|arg| arg == "--from-pane"),
+        "no selected card passes no --from-pane: {:?}",
+        spawned[1]
+    );
+    assert!(
+        spawned[1]
+            .windows(2)
+            .any(|pair| pair == ["--focus-pane", &own]),
+        "sidebar passes its own pane as --focus-pane even without a card: {:?}",
+        spawned[1]
     );
 }

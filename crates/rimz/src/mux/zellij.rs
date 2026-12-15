@@ -374,6 +374,8 @@ pub struct ZellijBackend {
     #[cfg(test)]
     birth_timeout: Option<Duration>,
     #[cfg(test)]
+    popup_reveal_timeout: Option<Duration>,
+    #[cfg(test)]
     ambient_session: Option<String>,
 }
 
@@ -408,6 +410,20 @@ impl ZellijBackend {
     #[cfg(test)]
     fn with_birth_timeout_for_test(mut self, timeout: Duration) -> Self {
         self.birth_timeout = Some(timeout);
+        self
+    }
+
+    fn popup_reveal_timeout(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(timeout) = self.popup_reveal_timeout {
+            return timeout;
+        }
+        super::COMMAND_TIMEOUT
+    }
+
+    #[cfg(test)]
+    fn with_popup_reveal_timeout_for_test(mut self, timeout: Duration) -> Self {
+        self.popup_reveal_timeout = Some(timeout);
         self
     }
 

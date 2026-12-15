@@ -559,6 +559,16 @@ impl ZellijBackend {
         pipe_name: &str,
         payload: &str,
     ) -> Result<()> {
+        self.broadcast_presence_pipe_within(session_name, pipe_name, payload, PRESENCE_PIPE_TIMEOUT)
+    }
+
+    fn broadcast_presence_pipe_within(
+        &self,
+        session_name: &str,
+        pipe_name: &str,
+        payload: &str,
+        timeout: Duration,
+    ) -> Result<()> {
         self.cmd()
             .args([
                 "--session",
@@ -569,16 +579,17 @@ impl ZellijBackend {
                 "--",
                 payload,
             ])
-            .run_with_timeout(PRESENCE_PIPE_TIMEOUT)
+            .run_with_timeout(timeout)
             .map(|_| ())
     }
 
-    pub(super) fn focus_pane_via_presence_pipe(
+    pub(super) fn focus_pane_via_presence_pipe_within(
         &self,
         session_name: &str,
         runtime: &paths::RuntimePaths,
         target: &str,
         source: &str,
+        timeout: Duration,
     ) -> Result<()> {
         let expected = presence_plugin_build();
         if let Some(running) = super::pane_topology::read_fresh_cached_writer_build(
@@ -599,7 +610,12 @@ impl ZellijBackend {
         }
         let payload = serde_json::to_string(&FocusPanePipePayload { target, source })
             .map_err(|err| super::output_error(format!("encoding focus pipe payload: {err}")))?;
-        self.broadcast_presence_pipe(session_name, PRESENCE_FOCUS_PANE_PIPE, &payload)
+        self.broadcast_presence_pipe_within(
+            session_name,
+            PRESENCE_FOCUS_PANE_PIPE,
+            &payload,
+            timeout,
+        )
     }
 
     pub(super) fn seed_presence_permissions(&self, opts: &super::super::PresencePluginOptions) {

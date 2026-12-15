@@ -3,6 +3,7 @@ use std::time::Duration;
 use crate::config::PopupConfig;
 
 pub(super) const AREA_READ_TIMEOUT: Duration = Duration::from_secs(3);
+pub(super) const PALETTE_POPUP_TITLE: &str = "rimz palette";
 
 const FLOOR_COLS: u16 = 100;
 const FLOOR_ROWS: u16 = 24;

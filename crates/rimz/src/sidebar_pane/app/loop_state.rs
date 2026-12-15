@@ -2203,6 +2203,7 @@ impl LoopState {
                         &args,
                         &self.pane.config.room.session_name,
                         self.pane.config.room.mux,
+                        own,
                         from_pane.as_ref(),
                         client.as_deref(),
                     );

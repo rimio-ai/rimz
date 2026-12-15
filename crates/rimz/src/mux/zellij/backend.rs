@@ -23,17 +23,17 @@ use super::{
 use crate::disk::paths::RuntimePaths;
 use crate::ids::{MuxName, PaneId, WorkspaceId};
 use crate::mux::PaneRect;
-use crate::mux::popup::{PopupArea, PopupSize};
+use crate::mux::popup::{PALETTE_POPUP_TITLE, PopupArea, PopupSize};
 use crate::mux::tab_name::{TabNameIntent, TabOwnerRecord};
 use crate::mux::{
     BackgroundViewLaunch, BackgroundViewOptions, CachedPaneRoster, ClientFocusOptions, ClientView,
     CommandSpec, CompanionAppendErr, CompanionPaneAppend, DaemonView, MuxBackend, MuxErr,
-    PaneCapture, PaneListOptions, PaneListing, ReconcileAddErr, ReconcileAddOutcome, ReconcilePane,
-    ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed, SessionHealth,
-    SessionLiveness, SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions, SidebarRecovery,
-    SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions, ViewSidebars,
-    confirm_resume_tab_shapes, ensure_pane_backend, execute_close_plan, execute_reconcile_plan,
-    group_reconcile_panes, memoized_version,
+    PaneCapture, PaneListOptions, PaneListing, PopupOutcome, ReconcileAddErr, ReconcileAddOutcome,
+    ReconcilePane, ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed,
+    SessionHealth, SessionLiveness, SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions,
+    SidebarRecovery, SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions,
+    ViewSidebars, confirm_resume_tab_shapes, ensure_pane_backend, execute_close_plan,
+    execute_reconcile_plan, group_reconcile_panes, memoized_version,
 };
 use crate::pane::keys::{BRACKET_PASTE_CLOSE, BRACKET_PASTE_OPEN, NamedKey, paste_payload};
 use serde::Deserialize;
@@ -941,6 +941,171 @@ impl ZellijBackend {
         let area = viewed.next()?;
         (area.cols > 0 && area.rows > 0 && viewed.all(|other| other == area)).then_some(area)
     }
+
+    fn focus_pane_from_within(
+        &self,
+        pane: &PaneId,
+        source: &PaneId,
+        session: &str,
+        runtime: &RuntimePaths,
+        timeout: Duration,
+    ) -> Result<()> {
+        ensure_pane_backend(pane, MuxName::Zellij)?;
+        ensure_pane_backend(source, MuxName::Zellij)?;
+        let target = zellij_action_target(pane)?;
+        let source = zellij_action_target(source)?;
+        self.focus_pane_via_presence_pipe_within(session, runtime, &target, &source, timeout)
+    }
+
+    fn find_live_palette_pane(
+        &self,
+        session_name: &str,
+        deadline: Instant,
+        budget: Duration,
+    ) -> Result<Option<PaneId>> {
+        for _ in 0..2 {
+            let remaining = remaining_budget(deadline, budget, || {
+                (
+                    self.cmd().program,
+                    format!("--session {session_name} action list-panes --all --json"),
+                )
+            })?;
+            if let Some(pane_id) = self
+                .raw_listed_panes(session_name, remaining)?
+                .into_iter()
+                .map(PaneTopologyPane::from)
+                .find(|pane| {
+                    pane.is_listed_pane()
+                        && pane.is_floating
+                        && pane.title.as_deref() == Some(PALETTE_POPUP_TITLE)
+                })
+                .map(|pane| PaneId::from(pane.native_id()))
+            {
+                return Ok(Some(pane_id));
+            }
+        }
+        Ok(None)
+    }
+
+    fn confirm_palette_focused(
+        &self,
+        session_name: &str,
+        palette: &PaneId,
+        source: &PaneId,
+        deadline: Instant,
+        budget: Duration,
+    ) -> Result<bool> {
+        let spec = self.zellij_action(session_name).arg("list-clients");
+        let remaining = remaining_budget(deadline, budget, || {
+            (spec.program.clone(), spec.args.join(" "))
+        })?;
+        let view = self.retry_action_reply(
+            session_name,
+            spec,
+            remaining,
+            false,
+            "`list-clients` returned no header on every attempt",
+            |stdout| parse_client_view(stdout, |_| None).map(Ok),
+        )?;
+        Ok(view.clients.iter().any(|client| &client.pane_id == palette)
+            && (source == palette || !view.clients.iter().any(|client| &client.pane_id == source)))
+    }
+
+    fn reveal_palette_pane(&self, request: &crate::mux::PopupRequest) -> Result<Option<PaneId>> {
+        let budget = self.popup_reveal_timeout();
+        let deadline = Instant::now() + budget;
+        let Some(pane_id) = self.find_live_palette_pane(&request.session_name, deadline, budget)?
+        else {
+            return Ok(None);
+        };
+        if let (Some(source), Some(runtime)) =
+            (request.anchor_pane.as_ref(), request.runtime_paths.as_ref())
+        {
+            let remaining = remaining_budget(deadline, budget, || {
+                (
+                    self.cmd().program,
+                    format!(
+                        "--session {} pipe --name {}",
+                        request.session_name,
+                        super::PRESENCE_FOCUS_PANE_PIPE
+                    ),
+                )
+            })?;
+            match self.focus_pane_from_within(
+                &pane_id,
+                source,
+                &request.session_name,
+                runtime,
+                remaining.min(super::PRESENCE_PIPE_TIMEOUT),
+            ) {
+                Ok(()) => {
+                    if self.confirm_palette_focused(
+                        &request.session_name,
+                        &pane_id,
+                        source,
+                        deadline,
+                        budget,
+                    )? {
+                        return Ok(Some(pane_id));
+                    }
+                }
+                Err(MuxErr::PresenceBuildSkew { .. }) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        let target = zellij_action_target(&pane_id)?;
+        let focus_spec = self
+            .zellij_action(&request.session_name)
+            .args(["focus-pane-id", &target]);
+        let remaining = remaining_budget(deadline, budget, || {
+            (focus_spec.program.clone(), focus_spec.args.join(" "))
+        })?;
+        let focus_output = focus_spec.output_raw_with_timeout(remaining)?;
+        if focus_pane_revealed(&focus_spec, &request.session_name, &focus_output)? {
+            Ok(Some(pane_id))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn remaining_budget(
+    deadline: Instant,
+    budget: Duration,
+    command: impl FnOnce() -> (String, String),
+) -> Result<Duration> {
+    deadline_remaining(deadline).ok_or_else(|| {
+        let (program, args) = command();
+        MuxErr::Timeout {
+            program,
+            args,
+            timeout: budget,
+        }
+    })
+}
+
+fn focus_pane_revealed(
+    spec: &CommandSpec,
+    session_name: &str,
+    output: &std::process::Output,
+) -> Result<bool> {
+    if is_session_not_found(&output.stderr) || is_session_not_found(&output.stdout) {
+        return Err(MuxErr::SessionNotFound {
+            session: session_name.to_owned(),
+        });
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lower = stderr.to_ascii_lowercase();
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(2) if lower.contains("already focused") => Ok(true),
+        Some(2)
+            if (lower.contains("pane") || lower.contains("tab")) && lower.contains("not found") =>
+        {
+            Ok(false)
+        }
+        _ => Err(spec.command_error(stderr.into_owned())),
+    }
 }
 
 pub(super) fn live_tab_shapes(
@@ -974,20 +1139,24 @@ pub(super) fn live_tab_shapes(
 }
 
 impl MuxBackend for ZellijBackend {
-    fn open_popup(&self, request: &crate::mux::PopupRequest) -> Result<()> {
+    fn open_popup(&self, request: &crate::mux::PopupRequest) -> Result<PopupOutcome> {
         let already_open = self
             .list_panes(PaneListOptions {
                 session_name: Some(request.session_name.clone()),
+                runtime_paths: request.runtime_paths.clone(),
+                workspace_id: request
+                    .runtime_paths
+                    .as_ref()
+                    .map(|rt| rt.workspace_id.clone()),
                 ..Default::default()
             })
             .is_ok_and(|listing| {
-                listing
-                    .panes
-                    .iter()
-                    .any(|pane| pane.is_floating && pane.title.as_deref() == Some("rimz palette"))
+                listing.panes.iter().any(|pane| {
+                    pane.is_floating && pane.title.as_deref() == Some(PALETTE_POPUP_TITLE)
+                })
             });
-        if already_open {
-            return Ok(());
+        if already_open && let Some(revealed) = self.reveal_palette_pane(request)? {
+            return Ok(PopupOutcome::Revealed(revealed));
         }
         let area = self.popup_area(&request.session_name);
         let [width, height] = PopupSize::resolve(&request.size, area).words();
@@ -997,7 +1166,7 @@ impl MuxBackend for ZellijBackend {
                 "--floating",
                 "--close-on-exit",
                 "--name",
-                "rimz palette",
+                PALETTE_POPUP_TITLE,
                 "--width",
                 &width,
                 "--height",
@@ -1009,7 +1178,7 @@ impl MuxBackend for ZellijBackend {
             .arg(&request.program)
             .args(&request.args)
             .run()
-            .map(|_| ())
+            .map(|_| PopupOutcome::Opened)
     }
 
     fn pane_content_size(
@@ -1350,11 +1519,7 @@ impl MuxBackend for ZellijBackend {
         session: &str,
         runtime: &crate::disk::paths::RuntimePaths,
     ) -> Result<()> {
-        ensure_pane_backend(pane, MuxName::Zellij)?;
-        ensure_pane_backend(source, MuxName::Zellij)?;
-        let target = zellij_action_target(pane)?;
-        let source = zellij_action_target(source)?;
-        self.focus_pane_via_presence_pipe(session, runtime, &target, &source)
+        self.focus_pane_from_within(pane, source, session, runtime, super::PRESENCE_PIPE_TIMEOUT)
     }
 
     fn toggle_fullscreen(&self, pane: &PaneId, session: Option<&str>) -> Result<()> {

@@ -1444,6 +1444,7 @@ fn launcher_preserves_mode_room_mux_and_opener_without_popup_flag() {
         mode: SeedMode::Commands,
         session_name: Some("room".to_owned()),
         from_pane: Some(pane(1)),
+        focus_pane: None,
         popup: true,
         client: Some("a".to_owned()),
         new_worktree: false,
@@ -1565,6 +1566,45 @@ fn repeat_and_new_worktree_refuse_the_modes_they_cannot_run_with() {
                 .is_some()
         );
     }
+}
+
+#[test]
+fn hidden_focus_pane_flag_parses_and_stays_out_of_help() {
+    use clap::CommandFactory as _;
+
+    let help = PaletteCli::command().render_help().to_string();
+    assert!(
+        !help.contains("--focus-pane"),
+        "--focus-pane must stay hidden from help: {help}"
+    );
+    let parsed = PaletteCli::try_parse_from([
+        "palette",
+        "--popup",
+        "--from-pane",
+        "zellij:terminal_2",
+        "--focus-pane",
+        "zellij:terminal_1",
+    ])
+    .expect("--focus-pane must parse as a hidden flag")
+    .args;
+    let card = PaneId::from_parts(rimz::MuxName::Zellij, "terminal_2");
+    let sidebar = PaneId::from_parts(rimz::MuxName::Zellij, "terminal_1");
+    let own = PaneId::from_parts(rimz::MuxName::Zellij, "terminal_9");
+    assert_eq!(parsed.from_pane, Some(card.clone()));
+    assert_eq!(parsed.focus_pane, Some(sidebar.clone()));
+    assert_eq!(
+        resolve_palette_panes(&parsed, Some(own.clone())),
+        (Some(card), Some(sidebar.clone()))
+    );
+
+    let without_card =
+        PaletteCli::try_parse_from(["palette", "--popup", "--focus-pane", "zellij:terminal_1"])
+            .expect("--focus-pane without --from-pane must parse")
+            .args;
+    assert_eq!(
+        resolve_palette_panes(&without_card, Some(own)),
+        (None, Some(sidebar))
+    );
 }
 
 #[test]
