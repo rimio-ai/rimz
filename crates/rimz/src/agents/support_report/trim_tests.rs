@@ -1497,9 +1497,10 @@ struct Session {
     active_channel: Option<ActiveChannel>,
     key_path: Vec<KeySeg>,
     baseline: ReplayTrace,
-    check_only: bool,
+    mode: TrimMode,
     changed: bool,
     first_drop: Option<String>,
+    dry_run_changes: Vec<DryRunChange>,
 }
 
 fn render_pretty(value: &JsonVal) -> Result<String, String> {
@@ -1548,7 +1549,7 @@ fn is_removable_input_channel(channel_type: &str) -> bool {
 }
 
 impl Session {
-    fn new(raw: &str, check_only: bool) -> Result<Self, String> {
+    fn new(raw: &str, mode: TrimMode) -> Result<Self, String> {
         let sample = parse_sample(raw).map_err(|err| err.to_string())?;
         let adapter = sample.adapter.clone();
         let baseline = trace_sample(&sample)?;
@@ -1561,10 +1562,15 @@ impl Session {
             active_channel: None,
             key_path: Vec::new(),
             baseline,
-            check_only,
+            mode,
             changed: false,
             first_drop: None,
+            dry_run_changes: Vec::new(),
         })
+    }
+
+    fn is_check(&self) -> bool {
+        self.mode == TrimMode::Check
     }
 
     fn current_policy(&self) -> Option<KeepPolicy> {
@@ -1665,7 +1671,7 @@ impl Session {
     }
 
     fn stopped(&self) -> bool {
-        self.check_only && self.first_drop.is_some()
+        self.is_check() && self.first_drop.is_some()
     }
 
     fn active_root(&self) -> &JsonVal {
@@ -1722,10 +1728,33 @@ impl Session {
         Ok(trace == self.baseline)
     }
 
-    fn record_accept(&mut self, description: impl FnOnce() -> String) {
-        self.changed = true;
-        if self.check_only && self.first_drop.is_none() {
+    fn record_check_drop(&mut self, description: impl FnOnce() -> String) {
+        if self.first_drop.is_none() {
             self.first_drop = Some(description());
+        }
+    }
+
+    fn record_replace(&mut self, label: &str, kind: ReplaceKind) {
+        self.changed = true;
+        match self.mode {
+            TrimMode::Trim => {}
+            TrimMode::Check => self.record_check_drop(|| kind.check_description(label)),
+            TrimMode::DryRun => {
+                if matches!(kind, ReplaceKind::ShortenBytes(_))
+                    && let Some(DryRunChange::Replace {
+                        path,
+                        kind: prev_kind @ ReplaceKind::ShortenBytes(_),
+                    }) = self.dry_run_changes.last_mut()
+                    && path == label
+                {
+                    *prev_kind = kind;
+                    return;
+                }
+                self.dry_run_changes.push(DryRunChange::Replace {
+                    path: label.to_owned(),
+                    kind,
+                });
+            }
         }
     }
 
@@ -1733,7 +1762,8 @@ impl Session {
         &mut self,
         path: &[PathSeg],
         replacement: JsonVal,
-        description: impl FnOnce() -> String,
+        label: &str,
+        kind: ReplaceKind,
     ) -> Result<bool, String> {
         let prev = {
             let slot = self.value_at_mut(path)?;
@@ -1741,8 +1771,8 @@ impl Session {
         };
         let accepted = self.candidate_preserves_trace()?;
         if accepted {
-            self.record_accept(description);
-            if self.check_only {
+            self.record_replace(label, kind);
+            if self.is_check() {
                 let slot = self.value_at_mut(path)?;
                 *slot = prev;
             }
@@ -1975,18 +2005,29 @@ impl Session {
         }
         let accepted = self.candidate_preserves_trace()?;
         if accepted {
-            let desc = if indices.len() == 1 {
-                format!("drop input step steps[{}]", indices[0])
-            } else {
-                format!(
-                    "drop {} input steps ({}..={})",
-                    indices.len(),
-                    indices[0],
-                    indices[indices.len() - 1]
-                )
-            };
-            self.record_accept(|| desc);
-            if self.check_only {
+            self.changed = true;
+            match self.mode {
+                TrimMode::Trim => {}
+                TrimMode::Check => self.record_check_drop(|| {
+                    if indices.len() == 1 {
+                        format!("drop input step steps[{}]", indices[0])
+                    } else {
+                        format!(
+                            "drop {} input steps ({}..={})",
+                            indices.len(),
+                            indices[0],
+                            indices[indices.len() - 1]
+                        )
+                    }
+                }),
+                TrimMode::DryRun => {
+                    for &idx in indices.iter().rev() {
+                        self.dry_run_changes
+                            .push(DryRunChange::Delete(format!("steps[{idx}]")));
+                    }
+                }
+            }
+            if self.is_check() {
                 let steps = self
                     .root
                     .at_mut(steps_path)
@@ -2043,9 +2084,12 @@ impl Session {
             Kind::Null => Ok(()),
             Kind::Bool(false) => Ok(()),
             Kind::Bool(true) => {
-                let _ = self.try_replace_value(path, JsonVal::Bool(false), || {
-                    format!("replace {label} with false")
-                })?;
+                let _ = self.try_replace_value(
+                    path,
+                    JsonVal::Bool(false),
+                    label,
+                    ReplaceKind::BoolFalse,
+                )?;
                 Ok(())
             }
             Kind::Number(num) => {
@@ -2055,7 +2099,8 @@ impl Session {
                 if self.try_replace_value(
                     path,
                     JsonVal::Number(serde_json::Number::from(0u64)),
-                    || format!("replace {label} with 0"),
+                    label,
+                    ReplaceKind::ZeroInt,
                 )? {
                     return Ok(());
                 }
@@ -2063,9 +2108,12 @@ impl Session {
                     && num.as_f64() != Some(0.0)
                     && let Some(zero_f) = serde_json::Number::from_f64(0.0)
                 {
-                    let _ = self.try_replace_value(path, JsonVal::Number(zero_f), || {
-                        format!("replace {label} with 0.0")
-                    })?;
+                    let _ = self.try_replace_value(
+                        path,
+                        JsonVal::Number(zero_f),
+                        label,
+                        ReplaceKind::ZeroFloat,
+                    )?;
                 }
                 Ok(())
             }
@@ -2154,9 +2202,12 @@ impl Session {
                 return Ok(());
             }
             let prefix = initial[..locked_prefix_len].to_owned();
-            if self.try_replace_value(path, JsonVal::String(prefix.clone()), || {
-                format!("drop suffix after preserved prefix in {label}")
-            })? {
+            if self.try_replace_value(
+                path,
+                JsonVal::String(prefix.clone()),
+                label,
+                ReplaceKind::DropPreservedSuffix,
+            )? {
                 return Ok(());
             }
             self.prune_string_lines(path, label, &prefix, false)?;
@@ -2170,9 +2221,12 @@ impl Session {
         let keep_embedded = self.has_protected_descendant(&JsonVal::String(initial.clone()), depth);
         if !min_non_empty
             && !keep_embedded
-            && self.try_replace_value(path, JsonVal::String(String::new()), || {
-                format!("replace {label} with \"\"")
-            })?
+            && self.try_replace_value(
+                path,
+                JsonVal::String(String::new()),
+                label,
+                ReplaceKind::EmptyString,
+            )?
         {
             return Ok(());
         }
@@ -2183,9 +2237,12 @@ impl Session {
             let chosen_style = if compact == initial {
                 Some(EmbeddedStyle::Compact)
             } else if compact.len() < initial.len() {
-                if self.try_replace_value(path, JsonVal::String(compact), || {
-                    format!("compact embedded JSON at {label}")
-                })? {
+                if self.try_replace_value(
+                    path,
+                    JsonVal::String(compact),
+                    label,
+                    ReplaceKind::CompactEmbeddedJson,
+                )? {
                     if self.stopped() {
                         return Ok(());
                     }
@@ -2243,9 +2300,12 @@ impl Session {
         if placeholder.len() >= text.len() {
             return Ok(false);
         }
-        self.try_replace_value(path, JsonVal::String(placeholder), || {
-            format!("shorten {label} to 1 char")
-        })
+        self.try_replace_value(
+            path,
+            JsonVal::String(placeholder),
+            label,
+            ReplaceKind::ShortenOneChar,
+        )
     }
 
     fn prune_string_lines(
@@ -2282,14 +2342,13 @@ impl Session {
             if require_non_ws && candidate.trim().is_empty() {
                 return Ok(false);
             }
-            let accepted = session.try_replace_value(path, JsonVal::String(candidate), || {
-                if hi - lo == 1 {
-                    format!("drop line {lo} in {label}")
-                } else {
-                    format!("drop lines {lo}..{hi} in {label}")
-                }
-            })?;
-            if accepted && !session.check_only {
+            let accepted = session.try_replace_value(
+                path,
+                JsonVal::String(candidate),
+                label,
+                ReplaceKind::DropLines { lo, hi },
+            )?;
+            if accepted && !session.is_check() {
                 lines.drain(lo..hi);
             }
             Ok(accepted)
@@ -2326,7 +2385,8 @@ impl Session {
             if self.try_replace_value(
                 path,
                 JsonVal::String(current[..first_cut].to_owned()),
-                || format!("shorten {label} to 1 char"),
+                label,
+                ReplaceKind::ShortenOneChar,
             )? {
                 return Ok(());
             }
@@ -2342,7 +2402,8 @@ impl Session {
         if !self.try_replace_value(
             path,
             JsonVal::String(current[..last_cut].to_owned()),
-            || format!("shorten {label} to {last_cut} bytes"),
+            label,
+            ReplaceKind::ShortenBytes(last_cut),
         )? {
             return Ok(());
         }
@@ -2359,9 +2420,12 @@ impl Session {
                 continue;
             }
             let next = current[..cut].to_owned();
-            if self.try_replace_value(path, JsonVal::String(next), || {
-                format!("shorten {label} to {cut} bytes")
-            })? {
+            if self.try_replace_value(
+                path,
+                JsonVal::String(next),
+                label,
+                ReplaceKind::ShortenBytes(cut),
+            )? {
                 hi = mid;
             } else {
                 lo = mid + 1;
@@ -2472,24 +2536,41 @@ impl Session {
         };
         let accepted = self.candidate_preserves_trace()?;
         if accepted {
-            let desc = match &removed {
-                RemovedRange::Array(_) if hi - lo == 1 => format!("drop {label}[{lo}]"),
-                RemovedRange::Array(_) => format!("drop {label}[{lo}..{hi}]"),
-                RemovedRange::Object(entries) if entries.len() == 1 => {
-                    format!("drop {label}.{}", entries[0].0)
-                }
-                RemovedRange::Object(entries) => {
-                    let first = &entries[0].0;
-                    let last = &entries[entries.len() - 1].0;
-                    format!(
-                        "drop {} keys from {label} ({first}..={last})",
-                        entries.len()
-                    )
-                }
-            };
-            self.record_accept(|| desc);
+            self.changed = true;
+            match self.mode {
+                TrimMode::Trim => {}
+                TrimMode::Check => self.record_check_drop(|| match &removed {
+                    RemovedRange::Array(_) if hi - lo == 1 => format!("drop {label}[{lo}]"),
+                    RemovedRange::Array(_) => format!("drop {label}[{lo}..{hi}]"),
+                    RemovedRange::Object(entries) if entries.len() == 1 => {
+                        format!("drop {label}.{}", entries[0].0)
+                    }
+                    RemovedRange::Object(entries) => {
+                        let first = &entries[0].0;
+                        let last = &entries[entries.len() - 1].0;
+                        format!(
+                            "drop {} keys from {label} ({first}..={last})",
+                            entries.len()
+                        )
+                    }
+                }),
+                TrimMode::DryRun => match &removed {
+                    RemovedRange::Array(_) => {
+                        for idx in (lo..hi).rev() {
+                            self.dry_run_changes
+                                .push(DryRunChange::Delete(format!("{label}[{idx}]")));
+                        }
+                    }
+                    RemovedRange::Object(entries) => {
+                        for (key, _) in entries {
+                            self.dry_run_changes
+                                .push(DryRunChange::Delete(format!("{label}.{key}")));
+                        }
+                    }
+                },
+            }
         }
-        if !accepted || self.check_only {
+        if !accepted || self.is_check() {
             match removed {
                 RemovedRange::Array(removed) => {
                     let items = self
@@ -2571,18 +2652,25 @@ fn verify_canonical_and_stamp(raw: &str, root: &JsonVal) -> Result<(), String> {
     verify_trim_stamp_val(root)
 }
 
-pub(super) fn minimize_sample_json(raw: &str) -> Result<String, String> {
-    let mut session = Session::new(raw, false)?;
+fn run_to_fixpoint(raw: &str, mode: TrimMode) -> Result<Session, String> {
+    let mut session = Session::new(raw, mode)?;
     loop {
         session.changed = false;
         session.run_pass()?;
         if !session.changed {
-            break;
+            return Ok(session);
         }
     }
-    let stamp = compute_trim_stamp(&session.root)?;
-    set_trim_stamp(&mut session.root, stamp)?;
-    render_pretty(&session.root)
+}
+
+fn render_stamped(mut root: JsonVal) -> Result<String, String> {
+    let stamp = compute_trim_stamp(&root)?;
+    set_trim_stamp(&mut root, stamp)?;
+    render_pretty(&root)
+}
+
+pub(super) fn minimize_sample_json(raw: &str) -> Result<String, String> {
+    render_stamped(run_to_fixpoint(raw, TrimMode::Trim)?.root)
 }
 
 pub(super) fn verify_trim_stamp(raw: &str) -> Result<(), String> {
@@ -2592,7 +2680,7 @@ pub(super) fn verify_trim_stamp(raw: &str) -> Result<(), String> {
 }
 
 pub(super) fn check_sample_json(raw: &str) -> Result<Option<String>, String> {
-    let mut session = Session::new(raw, true)?;
+    let mut session = Session::new(raw, TrimMode::Check)?;
     session.run_pass()?;
     if session.first_drop.is_some() {
         return Ok(session.first_drop);
@@ -2604,9 +2692,135 @@ pub(super) fn check_sample_json(raw: &str) -> Result<Option<String>, String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplaceKind {
+    BoolFalse,
+    ZeroInt,
+    ZeroFloat,
+    EmptyString,
+    DropPreservedSuffix,
+    CompactEmbeddedJson,
+    ShortenOneChar,
+    DropLines { lo: usize, hi: usize },
+    ShortenBytes(usize),
+}
+
+impl ReplaceKind {
+    fn check_description(self, label: &str) -> String {
+        match self {
+            Self::BoolFalse => format!("replace {label} with false"),
+            Self::ZeroInt => format!("replace {label} with 0"),
+            Self::ZeroFloat => format!("replace {label} with 0.0"),
+            Self::EmptyString => format!("replace {label} with \"\""),
+            Self::DropPreservedSuffix => format!("drop suffix after preserved prefix in {label}"),
+            Self::CompactEmbeddedJson => format!("compact embedded JSON at {label}"),
+            Self::ShortenOneChar => format!("shorten {label} to 1 char"),
+            Self::DropLines { lo, hi } if hi - lo == 1 => format!("drop line {lo} in {label}"),
+            Self::DropLines { lo, hi } => format!("drop lines {lo}..{hi} in {label}"),
+            Self::ShortenBytes(cut) => format!("shorten {label} to {cut} bytes"),
+        }
+    }
+
+    fn dry_run_detail(self) -> String {
+        match self {
+            Self::BoolFalse => "false".to_owned(),
+            Self::ZeroInt => "0".to_owned(),
+            Self::ZeroFloat => "0.0".to_owned(),
+            Self::EmptyString => "\"\"".to_owned(),
+            Self::DropPreservedSuffix => "drop suffix after preserved prefix".to_owned(),
+            Self::CompactEmbeddedJson => "compact embedded JSON".to_owned(),
+            Self::ShortenOneChar => "shorten to 1 char past any preserved prefix".to_owned(),
+            Self::DropLines { lo, hi } if hi - lo == 1 => format!("drop line {lo}"),
+            Self::DropLines { lo, hi } => format!("drop lines {lo}..{hi}"),
+            Self::ShortenBytes(cut) => format!("shorten to {cut} bytes"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DryRunChange {
+    Delete(String),
+    Replace { path: String, kind: ReplaceKind },
+    Format(String),
+}
+
+impl fmt::Display for DryRunChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Delete(path) => write!(f, "delete {path}"),
+            Self::Replace { path, kind } => write!(f, "replace {path}: {}", kind.dry_run_detail()),
+            Self::Format(reason) => write!(f, "reformat: {reason}"),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DryRunReport {
+    before_bytes: usize,
+    after_bytes: usize,
+    changes: Vec<DryRunChange>,
+}
+
+fn dry_run_sample_json(raw: &str) -> Result<DryRunReport, String> {
+    let mut session = run_to_fixpoint(raw, TrimMode::DryRun)?;
+    if session.dry_run_changes.is_empty()
+        && let Err(reason) = verify_canonical_and_stamp(raw, &session.root)
+    {
+        session.dry_run_changes.push(DryRunChange::Format(reason));
+    }
+    Ok(DryRunReport {
+        before_bytes: raw.len(),
+        after_bytes: render_stamped(session.root)?.len(),
+        changes: session.dry_run_changes,
+    })
+}
+
+fn format_dry_run_lines(
+    changed: &[(String, DryRunReport)],
+    total: usize,
+    total_before: usize,
+    total_after: usize,
+    elapsed_secs: f64,
+    workers: usize,
+) -> Vec<String> {
+    if changed.is_empty() {
+        return vec![format!(
+            "sample-trim --dry-run: {total}/{total} minimal in {elapsed_secs:.2}s ({workers} workers)"
+        )];
+    }
+    let mut lines = Vec::new();
+    let (mut deletions, mut replacements, mut reformats) = (0usize, 0usize, 0usize);
+    for (rel, report) in changed {
+        lines.push(format!(
+            "{rel} ({}B -> {}B, {} change(s)):",
+            report.before_bytes,
+            report.after_bytes,
+            report.changes.len()
+        ));
+        for change in &report.changes {
+            match change {
+                DryRunChange::Delete(_) => deletions += 1,
+                DryRunChange::Replace { .. } => replacements += 1,
+                DryRunChange::Format(_) => reformats += 1,
+            }
+            lines.push(format!("  {change}"));
+        }
+    }
+    lines.push(
+        "note: array indices reflect positions at the time of each change (after earlier deletions)"
+            .to_owned(),
+    );
+    lines.push(format!(
+        "sample-trim --dry-run: {} of {total} sample(s) would change ({deletions} deletion(s), {replacements} replacement(s), {reformats} reformat(s)), {total_before}B -> {total_after}B in {elapsed_secs:.2}s ({workers} workers)",
+        changed.len()
+    ));
+    lines
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TrimMode {
     Trim,
     Check,
+    DryRun,
 }
 
 fn parse_trim_env(raw: Option<&str>) -> Result<(TrimMode, Option<String>), String> {
@@ -2620,9 +2834,10 @@ fn parse_trim_env(raw: Option<&str>) -> Result<(TrimMode, Option<String>), Strin
     let mode = match mode_str {
         "trim" => TrimMode::Trim,
         "check" => TrimMode::Check,
+        "dry-run" => TrimMode::DryRun,
         other => {
             return Err(format!(
-                "{SAMPLE_TRIM_ENV} expected `trim`, `check`, `trim:<selector>`, or `check:<selector>`; got `{other}`"
+                "{SAMPLE_TRIM_ENV} expected `trim`, `check`, `dry-run`, `trim:<selector>`, `check:<selector>`, or `dry-run:<selector>`; got `{other}`"
             ));
         }
     };
@@ -2701,6 +2916,7 @@ fn checked_in_samples_are_minimal() {
     let completed = AtomicUsize::new(0);
     let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let shrinkable: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    let dry_run_reports: Mutex<Vec<(String, DryRunReport)>> = Mutex::new(Vec::new());
     let stats: Mutex<Vec<(String, usize, usize, u128)>> = Mutex::new(Vec::new());
 
     thread::scope(|scope| {
@@ -2770,6 +2986,20 @@ fn checked_in_samples_are_minimal() {
                                     .push(format!("{rel}: {err}"));
                             }
                         },
+                        TrimMode::DryRun => match dry_run_sample_json(&raw) {
+                            Ok(report) => {
+                                dry_run_reports
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .push((rel.clone(), report));
+                            }
+                            Err(err) => {
+                                errors
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .push(format!("{rel}: {err}"));
+                            }
+                        },
                     }
                 }
             });
@@ -2815,6 +3045,28 @@ fn checked_in_samples_are_minimal() {
                 "sample-trim --check: {total}/{total} minimal in {:.2}s ({workers} workers)",
                 elapsed.as_secs_f64()
             ));
+        }
+        TrimMode::DryRun => {
+            let reports = dry_run_reports
+                .into_inner()
+                .unwrap_or_else(|p| p.into_inner());
+            let total_before: usize = reports.iter().map(|(_, r)| r.before_bytes).sum();
+            let total_after: usize = reports.iter().map(|(_, r)| r.after_bytes).sum();
+            let mut changed: Vec<(String, DryRunReport)> = reports
+                .into_iter()
+                .filter(|(_, r)| !r.changes.is_empty())
+                .collect();
+            changed.sort_by(|a, b| a.0.cmp(&b.0));
+            for line in format_dry_run_lines(
+                &changed,
+                total,
+                total_before,
+                total_after,
+                elapsed.as_secs_f64(),
+                workers,
+            ) {
+                report_stderr(&line);
+            }
         }
     }
 }
@@ -3350,6 +3602,10 @@ fn parse_trim_env_handles_defaults_modes_selectors_and_errors() {
         (TrimMode::Check, None)
     );
     assert_eq!(
+        parse_trim_env(Some("dry-run")).unwrap(),
+        (TrimMode::DryRun, None)
+    );
+    assert_eq!(
         parse_trim_env(Some("trim:claude")).unwrap(),
         (TrimMode::Trim, Some("claude".to_owned()))
     );
@@ -3357,7 +3613,16 @@ fn parse_trim_env_handles_defaults_modes_selectors_and_errors() {
         parse_trim_env(Some("check:antigravity/1.5.29")).unwrap(),
         (TrimMode::Check, Some("antigravity/1.5.29".to_owned()))
     );
+    assert_eq!(
+        parse_trim_env(Some("dry-run:claude")).unwrap(),
+        (TrimMode::DryRun, Some("claude".to_owned()))
+    );
+    assert_eq!(
+        parse_trim_env(Some("dry-run:antigravity/1.5.29")).unwrap(),
+        (TrimMode::DryRun, Some("antigravity/1.5.29".to_owned()))
+    );
     assert!(parse_trim_env(Some("trim:")).is_err());
+    assert!(parse_trim_env(Some("dry-run:")).is_err());
     assert!(parse_trim_env(Some("bogus")).is_err());
 }
 
@@ -3758,5 +4023,293 @@ fn minimizer_empties_unused_sqlite_tables_deletes_interior_yaml_lines_and_checks
     assert!(
         check_sample_json(&dup_key).unwrap().is_some(),
         "duplicate JSON keys inside payload must fail check_sample_json"
+    );
+}
+
+#[test]
+fn minimizer_dry_run_lists_fixpoint_deletions_ranges_and_replacements() {
+    let raw = r#"{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "turn_starts",
+  "provenance": "synthetic",
+  "citation": "synthetic dry-run fixpoint and range fixture",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "path": "unused_ref.jsonl",
+        "content": "unused file body"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 100,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_dry_1",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "prompt": "Run tests",
+          "transcript_path": "{{provider_home}}/unused_ref.jsonl",
+          "alpha_unused": "drop 1",
+          "beta_unused": "drop 2",
+          "gamma_unused": "drop 3",
+          "delta_unused": "drop 4"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "prompt": "Run tests"
+    }
+  ]
+}
+"#;
+    let mut without_step0: Value = serde_json::from_str(raw).unwrap();
+    without_step0["steps"].as_array_mut().unwrap().remove(0);
+    let without_step0_raw = serde_json::to_string_pretty(&without_step0).unwrap();
+    assert!(
+        parse_sample(&without_step0_raw).is_err(),
+        "steps[0] must stay blocked until pass 1 deletes transcript_path"
+    );
+
+    let first_check = check_sample_json(raw)
+        .expect("check succeeds")
+        .expect("non-minimal fixture must report a first drop");
+    assert!(
+        !first_check.contains("drop input step"),
+        "check mode stops at the first pass drop and cannot drop steps[0] yet: {first_check}"
+    );
+
+    let report = dry_run_sample_json(raw).expect("dry-run succeeds");
+
+    let rendered: Vec<String> = report.changes.iter().map(ToString::to_string).collect();
+    for expected_delete in [
+        "delete steps[1].channel.payload.transcript_path",
+        "delete steps[1].channel.payload.alpha_unused",
+        "delete steps[1].channel.payload.beta_unused",
+        "delete steps[1].channel.payload.gamma_unused",
+        "delete steps[1].channel.payload.delta_unused",
+        "delete steps[0]",
+    ] {
+        assert!(
+            rendered.iter().any(|line| line == expected_delete),
+            "missing `{expected_delete}` in {rendered:?}"
+        );
+    }
+    for line in &rendered {
+        assert!(
+            !line.contains("keys from") && !line.contains("..="),
+            "dry-run must name every deleted key individually: {line}"
+        );
+    }
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line.starts_with("replace steps[0].channel.content:")),
+        "expected value replacement marked apart from deletions in {rendered:?}"
+    );
+
+    let trimmed = minimize_sample_json(raw).expect("minimizes fixture");
+    assert_eq!(report.before_bytes, raw.len());
+    assert_eq!(report.after_bytes, trimmed.len());
+    let minimal_report = dry_run_sample_json(&trimmed).expect("dry-run on minimal succeeds");
+    assert!(
+        minimal_report.changes.is_empty(),
+        "minimal sample must report no changes: {:?}",
+        minimal_report.changes
+    );
+    assert_eq!(minimal_report.before_bytes, minimal_report.after_bytes);
+
+    let stale_stamp = trimmed.replace(
+        "synthetic dry-run fixpoint and range fixture",
+        "hand-edited citation",
+    );
+    let stamp_report = dry_run_sample_json(&stale_stamp).expect("dry-run on stale stamp succeeds");
+    assert_eq!(stamp_report.changes.len(), 1, "{:?}", stamp_report.changes);
+    assert!(
+        matches!(&stamp_report.changes[0], DryRunChange::Format(msg) if msg.contains("trim_stamp")),
+        "{:?}",
+        stamp_report.changes
+    );
+
+    let claude_report = dry_run_sample_json(synthetic_claude_sample()).expect("dry-run claude");
+    let claude_lines: Vec<String> = claude_report
+        .changes
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        claude_lines.iter().any(|line| line == "delete steps[0]"),
+        "{claude_lines:?}"
+    );
+    let row_deletes: Vec<&str> = claude_lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("delete steps[0].channel.rows["))
+        .collect();
+    assert_eq!(
+        row_deletes,
+        [
+            "delete steps[0].channel.rows[1]",
+            "delete steps[0].channel.rows[0]"
+        ],
+        "{claude_lines:?}"
+    );
+    assert!(
+        claude_lines
+            .iter()
+            .any(|line| line == "delete steps[1].channel.payload.zeta_unused"),
+        "{claude_lines:?}"
+    );
+    assert!(
+        claude_lines
+            .iter()
+            .any(|line| line == "delete steps[1].channel.payload.nested_unused"),
+        "{claude_lines:?}"
+    );
+
+    let probe_report =
+        dry_run_sample_json(synthetic_probe_prefix_and_json_sample()).expect("dry-run probe");
+    let probe_lines: Vec<String> = probe_report
+        .changes
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    for expected in [
+        "delete steps[0].channel.response.stdout.conversation_id",
+        "delete steps[0].channel.response.stdout.num_turns",
+        "delete steps[0].channel.response.stdout.usage",
+        "replace steps[0].channel.response.stdout.error: shorten to 35 bytes",
+        "replace steps[0].channel.response.stderr: \"\"",
+    ] {
+        assert!(
+            probe_lines.iter().any(|line| line == expected),
+            "missing `{expected}` in {probe_lines:?}"
+        );
+    }
+    let error_shortens = probe_lines
+        .iter()
+        .filter(|line| line.starts_with("replace steps[0].channel.response.stdout.error: shorten"))
+        .count();
+    assert_eq!(
+        error_shortens, 1,
+        "binary search shortening should coalesce to one line: {probe_lines:?}"
+    );
+
+    let minimal_output = format_dry_run_lines(&[], 2, 1000, 1000, 1.25, 2);
+    assert_eq!(
+        minimal_output,
+        vec!["sample-trim --dry-run: 2/2 minimal in 1.25s (2 workers)"]
+    );
+
+    let changed_output = format_dry_run_lines(
+        &[("opencode/2.5.1/turn_starts.json".to_owned(), report)],
+        2,
+        2000,
+        1500,
+        1.5,
+        2,
+    );
+    assert!(
+        changed_output
+            .first()
+            .is_some_and(|line| line.starts_with("opencode/2.5.1/turn_starts.json (")),
+        "{changed_output:?}"
+    );
+    assert!(
+        changed_output
+            .iter()
+            .any(|line| line == "  delete steps[0]"),
+        "{changed_output:?}"
+    );
+    assert!(
+        changed_output
+            .iter()
+            .any(|line| line.starts_with("note: array indices reflect positions at the time")),
+        "{changed_output:?}"
+    );
+    assert!(
+        changed_output.last().is_some_and(|line| {
+            line.starts_with("sample-trim --dry-run: 1 of 2 sample(s) would change")
+        }),
+        "{changed_output:?}"
+    );
+}
+
+#[test]
+fn minimizer_dry_run_lists_one_batch_of_step_deletions_from_the_highest_index_down() {
+    let raw = r#"{
+  "adapter": "opencode",
+  "version": "2.5.1",
+  "scenario": "turn_starts",
+  "provenance": "synthetic",
+  "citation": "synthetic dry-run batch order fixture",
+  "clock_epoch": "2026-12-12T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "file",
+        "path": "unused_a.jsonl",
+        "content": "a"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 50,
+      "channel": {
+        "type": "file",
+        "path": "unused_b.jsonl",
+        "content": "b"
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 100,
+      "channel": {
+        "type": "hook",
+        "event": "chat_message",
+        "payload": {
+          "hook_event_name": "chat_message",
+          "session_id": "ses_dry_2",
+          "cwd": "/workspace/sample",
+          "worktree_path": "/workspace/sample",
+          "prompt": "Run tests"
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "prompt": "Run tests"
+    }
+  ]
+}
+"#;
+    let report = dry_run_sample_json(raw).expect("dry-run succeeds");
+    let rendered: Vec<String> = report.changes.iter().map(ToString::to_string).collect();
+    let step_deletes: Vec<&str> = rendered
+        .iter()
+        .map(String::as_str)
+        .filter(|line| {
+            line.starts_with("delete steps[") && line.ends_with(']') && !line.contains('.')
+        })
+        .collect();
+    assert_eq!(
+        step_deletes,
+        ["delete steps[1]", "delete steps[0]"],
+        "{rendered:?}"
     );
 }

@@ -776,15 +776,19 @@ fn sample_trim_args_accept_mode_and_existing_adapter_or_version_selectors() {
 
     assert_eq!(
         parse_sample_trim_args(dir.path(), &[]).unwrap(),
-        (false, None)
+        (SampleTrimMode::Trim, None)
     );
     assert_eq!(
         parse_sample_trim_args(dir.path(), &["--check".to_owned()]).unwrap(),
-        (true, None)
+        (SampleTrimMode::Check, None)
+    );
+    assert_eq!(
+        parse_sample_trim_args(dir.path(), &["--dry-run".to_owned()]).unwrap(),
+        (SampleTrimMode::DryRun, None)
     );
     assert_eq!(
         parse_sample_trim_args(dir.path(), &["codex".to_owned()]).unwrap(),
-        (false, Some("codex".to_owned()))
+        (SampleTrimMode::Trim, Some("codex".to_owned()))
     );
     assert_eq!(
         parse_sample_trim_args(
@@ -792,7 +796,7 @@ fn sample_trim_args_accept_mode_and_existing_adapter_or_version_selectors() {
             &["--check".to_owned(), "codex/0.163.0".to_owned()]
         )
         .unwrap(),
-        (true, Some("codex/0.163.0".to_owned()))
+        (SampleTrimMode::Check, Some("codex/0.163.0".to_owned()))
     );
     assert_eq!(
         parse_sample_trim_args(
@@ -800,11 +804,41 @@ fn sample_trim_args_accept_mode_and_existing_adapter_or_version_selectors() {
             &["codex/0.163.0".to_owned(), "--check".to_owned()]
         )
         .unwrap(),
-        (true, Some("codex/0.163.0".to_owned()))
+        (SampleTrimMode::Check, Some("codex/0.163.0".to_owned()))
     );
+    assert_eq!(
+        parse_sample_trim_args(
+            dir.path(),
+            &["--dry-run".to_owned(), "codex/0.163.0".to_owned()]
+        )
+        .unwrap(),
+        (SampleTrimMode::DryRun, Some("codex/0.163.0".to_owned()))
+    );
+    assert_eq!(
+        parse_sample_trim_args(
+            dir.path(),
+            &["codex/0.163.0".to_owned(), "--dry-run".to_owned()]
+        )
+        .unwrap(),
+        (SampleTrimMode::DryRun, Some("codex/0.163.0".to_owned()))
+    );
+    for combined in [
+        vec!["--check".to_owned(), "--dry-run".to_owned()],
+        vec!["--dry-run".to_owned(), "--check".to_owned()],
+    ] {
+        let err = parse_sample_trim_args(dir.path(), &combined)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err,
+            format!("cannot combine `--check` and `--dry-run`; {SAMPLE_TRIM_USAGE}"),
+            "{combined:?}"
+        );
+    }
     for invalid in [
         vec!["--unknown".to_owned()],
         vec!["--check".to_owned(), "--check".to_owned()],
+        vec!["--dry-run".to_owned(), "--dry-run".to_owned()],
         vec!["codex".to_owned(), "codex".to_owned()],
         vec!["../outside".to_owned()],
         vec!["codex/0.163.0/extra".to_owned()],
