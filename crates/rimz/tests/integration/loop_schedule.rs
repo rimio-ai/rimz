@@ -9395,6 +9395,182 @@ fn project_condition_add_round_trips_and_closed_room_notices_cover_enable_and_li
 }
 
 #[test]
+fn project_window_condition_add_persists_explicit_provider_and_account_with_auto_grant() {
+    use rimz::agents::{AgentRateLimits, RateLimitCacheEntry, RateLimitWindow, RateLimitsCache};
+
+    let env = Env::new();
+    let work_home = env.home_root.join("claude-work");
+    let added_account = crate::common::hermetic_providers(&env, &mut env.rimz())
+        .args([
+            "accounts",
+            "add",
+            "claude",
+            "work",
+            "--home",
+            work_home.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run rimz accounts add");
+    assert!(
+        added_account.status.success(),
+        "rimz accounts add failed: {}",
+        String::from_utf8_lossy(&added_account.stderr)
+    );
+
+    let resets_at = Timestamp::now() + SignedDuration::from_hours(2);
+    let resets = format!("resets {}", reset_minute(resets_at));
+    env.publish_rate_limits(&RateLimitsCache {
+        entries: BTreeMap::from([(
+            "claude@work".parse().unwrap(),
+            RateLimitCacheEntry {
+                limits: AgentRateLimits {
+                    windows: vec![RateLimitWindow {
+                        used_percentage: Some(75),
+                        resets_at: Some(resets_at),
+                        duration_mins: Some(rimz::agents::WindowSpan::FiveHour.minutes()),
+                        ..RateLimitWindow::default()
+                    }],
+                },
+                ..Default::default()
+            },
+        )]),
+        ..Default::default()
+    });
+
+    let output = env
+        .rimz()
+        .args([
+            "loop",
+            "add",
+            "budgeted",
+            "--project",
+            "--provider",
+            "claude",
+            "--account",
+            "work",
+            "--when",
+            "window.5h.left>=40",
+            "--repeat",
+            "--",
+            "true",
+        ])
+        .output()
+        .expect("run rimz loop add");
+    let receipt = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "loop add --project --provider claude --account work failed ({:?}):\nstdout:\n{receipt}\nstderr:\n{stderr}",
+        output.status.code()
+    );
+    assert!(
+        receipt.contains("added loop task `budgeted`"),
+        "expected added receipt:\n{receipt}"
+    );
+    assert!(
+        receipt.contains("trust: granted — task enabled and ready to fire"),
+        "expected project auto-grant receipt:\n{receipt}"
+    );
+    assert!(
+        receipt.contains(&format!("now: waiting · window.5h.left: 25 ({resets})")),
+        "expected window reading from claude@work:\n{receipt}"
+    );
+    assert!(
+        !receipt.contains("windows:"),
+        "explicit --provider and --account must not print a launch-defaulted windows line:\n{receipt}"
+    );
+
+    let raw_toml = std::fs::read_to_string(env.project_root.join(".rimz/config.toml")).unwrap();
+    let parsed_toml: toml::Value = toml::from_str(&raw_toml).expect("parse .rimz/config.toml");
+    let row = parsed_toml["tasks"]["budgeted"]
+        .as_table()
+        .unwrap_or_else(|| panic!("missing [tasks.budgeted] table:\n{raw_toml}"));
+    assert_eq!(
+        row.get("provider").and_then(toml::Value::as_str),
+        Some("claude"),
+        "stored project row must carry provider:\n{raw_toml}"
+    );
+    assert_eq!(
+        row.get("account").and_then(toml::Value::as_str),
+        Some("work"),
+        "stored project row must carry account:\n{raw_toml}"
+    );
+    assert_eq!(
+        row.get("repeat").and_then(toml::Value::as_bool),
+        Some(true),
+        "stored project row must carry repeat = true:\n{raw_toml}"
+    );
+    assert_eq!(
+        row.get("when").and_then(toml::Value::as_array),
+        Some(&vec![toml::Value::String("window.5h.left>=40".to_owned())]),
+        "stored project row must carry when clause:\n{raw_toml}"
+    );
+    assert!(
+        !row.contains_key("root") && !row.contains_key("dir") && !row.contains_key("booked-by"),
+        "project row must not store machine-local keys:\n{raw_toml}"
+    );
+
+    let loaded = rimz::config::effective::project_tasks(&env.project_root, &env.rimz_home())
+        .expect("project tasks load")
+        .expect("project tasks present");
+    assert!(
+        loaded.held.is_empty(),
+        "auto-granted project task must not be held: {:?}",
+        loaded.held
+    );
+    let entry = &loaded.tasks.0["budgeted"];
+    assert_eq!(entry.provider, Some(AgentKind::new_unchecked("claude")));
+    assert_eq!(entry.account, Some("work".parse().unwrap()));
+    assert!(entry.repeat);
+    assert_eq!(
+        entry.when.as_deref(),
+        Some(&["window.5h.left>=40".to_owned()][..])
+    );
+
+    let task_item = rimz::trust::ItemId::new(rimz::trust::ItemKind::Task, "budgeted");
+    assert!(
+        rimz::trust::is_item_granted_with_roots(&env.project_root, &env.rimz_home(), &task_item)
+            .expect("trust grant lookup"),
+        "project task must be auto-granted in trust records"
+    );
+
+    let key = project_task_key(&env.project_root, "budgeted");
+    let arming = read_loop_arming(&env);
+    assert!(
+        arming.get(&key).is_some_and(|record| record.enabled),
+        "project task record must be enabled: {arming:?}"
+    );
+
+    let listing = loop_ok(&env, &["loop", "list"]);
+    assert!(
+        listing.contains("budgeted")
+            && listing.contains("run true · account work")
+            && !listing.contains("off · repo task, enable here to run")
+            && !listing.contains("blocked"),
+        "loop list must show budgeted enabled with account work:\n{listing}"
+    );
+    let listed_json: serde_json::Value =
+        serde_json::from_str(&loop_ok(&env, &["loop", "list", "--json"])).unwrap();
+    let task_json = listed_json["rooms"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "budgeted")
+        .unwrap_or_else(|| panic!("missing budgeted in loop list --json:\n{listed_json}"));
+    assert_eq!(task_json["source"], "project", "{task_json}");
+    assert_eq!(task_json["state"], "live", "{task_json}");
+    assert!(task_json.get("held").is_none(), "{task_json}");
+
+    let shown = loop_ok(&env, &["loop", "show", "budgeted"]);
+    assert!(
+        shown.contains("run true · account work")
+            && shown.contains("window.5h.left>=40")
+            && shown.contains(&format!(" 25 ({resets})")),
+        "loop show must read persisted provider and account window:\n{shown}"
+    );
+}
+
+#[test]
 fn repo_condition_task_keeps_enablement_across_edit_change_and_regrant() {
     if which::which("tmux").is_err() && which::which("zellij").is_err() {
         crate::common::skip("neither tmux nor zellij on PATH");
