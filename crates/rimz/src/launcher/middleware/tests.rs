@@ -3589,3 +3589,187 @@ fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() 
         },
     );
 }
+
+#[test]
+fn middleware_parses_exposed_timestamps_at_nanosecond_precision() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("repo");
+    let mw_dir = dir.path().join("mw");
+    std::fs::create_dir_all(&project_root).unwrap();
+    std::fs::create_dir_all(&mw_dir).unwrap();
+
+    let workspace = dir_workspace(&project_root);
+    let state = crate::StatePaths::for_project_root_under(&project_root, dir.path()).unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, dir.path());
+    runtime.ensure_shared_dirs().unwrap();
+
+    let work_home = install_claude_home(dir.path(), "claude-work");
+    let config_toml = format!(
+        "[accounts.claude.work]\nhome = {work_home:?}\nhistory = \"standalone\"\n[accounts.use]\nclaude = \"work\"\n"
+    );
+    let machine =
+        MachineConfig::parse_text(&dir.path().join("config.toml"), &config_toml, dir.path())
+            .unwrap();
+
+    let now: jiff::Timestamp = "2026-12-15T21:36:58.231109876Z".parse().unwrap();
+    let observed_at: jiff::Timestamp = "2026-12-15T21:31:58.123456789Z".parse().unwrap();
+    let resets_at: jiff::Timestamp = "2026-12-15T22:36:58.654321987Z".parse().unwrap();
+    let read_at: jiff::Timestamp = "2026-12-15T21:35:00.987654321Z".parse().unwrap();
+    let override_now_raw = "2026-12-15T23:36:58.456789123+02:00";
+    let override_now: jiff::Timestamp = override_now_raw.parse().unwrap();
+
+    let work_key: crate::ids::LoginKey = "claude@work".parse().unwrap();
+    let mut accounts = crate::agents::account::AccountsCache::default();
+    accounts.logins.insert(
+        work_key.clone(),
+        crate::agents::account::ProviderRecord {
+            ok: true,
+            probed_at_ms: now.as_millisecond() as u64,
+            login: Some(crate::agents::account::RecordedLogin::LoggedIn),
+            account: Some(crate::agents::AgentAccount {
+                plan: Some("max_5x".to_owned()),
+                plan_name: Some("Max 5x".to_owned()),
+                metered: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    crate::disk::atomic::write_temp_then_rename_cache(&runtime.shared_accounts_path(), &accounts)
+        .unwrap();
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+        &crate::agents::account::RateLimitsCache {
+            entries: [(
+                work_key.clone().into(),
+                crate::agents::RateLimitCacheEntry {
+                    limits: crate::agents::AgentRateLimits {
+                        windows: vec![crate::agents::RateLimitWindow {
+                            duration_mins: Some(300),
+                            used_percentage: Some(40),
+                            observed_at: Some(observed_at),
+                            resets_at: Some(resets_at),
+                            ..Default::default()
+                        }],
+                    },
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let script = format!(
+        r#"
+        export default function (req, ctx, next) {{
+            const check = (label, raw, expected) => {{
+                if (typeof raw !== "string") throw new Error(`${{label}} missing: ${{raw}}`);
+                const ctorMs = new Date(raw).getTime();
+                const parseMs = Date.parse(raw);
+                if (ctorMs !== expected || parseMs !== expected) {{
+                    throw new Error(`${{label}} (${{raw}}): ctor=${{ctorMs}} parse=${{parseMs}} expected=${{expected}}`);
+                }}
+            }};
+            const expectedNow = ctx.now === {override_now_raw:?} ? {override_now_ms} : {now_ms};
+            check("ctx.now", ctx.now, expectedNow);
+            const plan = next(req);
+            check("plan.readAt", plan.readAt, {read_at_ms});
+            const work = ctx.accounts.find(row => row.account === "claude@work");
+            if (!work || !work.windows || work.windows.length === 0) {{
+                throw new Error("missing claude@work window");
+            }}
+            check("window.observed_at", work.windows[0].observed_at, {observed_ms});
+            check("window.resets_at", work.windows[0].resets_at, {resets_ms});
+            return plan;
+        }}
+        "#,
+        now_ms = now.as_millisecond(),
+        override_now_ms = override_now.as_millisecond(),
+        read_at_ms = read_at.as_millisecond(),
+        observed_ms = observed_at.as_millisecond(),
+        resets_ms = resets_at.as_millisecond(),
+    );
+    std::fs::write(mw_dir.join("timestamps.js"), script).unwrap();
+
+    let chain = Chain::load(&mw_dir, &["timestamps".to_owned()]).unwrap();
+    let origin = LaunchOriginContext::resolve(Starter::Human, None, None, None, false, false);
+    let base = SeatRequest::for_profile("claude");
+    let override_doc: serde_json::Map<String, Value> =
+        serde_json::from_value(json!({ "now": override_now_raw })).unwrap();
+    let context_override = ContextOverride::parse(&override_doc).unwrap();
+
+    let Cell::Agent(cell) = Cell::agent(AgentKind::new_unchecked("claude")) else {
+        unreachable!("Cell::agent always returns Cell::Agent");
+    };
+    let login = crate::agents::session_login(
+        &AgentKind::new_unchecked("claude"),
+        Some(&"work".parse().unwrap()),
+        &machine.accounts,
+    )
+    .unwrap();
+    let seat = ResolvedSeat {
+        cell,
+        login,
+        isolation: Isolation::Host,
+        readiness: SeatReadiness {
+            status: SeatReadinessStatus::Yes,
+            checked_at: Some(read_at),
+        },
+        team_name: None,
+        inferred_lane: None,
+        qualified_spec: None,
+        isolation_clamp: None,
+        permission_clamp: None,
+        yolo_sandbox: false,
+        warnings: Vec::new(),
+    };
+    let plan_fields = build_plan_fields(&seat);
+
+    for (label, active_override) in [
+        ("live_timestamps", None),
+        ("context_now_override", Some(&context_override)),
+    ] {
+        let input = build_launch_ctx_input(
+            &chain,
+            LaunchCtxParams {
+                origin: &origin,
+                caller: None,
+                paths: LaunchCtxPaths::Settled {
+                    checkout: &project_root,
+                    worktree_name: None,
+                },
+                facts: LaunchFactScope {
+                    runtime: &runtime,
+                    state: &state,
+                    workspace: &workspace,
+                    machine: &machine,
+                },
+                fact_memo: None,
+                now: active_override
+                    .and_then(ContextOverride::now)
+                    .unwrap_or(now),
+                context_override: active_override,
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let mut builder = SeatCtxBuilder::new(&input, None, std::slice::from_ref(&base)).unwrap();
+        let seat_ctx = builder.seat_ctx(0, None, None, None);
+        let report = evaluate_seat(
+            &chain,
+            "claude",
+            &base,
+            &seat_ctx,
+            Some(builder.facts_mut()),
+            |_| Ok(((), plan_fields.clone())),
+        );
+        match report.result {
+            Ok(SeatEvalOutcome::Accepted { .. }) => {}
+            Ok(SeatEvalOutcome::Hold { reason, .. }) => panic!("{label}: unexpected hold {reason}"),
+            Err(err) => panic!("{label}: failed to parse exposed timestamps: {err}"),
+        }
+    }
+}

@@ -18,7 +18,7 @@
     keys: objectKeys,
   } = Object
   const { stringify: jsonStringify } = JSON
-  const { trim, startsWith } = NativeString.prototype
+  const { trim, startsWith, slice } = NativeString.prototype
 
   const fail = sentence => {
     throw new NativeError(sentence)
@@ -66,32 +66,42 @@
   const iso = text => {
     let at = 4
     if (text[0] === '+' || text[0] === '-') {
-      if (!digits(text, 1, 6) || (text[0] === '-' && number(text, 1, 6) === 0)) return false
+      if (!digits(text, 1, 6) || (text[0] === '-' && number(text, 1, 6) === 0)) return null
       at = 7
     } else if (!digits(text, 0, 4)) {
-      return false
+      return null
     }
-    if (at === text.length) return true
-    if (text[at] !== '-' || !field(text, at + 1, 1, 12)) return false
+    if (at === text.length) return text
+    if (text[at] !== '-' || !field(text, at + 1, 1, 12)) return null
     at += 3
-    if (at === text.length) return true
-    if (text[at] !== '-' || !field(text, at + 1, 1, 31)) return false
+    if (at === text.length) return text
+    if (text[at] !== '-' || !field(text, at + 1, 1, 31)) return null
     at += 3
-    if (at === text.length) return true
-    if (text[at] !== 'T' || !clock(text, at + 1)) return false
+    if (at === text.length) return text
+    if (text[at] !== 'T' || !clock(text, at + 1)) return null
     at += 6
+    let fracStart = -1
+    let fracEnd = -1
     if (text[at] === ':') {
-      if (!field(text, at + 1, 0, 59)) return false
+      if (!field(text, at + 1, 0, 59)) return null
       at += 3
       if (text[at] === '.') {
-        let end = at + 1
-        while (end < at + 4 && digits(text, end, 1)) end++
-        if (end === at + 1) return false
+        fracStart = at + 1
+        let end = fracStart
+        while (end < fracStart + 9 && digits(text, end, 1)) end++
+        if (end === fracStart) return null
+        fracEnd = end
         at = end
       }
     }
-    if (text[at] === 'Z') return at + 1 === text.length
-    return (text[at] === '+' || text[at] === '-') && clock(text, at + 1) && at + 6 === text.length
+    const hasZone =
+      (text[at] === 'Z' && at + 1 === text.length) ||
+      ((text[at] === '+' || text[at] === '-') && clock(text, at + 1) && at + 6 === text.length)
+    if (!hasZone) return null
+    if (fracEnd - fracStart > 3) {
+      return apply(slice, text, [0, fracStart + 3]) + apply(slice, text, [fracEnd])
+    }
+    return text
   }
   const utc = text =>
     text.length === 29 &&
@@ -112,7 +122,9 @@
     text[27] === 'M' &&
     text[28] === 'T'
   const zoned = text => {
-    if (iso(text) || utc(text)) return text
+    const normalized = iso(text)
+    if (normalized !== null) return normalized
+    if (utc(text)) return text
     noZone(`give '${text}' its zone, such as \`Z\` or \`+02:00\``)()
   }
 
@@ -121,7 +133,7 @@
     if (values.length > 1) byParts()
     let value = values[0]
     if (typeof value === 'string') {
-      zoned(value)
+      value = zoned(value)
     } else if (typeof value === 'function' || (typeof value === 'object' && value !== null)) {
       try {
         value = apply(getTime, value, [])
