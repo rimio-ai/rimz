@@ -53,11 +53,11 @@ impl Drop for PopupChildGuard {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct PopupBox {
-    x0: usize,
-    y0: usize,
-    x1: usize,
-    y1: usize,
+pub(super) struct PopupBox {
+    pub(super) x0: usize,
+    pub(super) y0: usize,
+    pub(super) x1: usize,
+    pub(super) y1: usize,
 }
 
 fn claude_sleep_link(dir: &Path) -> PathBuf {
@@ -359,18 +359,10 @@ pub(super) fn check_palette_popup_mouse(
     send_sgr_left(client, x2, y2);
 
     popup_child.wait_success();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if popup_box(&client.screen()).is_none() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "palette popup stayed visible after fast double-click:\n{}",
-            client.screen()
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
+    wait_popup_hidden(
+        client,
+        "palette popup stayed visible after fast double-click",
+    );
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -418,7 +410,7 @@ fn discover_card_order(screen: &str) -> Vec<OrderedCard> {
     found
 }
 
-fn send_sgr_left(client: &mut impl PopupClient, x1: usize, y1: usize) {
+pub(super) fn send_sgr_left(client: &mut impl PopupClient, x1: usize, y1: usize) {
     let seq = format!("\x1b[<0;{x1};{y1}M\x1b[<0;{x1};{y1}m");
     client.send(seq.as_bytes());
 }
@@ -481,7 +473,7 @@ fn char_at_col(line: &str, target_col: usize) -> Option<char> {
     None
 }
 
-fn popup_box(screen: &str) -> Option<PopupBox> {
+pub(super) fn popup_box(screen: &str) -> Option<PopupBox> {
     let lines: Vec<&str> = screen.lines().collect();
     let mut found = None;
     for (y, line) in lines.iter().enumerate() {
@@ -537,11 +529,11 @@ fn popup_lines(screen: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn popup_text(screen: &str) -> Option<String> {
+pub(super) fn popup_text(screen: &str) -> Option<String> {
     Some(popup_lines(screen)?.join("\n"))
 }
 
-fn selected_row(popup: &str) -> Option<&str> {
+pub(super) fn selected_row(popup: &str) -> Option<&str> {
     popup.lines().find_map(|line| {
         let idx = line.find('▶')?;
         let rest = &line[idx..];
@@ -572,7 +564,11 @@ fn find_popup_row_cell(screen: &str, rel_y: usize, needle: &str) -> Option<(usiz
 }
 
 #[track_caller]
-fn wait_popup(client: &impl PopupClient, pred: impl Fn(&str) -> bool, label: &str) -> String {
+pub(super) fn wait_popup(
+    client: &impl PopupClient,
+    pred: impl Fn(&str) -> bool,
+    label: &str,
+) -> String {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let full = client.screen();
@@ -585,6 +581,84 @@ fn wait_popup(client: &impl PopupClient, pred: impl Fn(&str) -> bool, label: &st
             Instant::now() < deadline,
             "timed out waiting for {label}\npopup:\n{}\nfull screen:\n{full}",
             popup_text(&full).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+#[track_caller]
+pub(super) fn wait_popup_hidden(client: &impl PopupClient, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let full = client.screen();
+        if popup_box(&full).is_none() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {label}:\n{full}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+pub(super) fn outside_popup_cell(screen: &str, cols: usize, rows: usize) -> (usize, usize) {
+    let b = popup_box(screen).expect("popup visible before outside click");
+    let frame_x0 = b.x0.saturating_sub(1);
+    let frame_y0 = b.y0.saturating_sub(1);
+    let frame_x1 = b.x1 + 1;
+    let frame_y1 = b.y1 + 1;
+    for &(x0, y0) in &[
+        (cols.saturating_sub(3), 2),
+        (cols.saturating_sub(3), rows.saturating_sub(3)),
+        (2, 2),
+        (2, rows.saturating_sub(3)),
+    ] {
+        if x0 < frame_x0 || x0 > frame_x1 || y0 < frame_y0 || y0 > frame_y1 {
+            return (x0 + 1, y0 + 1);
+        }
+    }
+    panic!("no cell outside popup box {b:?} in {cols}x{rows}");
+}
+
+pub(super) fn live_palette_pids(session: &str) -> Vec<u32> {
+    rimz::proc::list_processes()
+        .into_iter()
+        .filter(|proc| {
+            let Some(argv) = rimz::proc::argv(proc.pid) else {
+                return false;
+            };
+            let args: Vec<_> = argv
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let is_rimz = args
+                .first()
+                .and_then(|arg| Path::new(arg).file_name())
+                .and_then(|name| name.to_str())
+                == Some("rimz");
+            let is_palette_child = args.get(1).map(String::as_str) == Some("palette");
+            let is_popup_wrapper = args.iter().any(|arg| arg == "--popup");
+            let matches_session = args
+                .windows(2)
+                .any(|pair| pair[0] == "--session-name" && pair[1] == session);
+            is_rimz && is_palette_child && !is_popup_wrapper && matches_session
+        })
+        .map(|proc| proc.pid)
+        .collect()
+}
+
+#[track_caller]
+pub(super) fn wait_single_palette_pid(session: &str) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let pids = live_palette_pids(session);
+        if pids.len() == 1 {
+            return pids[0];
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected one live palette process for {session}; found {pids:?}"
         );
         std::thread::sleep(Duration::from_millis(40));
     }
