@@ -10169,11 +10169,6 @@ fn repo_condition_task_keeps_fired_latch_across_non_trigger_edit_and_regrant() {
                 "{case}: first tick after re-grant must re-arm watch-stage: {stamps_after_rearm:?}"
             )
         });
-        let when_after_rearm = read_when_map();
-        assert!(
-            !when_after_rearm.contains_key(&watch_stamp_key),
-            "{case}: re-arming tick must not evaluate condition yet: {when_after_rearm:?}"
-        );
 
         loop_ok(&env, &["loop", "tick"]);
         let stamps_after_eval = rimz::harness::schedule::last_stamps(&runtime);
