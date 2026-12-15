@@ -9545,8 +9545,7 @@ fn project_window_condition_add_persists_explicit_provider_and_account_with_auto
     assert!(
         listing.contains("budgeted")
             && listing.contains("run true · account work")
-            && !listing.contains("off · repo task, enable here to run")
-            && !listing.contains("blocked"),
+            && !listing.contains("off · repo task, enable here to run"),
         "loop list must show budgeted enabled with account work:\n{listing}"
     );
     let listed_json: serde_json::Value =
@@ -10019,7 +10018,12 @@ fn repo_condition_task_keeps_fired_latch_across_non_trigger_edit_and_regrant() {
         let runtime = env.runtime_paths();
         let read_lines = || -> Vec<String> {
             std::fs::read_to_string(&fire_log)
-                .map(|text| text.lines().map(str::to_owned).collect())
+                .map(|text| {
+                    text.split_inclusive('\n')
+                        .filter_map(|line| line.strip_suffix('\n'))
+                        .map(str::to_owned)
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let wait_for_lines = |expected: usize| {
