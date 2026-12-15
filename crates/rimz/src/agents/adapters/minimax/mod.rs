@@ -87,6 +87,7 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Unrecorded,
         observations: DecoderObservations {
             pre_tool_activity: true,
+            current_tool: true,
             plan_approval_ask: false,
             question_ask: false,
             queued_questions: false,
@@ -447,17 +448,22 @@ impl HookCapability for MiniMaxAdapter {
                 .unwrap_or_default()
                 .session_start_compaction_echo(),
             "UserPromptSubmit" => LifecycleSignal::TurnStarted { turn_id },
-            "PreToolUse" | "PostToolUse" => LifecycleSignal::ToolUsed {
-                effect: match event_name {
-                    "PostToolUse" => self.spec().tool_effect(payload),
-                    _ => ToolEffect::Observed,
-                },
-                name: (event_name == "PostToolUse")
-                    .then(|| optional_payload_string(payload, &["tool_name"]))
-                    .flatten(),
-                native_key: optional_payload_string(payload, &["tool_use_id"]),
-                turn_id,
-            },
+            "PreToolUse" | "PostToolUse" => {
+                let tool_use_id = optional_payload_string(payload, &["tool_use_id"]);
+                let tool_name = optional_payload_string(payload, &["tool_name"]);
+                if event_name == "PreToolUse" {
+                    decoded.set_tool_start(crate::agent_activity::ToolUse::from_payload(payload));
+                }
+                LifecycleSignal::ToolUsed {
+                    effect: match event_name {
+                        "PostToolUse" => self.spec().tool_effect(payload),
+                        _ => ToolEffect::Observed,
+                    },
+                    name: (event_name == "PostToolUse").then_some(tool_name).flatten(),
+                    native_key: tool_use_id,
+                    turn_id,
+                }
+            }
             "PermissionRequest" => LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
                 kind: AskKind::Permission,

@@ -131,6 +131,7 @@ static OPENCODE_DESCRIPTOR: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Unrecorded,
         observations: DecoderObservations {
             pre_tool_activity: true,
+            current_tool: false,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,

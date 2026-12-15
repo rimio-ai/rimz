@@ -1311,3 +1311,56 @@ fn side_conversation_start_predicate_filters_fork_payloads_without_io() {
         );
     }
 }
+
+#[test]
+fn pre_tool_use_emits_tool_start_and_excludes_asks_and_post_tool() {
+    use crate::agent_activity::ToolUse;
+
+    let pre = hook_output(
+        &CodexAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "tool_name": "Bash",
+            "tool_input": { "command": "cargo check" }
+        }),
+    );
+    assert_eq!(
+        pre.tool_start(),
+        Some(&ToolUse {
+            name: "Bash".to_owned(),
+            target: Some("cargo check".to_owned()),
+        })
+    );
+    assert_eq!(
+        pre.lifecycle().map(|obs| &obs.signal),
+        Some(&LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Observed,
+            name: None,
+            native_key: None,
+            turn_id: None,
+        })
+    );
+
+    let ask = hook_output(
+        &CodexAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "request_user_input",
+            "tool_input": { "questions": [{ "question": "Continue?" }] }
+        }),
+    );
+    assert_eq!(ask.tool_start(), None);
+
+    let post = hook_output(
+        &CodexAdapter,
+        "PostToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "Bash"
+        }),
+    );
+    assert_eq!(post.tool_start(), None);
+}

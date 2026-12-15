@@ -2058,6 +2058,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         CardValue::Description,
         CardValue::CacheGuidance,
         CardValue::QueuedQuestion,
+        CardValue::CurrentTool,
     ];
     let bare_row = |kind: &str| SidebarRow {
         id: format!("agent:{kind}"),
@@ -2077,7 +2078,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         card: RowCard::Agent(Arc::new(AgentCard::default())),
     };
 
-    for kind in ["amp", "minimax", "muse", "qoder"] {
+    for kind in ["amp", "qoder"] {
         let row = bare_row(kind);
         let actual = all_classes.map(|class| row.value_state(class, now));
         assert_eq!(
@@ -2092,6 +2093,28 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
                 ValueState::Pending,
                 ValueState::Pending,
                 ValueState::Unsupported,
+                ValueState::Unsupported,
+            ],
+            "absent {kind}"
+        );
+    }
+
+    for kind in ["minimax", "muse"] {
+        let row = bare_row(kind);
+        let actual = all_classes.map(|class| row.value_state(class, now));
+        assert_eq!(
+            actual,
+            [
+                ValueState::Unsupported,
+                ValueState::Unsupported,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Pending,
+                ValueState::Unsupported,
+                ValueState::Pending,
             ],
             "absent {kind}"
         );
@@ -2109,6 +2132,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Pending,
             ValueState::Pending,
             ValueState::Unsupported,
+            ValueState::Pending,
         ],
         "absent claude"
     );
@@ -2118,7 +2142,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         let row = bare_row(kind);
         assert_eq!(
             all_classes.map(|class| row.value_state(class, now)),
-            [ValueState::Pending; 9],
+            [ValueState::Pending; 10],
             "absent {kind}"
         );
     }
@@ -2146,10 +2170,14 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             native_key: "q1".to_owned(),
             since: now,
         });
+        card.current_tool = Some(crate::agent_activity::ToolUse {
+            name: "Bash".to_owned(),
+            target: Some("cargo test".to_owned()),
+        });
     }
     assert_eq!(
         all_classes.map(|class| reported_amp.value_state(class, now)),
-        [ValueState::Reported; 9],
+        [ValueState::Reported; 10],
         "stored values override unsupported"
     );
 
@@ -2455,8 +2483,147 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     process.card = RowCard::Process(ProcessCard::default());
     assert_eq!(
         all_classes.map(|class| process.value_state(class, now)),
-        [ValueState::Unsupported; 9]
+        [ValueState::Unsupported; 10]
     );
+}
+
+#[test]
+fn card_current_tool_reports_only_while_running_own_turn_and_round_trips() {
+    use crate::agent_activity::ToolUse;
+    use crate::agents::{CardValue, ValueState};
+
+    let now = row_time();
+    let sample_tool = || ToolUse {
+        name: "Read".to_owned(),
+        target: Some("src/main.rs".to_owned()),
+    };
+    let make_row = |kind: &str, status: AgentStatus, tool: Option<ToolUse>| SidebarRow {
+        id: format!("agent:{kind}"),
+        name: kind.to_owned(),
+        pane: None,
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: now,
+        card: RowCard::Agent(Arc::new(AgentCard {
+            status,
+            current_tool: tool,
+            ..AgentCard::default()
+        })),
+    };
+
+    for kind in [
+        "amp",
+        "copilot",
+        "opencode",
+        "antigravity",
+        "droid",
+        "kiro",
+        "qwen",
+        "grok",
+        "hermes",
+        "qoder",
+        "omp",
+    ] {
+        let row = make_row(kind, AgentStatus::Running, None);
+        assert_eq!(
+            row.value_state(CardValue::CurrentTool, now),
+            ValueState::Unsupported,
+            "{kind} absent current_tool"
+        );
+    }
+    for kind in [
+        "claude", "codex", "kimi", "pi", "muse", "minimax", "deepseek",
+    ] {
+        let absent = make_row(kind, AgentStatus::Running, None);
+        assert_eq!(
+            absent.value_state(CardValue::CurrentTool, now),
+            ValueState::Pending,
+            "{kind} absent current_tool"
+        );
+        let running = make_row(kind, AgentStatus::Running, Some(sample_tool()));
+        assert_eq!(
+            running.value_state(CardValue::CurrentTool, now),
+            ValueState::Reported,
+            "{kind} running current_tool"
+        );
+        assert_eq!(
+            running.as_agent().unwrap().current_tool(),
+            Some(&sample_tool())
+        );
+    }
+
+    for status in [
+        AgentStatus::Waiting,
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Failed,
+        AgentStatus::Paused,
+    ] {
+        let row = make_row("claude", status, Some(sample_tool()));
+        assert_eq!(row.as_agent().unwrap().current_tool(), None, "{status:?}");
+        assert_eq!(
+            row.value_state(CardValue::CurrentTool, now),
+            ValueState::Pending,
+            "{status:?}"
+        );
+    }
+
+    let mut stalled = make_row("claude", AgentStatus::Running, Some(sample_tool()));
+    stalled.as_agent_mut().unwrap().stalled = true;
+    assert_eq!(stalled.as_agent().unwrap().current_tool(), None);
+
+    let mut compacting = make_row("claude", AgentStatus::Running, Some(sample_tool()));
+    compacting.as_agent_mut().unwrap().compacting = true;
+    assert_eq!(compacting.as_agent().unwrap().current_tool(), None);
+
+    let mut parked = make_row("claude", AgentStatus::Running, Some(sample_tool()));
+    parked.as_agent_mut().unwrap().phase = TurnPhase::Parked;
+    assert_eq!(parked.as_agent().unwrap().current_tool(), None);
+
+    let mut delegated = make_row("claude", AgentStatus::Running, Some(sample_tool()));
+    delegated.as_agent_mut().unwrap().delegated_wait = Some(crate::agents::DelegatedWait {
+        child_id: "child-1".to_owned(),
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        handle: "@worker".to_owned(),
+        pane: None,
+        start: crate::agents::DelegatedWaitStart::default(),
+        detail: None,
+        own_turn_running: true,
+    });
+    assert_eq!(delegated.as_agent().unwrap().current_tool(), None);
+
+    let name_only = make_row(
+        "claude",
+        AgentStatus::Running,
+        Some(ToolUse {
+            name: "Bash".to_owned(),
+            target: None,
+        }),
+    );
+    assert_eq!(
+        name_only.value_state(CardValue::CurrentTool, now),
+        ValueState::Reported
+    );
+
+    let bare_json = serde_json::to_value(AgentCard::default()).unwrap();
+    assert!(bare_json.get("current_tool").is_none());
+    let mut running_agent = AgentState::stub("claude", "sess-tool", AgentStatus::Running);
+    running_agent.current_tool = Some(sample_tool());
+    let card = AgentCard::from_agent(&running_agent, now);
+    let encoded = serde_json::to_value(&card).unwrap();
+    assert_eq!(
+        encoded["current_tool"],
+        serde_json::json!({ "name": "Read", "target": "src/main.rs" })
+    );
+    assert_eq!(serde_json::from_value::<AgentCard>(encoded).unwrap(), card);
 }
 
 #[test]

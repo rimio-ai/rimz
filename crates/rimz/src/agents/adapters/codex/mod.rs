@@ -240,6 +240,7 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Unrecorded,
         observations: DecoderObservations {
             pre_tool_activity: true,
+            current_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: true,
@@ -1019,6 +1020,16 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
             _ => Vec::new(),
         };
         decoded.set_ask(questions, None);
+        if ask_kind.is_none()
+            && let CodexHook::PreToolUse(pre) = &hook
+        {
+            let cwd = decoded.routing().worktree_path().map(str::to_owned);
+            decoded.set_tool_start(crate::agent_activity::ToolUse::from_parts(
+                pre.tool_name.as_deref(),
+                pre.tool_input.as_ref(),
+                cwd.as_deref(),
+            ));
+        }
         decoded.set_turn_error(transcript.turn_error.clone());
         decoded.set_final_message(match &hook {
             CodexHook::Stop(stop) => stop

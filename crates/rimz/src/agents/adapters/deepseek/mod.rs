@@ -112,6 +112,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Unrecorded,
         observations: DecoderObservations {
             pre_tool_activity: true,
+            current_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -1015,18 +1016,18 @@ impl HookCapability for DeepSeekAdapter {
         let signal = match event_name {
             "session_start" => LifecycleSignal::Registered,
             "turn_start" => LifecycleSignal::TurnStarted { turn_id },
-            "tool_start" => LifecycleSignal::ToolUsed {
-                effect: self.spec().tool_effect(payload),
-                name: None,
-                native_key: Some(
-                    parsed
-                        .call_id
-                        .as_deref()
-                        .and_then(non_empty_trimmed)
-                        .unwrap_or_else(|| "deepseek:tool_start".to_owned()),
-                ),
-                turn_id: None,
-            },
+            "tool_start" => {
+                let call_id = parsed.call_id.as_deref().and_then(non_empty_trimmed);
+                decoded.set_tool_start(crate::agent_activity::ToolUse::name_only(
+                    parsed.tool_name.as_deref(),
+                ));
+                LifecycleSignal::ToolUsed {
+                    effect: self.spec().tool_effect(payload),
+                    name: None,
+                    native_key: Some(call_id.unwrap_or_else(|| "deepseek:tool_start".to_owned())),
+                    turn_id: None,
+                }
+            }
             "tool_end" => LifecycleSignal::ToolUsed {
                 effect: if parsed.is_error == Some(true) {
                     ToolEffect::Observed

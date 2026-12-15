@@ -348,3 +348,46 @@ fn subagent_lifecycle_normalizes_identity_and_quarantines_drift() {
         );
     }
 }
+
+#[test]
+fn tool_call_emits_tool_start_and_excludes_question_and_end() {
+    let pre = decode(
+        "tool_call",
+        &json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "tool_name": "read",
+            "tool_call_id": "tc-1",
+            "tool_input": { "path": "/repo/src/main.rs" }
+        }),
+    );
+    assert_eq!(
+        pre.tool_start(),
+        Some(&crate::agent_activity::ToolUse {
+            name: "read".to_owned(),
+            target: Some("src/main.rs".to_owned()),
+        })
+    );
+    assert!(pre.lifecycle().is_none());
+
+    let ask = decode(
+        "tool_call",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "ask_user_question",
+            "tool_call_id": "tc-ask",
+            "tool_input": { "questions": [{ "question": "Which option?" }] }
+        }),
+    );
+    assert_eq!(ask.tool_start(), None);
+
+    let end = decode(
+        "tool_execution_end",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "read",
+            "tool_call_id": "tc-1"
+        }),
+    );
+    assert_eq!(end.tool_start(), None);
+}

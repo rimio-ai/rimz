@@ -2338,6 +2338,7 @@ pub struct Capabilities {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::agents) struct DecoderObservations {
     pub(in crate::agents) pre_tool_activity: bool,
+    pub(in crate::agents) current_tool: bool,
     pub(in crate::agents) plan_approval_ask: bool,
     pub(in crate::agents) question_ask: bool,
     pub(in crate::agents) queued_questions: bool,
@@ -2606,6 +2607,7 @@ impl AgentSpec {
             ValueClass::Card(CardValue::QueuedQuestion) => {
                 self.capabilities.observations.queued_questions
             }
+            ValueClass::Card(CardValue::CurrentTool) => self.capabilities.observations.current_tool,
             ValueClass::Card(
                 CardValue::Model
                 | CardValue::Effort
@@ -2658,6 +2660,7 @@ pub enum CardValue {
     Description,
     CacheGuidance,
     QueuedQuestion,
+    CurrentTool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

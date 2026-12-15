@@ -401,6 +401,7 @@ impl SidebarRow {
                     && agent.cache.is_some_and(|clock| !clock.assumed)
             }
             crate::agents::CardValue::QueuedQuestion => agent.queued_question().is_some(),
+            crate::agents::CardValue::CurrentTool => agent.current_tool().is_some(),
         };
         self.card_value_state(value, reported)
     }
@@ -690,6 +691,8 @@ pub struct AgentCard {
     /// Open run of consecutive identical tool calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_repeat: Option<crate::agent_activity::ToolRepeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_tool: Option<crate::agent_activity::ToolUse>,
     /// Label explaining why the row projected to paused or failed, or to waiting on a turn
     /// that sent no request to the model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -822,6 +825,7 @@ impl Default for AgentCard {
             compaction_count: 0,
             tool_calls: BTreeMap::new(),
             tool_repeat: None,
+            current_tool: None,
             turn_error_label: None,
             overlay_raised_at: None,
             delegated_wait: None,
@@ -1230,6 +1234,7 @@ impl AgentCard {
             compaction_count: agent.compaction_count,
             tool_calls: agent.tool_calls.clone(),
             tool_repeat: agent.tool_repeat.clone(),
+            current_tool: agent.current_tool.clone(),
             turn_error_label: None,
             overlay_raised_at: None,
             delegated_wait: None,
@@ -1259,6 +1264,17 @@ impl AgentCard {
         self.queued_asks
             .first()
             .filter(|_| matches!(self.status, AgentStatus::Running | AgentStatus::Waiting))
+    }
+
+    pub fn current_tool(&self) -> Option<&crate::agent_activity::ToolUse> {
+        self.current_tool.as_ref().filter(|_| {
+            self.status == AgentStatus::Running
+                && !self.stalled
+                && !self.compacting
+                && self.phase != TurnPhase::Parked
+                && self.delegated_wait.is_none()
+                && self.open_ask().is_none()
+        })
     }
 
     /// Waiting-subagent label, error reason, a resting turn's wait, activity,

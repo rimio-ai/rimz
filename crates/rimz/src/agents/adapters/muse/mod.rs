@@ -82,6 +82,7 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Unrecorded,
         observations: DecoderObservations {
             pre_tool_activity: true,
+            current_tool: true,
             plan_approval_ask: false,
             question_ask: false,
             queued_questions: false,
@@ -389,12 +390,17 @@ impl HookCapability for MuseAdapter {
             {
                 return Ok(decoded);
             }
-            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => LifecycleSignal::ToolUsed {
-                effect: self.spec().tool_effect(payload),
-                name: parsed.tool_name,
-                native_key: parsed.tool_use_id,
-                turn_id: parsed.turn_id,
-            },
+            "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
+                if event_name == "PreToolUse" {
+                    decoded.set_tool_start(crate::agent_activity::ToolUse::from_payload(payload));
+                }
+                LifecycleSignal::ToolUsed {
+                    effect: self.spec().tool_effect(payload),
+                    name: parsed.tool_name,
+                    native_key: parsed.tool_use_id,
+                    turn_id: parsed.turn_id,
+                }
+            }
             "PermissionRequest" => LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
                 kind: AskKind::Permission,

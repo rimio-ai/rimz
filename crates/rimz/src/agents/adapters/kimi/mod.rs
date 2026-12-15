@@ -134,6 +134,7 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
         request_start_record: RequestStartRecord::Unrecorded,
         observations: DecoderObservations {
             pre_tool_activity: true,
+            current_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -579,6 +580,13 @@ impl crate::agents::capabilities::HookCapability for KimiAdapter {
             questions.first().map(|question| question.question.clone())
         };
         decoded.set_ask(questions, ask_detail.clone());
+        if event_name == "PreToolUse" && ask.is_none() {
+            decoded.set_tool_start(crate::agent_activity::ToolUse::from_parts(
+                parsed.tool_name.as_deref(),
+                parsed.tool_input.as_ref(),
+                parsed.cwd.as_deref(),
+            ));
+        }
         let session_dir = matches!(
             event_name,
             "Stop" | "StopFailure" | "Interrupt" | "TurnStarted"
