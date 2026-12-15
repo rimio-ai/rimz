@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands   ? Keys            rimz-7552
+ + › model: █                                            18
+ MODEL for brainstormer
+ PRINCIPAL
+   fable                                            claude
+ SENIOR
+▶✓ opus                          profile            claude
+   opus[1m]                                         claude
+   astra                                           → codex
+   neon                                      → antigravity
+   carbon                                    → antigravity
+   argon                                     → antigravity
+ JUNIOR
+   sol                                             → codex ↓
+ ⇥ [model opus] · high · main · new tab
+ $ rimz agents launch brainstormer  ⏎ pick  ⇥ next  ⇧⇥ back
