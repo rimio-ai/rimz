@@ -2332,10 +2332,6 @@ pub struct Capabilities {
     /// Whether the provider records each turn's model request as it starts, which the
     /// sidebar reads to tell a turn that reached the model from one held in the pane.
     pub request_start_record: RequestStartRecord,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by test-only support_catalog")
-    )]
     pub(in crate::agents) observations: DecoderObservations,
 }
 
@@ -2607,6 +2603,9 @@ impl AgentSpec {
                 self.capabilities.context_reading,
                 super::context::reading::ContextReadingShape::None
             ),
+            ValueClass::Card(CardValue::QueuedQuestion) => {
+                self.capabilities.observations.queued_questions
+            }
             ValueClass::Card(
                 CardValue::Model
                 | CardValue::Effort
@@ -2658,6 +2657,7 @@ pub enum CardValue {
     Cost,
     Description,
     CacheGuidance,
+    QueuedQuestion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
