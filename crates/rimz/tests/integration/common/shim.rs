@@ -468,6 +468,31 @@ fn sh_quote(value: &str) -> String {
 /// sibling owns its script directory: a shared path would let the next
 /// spawn's write truncate a script `sh` has exec'd but not yet read.
 #[cfg(target_os = "linux")]
+pub(crate) const SHIM_MCP_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(target_os = "linux")]
+pub(crate) const SHIM_MCP_CALL_FN: &str = r#"mcp_call() {
+  out="$1"; err="$2"; req="$3"; shift 3
+  fifo="/tmp/mcp-in-$$.fifo"
+  rm -f "$fifo"; mkfifo "$fifo"
+  "$@" "$RIMZ_TEST_BIN" mcp serve < "$fifo" > "$out" 2> "$err" &
+  srv=$!
+  exec 3> "$fifo"
+  printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' >&3
+  printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
+  printf '%s\n' "$req" >&3
+  i=0
+  while [ "$i" -lt 600 ]; do
+    grep -q '"id":2' "$out" 2>/dev/null && break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  exec 3>&-
+  wait "$srv"
+  rm -f "$fifo"
+}"#;
+
+#[cfg(target_os = "linux")]
 pub struct SiblingAgent {
     pub child: std::process::Child,
     _script_dir: tempfile::TempDir,
