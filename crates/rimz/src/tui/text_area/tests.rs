@@ -971,3 +971,138 @@ fn render_clips_area_to_buffer_on_all_edges() {
     assert_eq!(clipped[(0, 0)].symbol(), "a");
     assert_eq!(clipped[(1, 0)].symbol(), " ");
 }
+
+#[test]
+fn place_cursor_at_moves_caret_across_lines_wraps_wide_chars_and_clamps() {
+    let style = TextAreaStyle {
+        text: Style::default(),
+        cursor: Some(Style::default().add_modifier(Modifier::REVERSED)),
+    };
+
+    let mut area = TextArea::with_text("alpha\nbeta gamma\nthird");
+    let rect = Rect::new(0, 0, 20, 4);
+    let mut buf = Buffer::empty(rect);
+    area.render(rect, &mut buf, style);
+
+    assert!(area.place_cursor_at(4, 1, 20));
+    assert_eq!(area.cursor(), "alpha\nbeta".len());
+    assert!(area.place_cursor_at(50, 1, 20));
+    assert_eq!(area.cursor(), "alpha\nbeta gamma".len());
+    assert!(area.place_cursor_at(3, 10, 20));
+    assert_eq!(area.cursor(), area.text().len());
+    assert!(area.place_cursor_at(0, 0, 20));
+    assert_eq!(area.cursor(), 0);
+    assert!(!area.place_cursor_at(0, 0, 20));
+
+    let mut wide = TextArea::with_text("a界b");
+    assert!(wide.place_cursor_at(0, 0, 10));
+    assert_eq!(wide.cursor(), 0);
+    assert!(wide.place_cursor_at(1, 0, 10));
+    assert_eq!(wide.cursor(), 1);
+    assert!(!wide.place_cursor_at(2, 0, 10));
+    assert_eq!(wide.cursor(), 1);
+    assert!(wide.place_cursor_at(3, 0, 10));
+    assert_eq!(wide.cursor(), "a界".len());
+    assert!(wide.place_cursor_at(4, 0, 10));
+    assert_eq!(wide.cursor(), "a界b".len());
+
+    let mut wrapped = TextArea::with_text("alpha beta");
+    assert!(wrapped.place_cursor_at(5, 0, 6));
+    assert_eq!(wrapped.cursor(), 5);
+    assert!(!wrapped.place_cursor_at(99, 0, 6));
+    assert_eq!(wrapped.cursor(), 5);
+    assert!(wrapped.place_cursor_at(2, 1, 6));
+    assert_eq!(wrapped.cursor(), "alpha be".len());
+
+    let mut scrolled = TextArea::with_text("r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7");
+    let small = Rect::new(0, 0, 10, 3);
+    let mut small_buf = Buffer::empty(small);
+    scrolled.render(small, &mut small_buf, style);
+    assert_eq!(row_text(&small_buf, small, 0), "r5");
+    assert!(scrolled.place_cursor_at(1, 0, 10));
+    assert_eq!(scrolled.cursor(), "r0\nr1\nr2\nr3\nr4\nr".len());
+}
+
+#[test]
+fn scroll_by_detaches_viewport_hides_offscreen_caret_and_snaps_back_on_input() {
+    let style = TextAreaStyle {
+        text: Style::default(),
+        cursor: Some(Style::default().add_modifier(Modifier::REVERSED)),
+    };
+
+    let mut short = TextArea::with_text("r0\nr1");
+    let tall_rect = Rect::new(0, 0, 10, 4);
+    let mut tall_buf = Buffer::empty(tall_rect);
+    short.render(tall_rect, &mut tall_buf, style);
+    assert!(!short.scroll_by(3, 10, 4));
+    assert!(!short.scroll_by(-3, 10, 4));
+
+    let text = "r0\nr1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\nr9";
+    let mut area = TextArea::with_text(text);
+    let rect = Rect::new(0, 0, 10, 3);
+    let mut buf = Buffer::empty(rect);
+    assert_eq!(area.render(rect, &mut buf, style), Some((2, 2)));
+    assert_eq!(row_text(&buf, rect, 0), "r7");
+    assert_eq!(row_text(&buf, rect, 2), "r9");
+
+    assert!(area.scroll_by(-3, 10, 3));
+    assert_eq!(area.cursor(), text.len());
+    assert_eq!(area.render(rect, &mut buf, style), None);
+    assert_eq!(area.cursor_position(rect), None);
+    assert_eq!(row_text(&buf, rect, 0), "r4");
+    assert_eq!(row_text(&buf, rect, 1), "r5");
+    assert_eq!(row_text(&buf, rect, 2), "r6");
+    let any_reversed = (0..rect.height)
+        .any(|y| (0..rect.width).any(|x| buf[(x, y)].modifier.contains(Modifier::REVERSED)));
+    assert!(!any_reversed);
+
+    assert!(area.scroll_by(-10, 10, 3));
+    assert_eq!(area.render(rect, &mut buf, style), None);
+    assert_eq!(row_text(&buf, rect, 0), "r0");
+    assert!(!area.scroll_by(-3, 10, 3));
+
+    assert_eq!(
+        area.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        TextAreaOutcome::Ignored
+    );
+    assert_eq!(area.render(rect, &mut buf, style), None);
+    assert_eq!(row_text(&buf, rect, 0), "r0");
+
+    assert_eq!(
+        area.handle_key(KeyCode::Char('!'), KeyModifiers::NONE, 10),
+        TextAreaOutcome::Edited
+    );
+    assert_eq!(area.render(rect, &mut buf, style), Some((3, 2)));
+    assert_eq!(row_text(&buf, rect, 0), "r7");
+    assert_eq!(row_text(&buf, rect, 2), "r9!");
+
+    assert!(area.place_cursor_at(0, 0, 10));
+    while area.cursor() > 0 {
+        area.handle_key(KeyCode::Up, KeyModifiers::NONE, 10);
+    }
+    assert_eq!(area.cursor(), 0);
+    assert_eq!(area.render(rect, &mut buf, style), Some((0, 0)));
+    assert_eq!(row_text(&buf, rect, 0), "r0");
+
+    assert!(area.scroll_by(3, 10, 3));
+    assert_eq!(area.render(rect, &mut buf, style), None);
+    assert_eq!(area.cursor_position(rect), None);
+    assert_eq!(row_text(&buf, rect, 0), "r3");
+    assert!(!buf[(0, 0)].modifier.contains(Modifier::REVERSED));
+
+    assert_eq!(
+        area.handle_key(KeyCode::Right, KeyModifiers::NONE, 10),
+        TextAreaOutcome::Moved
+    );
+    assert_eq!(area.render(rect, &mut buf, style), Some((1, 0)));
+    assert_eq!(row_text(&buf, rect, 0), "r0");
+
+    assert!(area.scroll_by(4, 10, 3));
+    assert_eq!(area.render(rect, &mut buf, style), None);
+    assert_eq!(row_text(&buf, rect, 0), "r4");
+    assert!(area.place_cursor_at(1, 1, 10));
+    assert_eq!(area.cursor(), "r0\nr1\nr2\nr3\nr4\nr".len());
+    assert_eq!(area.render(rect, &mut buf, style), Some((1, 1)));
+    assert_eq!(row_text(&buf, rect, 0), "r4");
+    assert!(buf[(1, 1)].modifier.contains(Modifier::REVERSED));
+}
