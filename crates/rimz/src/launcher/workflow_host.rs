@@ -10,10 +10,11 @@ use serde_json::Value;
 
 use super::stop::{self, StopRoom};
 use super::{LaunchOutcome, Preparation, Unattended};
+use crate::agents::WorkflowTier;
 use crate::harness::block::{self, BlockName, Caller};
 use crate::harness::throttle::ThrottleError;
 use crate::harness::workflow_run::{
-    Admit, LaunchEnding, Launched, Look, OwnerTier, Pin, Room, Seen, StepFacts, StepScope,
+    Admit, LaunchEnding, Launched, Look, Pin, Room, Seen, StepFacts, StepScope,
 };
 use crate::ids::{RunId, WorkflowRunId};
 use crate::store::run::{ReportTo, RunLifecycle, RunRecord, RunStatus};
@@ -67,10 +68,18 @@ pub(super) fn step_admission<'a>(
     crate::config::effective::EffectiveConfigErr,
 > {
     match scope {
-        StepScope::Doorway => Ok(crate::harness::plan::EmbeddedAdmission::None),
+        StepScope::Doorway
+        | StepScope::Workflow {
+            tier: WorkflowTier::Doorway,
+            ..
+        }
+        | StepScope::PathUnder {
+            tier: WorkflowTier::Doorway,
+            ..
+        } => Ok(crate::harness::plan::EmbeddedAdmission::None),
         StepScope::Workflow {
             name,
-            tier: OwnerTier::Repo,
+            tier: WorkflowTier::Repo,
         } => {
             if let Some(refusal) = effective.held_workflow(name) {
                 return Err(crate::config::effective::EffectiveConfigErr::Held(
@@ -85,7 +94,7 @@ pub(super) fn step_admission<'a>(
         }
         StepScope::Workflow {
             name,
-            tier: OwnerTier::Machine,
+            tier: WorkflowTier::Machine,
         } => {
             if effective.repo_claims_workflow(name) {
                 Ok(crate::harness::plan::EmbeddedAdmission::Machine)
@@ -95,7 +104,7 @@ pub(super) fn step_admission<'a>(
         }
         StepScope::PathUnder {
             name,
-            tier: OwnerTier::Repo,
+            tier: WorkflowTier::Repo,
         } => {
             if let Some(refusal) = effective.held_workflow(name) {
                 return Err(crate::config::effective::EffectiveConfigErr::Held(
@@ -105,7 +114,7 @@ pub(super) fn step_admission<'a>(
             Ok(crate::harness::plan::EmbeddedAdmission::None)
         }
         StepScope::PathUnder {
-            tier: OwnerTier::Machine,
+            tier: WorkflowTier::Machine,
             ..
         } => Ok(crate::harness::plan::EmbeddedAdmission::Machine),
     }
@@ -440,23 +449,8 @@ impl WorkflowRoom {
             .map_err(|error| format!("{error:#}"))?
             .ok_or_else(|| format!("workflow run {} has no record", self.run))?;
         let tier = match scope {
-            StepScope::Doorway => crate::agents::WorkflowTier::Doorway,
-            StepScope::Workflow {
-                tier: OwnerTier::Repo,
-                ..
-            }
-            | StepScope::PathUnder {
-                tier: OwnerTier::Repo,
-                ..
-            } => crate::agents::WorkflowTier::Repo,
-            StepScope::Workflow {
-                tier: OwnerTier::Machine,
-                ..
-            }
-            | StepScope::PathUnder {
-                tier: OwnerTier::Machine,
-                ..
-            } => crate::agents::WorkflowTier::Machine,
+            StepScope::Doorway => WorkflowTier::Doorway,
+            StepScope::Workflow { tier, .. } | StepScope::PathUnder { tier, .. } => *tier,
         };
         Ok(crate::agents::Automation::Workflow {
             workflow: record.origin.label(),
@@ -1104,7 +1098,7 @@ fn assists(
 
 fn refuse_embedded_schedule(
     workflow: &str,
-    tier: OwnerTier,
+    tier: WorkflowTier,
     object: &Value,
     load: impl FnOnce() -> std::result::Result<
         (
@@ -1121,8 +1115,9 @@ fn refuse_embedded_schedule(
     let agent: block::Agent = schedule.booked()?;
     let (effective, commands) = load()?;
     match tier {
-        OwnerTier::Machine if effective.repo_claims_workflow(workflow) => return Ok(()),
-        OwnerTier::Repo if !effective.is_repo_workflow(workflow) => return Ok(()),
+        WorkflowTier::Doorway => return Ok(()),
+        WorkflowTier::Machine if effective.repo_claims_workflow(workflow) => return Ok(()),
+        WorkflowTier::Repo if !effective.is_repo_workflow(workflow) => return Ok(()),
         _ => {}
     }
     let profile = agent.profile.trim();

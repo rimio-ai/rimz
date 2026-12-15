@@ -9,18 +9,17 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::pass::run_failure;
-use super::room::{
-    Admit, Ending as LaunchEnding, Launched, OwnerTier, Pin, Seen, StepFacts, StepScope,
-};
+use super::room::{Admit, Ending as LaunchEnding, Launched, Pin, Seen, StepFacts, StepScope};
 use super::{
     Change, Run, STARTS, Status, block_of, failed, failure, files, first_attempt, pass, to_value,
 };
+use crate::agents::WorkflowTier;
 use crate::harness::block::{
     AgentResult, BlockName, Cause, ScheduleResult, TeamResult, WatchResult,
 };
 use crate::store::workflow_run::{
-    CopyTier, DroppedStep, Ending, Entry, Event, Hold, OpenStep, Origin, Paused, Process, Record,
-    Settled, Stop, WatchLook, Work,
+    DroppedStep, Ending, Entry, Event, Hold, OpenStep, Origin, Paused, Process, Record, Settled,
+    Stop, WatchLook, Work,
 };
 
 type TimerState = (Option<Timestamp>, Option<Paused>);
@@ -918,21 +917,21 @@ fn now(run: &Run<'_>, step: &OpenStep) -> Result<bool> {
     settle_unchanged(run, step, Settled::Result(json!(now.as_millisecond())), now)
 }
 
-fn sealed_owner_tier(run: &Run<'_>, files_gen: u32, key: &str) -> OwnerTier {
+fn sealed_owner_tier(run: &Run<'_>, files_gen: u32, key: &str) -> WorkflowTier {
     let dir = files::generation(&run.paths.home, files_gen).join(key);
     match crate::store::workflow_run::sealed(&dir).ok().flatten() {
         Some(sealed) => match sealed.tier {
-            Some(CopyTier::Repo) => OwnerTier::Repo,
-            Some(CopyTier::Machine) => OwnerTier::Machine,
-            Some(CopyTier::Doorway) | None => {
+            Some(WorkflowTier::Repo) => WorkflowTier::Repo,
+            Some(WorkflowTier::Machine) => WorkflowTier::Machine,
+            Some(WorkflowTier::Doorway) | None => {
                 if sealed.sealed_root.is_some() {
-                    OwnerTier::Repo
+                    WorkflowTier::Repo
                 } else {
-                    OwnerTier::Machine
+                    WorkflowTier::Machine
                 }
             }
         },
-        None => OwnerTier::Machine,
+        None => WorkflowTier::Machine,
     }
 }
 

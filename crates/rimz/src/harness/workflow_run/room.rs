@@ -82,23 +82,17 @@ pub(crate) struct StepFacts {
     pub at_timeout: Option<TimeoutSnapshot>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OwnerTier {
-    Repo,
-    Machine,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum StepScope {
     #[default]
     Doorway,
     Workflow {
         name: String,
-        tier: OwnerTier,
+        tier: crate::agents::WorkflowTier,
     },
     PathUnder {
         name: String,
-        tier: OwnerTier,
+        tier: crate::agents::WorkflowTier,
     },
 }
 
