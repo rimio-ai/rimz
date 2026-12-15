@@ -192,6 +192,7 @@ pub(super) fn check_agent_step(
                 workflow: "step".to_owned(),
                 step: "claude".to_owned(),
                 depth: Some(0),
+                tier: Some(rimz::agents::WorkflowTier::Machine),
             }),
             "a step's launch carries its run's stamp"
         );

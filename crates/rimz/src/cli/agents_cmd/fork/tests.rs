@@ -655,6 +655,7 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
             workflow: "source-flow".into(),
             step: "agent".into(),
             depth: Some(0),
+            tier: None,
         });
         match case.as_str() {
             "outside-workflow" => {
@@ -663,6 +664,7 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
                     workflow: "review".into(),
                     step: "build".into(),
                     depth: None,
+                    tier: None,
                 });
                 let mut actual = Vec::new();
                 for (agent, automation) in [
@@ -688,6 +690,7 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
                         workflow: "nightly".into(),
                         step: "shell".into(),
                         depth: Some(2),
+                        tier: None,
                     })
                 );
             }
@@ -697,6 +700,7 @@ fn fork_validation_inherits_the_callers_automation_not_the_sources() {
                     workflow: "review".into(),
                     step: "build".into(),
                     depth: Some(1),
+                    tier: None,
                 });
                 let got = seed_for(&loop_source, Some(&caller))
                     .expect("step agent fork must inherit caller automation");

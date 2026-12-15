@@ -321,10 +321,7 @@ pub(super) fn prepare(
             &projection.agents,
             request.worktree.as_deref(),
         )?;
-        let run_embedded = args.embedded_workflow.as_deref().map_or(
-            crate::harness::plan::EmbeddedAdmission::None,
-            crate::harness::plan::EmbeddedAdmission::Workflow,
-        );
+        let run_embedded = super::workflow_host::step_admission(&args.workflow_scope, &effective)?;
         let overrides = args.launch.ask.resolve_overrides();
         let finalized = super::resolve::resolve_finalized_layout(
             snapshot.as_ref(),
@@ -422,10 +419,7 @@ pub(super) fn prepare(
         let LayoutAsk::Fresh { seat, knobs } = &args.launch.ask else {
             bail!("a run-bearing layout requires a fresh launch");
         };
-        let run_embedded = args.embedded_workflow.as_deref().map_or(
-            crate::harness::plan::EmbeddedAdmission::None,
-            crate::harness::plan::EmbeddedAdmission::Workflow,
-        );
+        let run_embedded = super::workflow_host::step_admission(&args.workflow_scope, &effective)?;
         let pass_request = seat_resolver::LayoutPassRequest {
             seat,
             knobs,

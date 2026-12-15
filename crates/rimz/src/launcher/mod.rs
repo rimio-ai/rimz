@@ -82,9 +82,7 @@ pub struct LayoutRequest {
     pub starter: Starter,
     pub automation: Option<crate::agents::Automation>,
     pub leader_run: Option<LeaderRun>,
-    /// The installed workflow whose embedded definitions this launch may resolve, set for an
-    /// `agent` step owned by an installed workflow.
-    pub(crate) embedded_workflow: Option<String>,
+    pub(crate) workflow_scope: crate::harness::workflow_run::StepScope,
     skip_capacity: bool,
     workflow_base: Option<PathBuf>,
 }
@@ -571,15 +569,11 @@ fn prepare_layout_with_clock(
 ) -> Result<Preparation> {
     request.context.machine.require_readable_core_for_launch()?;
     // A team keeps its leader's run but launches as a staying loop task's team does.
-    let embedded = request.embedded_workflow.as_deref().map_or(
-        crate::harness::plan::EmbeddedAdmission::None,
-        crate::harness::plan::EmbeddedAdmission::Workflow,
-    );
     if !request.launch.teams_scene
         && !request
             .leader_run
             .as_ref()
-            .is_some_and(|leader| resident_leader(&request, leader, embedded))
+            .is_some_and(|leader| resident_leader(&request, leader))
         && let Some(leader) = request.leader_run.take()
     {
         return supervised::prepare_run_layout(request, leader, interaction, clock);
@@ -636,10 +630,7 @@ fn prepare_layout_with_clock(
         .as_deref()
         .map(LaneName::dashed)
         .or_else(|| default_lane.clone());
-    let embedded = args.embedded_workflow.as_deref().map_or(
-        crate::harness::plan::EmbeddedAdmission::None,
-        crate::harness::plan::EmbeddedAdmission::Workflow,
-    );
+    let embedded = workflow_host::step_admission(&args.workflow_scope, &effective)?;
     if args.launch.subagent_profile {
         crate::harness::plan::check_subagent_profile_spec(
             &effective,
@@ -1296,11 +1287,7 @@ fn emit_launch_warning(
 
 /// A workflow step whose leader's run lasts the session launches through the layout path,
 /// keeping its leader's run, when it names a team.
-fn resident_leader(
-    request: &LayoutRequest,
-    leader: &LeaderRun,
-    embedded: crate::harness::plan::EmbeddedAdmission<'_>,
-) -> bool {
+fn resident_leader(request: &LayoutRequest, leader: &LeaderRun) -> bool {
     if leader.lifecycle != crate::store::run::RunLifecycle::Session
         || leader.workflow_step.is_none()
     {
@@ -1311,6 +1298,9 @@ fn resident_leader(
         .as_deref()
         .unwrap_or(&request.context.workspace.project_root);
     let Ok(effective) = crate::config::effective::load(&request.context.machine, root) else {
+        return false;
+    };
+    let Ok(embedded) = workflow_host::step_admission(&request.workflow_scope, &effective) else {
         return false;
     };
     crate::harness::plan::resolve_launch(
@@ -2267,10 +2257,7 @@ fn launch_resume_layout(
         let embedded = if cohort_machine_embedded {
             crate::harness::plan::EmbeddedAdmission::Machine
         } else {
-            args.embedded_workflow.as_deref().map_or(
-                crate::harness::plan::EmbeddedAdmission::None,
-                crate::harness::plan::EmbeddedAdmission::Workflow,
-            )
+            workflow_host::step_admission(&args.workflow_scope, effective)?
         };
         let has_loop_fire = args.launch.loop_fire.is_some()
             || args

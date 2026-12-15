@@ -365,7 +365,7 @@ impl TestRoom {
             starter: Starter::Human,
             automation: None,
             leader_run: None,
-            embedded_workflow: None,
+            workflow_scope: crate::harness::workflow_run::StepScope::Doorway,
             skip_capacity: false,
             workflow_base: None,
         }
@@ -941,7 +941,7 @@ fn multi_provider_account_refuses_before_gate_and_workflow_team_step_gates_once(
             &room.repo,
             &pin,
             false,
-            None,
+            &crate::harness::workflow_run::StepScope::Doorway,
         )
         .unwrap();
     let Preparation::Prepared(prepared_team) =
@@ -2302,7 +2302,14 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             attempt: 1,
         };
         let req = wf_room
-            .build_open_request_for_test(block, obj, &step_base, &pin, false, None)
+            .build_open_request_for_test(
+                block,
+                obj,
+                &step_base,
+                &pin,
+                false,
+                &crate::harness::workflow_run::StepScope::Doorway,
+            )
             .unwrap();
         let Preparation::Prepared(prepared) =
             prepare_layout(req, &mut RecordingInteraction::default()).unwrap()
@@ -2377,7 +2384,14 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             attempt: 1,
         };
         let req = wf_room
-            .build_open_request_for_test(block, obj, &step_base, &pin, false, None)
+            .build_open_request_for_test(
+                block,
+                obj,
+                &step_base,
+                &pin,
+                false,
+                &crate::harness::workflow_run::StepScope::Doorway,
+            )
             .unwrap();
         let prepared = prepare_layout(req, &mut RecordingInteraction::default()).unwrap();
         let ticket = read_only_ticket();
@@ -2414,7 +2428,14 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             attempt: 1,
         };
         let req = hand_room
-            .build_open_request_for_test(block, obj, &room.repo, &pin, false, None)
+            .build_open_request_for_test(
+                block,
+                obj,
+                &room.repo,
+                &pin,
+                false,
+                &crate::harness::workflow_run::StepScope::Doorway,
+            )
             .unwrap();
         let prepared = prepare_layout(req, &mut RecordingInteraction::default()).unwrap();
         let ticket = read_only_ticket();
@@ -2448,7 +2469,14 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             step,
             attempt: 1,
         };
-        let outcome = wf_room.launch(block, obj, &room.repo, &pin, false, None);
+        let outcome = wf_room.launch(
+            block,
+            obj,
+            &room.repo,
+            &pin,
+            false,
+            &crate::harness::workflow_run::StepScope::Doorway,
+        );
         assert!(
             matches!(
                 outcome,
@@ -2504,7 +2532,7 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         &room.repo,
         &oversized_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(oversized, Launched::Refused(ref reason) if reason.contains("max-parallel-agents")),
@@ -2522,7 +2550,14 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
             attempt: 1,
         };
         let req = wf_room
-            .build_open_request_for_test(block, obj, &room.repo, &pin, true, None)
+            .build_open_request_for_test(
+                block,
+                obj,
+                &room.repo,
+                &pin,
+                true,
+                &crate::harness::workflow_run::StepScope::Doorway,
+            )
             .unwrap();
         let Preparation::Prepared(prepared) =
             prepare_layout(req, &mut RecordingInteraction::default()).unwrap_or_else(|err| {
@@ -2646,7 +2681,7 @@ fn workflow_agent_step_refuses_multi_cell_layout_with_require_one_seat() {
             &room.repo,
             &pin,
             false,
-            None,
+            &crate::harness::workflow_run::StepScope::Doorway,
         )
         .unwrap();
     let err = prepare_layout(req, &mut RecordingInteraction::default())
@@ -4986,7 +5021,14 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
             step,
             attempt: 1,
         };
-        let outcome = wf_room.launch(block, obj, &room.repo, &pin, true, None);
+        let outcome = wf_room.launch(
+            block,
+            obj,
+            &room.repo,
+            &pin,
+            true,
+            &crate::harness::workflow_run::StepScope::Doorway,
+        );
         assert!(
             matches!(
                 outcome,
@@ -5024,7 +5066,14 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
             step,
             attempt: 1,
         };
-        let outcome = wf_room.launch(block, obj, &room.repo, &pin, false, None);
+        let outcome = wf_room.launch(
+            block,
+            obj,
+            &room.repo,
+            &pin,
+            false,
+            &crate::harness::workflow_run::StepScope::Doorway,
+        );
         assert!(
             matches!(
                 outcome,
@@ -5057,7 +5106,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
         &room.repo,
         &fault_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(
@@ -5088,7 +5137,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
         &room.repo,
         &rewrite_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(
@@ -5113,7 +5162,7 @@ fn workflow_room_maps_middleware_holds_and_policy_refusals_for_agent_and_team_st
         &room.repo,
         &unchanged_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(unchanged, Launched::Refused(_)),
@@ -5403,7 +5452,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &room.repo,
         &spare_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(spare_outcome, Launched::Started { .. }),
@@ -5518,7 +5567,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &room.repo,
         &loose_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(loose_outcome, Launched::Started { .. }),
@@ -5552,7 +5601,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &room.repo,
         &gated_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(
@@ -5577,7 +5626,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &room.repo,
         &skip_pin,
         true,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(skip_outcome, Launched::Started { .. }),
@@ -5607,7 +5656,7 @@ fn workflow_agent_headroom_runs_on_middleware_accepted_account_and_profile() {
         &room.repo,
         &bad_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(bad_outcome, Launched::Refused(ref reason) if reason.contains("headroom")),
@@ -5716,7 +5765,7 @@ fn workflow_team_headroom_runs_on_middleware_accepted_seats() {
             &room.repo,
             &pass_pin,
             false,
-            None,
+            &crate::harness::workflow_run::StepScope::Doorway,
         )
         .unwrap();
     let prepared = prepare_layout(req, &mut RecordingInteraction::default())
@@ -5750,7 +5799,7 @@ fn workflow_team_headroom_runs_on_middleware_accepted_seats() {
         &room.repo,
         &hold_pin,
         false,
-        None,
+        &crate::harness::workflow_run::StepScope::Doorway,
     );
     assert!(
         matches!(

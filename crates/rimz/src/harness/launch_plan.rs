@@ -756,8 +756,17 @@ fn seat_teams<'a>(
     let params = &request.identity.params;
     let machine_only = matches!(
         &params.automation,
-        Some(crate::agents::Automation::Workflow { workflow, .. })
-            if !effective.is_repo_workflow(workflow)
+        Some(crate::agents::Automation::Workflow {
+            tier: Some(tier),
+            ..
+        }) if !tier.allows_repo()
+    ) || matches!(
+        &params.automation,
+        Some(crate::agents::Automation::Workflow {
+            workflow,
+            tier: None,
+            ..
+        }) if !effective.is_repo_workflow(workflow)
     );
     if machine_only {
         &effective.machine_teams

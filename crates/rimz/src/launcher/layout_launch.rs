@@ -108,7 +108,7 @@ pub fn launch_layout(
         starter: Starter::Human,
         automation: None,
         leader_run: None,
-        embedded_workflow: None,
+        workflow_scope: crate::harness::workflow_run::StepScope::Doorway,
         skip_capacity: false,
         workflow_base: None,
     };

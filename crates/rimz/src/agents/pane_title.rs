@@ -188,6 +188,7 @@ mod tests {
             workflow: "夜間".into(),
             step: "build".into(),
             depth: None,
+            tier: None,
         });
         let rendered = title(Seat::from(&seat), &[]);
         assert_eq!(rendered.as_str(), "夜間 · build (@swift-otter)");
@@ -230,6 +231,7 @@ mod tests {
                 workflow: "nightly".into(),
                 step: "build".into(),
                 depth: None,
+                tier: None,
             },
         ] {
             seat.automation = Some(automation);
@@ -249,6 +251,7 @@ mod tests {
             workflow: "nightly".into(),
             step: "build".into(),
             depth: None,
+            tier: None,
         });
         let mut parent = agent("codex", "parent", "second", Some("explorer"));
         parent.parent_agent_id = Some(root.agent_id.clone());
@@ -393,6 +396,7 @@ mod tests {
                 workflow: "nightly".into(),
                 step: "build".into(),
                 depth: None,
+                tier: None,
             },
         ] {
             let launch = LaunchParams {

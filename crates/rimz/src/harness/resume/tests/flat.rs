@@ -104,6 +104,7 @@ fn flat_resume_keeps_a_workflow_origin_in_the_pane_title() {
             workflow: "nightly".into(),
             step: "build".into(),
             depth: None,
+            tier: None,
         }),
         ..agent("claude", "saved", "/code/project", 0)
     };

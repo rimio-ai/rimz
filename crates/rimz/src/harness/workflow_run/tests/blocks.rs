@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use super::super::room::{Admit, Ending as LaunchEnding, Launched, Look, Pin, Room};
+use super::super::room::{
+    Admit, Ending as LaunchEnding, Launched, Look, OwnerTier, Pin, Room, StepScope,
+};
 use super::*;
 use crate::store::workflow_run::Hold;
 
@@ -906,10 +908,20 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
             "await agent({{ profile: 'root-agent', prompt: 'p' }})\n\
              await schedule({{ name: 'root-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'root-agent', prompt: 'p' }} }})\n\
              await workflow({{ script: {} }})\n\
+             await workflow({{ path: 'land_rel.js' }})\n\
              return await workflow({{ name: 'child' }})",
             serde_json::to_string(&inline_under_root).unwrap()
         ),
     );
+    std::fs::write(
+        root.join("land_rel.js"),
+        module(
+            "await agent({ profile: 'root-path-agent', prompt: 'p' })\n\
+             await schedule({ name: 'root-path-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'root-path-agent', prompt: 'p' } })\n\
+             return 'rp'",
+        ),
+    )
+    .unwrap();
     let child = h.workflow(
         "child",
         &format!(
@@ -938,43 +950,101 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
         )),
     )
     .unwrap();
-    h.fake.install("land", &root);
+    h.fake.install_repo("land", &root);
     h.fake.install("child", &child);
     h.fake.install("grandchild", &grandchild);
     h.start(Origin::Name("land".to_owned()));
-    for id in ["L1", "L2", "L3", "L4", "L5", "L6", "L7"] {
+    for id in ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"] {
         h.fake.end(id, completed("done"));
         h.advance();
     }
     assert_eq!(h.done(), json!("ok"));
     let expected = [
-        ("root", Some("land")),
-        ("root-script", Some("land")),
-        ("child", Some("child")),
-        ("child-script", Some("child")),
-        ("grandchild", Some("grandchild")),
-        ("path", None),
-        ("path-script", None),
+        (
+            "root",
+            StepScope::Workflow {
+                name: "land".to_owned(),
+                tier: OwnerTier::Repo,
+            },
+        ),
+        (
+            "root-script",
+            StepScope::Workflow {
+                name: "land".to_owned(),
+                tier: OwnerTier::Repo,
+            },
+        ),
+        (
+            "root-path",
+            StepScope::PathUnder {
+                name: "land".to_owned(),
+                tier: OwnerTier::Repo,
+            },
+        ),
+        (
+            "child",
+            StepScope::Workflow {
+                name: "child".to_owned(),
+                tier: OwnerTier::Machine,
+            },
+        ),
+        (
+            "child-script",
+            StepScope::Workflow {
+                name: "child".to_owned(),
+                tier: OwnerTier::Machine,
+            },
+        ),
+        (
+            "grandchild",
+            StepScope::Workflow {
+                name: "grandchild".to_owned(),
+                tier: OwnerTier::Machine,
+            },
+        ),
+        (
+            "path",
+            StepScope::PathUnder {
+                name: "child".to_owned(),
+                tier: OwnerTier::Machine,
+            },
+        ),
+        (
+            "path-script",
+            StepScope::PathUnder {
+                name: "child".to_owned(),
+                tier: OwnerTier::Machine,
+            },
+        ),
     ];
     let agents: Vec<_> = expected
         .iter()
-        .map(|(k, owner)| (format!("{k}-agent"), owner.map(str::to_owned)))
+        .map(|(k, scope)| (format!("{k}-agent"), scope.clone()))
         .collect();
     let scheds: Vec<_> = expected
         .iter()
-        .map(|(k, owner)| (format!("{k}-sched"), owner.map(str::to_owned)))
+        .map(|(k, scope)| (format!("{k}-sched"), scope.clone()))
         .collect();
     assert_eq!(h.fake.launch_owners(), agents);
     assert_eq!(h.fake.booking_owners(), scheds);
 
-    // A path-started root carries no owner, while a name call inside it carries the callee's.
     let h2 = Harness::new();
     let path_root = h2.workflow(
         "by-path",
         "await agent({ profile: 'path-root-agent', prompt: 'p' })\n\
          await schedule({ name: 'path-root-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'path-root-agent', prompt: 'p' } })\n\
+         await workflow({ path: 'helper.js' })\n\
          return await workflow({ name: 'callee' })",
     );
+    std::fs::write(
+        path_root.join("helper.js"),
+        module(
+            "await agent({ profile: 'path-helper-agent', prompt: 'p' })\n\
+             await schedule({ name: 'path-helper-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'path-helper-agent', prompt: 'p' } })\n\
+             return 'h'",
+        ),
+    )
+    .unwrap();
     let callee = h2.workflow(
         "callee",
         "await agent({ profile: 'callee-agent', prompt: 'p' })\n\
@@ -983,7 +1053,7 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
     );
     h2.fake.install("callee", &callee);
     h2.start(Origin::Path(path_root));
-    for id in ["L1", "L2"] {
+    for id in ["L1", "L2", "L3"] {
         h2.fake.end(id, completed("done"));
         h2.advance();
     }
@@ -991,15 +1061,29 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
     assert_eq!(
         h2.fake.launch_owners(),
         [
-            ("path-root-agent".to_owned(), None),
-            ("callee-agent".to_owned(), Some("callee".to_owned())),
+            ("path-root-agent".to_owned(), StepScope::Doorway),
+            ("path-helper-agent".to_owned(), StepScope::Doorway),
+            (
+                "callee-agent".to_owned(),
+                StepScope::Workflow {
+                    name: "callee".to_owned(),
+                    tier: OwnerTier::Machine,
+                }
+            ),
         ]
     );
     assert_eq!(
         h2.fake.booking_owners(),
         [
-            ("path-root-sched".to_owned(), None),
-            ("callee-sched".to_owned(), Some("callee".to_owned())),
+            ("path-root-sched".to_owned(), StepScope::Doorway),
+            ("path-helper-sched".to_owned(), StepScope::Doorway),
+            (
+                "callee-sched".to_owned(),
+                StepScope::Workflow {
+                    name: "callee".to_owned(),
+                    tier: OwnerTier::Machine,
+                }
+            ),
         ]
     );
 }

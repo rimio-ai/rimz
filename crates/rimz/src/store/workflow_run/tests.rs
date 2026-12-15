@@ -208,6 +208,7 @@ fn a_link_that_leaves_the_directory_refuses_the_copy() {
         directory: true,
         sealed_root: None,
         sealed_rel: None,
+        tier: Some(CopyTier::Doorway),
         refusal: None,
     };
     let at = dir.path().join("files/1/root");
@@ -239,6 +240,7 @@ fn a_link_inside_the_directory_is_copied_as_its_target() {
         directory: true,
         sealed_root: None,
         sealed_rel: None,
+        tier: Some(CopyTier::Machine),
         refusal: None,
     };
     let at = dir.path().join("files/1/root");
@@ -251,6 +253,29 @@ fn a_link_inside_the_directory_is_copied_as_its_target() {
         "a"
     );
     assert_eq!(sealed(&at).unwrap(), Some(outcome));
+}
+
+#[test]
+fn pre_tier_sealed_copy_decodes_with_none_tier() {
+    let legacy: Sealed = serde_json::from_value(json!({
+        "name": "workflow.js",
+        "origin_dir": "/repo/.rimz/workflows/ship",
+        "directory": true,
+        "sealed_root": "root",
+        "sealed_rel": ""
+    }))
+    .unwrap();
+    assert_eq!(legacy.tier, None);
+    assert_eq!(legacy.sealed_root.as_deref(), Some("root"));
+    let round_trip: Sealed = serde_json::from_value(
+        serde_json::to_value(Sealed {
+            tier: Some(CopyTier::Repo),
+            ..legacy
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(round_trip.tier, Some(CopyTier::Repo));
 }
 
 #[test]

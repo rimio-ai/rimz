@@ -40,7 +40,9 @@ mod tests;
 
 pub(crate) use command::host;
 pub(crate) use files::replay_reader;
-pub(crate) use room::{Admit, Ending as LaunchEnding, Launched, Look, Pin, Room, Seen, StepFacts};
+pub(crate) use room::{
+    Admit, Ending as LaunchEnding, Launched, Look, OwnerTier, Pin, Room, Seen, StepFacts, StepScope,
+};
 
 /// The version of this engine, which a run's record keeps.
 const ENGINE: u32 = 1;

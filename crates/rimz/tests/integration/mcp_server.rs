@@ -8765,6 +8765,7 @@ fn an_agent_of_a_run_starts_one_deeper_and_one_past_the_depth_limit_is_refused()
                     workflow: "outer".to_owned(),
                     step: "claude".to_owned(),
                     depth: Some(parent_depth),
+                    tier: None,
                 }),
                 ..Default::default()
             },

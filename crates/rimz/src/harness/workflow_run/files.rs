@@ -13,7 +13,7 @@ use anyhow::{Result, anyhow};
 use super::Room;
 use crate::harness::block::WorkflowTarget;
 use crate::harness::workflow_script::{Called, Calling, Reader};
-use crate::store::workflow_run::{self as store, Origin, SealFrom, Sealed};
+use crate::store::workflow_run::{self as store, CopyTier, Origin, SealFrom, Sealed};
 
 /// The script of the run's own copy, and the directory its `file` and static imports read.
 pub(super) struct Root {
@@ -40,29 +40,53 @@ pub(super) fn seal_root(
     room: &dyn Room,
 ) -> Result<()> {
     let dir = at.join("root");
-    let (from, origin_dir, directory, from_repo) = match origin {
-        Origin::Script(text) => (Some(Source::Text(text.clone())), None, false, false),
+    let (from, origin_dir, directory, from_repo, tier) = match origin {
+        Origin::Script(text) => (
+            Some(Source::Text(text.clone())),
+            None,
+            false,
+            false,
+            CopyTier::Doorway,
+        ),
         Origin::Name(name) => {
             let (found, from_repo) = room
                 .installed(name)
                 .map_err(anyhow::Error::msg)?
                 .ok_or_else(|| anyhow!("no installed workflow is named `{name}`"))?;
             crate::packs::refuse_embedded_trees(&found, Some(name)).map_err(anyhow::Error::msg)?;
+            let tier = if from_repo {
+                CopyTier::Repo
+            } else {
+                CopyTier::Machine
+            };
             (
                 Some(Source::Dir(found.clone())),
                 Some(found),
                 true,
                 from_repo,
+                tier,
             )
         }
         Origin::Path(path) => {
             let path = checkout.join(path);
             if path.is_dir() {
                 crate::packs::refuse_embedded_trees(&path, None).map_err(anyhow::Error::msg)?;
-                (Some(Source::Dir(path.clone())), Some(path), true, false)
+                (
+                    Some(Source::Dir(path.clone())),
+                    Some(path),
+                    true,
+                    false,
+                    CopyTier::Doorway,
+                )
             } else if path.is_file() {
                 let parent = path.parent().map(Path::to_path_buf);
-                (Some(Source::File(path)), parent, false, false)
+                (
+                    Some(Source::File(path)),
+                    parent,
+                    false,
+                    false,
+                    CopyTier::Doorway,
+                )
             } else {
                 return Err(anyhow!(
                     "{} is no workflow file or directory",
@@ -79,6 +103,7 @@ pub(super) fn seal_root(
         directory,
         sealed_root,
         sealed_rel,
+        tier: Some(tier),
         refusal: None,
     };
     seal(&dir, &outcome, from.as_ref())?;
@@ -457,6 +482,7 @@ fn seal_path_source(
     installed_name: Option<&str>,
     inherited: Option<(&str, &Path)>,
     own_key: Option<String>,
+    tier: Option<CopyTier>,
 ) -> Result<(Sealed, Source), String> {
     match classify_source(read_path, origin_path)? {
         PathSource::Dir(path) => {
@@ -475,6 +501,7 @@ fn seal_path_source(
                     directory: true,
                     sealed_root,
                     sealed_rel,
+                    tier,
                     refusal: None,
                 },
                 Source::Dir(path),
@@ -495,6 +522,7 @@ fn seal_path_source(
                     directory: false,
                     sealed_root,
                     sealed_rel,
+                    tier,
                     refusal: None,
                 },
                 Source::File(path),
@@ -510,6 +538,7 @@ fn resolve_call(
     parent_sealed: Option<&Sealed>,
 ) -> Result<(Sealed, Source), String> {
     let calling_dir = parent_sealed.and_then(|sealed| sealed.origin_dir.as_deref());
+    let parent_tier = parent_sealed.and_then(|sealed| sealed.tier);
     match calling.target {
         WorkflowTarget::Script(text) => Ok((
             Sealed {
@@ -518,6 +547,7 @@ fn resolve_call(
                 directory: false,
                 sealed_root: parent_sealed.and_then(|parent| parent.sealed_root.clone()),
                 sealed_rel: parent_sealed.and_then(|parent| parent.sealed_rel.clone()),
+                tier: parent_tier,
                 refusal: None,
             },
             Source::Text(text.to_owned()),
@@ -527,7 +557,12 @@ fn resolve_call(
                 .installed(name)?
                 .ok_or_else(|| format!("no installed workflow is named `{name}`"))?;
             let own_key = from_repo.then(|| calling.number.to_string());
-            seal_path_source(&path, &path, Some(name), None, own_key)
+            let tier = Some(if from_repo {
+                CopyTier::Repo
+            } else {
+                CopyTier::Machine
+            });
+            seal_path_source(&path, &path, Some(name), None, own_key, tier)
         }
         WorkflowTarget::Path(raw) => {
             if let Some((root_key, rel_dir)) = parent_sealed.and_then(|parent| {
@@ -550,6 +585,7 @@ fn resolve_call(
                     None,
                     Some((root_key, &new_rel)),
                     None,
+                    parent_tier,
                 );
             }
             let live_path = if Path::new(raw).is_absolute() {
@@ -559,7 +595,7 @@ fn resolve_call(
             } else {
                 return Err(no_directory_refusal(raw));
             };
-            seal_path_source(&live_path, &live_path, None, None, None)
+            seal_path_source(&live_path, &live_path, None, None, None, parent_tier)
         }
     }
 }
@@ -579,6 +615,7 @@ fn seal_call(
         directory: false,
         sealed_root: None,
         sealed_rel: None,
+        tier: None,
         refusal: Some(refusal),
     };
     if let Some(base) = check_base

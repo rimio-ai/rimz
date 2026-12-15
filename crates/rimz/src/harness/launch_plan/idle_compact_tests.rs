@@ -371,3 +371,95 @@ fn home_team_seat_uses_machine_team_reminders_and_idle_compact_when_repo_shadows
         repo_plan.process().reminder
     );
 }
+
+#[test]
+fn workflow_stamp_tier_selects_team_table_in_seat_teams() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/reviewer.md"),
+        "---\ndescription: Reviewer\nharness: claude\n---\nReview.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.path().join("teams")).unwrap();
+    std::fs::write(
+        home.path().join("teams/crew.md"),
+        "---\ndescription: Home crew\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [HomeStage]\n---\nHome crew.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/crew.md"),
+        "---\ndescription: Repo crew\nleader: lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [RepoStage]\n---\nRepo crew.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/workflows/repo_wf")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/workflows/repo_wf/workflow.js"),
+        "export default async function () { return 'ok' }\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
+            .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    let stage_for = |workflow: &str, tier: Option<crate::agents::WorkflowTier>, profile: &str| {
+        let mut req = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+        req.identity.params.profile = Some(profile.into());
+        req.identity.params.team = Some("crew".into());
+        req.identity.params.role = Some("lead".into());
+        req.identity.params.automation = Some(crate::agents::Automation::Workflow {
+            workflow: workflow.to_owned(),
+            step: "team".to_owned(),
+            depth: Some(0),
+            tier,
+        });
+        compile_seat(project.path(), &req, &machine, Some(&effective))
+            .process()
+            .reminder
+            .clone()
+    };
+
+    let doorway = stage_for(
+        "doorway-script",
+        Some(crate::agents::WorkflowTier::Doorway),
+        "~crew.lead",
+    );
+    assert!(
+        doorway.contains("RepoStage") && !doorway.contains("HomeStage"),
+        "{doorway}"
+    );
+    let repo_root_nested_machine = stage_for(
+        "repo_wf",
+        Some(crate::agents::WorkflowTier::Machine),
+        "crew.lead",
+    );
+    assert!(
+        repo_root_nested_machine.contains("HomeStage")
+            && !repo_root_nested_machine.contains("RepoStage"),
+        "{repo_root_nested_machine}"
+    );
+    let repo_tier = stage_for(
+        "repo_wf",
+        Some(crate::agents::WorkflowTier::Repo),
+        "~crew.lead",
+    );
+    assert!(
+        repo_tier.contains("RepoStage") && !repo_tier.contains("HomeStage"),
+        "{repo_tier}"
+    );
+    let legacy_home = stage_for("home_wf", None, "crew.lead");
+    assert!(
+        legacy_home.contains("HomeStage") && !legacy_home.contains("RepoStage"),
+        "{legacy_home}"
+    );
+    let legacy_repo = stage_for("repo_wf", None, "~crew.lead");
+    assert!(
+        legacy_repo.contains("RepoStage") && !legacy_repo.contains("HomeStage"),
+        "{legacy_repo}"
+    );
+}
