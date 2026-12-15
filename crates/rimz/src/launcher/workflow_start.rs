@@ -258,29 +258,26 @@ fn path_in_tree(candidate: &Path, dir: &Path) -> bool {
     false
 }
 
-fn try_root_tier_with_home(
-    path: &Path,
-    agents_home: &Path,
-) -> crate::store::workflow_run::CopyTier {
+fn try_root_tier_with_home(path: &Path, agents_home: &Path) -> crate::agents::WorkflowTier {
     if path_in_tree(path, &paths::workflows_dir_under(agents_home)) {
-        return crate::store::workflow_run::CopyTier::Machine;
+        return crate::agents::WorkflowTier::Machine;
     }
     for pack in crate::packs::resolve(agents_home).packs {
         if path_in_tree(path, &paths::workflows_dir_under(&pack.root)) {
-            return crate::store::workflow_run::CopyTier::Machine;
+            return crate::agents::WorkflowTier::Machine;
         }
     }
-    crate::store::workflow_run::CopyTier::Doorway
+    crate::agents::WorkflowTier::Doorway
 }
 
-pub fn try_root_tier(path: &Path) -> crate::store::workflow_run::CopyTier {
+pub fn try_root_tier(path: &Path) -> crate::agents::WorkflowTier {
     try_root_tier_with_home(path, &paths::agents_home())
 }
 
 pub fn replay_reader(
     base: Option<PathBuf>,
     project_root: PathBuf,
-    root_tier: crate::store::workflow_run::CopyTier,
+    root_tier: crate::agents::WorkflowTier,
 ) -> Rc<crate::harness::workflow_script::Reader> {
     engine::replay_reader(base, root_tier, move |name, allow_repo| {
         installed_with_origin(name, &project_root, allow_repo).map_err(|error| format!("{error:#}"))
@@ -895,7 +892,7 @@ mod tests {
 
     #[test]
     fn try_root_tier_classifies_home_and_pack_workflows_as_machine_and_others_as_doorway() {
-        use crate::store::workflow_run::CopyTier;
+        use crate::agents::WorkflowTier;
 
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
@@ -935,24 +932,27 @@ mod tests {
 
         assert_eq!(
             try_root_tier_with_home(&home_script, &home),
-            CopyTier::Machine
+            WorkflowTier::Machine
         );
         assert_eq!(
             try_root_tier_with_home(&home_nested, &home),
-            CopyTier::Machine
+            WorkflowTier::Machine
         );
         assert_eq!(
             try_root_tier_with_home(&pack_script, &home),
-            CopyTier::Machine
+            WorkflowTier::Machine
         );
         assert_eq!(
             try_root_tier_with_home(&home.join("workflows"), &home),
-            CopyTier::Doorway
+            WorkflowTier::Doorway
         );
         assert_eq!(
             try_root_tier_with_home(&repo_script, &home),
-            CopyTier::Doorway
+            WorkflowTier::Doorway
         );
-        assert_eq!(try_root_tier_with_home(&scratch, &home), CopyTier::Doorway);
+        assert_eq!(
+            try_root_tier_with_home(&scratch, &home),
+            WorkflowTier::Doorway
+        );
     }
 }

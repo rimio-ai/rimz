@@ -6,10 +6,9 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use super::super::room::{
-    Admit, Ending as LaunchEnding, Launched, Look, OwnerTier, Pin, Room, StepScope,
-};
+use super::super::room::{Admit, Ending as LaunchEnding, Launched, Look, Pin, Room, StepScope};
 use super::*;
+use crate::agents::WorkflowTier;
 use crate::store::workflow_run::Hold;
 
 const AGENT: &str = "await agent({ profile: 'opus', prompt: 'build' })";
@@ -964,56 +963,56 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
             "root",
             StepScope::Workflow {
                 name: "land".to_owned(),
-                tier: OwnerTier::Repo,
+                tier: WorkflowTier::Repo,
             },
         ),
         (
             "root-script",
             StepScope::Workflow {
                 name: "land".to_owned(),
-                tier: OwnerTier::Repo,
+                tier: WorkflowTier::Repo,
             },
         ),
         (
             "root-path",
             StepScope::PathUnder {
                 name: "land".to_owned(),
-                tier: OwnerTier::Repo,
+                tier: WorkflowTier::Repo,
             },
         ),
         (
             "child",
             StepScope::Workflow {
                 name: "child".to_owned(),
-                tier: OwnerTier::Machine,
+                tier: WorkflowTier::Machine,
             },
         ),
         (
             "child-script",
             StepScope::Workflow {
                 name: "child".to_owned(),
-                tier: OwnerTier::Machine,
+                tier: WorkflowTier::Machine,
             },
         ),
         (
             "grandchild",
             StepScope::Workflow {
                 name: "grandchild".to_owned(),
-                tier: OwnerTier::Machine,
+                tier: WorkflowTier::Machine,
             },
         ),
         (
             "path",
             StepScope::PathUnder {
                 name: "child".to_owned(),
-                tier: OwnerTier::Machine,
+                tier: WorkflowTier::Machine,
             },
         ),
         (
             "path-script",
             StepScope::PathUnder {
                 name: "child".to_owned(),
-                tier: OwnerTier::Machine,
+                tier: WorkflowTier::Machine,
             },
         ),
     ];
@@ -1067,7 +1066,7 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
                 "callee-agent".to_owned(),
                 StepScope::Workflow {
                     name: "callee".to_owned(),
-                    tier: OwnerTier::Machine,
+                    tier: WorkflowTier::Machine,
                 }
             ),
         ]
@@ -1081,7 +1080,7 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
                 "callee-sched".to_owned(),
                 StepScope::Workflow {
                     name: "callee".to_owned(),
-                    tier: OwnerTier::Machine,
+                    tier: WorkflowTier::Machine,
                 }
             ),
         ]
@@ -2212,7 +2211,7 @@ fn replay_reader_refuses_escaping_symlinks_inside_repo_workflow_folder() {
     let wf_dir = repo_wf.clone();
     let reader = replay_reader(
         None,
-        crate::store::workflow_run::CopyTier::Doorway,
+        crate::agents::WorkflowTier::Doorway,
         move |name, _allow_repo| Ok((name == "ship").then(|| (wf_dir.clone(), true))),
     );
     let root_call = reader(&Calling {
@@ -2332,7 +2331,7 @@ fn repo_workflow_inline_script_child_stays_confined_to_parent_item() {
     let ship_dir = ship.clone();
     let reader = replay_reader(
         None,
-        crate::store::workflow_run::CopyTier::Doorway,
+        crate::agents::WorkflowTier::Doorway,
         move |name, _allow_repo| Ok((name == "ship").then(|| (ship_dir.clone(), true))),
     );
     reader(&Calling {
@@ -2439,7 +2438,7 @@ fn replay_reader_refuses_escaping_workflow_js_symlink_for_name_target() {
         let contained_dir = contained.clone();
         let reader = replay_reader(
             None,
-            crate::store::workflow_run::CopyTier::Doorway,
+            crate::agents::WorkflowTier::Doorway,
             move |name, _allow_repo| match name {
                 "escaped" => Ok(Some((escaped_dir.clone(), from_repo))),
                 "contained" => Ok(Some((contained_dir.clone(), from_repo))),
@@ -2725,7 +2724,6 @@ fn nested_workflow_name_lookup_follows_caller_tier_in_run_and_replay() {
     use super::super::files::replay_reader;
     use crate::harness::block::WorkflowTarget;
     use crate::harness::workflow_script::Calling;
-    use crate::store::workflow_run::CopyTier;
 
     let h = Harness::new();
     let machine_helper = h.workflow("machine-helper", "return 'machine'");
@@ -2797,7 +2795,7 @@ fn nested_workflow_name_lookup_follows_caller_tier_in_run_and_replay() {
 
     let machine_reader = replay_reader(
         Some(machine_outer.clone()),
-        CopyTier::Machine,
+        WorkflowTier::Machine,
         lookup.clone(),
     );
     let direct = machine_reader(&Calling {
@@ -2824,7 +2822,7 @@ fn nested_workflow_name_lookup_follows_caller_tier_in_run_and_replay() {
     .unwrap();
     assert!(via_path.text.contains("machine"), "{}", via_path.text);
 
-    let doorway_reader = replay_reader(None, CopyTier::Doorway, lookup);
+    let doorway_reader = replay_reader(None, WorkflowTier::Doorway, lookup);
     let doorway_helper = doorway_reader(&Calling {
         number: 1,
         parent: None,

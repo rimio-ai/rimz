@@ -3,14 +3,14 @@ use super::*;
 fn machine_scope(name: &str) -> StepScope {
     StepScope::Workflow {
         name: name.to_owned(),
-        tier: OwnerTier::Machine,
+        tier: WorkflowTier::Machine,
     }
 }
 
 fn repo_scope(name: &str) -> StepScope {
     StepScope::Workflow {
         name: name.to_owned(),
-        tier: OwnerTier::Repo,
+        tier: WorkflowTier::Repo,
     }
 }
 
@@ -837,7 +837,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
 
     let err = refuse_embedded_schedule(
         "land",
-        OwnerTier::Machine,
+        WorkflowTier::Machine,
         &booking(
             "agent",
             serde_json::json!({ "profile": "triager", "prompt": "p" }),
@@ -856,7 +856,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     for raw in ["triager-fast", "triager:critic", "triager-fast:critic"] {
         let err = refuse_embedded_schedule(
             "land",
-            OwnerTier::Machine,
+            WorkflowTier::Machine,
             &booking(
                 "agent",
                 serde_json::json!({ "profile": raw, "prompt": "p" }),
@@ -870,7 +870,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     assert!(
         refuse_embedded_schedule(
             "land",
-            OwnerTier::Machine,
+            WorkflowTier::Machine,
             &booking(
                 "agent",
                 serde_json::json!({ "profile": "shared_only", "prompt": "p" }),
@@ -881,7 +881,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     );
     let child_err = refuse_embedded_schedule(
         "child",
-        OwnerTier::Machine,
+        WorkflowTier::Machine,
         &booking(
             "agent",
             serde_json::json!({ "profile": "child_only", "prompt": "p" }),
@@ -899,7 +899,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     assert!(
         refuse_embedded_schedule(
             "child",
-            OwnerTier::Machine,
+            WorkflowTier::Machine,
             &booking(
                 "agent",
                 serde_json::json!({ "profile": "land_only", "prompt": "p" }),
@@ -911,7 +911,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     assert!(
         refuse_embedded_schedule(
             "land",
-            OwnerTier::Machine,
+            WorkflowTier::Machine,
             &booking("shell", serde_json::json!({ "command": "echo hi" })),
             || Err("effective config must not load for non-agent schedules".to_owned()),
         )
@@ -920,7 +920,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     assert!(
         refuse_embedded_schedule(
             "land",
-            OwnerTier::Machine,
+            WorkflowTier::Machine,
             &booking("workflow", serde_json::json!({ "name": "land" })),
             || Err("effective config must not load for non-agent schedules".to_owned()),
         )
@@ -928,7 +928,7 @@ fn embedded_workflow_schedule_refuses_embedded_profile() {
     );
     let path_booking_err = refuse_embedded_schedule(
         "land",
-        OwnerTier::Machine,
+        WorkflowTier::Machine,
         &booking("workflow", serde_json::json!({ "path": "child.js" })),
         || Err("effective config must not load for non-agent schedules".to_owned()),
     )
@@ -3429,7 +3429,7 @@ fn step_admission_isolates_machine_owner_claimed_by_repo_and_refuses_held_repo_p
 
     let repo_path_under = StepScope::PathUnder {
         name: "repo_only".to_owned(),
-        tier: OwnerTier::Repo,
+        tier: WorkflowTier::Repo,
     };
     let held_path_err = step_admission(&repo_path_under, &held_effective)
         .unwrap_err()
@@ -3503,13 +3503,13 @@ fn step_admission_isolates_machine_owner_claimed_by_repo_and_refuses_held_repo_p
         "arguments": { "profile": "triager", "prompt": "p" },
     });
     assert!(
-        refuse_embedded_schedule("helper", OwnerTier::Machine, &booking, || {
+        refuse_embedded_schedule("helper", WorkflowTier::Machine, &booking, || {
             Ok((granted_effective.clone(), machine.agents.commands.clone()))
         })
         .is_ok()
     );
     assert!(
-        refuse_embedded_schedule("helper", OwnerTier::Repo, &booking, || {
+        refuse_embedded_schedule("helper", WorkflowTier::Repo, &booking, || {
             Ok((granted_effective.clone(), machine.agents.commands.clone()))
         })
         .is_err()
@@ -3665,7 +3665,7 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
     let machine_scopes = [
         StepScope::PathUnder {
             name: "home_wf".to_owned(),
-            tier: OwnerTier::Machine,
+            tier: WorkflowTier::Machine,
         },
         machine_scope("claimed_wf"),
     ];
@@ -3708,7 +3708,7 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
         repo_scope("repo_wf"),
         StepScope::PathUnder {
             name: "repo_wf".to_owned(),
-            tier: OwnerTier::Repo,
+            tier: WorkflowTier::Repo,
         },
     ];
     for scope in &repo_scopes {

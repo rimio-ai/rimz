@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1548
+surface-budget = 1547
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -400,7 +400,7 @@ surface-budget = 14
 
 [[module]]
 path = "crates/rimz/src/store"
-surface-budget = 725
+surface-budget = 723
 
 [[module]]
 path = "crates/rimz/src/theme"
@@ -970,8 +970,8 @@ path = "crates/rimz/src/harness/workflow_run"
 # `harness::schedule`, `harness::throttle`, `launcher`, `mux`, and `mcp`
 # stay off this list (R21).
 allowed-dependencies = [
-    # `pub(in crate::harness)` names the crate root.
-    "(crate)",
+    # Resolution tier (`WorkflowTier`) shared with sealed copies and agent stamps.
+    "agents",
     "disk",
     "harness::block",
     "harness::check_run",
@@ -983,7 +983,7 @@ allowed-dependencies = [
     "proc",
     "store",
 ]
-surface-budget = 24
+surface-budget = 23
 
 [[module]]
 path = "crates/rimz/src/harness/check_run"

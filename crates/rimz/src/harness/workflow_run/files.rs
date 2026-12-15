@@ -11,9 +11,10 @@ use std::rc::Rc;
 use anyhow::{Result, anyhow};
 
 use super::Room;
+use crate::agents::WorkflowTier;
 use crate::harness::block::WorkflowTarget;
 use crate::harness::workflow_script::{Called, Calling, Reader};
-use crate::store::workflow_run::{self as store, CopyTier, Origin, SealFrom, Sealed};
+use crate::store::workflow_run::{self as store, Origin, SealFrom, Sealed};
 
 /// The script of the run's own copy, and the directory its `file` and static imports read.
 pub(super) struct Root {
@@ -46,7 +47,7 @@ pub(super) fn seal_root(
             None,
             false,
             false,
-            CopyTier::Doorway,
+            WorkflowTier::Doorway,
         ),
         Origin::Name(name) => {
             let (found, from_repo) = room
@@ -55,9 +56,9 @@ pub(super) fn seal_root(
                 .ok_or_else(|| anyhow!("no installed workflow is named `{name}`"))?;
             crate::packs::refuse_embedded_trees(&found, Some(name)).map_err(anyhow::Error::msg)?;
             let tier = if from_repo {
-                CopyTier::Repo
+                WorkflowTier::Repo
             } else {
-                CopyTier::Machine
+                WorkflowTier::Machine
             };
             (
                 Some(Source::Dir(found.clone())),
@@ -76,7 +77,7 @@ pub(super) fn seal_root(
                     Some(path),
                     true,
                     false,
-                    CopyTier::Doorway,
+                    WorkflowTier::Doorway,
                 )
             } else if path.is_file() {
                 let parent = path.parent().map(Path::to_path_buf);
@@ -85,7 +86,7 @@ pub(super) fn seal_root(
                     parent,
                     false,
                     false,
-                    CopyTier::Doorway,
+                    WorkflowTier::Doorway,
                 )
             } else {
                 return Err(anyhow!(
@@ -346,14 +347,14 @@ fn target_escapes_root(root: &Path, target: &Path) -> bool {
 struct CalledOrigin {
     dir: Option<PathBuf>,
     repo_item: Option<(PathBuf, PathBuf)>,
-    tier: CopyTier,
+    tier: WorkflowTier,
 }
 
 type InstalledResult = Result<Option<(PathBuf, bool)>, String>;
 
 pub(crate) fn replay_reader(
     base: Option<PathBuf>,
-    root_tier: CopyTier,
+    root_tier: WorkflowTier,
     installed: impl Fn(&str, bool) -> InstalledResult + 'static,
 ) -> Rc<Reader> {
     let origins = RefCell::new(BTreeMap::<u64, CalledOrigin>::new());
@@ -372,7 +373,7 @@ pub(crate) fn replay_reader(
                 .unwrap_or(CalledOrigin {
                     dir: None,
                     repo_item: None,
-                    tier: CopyTier::Doorway,
+                    tier: WorkflowTier::Doorway,
                 }),
         };
         let (called, origin) = read_called(calling, &parent, &installed)?;
@@ -407,9 +408,9 @@ fn read_called(
                 .ok_or_else(|| format!("no installed workflow is named `{name}`"))?;
             let repo_item = from_repo.then(|| (dir.clone(), PathBuf::new()));
             let tier = if from_repo {
-                CopyTier::Repo
+                WorkflowTier::Repo
             } else {
-                CopyTier::Machine
+                WorkflowTier::Machine
             };
             (Some(name), dir, repo_item, tier)
         }
@@ -497,7 +498,7 @@ fn seal_path_source(
     installed_name: Option<&str>,
     inherited: Option<(&str, &Path)>,
     own_key: Option<String>,
-    tier: Option<CopyTier>,
+    tier: Option<WorkflowTier>,
 ) -> Result<(Sealed, Source), String> {
     match classify_source(read_path, origin_path)? {
         PathSource::Dir(path) => {
@@ -568,15 +569,15 @@ fn resolve_call(
             Source::Text(text.to_owned()),
         )),
         WorkflowTarget::Name(name) => {
-            let allow_repo = parent_tier.is_none_or(CopyTier::allows_repo);
+            let allow_repo = parent_tier.is_none_or(WorkflowTier::allows_repo);
             let (path, from_repo) = room
                 .installed(name, allow_repo)?
                 .ok_or_else(|| format!("no installed workflow is named `{name}`"))?;
             let own_key = from_repo.then(|| calling.number.to_string());
             let tier = Some(if from_repo {
-                CopyTier::Repo
+                WorkflowTier::Repo
             } else {
-                CopyTier::Machine
+                WorkflowTier::Machine
             });
             seal_path_source(&path, &path, Some(name), None, own_key, tier)
         }

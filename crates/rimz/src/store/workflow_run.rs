@@ -1088,20 +1088,6 @@ pub enum Event {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CopyTier {
-    Doorway,
-    Repo,
-    Machine,
-}
-
-impl CopyTier {
-    pub fn allows_repo(self) -> bool {
-        matches!(self, Self::Doorway | Self::Repo)
-    }
-}
-
 /// What a sealed copy is: the script's file name, the directory a relative path it names is read
 /// against, whether its origin was a directory, the sealed key under the generation directory and
 /// relative path inside that sealed root when the copy sits in a sealed repository workflow
@@ -1118,7 +1104,7 @@ pub struct Sealed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sealed_rel: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tier: Option<CopyTier>,
+    pub tier: Option<crate::agents::WorkflowTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
 }

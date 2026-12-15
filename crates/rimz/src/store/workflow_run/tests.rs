@@ -208,7 +208,7 @@ fn a_link_that_leaves_the_directory_refuses_the_copy() {
         directory: true,
         sealed_root: None,
         sealed_rel: None,
-        tier: Some(CopyTier::Doorway),
+        tier: Some(crate::agents::WorkflowTier::Doorway),
         refusal: None,
     };
     let at = dir.path().join("files/1/root");
@@ -240,7 +240,7 @@ fn a_link_inside_the_directory_is_copied_as_its_target() {
         directory: true,
         sealed_root: None,
         sealed_rel: None,
-        tier: Some(CopyTier::Machine),
+        tier: Some(crate::agents::WorkflowTier::Machine),
         refusal: None,
     };
     let at = dir.path().join("files/1/root");
@@ -269,13 +269,13 @@ fn pre_tier_sealed_copy_decodes_with_none_tier() {
     assert_eq!(legacy.sealed_root.as_deref(), Some("root"));
     let round_trip: Sealed = serde_json::from_value(
         serde_json::to_value(Sealed {
-            tier: Some(CopyTier::Repo),
+            tier: Some(crate::agents::WorkflowTier::Repo),
             ..legacy
         })
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(round_trip.tier, Some(CopyTier::Repo));
+    assert_eq!(round_trip.tier, Some(crate::agents::WorkflowTier::Repo));
 }
 
 #[test]
