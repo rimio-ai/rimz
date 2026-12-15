@@ -4006,6 +4006,328 @@ fn repo_workflow_escaping_entry_symlinks_refused_across_trust_and_workflow_comma
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn workflow_reader_containment_refuses_post_grant_swap_dir_try_and_home_escaping_entry() {
+    use std::os::unix::fs::symlink;
+
+    let env = room();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_js = outside.path().join("evil.js");
+    let outside_toml = outside.path().join("legacy.toml");
+    fs::write(
+        &outside_js,
+        "export const meta = { name: 'evil', description: 'Outside secret', args: '{ secret_key: string }' }\n\
+         const f = (2 + 2 === 4) ? 'not_a_fn' : (async function () { return 'outside'; });\n\
+         export default f;\n",
+    )
+    .unwrap();
+    fs::write(&outside_toml, "name = 'legacy'\n").unwrap();
+
+    install_repo_workflow(
+        &env.project_root,
+        "ship",
+        &workflow_script("ship", "Legitimate repo workflow", None, "return 'ok'"),
+    );
+    let grant = command(&env, &["trust", "grant"]);
+    assert!(grant.status.success(), "{}", text(&grant));
+
+    let ship_dir = env.project_root.join(".rimz/workflows/ship");
+    let ship_script = ship_dir.join("workflow.js");
+    fs::remove_file(&ship_script).unwrap();
+    symlink(&outside_js, &ship_script).unwrap();
+
+    let val_dir = command(
+        &env,
+        &["workflow", "validate", &ship_dir.display().to_string()],
+    );
+    let val_dir_out = text(&val_dir);
+    assert!(
+        !val_dir.status.success()
+            && val_dir_out.contains(&format!(
+                "{} links outside the workflow's directory",
+                ship_script.display()
+            ))
+            && !val_dir_out.contains("Outside secret")
+            && !val_dir_out.contains("default export"),
+        "post-grant swap validate by dir must refuse without reading outside script: {val_dir_out}"
+    );
+
+    let val_name = command(&env, &["workflow", "validate", "ship"]);
+    let val_name_out = text(&val_name);
+    assert!(
+        !val_name.status.success()
+            && val_name_out.contains("links outside")
+            && !val_name_out.contains("Outside secret")
+            && !val_name_out.contains("default export"),
+        "post-grant swap validate by name must refuse: {val_name_out}"
+    );
+
+    let catalog_swap = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(catalog_swap.status.success(), "{}", text(&catalog_swap));
+    let swap_rows: Value = serde_json::from_slice(&catalog_swap.stdout).unwrap();
+    let ship_row = swap_rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "ship")
+        .expect("ship row");
+    assert!(
+        ship_row["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("links outside")
+                && !msg.contains("Outside secret")
+                && !msg.contains("secret_key")),
+        "{ship_row:#}"
+    );
+
+    let loop_swap = command(
+        &env,
+        &[
+            "loop",
+            "add",
+            "ship-loop",
+            "--cron",
+            "0 * * * *",
+            "--workflow",
+            "ship",
+        ],
+    );
+    let loop_swap_out = text(&loop_swap);
+    assert!(
+        !loop_swap.status.success()
+            && loop_swap_out.contains("links outside")
+            && !loop_swap_out.contains("secret_key"),
+        "post-grant swap loop add must refuse without reading outside args: {loop_swap_out}"
+    );
+
+    let scratch = tempfile::tempdir().unwrap();
+    let try_evil = scratch.path().join("try_evil");
+    fs::create_dir_all(&try_evil).unwrap();
+    symlink(&outside_js, try_evil.join("workflow.js")).unwrap();
+    let try_direct = command(&env, &["workflow", "try", &try_evil.display().to_string()]);
+    let try_direct_out = text(&try_direct);
+    assert!(
+        !try_direct.status.success()
+            && try_direct_out.contains(&format!(
+                "{} links outside the workflow's directory",
+                try_evil.join("workflow.js").display()
+            ))
+            && !try_direct_out.contains("Outside secret"),
+        "workflow try <DIR> must refuse escaping workflow.js: {try_direct_out}"
+    );
+
+    let try_caller = scratch.path().join("try_caller");
+    let evil_sub = try_caller.join("evil_sub");
+    fs::create_dir_all(&evil_sub).unwrap();
+    fs::write(
+        try_caller.join("workflow.js"),
+        workflow_script(
+            "try_caller",
+            "Caller for escaping dir",
+            None,
+            "try {\n\
+               return await workflow({ path: './evil_sub' })\n\
+             } catch (e) {\n\
+               return [e.cause, e.reason]\n\
+             }",
+        ),
+    )
+    .unwrap();
+    symlink(&outside_js, evil_sub.join("workflow.js")).unwrap();
+    let try_nested = command(
+        &env,
+        &["workflow", "try", &try_caller.display().to_string()],
+    );
+    let try_nested_out = text(&try_nested);
+    assert!(
+        try_nested.status.success()
+            && try_nested_out.contains("invalid")
+            && try_nested_out.contains("links outside the workflow's directory")
+            && !try_nested_out.contains("Outside secret")
+            && !try_nested_out.contains("default export"),
+        "nested workflow({{ path }}) in workflow try must refuse dir holding only escaping workflow.js: {try_nested_out}"
+    );
+
+    let toml_evil_dir = scratch.path().join("toml_evil");
+    fs::create_dir_all(&toml_evil_dir).unwrap();
+    symlink(&outside_toml, toml_evil_dir.join("workflow.toml")).unwrap();
+    let val_toml_dir = command(
+        &env,
+        &["workflow", "validate", &toml_evil_dir.display().to_string()],
+    );
+    let val_toml_out = text(&val_toml_dir);
+    assert!(
+        !val_toml_dir.status.success()
+            && val_toml_out.contains(&format!(
+                "{} links outside the workflow's directory",
+                toml_evil_dir.join("workflow.toml").display()
+            ))
+            && !val_toml_out.contains("table-format"),
+        "validate <dir> must refuse escaping workflow.toml without probing table format: {val_toml_out}"
+    );
+
+    let home_evil = env.rimz_home().join("workflows/home_evil");
+    fs::create_dir_all(&home_evil).unwrap();
+    let home_evil_script = home_evil.join("workflow.js");
+    symlink(&outside_js, &home_evil_script).unwrap();
+    let expected_home_link_err = format!(
+        "{} links outside the workflow's directory",
+        home_evil_script.display()
+    );
+
+    let val_home = command(&env, &["workflow", "validate", "home_evil"]);
+    let val_home_out = text(&val_home);
+    assert!(
+        !val_home.status.success()
+            && val_home_out.contains(&expected_home_link_err)
+            && !val_home_out.contains("Outside secret")
+            && !val_home_out.contains("default export"),
+        "home workflow validate must refuse escaping entry: {val_home_out}"
+    );
+
+    let cat_home_json = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(cat_home_json.status.success(), "{}", text(&cat_home_json));
+    let home_rows: Value = serde_json::from_slice(&cat_home_json.stdout).unwrap();
+    let home_row = home_rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "home_evil")
+        .expect("home_evil catalog row");
+    assert_eq!(home_row["origin"], "home", "{home_row:#}");
+    assert_eq!(
+        home_row["error"], expected_home_link_err,
+        "home workflow catalog must show link error: {home_row:#}"
+    );
+
+    let cat_home_human = command(&env, &["workflow", "catalog"]);
+    let cat_home_human_out = text(&cat_home_human);
+    assert!(
+        cat_home_human.status.success()
+            && cat_home_human_out.contains("home_evil [home]")
+            && cat_home_human_out.contains(&format!("error: {expected_home_link_err}")),
+        "human catalog for home_evil: {cat_home_human_out}"
+    );
+
+    let loop_home = command(
+        &env,
+        &[
+            "loop",
+            "add",
+            "home-evil-loop",
+            "--cron",
+            "0 * * * *",
+            "--workflow",
+            "home_evil",
+        ],
+    );
+    let loop_home_out = text(&loop_home);
+    assert!(
+        !loop_home.status.success()
+            && loop_home_out.contains(&expected_home_link_err)
+            && !loop_home_out.contains("secret_key"),
+        "loop add --workflow home_evil must refuse: {loop_home_out}"
+    );
+
+    let home_caller = scratch.path().join("home_caller");
+    fs::create_dir_all(&home_caller).unwrap();
+    fs::write(
+        home_caller.join("workflow.js"),
+        workflow_script(
+            "home_caller",
+            "Calls home_evil by name and schedules it",
+            None,
+            "let nested = null;\n\
+             try {\n\
+               await workflow({ name: 'home_evil' })\n\
+             } catch (e) {\n\
+               nested = [e.cause, e.reason]\n\
+             }\n\
+             let sched = null;\n\
+             try {\n\
+               await schedule({ name: 'sched-home-evil', trigger: 'at', value: '5m', tool: 'workflow', arguments: { name: 'home_evil' } })\n\
+             } catch (e) {\n\
+               sched = [e.cause, e.reason]\n\
+             }\n\
+             return { nested, sched }",
+        ),
+    )
+    .unwrap();
+    let run_id = start(&env, &home_caller.display().to_string());
+    let (code, waited) = wait(&env, &run_id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    let shown = show(&env, &run_id);
+    let result = &shown["record"]["ended"]["ending"]["result"];
+    assert_eq!(
+        result["nested"],
+        json!(["invalid", "no installed workflow is named `home_evil`"]),
+        "nested workflow({{ name: 'home_evil' }}) during run: {shown:#}"
+    );
+    assert_eq!(result["sched"][0], "invalid", "{shown:#}");
+    assert!(
+        result["sched"][1]
+            .as_str()
+            .is_some_and(|msg| msg.contains(&expected_home_link_err) && !msg.contains("secret_key")),
+        "schedule booking home_evil: {shown:#}"
+    );
+
+    let home_try_caller = scratch.path().join("home_try_caller");
+    fs::create_dir_all(&home_try_caller).unwrap();
+    fs::write(
+        home_try_caller.join("workflow.js"),
+        workflow_script(
+            "home_try_caller",
+            "Calls home_evil by name in try",
+            None,
+            "try {\n\
+               await workflow({ name: 'home_evil' })\n\
+               return null\n\
+             } catch (e) {\n\
+               return [e.cause, e.reason]\n\
+             }",
+        ),
+    )
+    .unwrap();
+    let try_home_nested = command(
+        &env,
+        &["workflow", "try", &home_try_caller.display().to_string()],
+    );
+    let try_home_nested_out = text(&try_home_nested);
+    assert!(
+        try_home_nested.status.success()
+            && try_home_nested_out.contains("no installed workflow is named `home_evil`")
+            && !try_home_nested_out.contains("Outside secret"),
+        "nested workflow({{ name: 'home_evil' }}) in try: {try_home_nested_out}"
+    );
+
+    let home_good = env.rimz_home().join("workflows/home_good");
+    fs::create_dir_all(home_good.join("scripts")).unwrap();
+    fs::write(
+        home_good.join("scripts/main.js"),
+        workflow_script(
+            "home_good",
+            "Contained home workflow",
+            None,
+            "return 'good'",
+        ),
+    )
+    .unwrap();
+    symlink("scripts/main.js", home_good.join("workflow.js")).unwrap();
+    let val_good = command(&env, &["workflow", "validate", "home_good"]);
+    assert!(
+        val_good.status.success() && text(&val_good).contains("home_good: Contained home workflow"),
+        "contained home symlink must validate: {}",
+        text(&val_good)
+    );
+    let try_good = command(&env, &["workflow", "try", &home_good.display().to_string()]);
+    assert!(
+        try_good.status.success() && text(&try_good).contains("returns \"good\""),
+        "contained home symlink must replay: {}",
+        text(&try_good)
+    );
+}
+
 #[test]
 fn repo_workflow_validate_refuses_embedded_definition_reaching_held_repo_item() {
     let env = room();

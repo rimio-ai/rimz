@@ -234,8 +234,7 @@ pub(super) fn reader(
 
 /// A directory or file on disk that a script is read from.
 enum PathSource {
-    /// A workflow directory, which holds a `workflow.js`.
-    Dir(PathBuf),
+    Dir { dir: PathBuf, script: PathBuf },
     File(PathBuf),
 }
 
@@ -249,10 +248,16 @@ enum Source {
 
 fn classify_source(read_path: &Path, display_path: &Path) -> Result<PathSource, String> {
     if read_path.is_dir() {
-        if crate::disk::paths::workflow_spec_file(read_path).is_file() {
-            crate::packs::require_script(read_path)?;
+        match crate::packs::require_script(read_path) {
+            Ok(script) => Ok(PathSource::Dir {
+                dir: read_path.to_path_buf(),
+                script,
+            }),
+            Err(error) if error == format!("{}: no workflow.js here", read_path.display()) => {
+                Err(format!("{} holds no `workflow.js`", display_path.display()))
+            }
+            Err(error) => Err(error),
         }
-        Ok(PathSource::Dir(read_path.to_path_buf()))
     } else if read_path.is_file() {
         Ok(PathSource::File(read_path.to_path_buf()))
     } else {
@@ -424,7 +429,10 @@ fn read_called(
                     return Err(repo_path_refusal(raw));
                 };
                 let target = item_root.join(&new_rel);
-                if target_escapes_root(item_root, &target) {
+                if target_escapes_root(item_root, &target)
+                    || (target.is_dir()
+                        && target_escapes_root(item_root, &target.join("workflow.js")))
+                {
                     return Err(repo_path_refusal(raw));
                 }
                 (
@@ -446,9 +454,8 @@ fn read_called(
         }
     };
     let (script, dir, origin) = match classify_source(&path, &path)? {
-        PathSource::Dir(dir) => {
+        PathSource::Dir { dir, script } => {
             crate::packs::refuse_embedded_trees(&dir, installed_name)?;
-            let script = dir.join("workflow.js");
             let origin = CalledOrigin {
                 dir: Some(dir.clone()),
                 repo_item: next_repo_item,
@@ -466,20 +473,6 @@ fn read_called(
             (path, None, origin)
         }
     };
-    if let (WorkflowTarget::Path(raw), Some((item_root, _))) =
-        (calling.target, origin.repo_item.as_ref())
-        && target_escapes_root(item_root, &script)
-    {
-        return Err(repo_path_refusal(raw));
-    }
-    if let (WorkflowTarget::Name(_), Some(root)) = (calling.target, dir.as_deref())
-        && target_escapes_root(root, &script)
-    {
-        return Err(format!(
-            "{} links outside the workflow's directory",
-            script.display()
-        ));
-    }
     let text = std::fs::read_to_string(&script)
         .map_err(|error| format!("reading {}: {error}", script.display()))?;
     let called = Called {
@@ -502,7 +495,7 @@ fn seal_path_source(
     tier: Option<WorkflowTier>,
 ) -> Result<(Sealed, Source), String> {
     match classify_source(read_path, origin_path)? {
-        PathSource::Dir(path) => {
+        PathSource::Dir { dir: path, .. } => {
             crate::packs::refuse_embedded_trees(&path, installed_name)?;
             let (sealed_root, sealed_rel) = match inherited {
                 Some((root_key, rel)) => (Some(root_key.to_owned()), Some(rel.to_path_buf())),

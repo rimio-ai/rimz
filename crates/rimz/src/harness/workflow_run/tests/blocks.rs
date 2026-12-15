@@ -854,7 +854,8 @@ fn a_called_script_the_run_cannot_read_fails_its_call_invalid() {
     // A dangling symlink inside a workflow directory fails `copy_tree`'s `canonicalize` with
     // `NotFound` even as root, reaching the `NotFound | PermissionDenied` refusal arm.
     std::fs::create_dir_all(&linked).unwrap();
-    let broken = linked.join("workflow.js");
+    std::fs::write(linked.join("workflow.js"), module("return 1")).unwrap();
+    let broken = linked.join("broken.js");
     std::os::unix::fs::symlink("missing.js", &broken).unwrap();
     let ran = caught(|| start(&h.state, &h.room, h.input(Origin::Path(flow))));
     assert!(ran.is_some());
@@ -2466,6 +2467,134 @@ fn replay_reader_refuses_escaping_workflow_js_symlink_for_name_target() {
         .expect("contained workflow.js symlink must load in replay");
         assert_eq!(ok.text, "export default () => 'ok';\n");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn replay_reader_refuses_dir_holding_only_escaping_or_dangling_workflow_js_for_path_target() {
+    use std::os::unix::fs::symlink;
+
+    use super::super::files::replay_reader;
+    use crate::harness::block::WorkflowTarget;
+    use crate::harness::workflow_script::Calling;
+
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside");
+    let base = root.path().join("caller");
+    let evil_dir = base.join("evil_dir");
+    let dangling_dir = base.join("dangling_dir");
+    let evil_toml_dir = base.join("evil_toml_dir");
+    let named_dangling = root.path().join("named_dangling");
+    for dir in [
+        &outside,
+        &evil_dir,
+        &dangling_dir,
+        &evil_toml_dir,
+        &named_dangling,
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let outside_js = outside.join("secret.js");
+    let outside_toml = outside.join("legacy.toml");
+    std::fs::write(&outside_js, "export default () => 'outside-secret';\n").unwrap();
+    std::fs::write(&outside_toml, "name = 'legacy'\n").unwrap();
+
+    symlink(&outside_js, evil_dir.join("workflow.js")).unwrap();
+    symlink("missing.js", dangling_dir.join("workflow.js")).unwrap();
+    std::fs::write(
+        evil_toml_dir.join("workflow.js"),
+        "export default () => 1;\n",
+    )
+    .unwrap();
+    symlink(&outside_toml, evil_toml_dir.join("workflow.toml")).unwrap();
+    symlink("missing.js", named_dangling.join("workflow.js")).unwrap();
+
+    let named_dangling_clone = named_dangling.clone();
+    let reader = replay_reader(
+        Some(base),
+        crate::agents::WorkflowTier::Doorway,
+        move |name, _allow_repo| {
+            Ok((name == "dangling").then(|| (named_dangling_clone.clone(), false)))
+        },
+    );
+
+    let actual = vec![
+        (
+            "path_escaping_js",
+            reader(&Calling {
+                number: 1,
+                parent: None,
+                target: WorkflowTarget::Path("./evil_dir"),
+                cwd: None,
+            })
+            .map(|called| called.text),
+        ),
+        (
+            "path_dangling_js",
+            reader(&Calling {
+                number: 2,
+                parent: None,
+                target: WorkflowTarget::Path("./dangling_dir"),
+                cwd: None,
+            })
+            .map(|called| called.text),
+        ),
+        (
+            "path_escaping_toml",
+            reader(&Calling {
+                number: 3,
+                parent: None,
+                target: WorkflowTarget::Path("./evil_toml_dir"),
+                cwd: None,
+            })
+            .map(|called| called.text),
+        ),
+        (
+            "name_dangling_js",
+            reader(&Calling {
+                number: 4,
+                parent: None,
+                target: WorkflowTarget::Name("dangling"),
+                cwd: None,
+            })
+            .map(|called| called.text),
+        ),
+    ];
+    let expected = vec![
+        (
+            "path_escaping_js",
+            Err(format!(
+                "{} links outside the workflow's directory",
+                root.path().join("caller/./evil_dir/workflow.js").display()
+            )),
+        ),
+        (
+            "path_dangling_js",
+            Err(format!(
+                "{} links outside the workflow's directory",
+                root.path()
+                    .join("caller/./dangling_dir/workflow.js")
+                    .display()
+            )),
+        ),
+        (
+            "path_escaping_toml",
+            Err(format!(
+                "{} links outside the workflow's directory",
+                root.path()
+                    .join("caller/./evil_toml_dir/workflow.toml")
+                    .display()
+            )),
+        ),
+        (
+            "name_dangling_js",
+            Err(format!(
+                "{} links outside the workflow's directory",
+                named_dangling.join("workflow.js").display()
+            )),
+        ),
+    ];
+    assert_eq!(actual, expected);
 }
 
 #[test]

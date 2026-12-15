@@ -833,7 +833,8 @@ fn script_of(
         Origin::Path(path) => return Ok((path.clone(), None)),
         Origin::Script(_) => unreachable!("a start's target is never script text"),
     };
-    Ok((dir.join("workflow.js"), Some(dir)))
+    let script = workflow_start::require_script(&dir)?;
+    Ok((script, Some(dir)))
 }
 
 /// `validate`: the script loads as an ES module (`meta` first, a default-exported function, and
