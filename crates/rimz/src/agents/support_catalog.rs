@@ -8,7 +8,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::action_report::{ActionFamily, ActionVariant};
-use super::definition::{AgentSpec, RequestStartRecord};
+use super::definition::{AgentSpec, CardValue, ProviderPanelValue, RequestStartRecord, ValueClass};
 use super::lifecycle::{AskKind, TurnPhase};
 use super::samples::{
     Checkpoint, CheckpointAccountEntitlement, CheckpointAccountExtraCredits,
@@ -1552,18 +1552,38 @@ pub(super) enum ObservationUnsupportedReason {
     NoPlanCapacities,
     /// `Capabilities::permission_before_auto_review` is false.
     NoAutoReviewPermission,
+    NoPreToolActivity,
+    NoPlanApprovalAsk,
+    NoQuestionAsk,
+    NoQueuedQuestions,
+    NoNativeChildLifecycle,
+    NoNativeChildCost,
+    NoBackgroundShells,
+    NoBackgroundScripts,
+    NoLiveContext,
+    NoAccountLoginSurface,
 }
 
 impl ObservationUnsupportedReason {
     /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 16] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
         Self::NoDefaultContextWindow,
         Self::NoPlanCapacities,
         Self::NoAutoReviewPermission,
+        Self::NoPreToolActivity,
+        Self::NoPlanApprovalAsk,
+        Self::NoQuestionAsk,
+        Self::NoQueuedQuestions,
+        Self::NoNativeChildLifecycle,
+        Self::NoNativeChildCost,
+        Self::NoBackgroundShells,
+        Self::NoBackgroundScripts,
+        Self::NoLiveContext,
+        Self::NoAccountLoginSurface,
     ];
 
     /// Stable snake_case identifier serialized into `ElementOutcome::Unsupported`.
@@ -1575,6 +1595,16 @@ impl ObservationUnsupportedReason {
             Self::NoDefaultContextWindow => "no_default_context_window",
             Self::NoPlanCapacities => "no_plan_capacities",
             Self::NoAutoReviewPermission => "no_auto_review_permission",
+            Self::NoPreToolActivity => "no_pre_tool_activity",
+            Self::NoPlanApprovalAsk => "no_plan_approval_ask",
+            Self::NoQuestionAsk => "no_question_ask",
+            Self::NoQueuedQuestions => "no_queued_questions",
+            Self::NoNativeChildLifecycle => "no_native_child_lifecycle",
+            Self::NoNativeChildCost => "no_native_child_cost",
+            Self::NoBackgroundShells => "no_background_shells",
+            Self::NoBackgroundScripts => "no_background_scripts",
+            Self::NoLiveContext => "no_live_context",
+            Self::NoAccountLoginSurface => "no_account_login_surface",
         }
     }
 
@@ -1594,6 +1624,18 @@ impl ObservationUnsupportedReason {
             Self::NoDefaultContextWindow => spec.default_context_window.is_none(),
             Self::NoPlanCapacities => spec.plan_capacities.is_none(),
             Self::NoAutoReviewPermission => !spec.capabilities.permission_before_auto_review,
+            Self::NoPreToolActivity => !spec.capabilities.observations.pre_tool_activity,
+            Self::NoPlanApprovalAsk => !spec.capabilities.observations.plan_approval_ask,
+            Self::NoQuestionAsk => !spec.capabilities.observations.question_ask,
+            Self::NoQueuedQuestions => !spec.capabilities.observations.queued_questions,
+            Self::NoNativeChildLifecycle => !spec.capabilities.observations.native_child_lifecycle,
+            Self::NoNativeChildCost => !spec.capabilities.observations.native_child_cost,
+            Self::NoBackgroundShells => !spec.capabilities.observations.background_shells,
+            Self::NoBackgroundScripts => !spec.capabilities.observations.background_scripts,
+            Self::NoLiveContext => !spec.may_supply(ValueClass::Card(CardValue::ContextGauge)),
+            Self::NoAccountLoginSurface => {
+                !spec.may_supply(ValueClass::Panel(ProviderPanelValue::Plan))
+            }
         }
     }
 }
@@ -1896,7 +1938,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
             CheckWitness::Status(AgentStatus::Running),
             CheckWitness::LastActivityOffsetMs,
         ],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoPreToolActivity),
     ObservationElement::new(
         "state.tool_call_counted",
         "S18",
@@ -2188,7 +2231,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::LiveFigures,
         "Projected card context fill (AgentCard::context_fill().display_percent()) reports the context window percentage.",
     )
-    .with_check("context_fill", &[CheckWitness::ContextFillPct]),
+    .with_check("context_fill", &[CheckWitness::ContextFillPct])
+    .unsupported_if(ObservationUnsupportedReason::NoLiveContext),
     ObservationElement::new(
         "live_figures.context_window_size",
         "F2",
@@ -2216,28 +2260,32 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().fresh_input) reports the latest call's uncached input tokens.",
     )
-    .with_check("context_fill", &[CheckWitness::LatestFreshInputTokens]),
+    .with_check("context_fill", &[CheckWitness::LatestFreshInputTokens])
+    .unsupported_if(ObservationUnsupportedReason::NoLiveContext),
     ObservationElement::new(
         "live_figures.latest_output_tokens",
         "F7",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().output) reports the latest call's output tokens.",
     )
-    .with_check("context_fill", &[CheckWitness::LatestOutputTokens]),
+    .with_check("context_fill", &[CheckWitness::LatestOutputTokens])
+    .unsupported_if(ObservationUnsupportedReason::NoLiveContext),
     ObservationElement::new(
         "live_figures.latest_cache_read",
         "F8",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().cache_read) reports the latest call's cache-read tokens for the window bar.",
     )
-    .with_check("context_fill", &[CheckWitness::LatestCacheReadTokens]),
+    .with_check("context_fill", &[CheckWitness::LatestCacheReadTokens])
+    .unsupported_if(ObservationUnsupportedReason::NoLiveContext),
     ObservationElement::new(
         "live_figures.latest_cache_write",
         "F9",
         Area::LiveFigures,
         "Projected card call split (AgentCard::call_split().cache_write) reports the latest call's cache-write tokens.",
     )
-    .with_check("context_fill", &[CheckWitness::LatestCacheWriteTokens]),
+    .with_check("context_fill", &[CheckWitness::LatestCacheWriteTokens])
+    .unsupported_if(ObservationUnsupportedReason::NoLiveContext),
     ObservationElement::new(
         "live_figures.session_token_totals",
         "F11",
@@ -2401,7 +2449,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "Projected provider panel (SidebarProviderPanel::plan) and rimz accounts (ProviderReport::{plan, plan_label}) show the subscription plan tier and name.",
     )
-    .with_check("account_status", &[CheckWitness::AccountPlan]),
+    .with_check("account_status", &[CheckWitness::AccountPlan])
+    .unsupported_if(ObservationUnsupportedReason::NoAccountLoginSurface),
     ObservationElement::new(
         "account.billing_mode",
         "F49",
@@ -2421,7 +2470,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Account,
         "rimz accounts (ProviderReport::status) reports logged_out and SidebarProviderPanel::logged_in is false when the provider login is signed out.",
     )
-    .with_check("signed_out", &[CheckWitness::AccountSignedOut]),
+    .with_check("signed_out", &[CheckWitness::AccountSignedOut])
+    .unsupported_if(ObservationUnsupportedReason::NoAccountLoginSurface),
     ObservationElement::new(
         "account.five_hour_window",
         "F52",
@@ -2572,7 +2622,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         &[CheckWitness::WaitingWithListedBlockingAsk(
             AskKind::PlanApproval,
         )],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoPlanApprovalAsk),
     ObservationElement::new(
         "asks.question_waiting",
         "A17",
@@ -2582,7 +2633,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "question_waiting",
         &[CheckWitness::Status(AgentStatus::Waiting)],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoQuestionAsk),
     ObservationElement::new(
         "asks.question_context_shown",
         "A18",
@@ -2592,7 +2644,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "question_waiting",
         &[CheckWitness::ListedQuestionWithContext],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoQuestionAsk),
     ObservationElement::new(
         "asks.question_options_shown",
         "A19",
@@ -2602,7 +2655,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "question_waiting",
         &[CheckWitness::ListedQuestionWithDescribedOption],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoQuestionAsk),
     ObservationElement::new(
         "asks.multi_select_marked",
         "A21",
@@ -2612,21 +2666,24 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "multi_question",
         &[CheckWitness::ListedQuestionMultiSelect],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoQuestionAsk),
     ObservationElement::new(
         "asks.extra_questions_count",
         "A22",
         Area::Asks,
         "Projected card extra-question count (AgentCard::extra_questions) reports the additional questions when several are asked at once.",
     )
-    .with_check("multi_question", &[CheckWitness::QuestionExtraCount]),
+    .with_check("multi_question", &[CheckWitness::QuestionExtraCount])
+    .unsupported_if(ObservationUnsupportedReason::NoQuestionAsk),
     ObservationElement::new(
         "asks.queued_questions_listed",
         "A23",
         Area::Asks,
         "Projected card queued asks (AgentCard::queued_asks) and rimz asks (delivery async) list non-blocking questions while work continues.",
     )
-    .with_check("queued_questions", &[CheckWitness::RunningWithQueuedAsks]),
+    .with_check("queued_questions", &[CheckWitness::RunningWithQueuedAsks])
+    .unsupported_if(ObservationUnsupportedReason::NoQueuedQuestions),
     ObservationElement::new(
         "asks.plain_reply_not_ask",
         "A25",
@@ -2687,14 +2744,16 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Asks,
         "A child permission sets SidebarSubAgent::status to waiting on the child row and attaches AgentCard::delegated_wait to the parent card.",
     )
-    .with_check("child_permission", &[CheckWitness::ChildWaitingDelegated]),
+    .with_check("child_permission", &[CheckWitness::ChildWaitingDelegated])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "asks.child_question_ask_id",
         "A58",
         Area::Asks,
         "A child's open question is listed and resolvable in rimz asks by its own OpenAsk::id (AskJsonView::ask_id).",
     )
-    .with_check("child_question", &[CheckWitness::ChildQuestionListed]),
+    .with_check("child_question", &[CheckWitness::ChildQuestionListed])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "asks.untrusted_folder_guidance",
         "A65",
@@ -2719,7 +2778,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "detail_free_question",
         &[CheckWitness::WaitingDetailFreeQuestion],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoQuestionAsk),
     // Subagents (22; B10, B21, B30 reach no surface)
     ObservationElement::new(
         "subagents.child_appears_at_start",
@@ -2730,14 +2790,16 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "native_subagent",
         &[CheckWitness::NativeChildStatus(AgentStatus::Running)],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_settles_on_stop",
         "B2",
         Area::Subagents,
         "Stopping a native child moves its SidebarSubAgent::status out of running to success or failed.",
     )
-    .with_check("native_subagent", &[CheckWitness::NativeChildSettled]),
+    .with_check("native_subagent", &[CheckWitness::NativeChildSettled])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.interrupted_child_stops",
         "B3",
@@ -2747,42 +2809,48 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "interrupted_subagent",
         &[CheckWitness::InterruptedNativeChildStopped],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_name_or_type",
         "B4",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::name) shows the adapter-reported child name or type rather than a degraded id placeholder.",
     )
-    .with_check("native_subagent", &[CheckWitness::NativeChildNamed]),
+    .with_check("native_subagent", &[CheckWitness::NativeChildNamed])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_task_description",
         "B5",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::description) displays the brief or task description the child was asked to run.",
     )
-    .with_check("native_subagent", &[CheckWitness::NativeChildDescription]),
+    .with_check("native_subagent", &[CheckWitness::NativeChildDescription])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_model",
         "B6",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::model) displays the child's active model.",
     )
-    .with_check("native_subagent", &[CheckWitness::NativeChildModel]),
+    .with_check("native_subagent", &[CheckWitness::NativeChildModel])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_effort",
         "B7",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::effort) displays the child's reasoning effort.",
     )
-    .with_check("native_subagent", &[CheckWitness::NativeChildEffort]),
+    .with_check("native_subagent", &[CheckWitness::NativeChildEffort])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_own_tokens",
         "B9",
         Area::Subagents,
         "Nested child row (SidebarSubAgent::tokens) reports the child's own window or run tokens separately from the parent card.",
     )
-    .with_check("native_subagent", &[CheckWitness::NativeChildTokens]),
+    .with_check("native_subagent", &[CheckWitness::NativeChildTokens])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_lifecycle_states",
         "B12",
@@ -2798,7 +2866,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
             CheckWitness::NativeChildParked,
             CheckWitness::NativeChildSettled,
         ],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_stop_outcome",
         "B13",
@@ -2811,14 +2880,16 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
             CheckWitness::NativeChildStatus(AgentStatus::Success),
             CheckWitness::NativeChildStatus(AgentStatus::Failed),
         ],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_tool_credit",
         "B18",
         Area::Subagents,
         "Child tool events advance SidebarSubAgent::last_activity and phase on the child without adding to the parent's AgentCard::tool_calls.",
     )
-    .with_check("native_subagent", &[CheckWitness::NativeChildToolActivity]),
+    .with_check("native_subagent", &[CheckWitness::NativeChildToolActivity])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_compacting_isolated",
         "B20",
@@ -2828,7 +2899,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "child_compaction",
         &[CheckWitness::NativeChildCompactingIsolated],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.replayed_turn_deduped",
         "B24",
@@ -2842,7 +2914,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Subagents,
         "Nested child row (SidebarSubAgent::cost_usd) reports the native child's own cumulative dollar cost.",
     )
-    .with_check("native_subagent", &[CheckWitness::NativeChildCost]),
+    .with_check("native_subagent", &[CheckWitness::NativeChildCost])
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildCost),
     ObservationElement::new(
         "subagents.parent_parked_on_child",
         "B26",
@@ -2863,14 +2936,16 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Subagents,
         "Projected card background shells (AgentCard::background_shells) list each running command with its label and started_at timestamp.",
     )
-    .with_check("background_shells", &[CheckWitness::BackgroundShellListed]),
+    .with_check("background_shells", &[CheckWitness::BackgroundShellListed])
+    .unsupported_if(ObservationUnsupportedReason::NoBackgroundShells),
     ObservationElement::new(
         "subagents.background_shell_removed",
         "B31",
         Area::Subagents,
         "Exiting or killed background commands are removed from AgentCard::background_shells on Finished or authoritative Snapshot reports.",
     )
-    .with_check("background_shells", &[CheckWitness::BackgroundShellRemoved]),
+    .with_check("background_shells", &[CheckWitness::BackgroundShellRemoved])
+    .unsupported_if(ObservationUnsupportedReason::NoBackgroundShells),
     ObservationElement::new(
         "subagents.background_script_shown",
         "B35",
@@ -2883,7 +2958,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
             CheckWitness::BackgroundScriptShown,
             CheckWitness::BackgroundScriptYieldsToOpenAsk,
         ],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoBackgroundScripts),
     ObservationElement::new(
         "subagents.heading_count_and_cost",
         "B46",
@@ -2900,7 +2976,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "child_compaction",
         &[CheckWitness::NativeChildCompactionCount],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     ObservationElement::new(
         "subagents.child_clears_parent_wait",
         "B48",
@@ -2910,7 +2987,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     .with_check(
         "child_clears_wait",
         &[CheckWitness::ParentWaitClearedByChild],
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoNativeChildLifecycle),
     // Control (1)
     ObservationElement::new(
         "control.interrupt_confirmed",

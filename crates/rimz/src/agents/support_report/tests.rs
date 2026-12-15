@@ -1423,7 +1423,12 @@ fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested()
             .iter()
             .map(|id| MissingElement {
                 id: (*id).to_owned(),
-                outcome: MissingOutcome::Untested,
+                outcome: match *id {
+                    "asks.question_waiting" | "live_figures.context_fill" => {
+                        MissingOutcome::Unsupported
+                    }
+                    _ => MissingOutcome::Untested,
+                },
             })
             .collect::<Vec<_>>()
     );
