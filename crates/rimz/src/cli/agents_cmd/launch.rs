@@ -80,7 +80,11 @@ pub(super) fn launch_layout(
             lane.as_ref(),
             launch.name.is_some(),
             Some((ctx.store.runtime_paths(), ctx.store.paths())),
-            rimz::harness::plan::EmbeddedAdmission::None,
+            if fire.as_ref().is_some_and(|fire| !fire.allows_repo()) {
+                rimz::harness::plan::EmbeddedAdmission::Machine
+            } else {
+                rimz::harness::plan::EmbeddedAdmission::None
+            },
             jiff::Timestamp::now(),
         )
         .inspect_err(|err| {
@@ -218,6 +222,7 @@ fn build_layout_launch(
             .map(|fire| fire.booked_by.clone())
             .unwrap_or_default(),
         loop_on: fire.as_ref().and_then(|fire| fire.on),
+        loop_booked_tier: fire.as_ref().and_then(|fire| fire.booked_tier),
         loop_fire: fire.map(|fire| fire.fire),
         subagent_profile: launch.subagent_profile,
         one_seat: call.as_ref().is_some_and(|call| {

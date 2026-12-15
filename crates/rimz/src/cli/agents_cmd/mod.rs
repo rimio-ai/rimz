@@ -1531,6 +1531,7 @@ fn stamp_fire(
     request.loop_task = Some(fire.task).filter(|task| !task.is_empty());
     request.loop_booked_by = fire.booked_by;
     request.loop_on = fire.on;
+    request.loop_booked_tier = fire.booked_tier;
 }
 
 /// `--report` asks for or drops the report a launch task produces; refuse it where no such task
@@ -1735,6 +1736,7 @@ pub(super) fn check_loop_launch(
         launch.max_turns,
         lane.as_ref().filter(|_| !launch.subagent_profile),
         launch.name.is_some(),
+        rimz::harness::plan::EmbeddedAdmission::None,
     )?;
     Ok(crate::cli::loop_launch::LoopLaunch {
         worktree: launch.cohort.worktree.clone(),

@@ -86,6 +86,7 @@ fn run_isolated(test_name: &str, env_key: &str, extra_env: &[(&str, &str)]) -> b
         "RIMZ_LOOP_FIRE",
         "RIMZ_LOOP_TASK",
         "RIMZ_LOOP_BOOKED_BY",
+        "RIMZ_LOOP_BOOKED_TIER",
         "RIMZ_LOOP_ON",
         "RIMZ_WORKFLOW_RUN",
         "RIMZ_WORKFLOW_STEP",
@@ -2233,6 +2234,7 @@ fn workflow_team_and_agent_steps_gate_in_kernels_pass_task_hold_cleanly_and_hono
         facts: serde_json::Value::Null,
         manual: false,
         booked_by: Vec::new(),
+        booked_tier: None,
         on: None,
     };
     std::fs::write(&wf_paths.record, serde_json::to_vec(&wf_record).unwrap()).unwrap();

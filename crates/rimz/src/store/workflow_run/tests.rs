@@ -384,14 +384,44 @@ fn a_starter_round_trips_and_a_record_without_one_was_started_by_hand() {
         facts: json!({"trigger": "manual"}),
         manual: true,
         booked_by: Vec::new(),
+        booked_tier: None,
         on: Some(crate::config::CheckOn::Fail),
     };
     started.depth = 2;
     started.report = true;
     let value = serde_json::to_value(&started).unwrap();
+    assert!(
+        value["starter"].get("booked_tier").is_none(),
+        "{}",
+        value["starter"]
+    );
     assert_eq!(
         serde_json::from_value::<Record>(value.clone()).unwrap(),
         started
+    );
+    assert!(started.starter.allows_repo());
+
+    let mut machine = started.clone();
+    if let Starter::Task { booked_tier, .. } = &mut machine.starter {
+        *booked_tier = Some(crate::agents::WorkflowTier::Machine);
+    }
+    assert!(!machine.starter.allows_repo());
+    let machine_value = serde_json::to_value(&machine).unwrap();
+    assert_eq!(machine_value["starter"]["booked_tier"], json!("machine"));
+    assert_eq!(
+        serde_json::from_value::<Record>(machine_value).unwrap(),
+        machine
+    );
+
+    let mut doorway = started.clone();
+    if let Starter::Task { booked_tier, .. } = &mut doorway.starter {
+        *booked_tier = Some(crate::agents::WorkflowTier::Repo);
+    }
+    assert!(doorway.starter.allows_repo());
+    assert!(
+        serde_json::to_value(&doorway).unwrap()["starter"]
+            .get("booked_tier")
+            .is_none()
     );
     let mut bare = value;
     for key in ["starter", "depth", "report"] {

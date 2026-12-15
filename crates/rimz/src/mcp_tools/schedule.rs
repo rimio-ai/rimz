@@ -76,7 +76,7 @@ pub(super) fn book(tools: &Tools, booking: &Booking) -> Result<Answer, Failure> 
     })?;
     let machine = MachineConfig::load_lenient();
     let booked_by = agent_chain(&rows.agents, booker, &machine)?;
-    let start = book_as(tools, &room, &machine, booking, booked_by, None)?;
+    let start = book_as(tools, &room, &machine, booking, booked_by, None, None)?;
     Ok(Answer::data(&start))
 }
 
@@ -178,6 +178,7 @@ pub(crate) fn book_for_run(
     base: &Path,
     starter: &Starter,
     object: Value,
+    booked_tier: Option<crate::agents::WorkflowTier>,
 ) -> std::result::Result<String, String> {
     let booked = || -> Result<Start, Failure> {
         let checkout_tools = Tools {
@@ -228,6 +229,7 @@ pub(crate) fn book_for_run(
             &booking,
             booked_by,
             default_dir.as_deref(),
+            booked_tier,
         )
     };
     booked()
@@ -257,11 +259,13 @@ fn book_as(
     booking: &Booking,
     booked_by: Vec<LaunchedBy>,
     default_dir: Option<&Path>,
+    booked_tier: Option<crate::agents::WorkflowTier>,
 ) -> Result<Start, Failure> {
     let args = &booking.schedule;
     crate::harness::name::validate_name(&args.name).map_err(anyhow::Error::from)?;
     let root = room.workspace.project_root.clone();
-    let launch = launch(tools, room, machine, booking, default_dir)?;
+    let booked_tier = booked_tier.filter(|tier| !tier.allows_repo());
+    let launch = launch(tools, room, machine, booking, default_dir, booked_tier)?;
     let mut entry = TaskEntry {
         kind: Some(launch.kind),
         target: (launch.kind != LaunchKind::Shell).then(|| launch.target.clone()),
@@ -290,6 +294,7 @@ fn book_as(
         root: root.clone(),
         repeat: args.repeat,
         booked_by: booked_by.clone(),
+        booked_tier,
         ..TaskEntry::default()
     };
     set_trigger(&mut entry, args, machine)?;
@@ -347,7 +352,14 @@ fn launch(
     machine: &MachineConfig,
     booking: &Booking,
     default_dir: Option<&Path>,
+    booked_tier: Option<crate::agents::WorkflowTier>,
 ) -> Result<Launch, Failure> {
+    let allow_repo = booked_tier.is_none_or(crate::agents::WorkflowTier::allows_repo);
+    let embedded = if allow_repo {
+        crate::harness::plan::EmbeddedAdmission::None
+    } else {
+        crate::harness::plan::EmbeddedAdmission::Machine
+    };
     let args = &booking.schedule;
     let root = &room.workspace.project_root;
     if let Some(worktree) = &args.worktree {
@@ -361,14 +373,24 @@ fn launch(
         ScheduleTarget::Agent(agent) => {
             let profile = agent.profile.trim();
             let effective = effective::load(machine, root).map_err(anyhow::Error::from)?;
+            let referrer = if allow_repo {
+                crate::config::ProfileReferrer::Repo
+            } else {
+                crate::config::ProfileReferrer::Machine
+            };
             let qualified = crate::config::qualify_profile_spec(
-                crate::config::ProfileReferrer::Repo,
+                referrer,
                 ProfileScope::Agents,
                 profile,
                 &effective,
                 &machine.agents.commands,
             );
-            if effective.teams.0.contains_key(qualified.as_ref()) {
+            let teams = if allow_repo {
+                &effective.teams
+            } else {
+                &effective.machine_teams
+            };
+            if teams.0.contains_key(qualified.as_ref()) {
                 return Err(Failure::new(format!(
                     "`arguments.profile` `{profile}` is a team; book it with `tool` `team`"
                 )));
@@ -405,7 +427,7 @@ fn launch(
                 lane.as_ref(),
                 false,
                 None,
-                crate::harness::plan::EmbeddedAdmission::None,
+                embedded,
                 jiff::Timestamp::now(),
             )?;
             let cells: Vec<&Cell> = finalized
@@ -466,6 +488,7 @@ fn launch(
                 None,
                 lane.as_ref(),
                 agent.name.is_some(),
+                embedded,
             )?;
             let mut tail = Vec::new();
             tail.extend(existing);
@@ -525,10 +548,15 @@ fn launch(
             let effective = effective::load(&strict, root).map_err(anyhow::Error::from)?;
             effective.block_set_failure().map_err(anyhow::Error::from)?;
             effective
-                .block_unavailable_team(team_name, &strict.agents.commands)
+                .block_unavailable_team_with_repo(team_name, &strict.agents.commands, allow_repo)
                 .map_err(anyhow::Error::from)?;
-            if !effective.teams.0.contains_key(team_name) {
-                if let Some(detail) = effective.definition_failure_for(team_name) {
+            let teams = if allow_repo {
+                &effective.teams
+            } else {
+                &effective.machine_teams
+            };
+            if !teams.0.contains_key(team_name) {
+                if allow_repo && let Some(detail) = effective.definition_failure_for(team_name) {
                     return Err(Failure::new(detail));
                 }
                 return Err(Failure::new(format!("unknown team `{team_name}`")));
@@ -555,7 +583,7 @@ fn launch(
             })
         }
         ScheduleTarget::Workflow(run) => {
-            workflow_launch(tools, root, args.worktree.as_deref(), run)
+            workflow_launch(tools, root, args.worktree.as_deref(), run, allow_repo)
         }
         ScheduleTarget::Shell(shell) => Ok(Launch {
             kind: LaunchKind::Shell,
@@ -593,9 +621,10 @@ fn workflow_launch(
     project_root: &Path,
     worktree: Option<&str>,
     run: &BookedWorkflow,
+    allow_repo: bool,
 ) -> Result<Launch, Failure> {
     let name = run.name.as_str();
-    workflow_start::check_installed_args(name, run.args.as_ref(), project_root)?;
+    workflow_start::check_installed_args(name, run.args.as_ref(), project_root, allow_repo)?;
     if let Some(timeout) = &run.timeout {
         crate::harness::duration::duration(timeout)
             .map_err(|err| Failure::new(format!("invalid arguments.timeout `{timeout}`: {err}")))?;

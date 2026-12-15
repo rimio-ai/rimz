@@ -1096,6 +1096,7 @@ fn request(kind: &str, action: ExecAction) -> ExecRequest {
         system_prompt_file: None,
         append_system_prompt_files: Vec::new(),
         team_prompt: None,
+        machine_teams: false,
         skills: None,
         seat_consensus_skill: false,
         mcps: None,
@@ -3577,6 +3578,67 @@ fn resolves_team_for_launch_context_from_effective_config() {
     assert!(crate::harness::launch_context::reminder(&context).contains(
         "Resumed session; your earlier context continues.\n\nMembers: @planner, @coder (you)."
     ));
+}
+
+#[test]
+fn machine_teams_request_picks_machine_team_for_loop_automation() {
+    let project = tempfile::tempdir().expect("project");
+    let config = tempfile::tempdir().expect("config");
+    std::fs::create_dir_all(config.path().join("agents")).unwrap();
+    std::fs::write(
+        config.path().join("agents/reviewer.md"),
+        "---\ndescription: Reviewer\nharness: claude\n---\nReview.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(config.path().join("teams")).unwrap();
+    std::fs::write(
+        config.path().join("teams/forge.md"),
+        "---\ndescription: Home forge\nleader: lead\nstages: [HomeStage]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [HomeStage]\n  - role: helper\n    profile: reviewer\n---\nHome forge.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz/teams")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/teams/forge.md"),
+        "---\ndescription: Repo forge\nleader: repo_lead\nstages: [RepoStage]\nroles:\n  - role: lead\n    profile: reviewer\n    owns: [RepoStage]\n  - role: repo_lead\n    profile: reviewer\n---\nRepo forge.\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+    let machine_config = crate::config::MachineConfig::parse_text(
+        &config.path().join("config.toml"),
+        "",
+        config.path(),
+    )
+    .unwrap();
+
+    let mut request = request(
+        "claude",
+        ExecAction::Launch {
+            prompt: None,
+            extra_args: Vec::new(),
+        },
+    );
+    request.identity.params = crate::agents::LaunchParams {
+        team: Some("forge".to_owned()),
+        role: Some("lead".to_owned()),
+        profile: Some("reviewer".to_owned()),
+        automation: Some(crate::agents::Automation::Loop),
+        ..crate::agents::LaunchParams::default()
+    };
+
+    request.machine_teams = true;
+    let machine_team =
+        exec_launch_reminders(&request, &machine_config, project.path(), config.path())
+            .team
+            .expect("machine team");
+    assert_eq!(machine_team.team.leader.as_deref(), Some("lead"));
+    assert_eq!(machine_team.team.stages, ["HomeStage"]);
+
+    request.machine_teams = false;
+    let repo_team = exec_launch_reminders(&request, &machine_config, project.path(), config.path())
+        .team
+        .expect("repo team");
+    assert_eq!(repo_team.team.leader.as_deref(), Some("repo_lead"));
+    assert_eq!(repo_team.team.stages, ["RepoStage"]);
 }
 
 #[test]

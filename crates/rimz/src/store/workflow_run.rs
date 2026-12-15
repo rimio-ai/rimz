@@ -144,7 +144,13 @@ pub enum Starter {
         booked_by: Vec<crate::agents::LaunchedBy>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<crate::config::CheckOn>,
+        #[serde(default, skip_serializing_if = "is_not_machine_tier")]
+        booked_tier: Option<crate::agents::WorkflowTier>,
     },
+}
+
+fn is_not_machine_tier(tier: &Option<crate::agents::WorkflowTier>) -> bool {
+    !matches!(tier, Some(crate::agents::WorkflowTier::Machine))
 }
 
 impl Starter {
@@ -170,6 +176,15 @@ impl Starter {
         match self {
             Self::Task { fire, .. } => Some(fire),
             Self::Hand | Self::Agent { .. } => None,
+        }
+    }
+
+    pub fn allows_repo(&self) -> bool {
+        match self {
+            Self::Task { booked_tier, .. } => {
+                booked_tier.is_none_or(crate::agents::WorkflowTier::allows_repo)
+            }
+            Self::Hand | Self::Agent { .. } => true,
         }
     }
 }
@@ -2032,6 +2047,7 @@ impl Record {
             manual: false,
             booked_by: Vec::new(),
             on: None,
+            booked_tier: None,
         };
         self
     }

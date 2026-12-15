@@ -219,7 +219,7 @@ upward-dependencies = [
     "harness::workflow_script",
     "store::message",
 ]
-surface-budget = 455
+surface-budget = 457
 
 [[module]]
 path = "crates/rimz/src/daemon_content.rs"
@@ -258,7 +258,7 @@ surface-budget = 59
 
 [[module]]
 path = "crates/rimz/src/harness"
-surface-budget = 1559
+surface-budget = 1563
 
 [[module]]
 path = "crates/rimz/src/hook_drain"
@@ -278,7 +278,7 @@ surface-budget = 78
 
 [[module]]
 path = "crates/rimz/src/launcher"
-surface-budget = 294
+surface-budget = 295
 
 [[module]]
 path = "crates/rimz/src/main.rs"
@@ -400,7 +400,7 @@ surface-budget = 14
 
 [[module]]
 path = "crates/rimz/src/store"
-surface-budget = 723
+surface-budget = 724
 
 [[module]]
 path = "crates/rimz/src/theme"
@@ -728,7 +728,7 @@ allowed-dependencies = [
     # Short warning summaries format reset clocks in the shared vocabulary.
     "theme::fmt",
 ]
-surface-budget = 70
+surface-budget = 71
 
 [[module]]
 path = "crates/rimz/src/harness/resume.rs"
@@ -1026,7 +1026,7 @@ allowed-dependencies = [
     # Reads loop-fire variables through the frame-aware env accessor.
     "utils::env",
 ]
-surface-budget = 7
+surface-budget = 9
 
 [[module]]
 path = "crates/rimz/src/harness/name.rs"

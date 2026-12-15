@@ -87,6 +87,13 @@ impl SeatPolicy {
             .map_or(&EMPTY, |launch| &launch.teams)
     }
 
+    pub(crate) fn machine_teams(&self) -> &TeamsConfig {
+        static EMPTY: TeamsConfig = TeamsConfig(BTreeMap::new());
+        self.effective
+            .as_deref()
+            .map_or(&EMPTY, |launch| &launch.machine_teams)
+    }
+
     fn with_tables<T>(
         &self,
         agent: &AgentState,

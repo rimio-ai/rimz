@@ -144,6 +144,7 @@ pub fn routable_kinds(
     max_turns: Option<u32>,
     lane: Option<&LaneName>,
     enforce_name_cardinality: bool,
+    embedded: EmbeddedAdmission<'_>,
 ) -> Result<Vec<String>> {
     let mut kinds = Vec::<String>::new();
     loop {
@@ -166,7 +167,7 @@ pub fn routable_kinds(
             lane,
             enforce_name_cardinality,
             &selection,
-            EmbeddedAdmission::None,
+            embedded,
             false,
         )?;
         let found = kinds.len();

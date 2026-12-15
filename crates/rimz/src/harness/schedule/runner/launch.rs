@@ -68,6 +68,7 @@ impl Fire<'_> {
                         trigger: &trigger,
                         booked_by: &booked_by,
                         on: self.entry.on,
+                        booked_tier: self.entry.booked_tier,
                         start: start.as_ref(),
                     },
                 )
@@ -240,26 +241,63 @@ impl Fire<'_> {
             None => self.launch_checkout().canonicalize()?,
         };
         let root = self.entry.resolved_root();
+        let allow_repo = self.entry.allows_repo();
         let catalog = crate::harness::workflow_precedence::InstalledWorkflowCatalog::load(&root)?;
-        let dir_of = |name: &str| {
+        let dir_of_hand = |name: &str| {
             catalog
                 .resolve(name)
                 .ok()
                 .flatten()
                 .and_then(|resolved| resolved.dir.canonicalize().ok())
         };
-        let dir = dir_of(name);
+        let dir = if allow_repo {
+            dir_of_hand(name)
+        } else {
+            crate::harness::workflow_precedence::InstalledWorkflowCatalog::resolve_machine(
+                &crate::disk::paths::agents_home(),
+                name,
+            )
+            .ok()
+            .flatten()
+            .and_then(|resolved| resolved.dir.canonicalize().ok())
+        };
         Ok(crate::store::workflow_run::list(state)?
             .into_iter()
             .find(|run| {
-                run.ended.is_none()
-                    && run.starter == crate::store::workflow_run::Starter::Hand
-                    && matches!(&run.origin, crate::store::workflow_run::Origin::Name(run_name)
-                        if run_name == name || (dir.is_some() && dir_of(run_name) == dir))
-                    && run
+                if run.ended.is_some()
+                    || run.starter != crate::store::workflow_run::Starter::Hand
+                    || !run
                         .checkout
                         .canonicalize()
                         .is_ok_and(|live| live == checkout)
+                {
+                    return false;
+                }
+                let crate::store::workflow_run::Origin::Name(run_name) = &run.origin else {
+                    return false;
+                };
+                if allow_repo {
+                    return run_name == name || (dir.is_some() && dir_of_hand(run_name) == dir);
+                }
+                let sealed_dir = state
+                    .workflow_run(&run.id)
+                    .home
+                    .join("files")
+                    .join(run.files.to_string())
+                    .join("root");
+                if let Ok(Some(sealed)) = crate::store::workflow_run::sealed(&sealed_dir) {
+                    if sealed.tier == Some(crate::agents::WorkflowTier::Repo) {
+                        return false;
+                    }
+                    if let Some(origin) = sealed
+                        .origin_dir
+                        .as_deref()
+                        .and_then(|path| path.canonicalize().ok())
+                    {
+                        return dir.as_deref() == Some(origin.as_path());
+                    }
+                }
+                dir.is_some() && dir_of_hand(run_name) == dir
             }))
     }
 

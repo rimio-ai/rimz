@@ -432,13 +432,14 @@ fn machine_only_removed_and_task_state_keys_emit_notices() {
     let task_state = notices(
         "[tasks.sync]\nargs = ['true']\ntimeout = '1m'\ncron = '0 * * * *'\n\
          root = 123\ndir = 9\nwait = 'bad'\nwait-meta = 2\ndeadline = 'bad'\n\
-         expires = 5\nwatch = 3\nloop-task = 4\nbooked-by = 'bad'\n",
+         expires = 5\nwatch = 3\nloop-task = 4\nbooked-by = 'bad'\nbooked-tier = 'bad'\n",
     );
     let keys: Vec<&str> = task_state.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         keys,
         vec![
             "tasks.sync.booked-by",
+            "tasks.sync.booked-tier",
             "tasks.sync.deadline",
             "tasks.sync.dir",
             "tasks.sync.expires",

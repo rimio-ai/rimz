@@ -13588,3 +13588,60 @@ fn mcp_agent_and_schedule_launch_repo_profile_shadowing_home_team() {
     );
     sched_server.close();
 }
+
+#[test]
+fn step_agent_mcp_schedule_under_machine_workflow_writes_no_booked_tier() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    std::fs::create_dir_all(env.project_root.join(".rimz/agents")).unwrap();
+    std::fs::write(
+        env.project_root.join(".rimz/agents/repo_only.md"),
+        "---\ndescription: Repo only worker\nharness: claude\ntools: []\n---\nRepo only.\n",
+    )
+    .unwrap();
+    let grant = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["trust", "grant"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+
+    crate::common::wait::register_calling_agent_with_launch(
+        &env,
+        rimz::agents::LaunchParams {
+            automation: Some(rimz::agents::Automation::Workflow {
+                workflow: "home-outer".to_owned(),
+                step: "claude".to_owned(),
+                depth: Some(0),
+                tier: Some(rimz::agents::WorkflowTier::Machine),
+            }),
+            ..Default::default()
+        },
+    );
+
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+    let (scheduled, is_error) = server.answer(
+        1,
+        "schedule",
+        json!({
+            "name": "agent-doorway-booking",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {"profile": "repo_only", "prompt": "run repo only"}
+        }),
+    );
+    assert!(
+        !is_error,
+        "step-agent MCP schedule stays doorway and must accept granted repo-only profile: {scheduled}"
+    );
+    server.close();
+
+    let loop_toml = std::fs::read_to_string(env.rimz_home().join("loop.toml")).unwrap();
+    assert!(
+        !loop_toml.contains("booked-tier"),
+        "step-agent MCP schedule must write no booked-tier key: {loop_toml}"
+    );
+}

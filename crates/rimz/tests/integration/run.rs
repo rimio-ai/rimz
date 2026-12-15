@@ -4639,6 +4639,7 @@ fn run_exiting_resume_wrapper(
         system_prompt_file: None,
         append_system_prompt_files: Vec::new(),
         team_prompt: None,
+        machine_teams: false,
         skills: None,
         seat_consensus_skill: false,
         mcps: None,

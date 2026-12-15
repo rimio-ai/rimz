@@ -20,6 +20,8 @@ pub(crate) const LOOP_BOOKED_BY_ENV: &str = "RIMZ_LOOP_BOOKED_BY";
 /// fire launches reports to its booker only when the booking allows a report.
 pub(crate) const LOOP_ON_ENV: &str = "RIMZ_LOOP_ON";
 
+pub(crate) const LOOP_BOOKED_TIER_ENV: &str = "RIMZ_LOOP_BOOKED_TIER";
+
 /// The environment key carrying what fired the run (the trigger's evidence, as loop words it
 /// for a launch prompt) to a fire's command, so a launch under it can append it to its prompt.
 pub(crate) const LOOP_TRIGGER_ENV: &str = "RIMZ_LOOP_TRIGGER";
@@ -35,6 +37,14 @@ pub struct FireEnv {
     pub trigger: Option<String>,
     pub booked_by: Vec<LaunchedBy>,
     pub on: Option<crate::config::CheckOn>,
+    pub booked_tier: Option<crate::agents::WorkflowTier>,
+}
+
+impl FireEnv {
+    pub fn allows_repo(&self) -> bool {
+        self.booked_tier
+            .is_none_or(crate::agents::WorkflowTier::allows_repo)
+    }
 }
 
 /// The fire this process's launches belong to: `RIMZ_LOOP_FIRE` parses as a fire id and no
@@ -66,6 +76,7 @@ fn fire_env_from(
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default(),
         on: var(LOOP_ON_ENV).and_then(|raw| serde_json::from_str(&raw).ok()),
+        booked_tier: var(LOOP_BOOKED_TIER_ENV).and_then(|raw| serde_json::from_str(&raw).ok()),
     })
 }
 
@@ -117,8 +128,24 @@ mod tests {
             fire_env_from(Some("nightly".into()), false, env(&pairs)),
             None
         );
-        let unreadable = [(LOOP_BOOKED_BY_ENV, "not json")];
+        let unreadable = [
+            (LOOP_BOOKED_BY_ENV, "not json"),
+            (LOOP_BOOKED_TIER_ENV, "bogus"),
+        ];
         let read = fire_env_from(Some(fire.as_str().to_owned()), false, env(&unreadable)).unwrap();
         assert!(read.booked_by.is_empty());
+        assert_eq!(read.booked_tier, None);
+        assert!(read.allows_repo());
+
+        let machine = [(LOOP_BOOKED_TIER_ENV, r#""machine""#)];
+        let read = fire_env_from(Some(fire.as_str().to_owned()), false, env(&machine)).unwrap();
+        assert_eq!(read.booked_tier, Some(crate::agents::WorkflowTier::Machine));
+        assert!(!read.allows_repo());
+
+        for raw in [r#""doorway""#, r#""repo""#] {
+            let pairs = [(LOOP_BOOKED_TIER_ENV, raw)];
+            let read = fire_env_from(Some(fire.as_str().to_owned()), false, env(&pairs)).unwrap();
+            assert!(read.allows_repo(), "{raw}");
+        }
     }
 }

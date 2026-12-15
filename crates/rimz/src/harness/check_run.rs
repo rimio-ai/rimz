@@ -338,6 +338,7 @@ pub(crate) fn drop_room_identity(command: &mut Command) {
         crate::harness::loop_task::LOOP_TRIGGER_ENV,
         crate::harness::loop_task::LOOP_BOOKED_BY_ENV,
         crate::harness::loop_task::LOOP_ON_ENV,
+        crate::harness::loop_task::LOOP_BOOKED_TIER_ENV,
         crate::harness::launch::ENV_RUN_ID,
         crate::harness::launch::ENV_TEAM,
         crate::harness::launch::ENV_LAUNCH_GROUP,

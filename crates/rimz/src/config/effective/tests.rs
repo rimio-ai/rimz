@@ -2263,6 +2263,7 @@ fn project_tasks_ignore_machine_local_fields() {
         "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nwait-meta = { armed_by = { kind = \"human\" }, armed_at = \"2026-07-01T12:00:00Z\" }\n",
         "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nloop-task = \"other\"\n",
         "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nbooked-by = [{ kind = \"claude\", agent_id = \"launch_lead\" }]\n",
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nbooked-tier = \"machine\"\n",
         "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nwatch = \"cargo test\"\n",
     ];
     for text in cases {
@@ -2282,7 +2283,20 @@ fn project_tasks_ignore_machine_local_fields() {
         assert!(task.watch.is_none(), "{text}");
         assert!(task.loop_task.is_none(), "{text}");
         assert!(task.booked_by.is_empty(), "{text}");
+        assert!(task.booked_tier.is_none(), "{text}");
     }
+    let project = tempdir().expect("project");
+    write_project_config(
+        &project,
+        "[tasks.wait]\nargs = [\"true\"]\ntimeout = \"1m\"\ncron = \"0 8 * * *\"\nbooked-tier = \"machine\"\n",
+    );
+    let notices = crate::config::project_file::project_key_notices(project.path());
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.key().contains("booked-tier")),
+        "{notices:?}"
+    );
 }
 
 #[test]

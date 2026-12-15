@@ -2308,3 +2308,54 @@ fn a_fire_keeps_its_published_end_once_its_rows_are_pruned() {
         "a catalog fire alive again publishes none"
     );
 }
+
+#[test]
+fn machine_tier_booking_reads_machine_team_over_repo_namesake() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, runtime) = room(dir.path());
+    let team_with_leader = |leader: &str| {
+        TeamsConfig(BTreeMap::from([(
+            "forge".to_owned(),
+            Team {
+                leader: Some(leader.to_owned()),
+                ..Team::default()
+            },
+        )]))
+    };
+    let merged = team_with_leader("repo_lead");
+    let machine = team_with_leader("home_lead");
+
+    let mut machine_entry = launching(&["rimz", "teams", "forge", "go"], &root);
+    machine_entry.booked_tier = Some(crate::agents::WorkflowTier::Machine);
+    let doorway_entry = launching(&["rimz", "teams", "forge", "go"], &root);
+
+    let tasks = BTreeMap::from([
+        (
+            "machine".to_owned(),
+            LoadedTask::new("machine", machine_entry, TaskSource::Instance),
+        ),
+        (
+            "doorway".to_owned(),
+            LoadedTask::new("doorway", doorway_entry, TaskSource::Instance),
+        ),
+    ]);
+    let readings = BTreeMap::from([
+        ("machine".to_owned(), reading()),
+        ("doorway".to_owned(), reading()),
+    ]);
+    let facts = collect_with_machine(
+        &tasks,
+        &readings,
+        &merged,
+        &machine,
+        &records(&runtime),
+        &BookingsCache::default(),
+        &root,
+    );
+    let leaders: BTreeMap<&str, Option<&str>> = facts
+        .iter()
+        .map(|item| (item.task.as_str(), item.leader.as_deref()))
+        .collect();
+    assert_eq!(leaders["machine"], Some("home_lead"));
+    assert_eq!(leaders["doorway"], Some("repo_lead"));
+}

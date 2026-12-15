@@ -754,17 +754,18 @@ fn seat_teams<'a>(
     agents: Option<&crate::store::runtime::AuditRows>,
 ) -> &'a crate::config::TeamsConfig {
     let params = &request.identity.params;
-    let machine_only = match &params.automation {
-        Some(crate::agents::Automation::Workflow {
-            tier: Some(tier), ..
-        }) => !tier.allows_repo(),
-        Some(crate::agents::Automation::Workflow {
-            workflow,
-            tier: None,
-            ..
-        }) => !effective.is_repo_workflow(workflow),
-        _ => false,
-    };
+    let machine_only = request.machine_teams
+        || match &params.automation {
+            Some(crate::agents::Automation::Workflow {
+                tier: Some(tier), ..
+            }) => !tier.allows_repo(),
+            Some(crate::agents::Automation::Workflow {
+                workflow,
+                tier: None,
+                ..
+            }) => !effective.is_repo_workflow(workflow),
+            _ => false,
+        };
     if machine_only {
         &effective.machine_teams
     } else {

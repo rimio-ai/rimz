@@ -169,6 +169,10 @@ pub(super) const PROJECT_TASK_STATE_FIELDS: &[(&str, &str)] = &[
         "booked-by",
         "booking provenance is machine state; remove `booked-by`",
     ),
+    (
+        "booked-tier",
+        "booking tier is machine state; remove `booked-tier`",
+    ),
 ];
 
 #[derive(Default, Deserialize)]
