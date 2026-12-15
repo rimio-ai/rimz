@@ -64,7 +64,7 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 | `capabilities.direct_account_usage` | true when an account probe is declared |
 | `capabilities.local_session_discovery` | `Unsupported` |
 | `capabilities.transcript_tail_context`, `context_lags_compaction`, `lifecycle_reports_fill`, `daemon_hooked_sessions`, `transcript_origin_override`, `prompt_context`, `hook_context`, `remote_control`, `permission_before_auto_review`, `request_start_record` | off |
-| `capabilities.observations` | all nine `crates/rimz/src/agents/definition.rs::DecoderObservations` fields true (plugins default to may-produce with no manifest field) |
+| `capabilities.observations` | all ten `crates/rimz/src/agents/definition.rs::DecoderObservations` fields true (plugins default to may-produce with no manifest field) |
 | `capabilities.same_pane_session` | `KeepPrimary` |
 | `launch` | `LaunchSpec::EMPTY` without a `[launch]` table: no program, so `launch_command` returns `None`. The two `launch.*` rows below hold only with one |
 | `launch.prompt` | positional after `--` |

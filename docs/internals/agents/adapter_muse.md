@@ -28,9 +28,9 @@ Only `Interrupt` installs async, because Muse 1.4.9 skips a synchronous `Interru
 | --- | --- | --- |
 | `SessionStart` | through `SessionSource::session_start_signal`: `startup` and `clear` register, `compact` closes a compaction | 1.4.9 capture of `startup` and `clear`. No `compact` source was seen |
 | `UserPromptSubmit` | `TurnStarted` with the prompt, and lazy registration | 1.4.9 capture |
-| model `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `ToolUsed` | documented shape only |
+| model `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `ToolUsed` (`PreToolUse` also attaches the running tool name and target) | documented shape only |
 | user-shell `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | none | 1.4.9 capture of `!` shell input |
-| `PermissionRequest` | `AwaitingInput(Permission)` | documented shape only |
+| `PermissionRequest` | `AwaitingInput(Permission)` with `permission_tool` | documented shape only |
 | `Stop` | `TurnEnded`, not errored, with the final assistant message | 1.4.9 capture |
 | `StopFailure` | `TurnEnded`, errored, with the final assistant message | documented shape only |
 | `Interrupt` | `TurnInterrupted` | 1.4.9 capture of Escape |
@@ -42,7 +42,7 @@ A tool id that starts with `user_shell_` marks a `!` shell action the user typed
 
 ### Asks
 
-A tool approval raises Waiting and routes attention to Muse's pane, where the user answers it. `PermissionRequest` carries no question text or options that RimZ extracts, so the ask has no `rimz answer` path. Clarifying questions have no captured hook and do not raise Waiting. Three things about approvals are unverified: that the neutral reply leaves Muse's native approval UI in place, whether `PermissionRequest` fires before or after Muse's approval judge decides, and how long the hook runs before the prompt renders.
+A tool approval raises Waiting and routes attention to Muse's pane, where the user answers it. `PermissionRequest` carries `tool_name`, `tool_input`, and `cwd` for `permission_tool`, and no question text or options that RimZ extracts, so the ask has no `rimz answer` path. Clarifying questions have no captured hook and do not raise Waiting. Three things about approvals are unverified: that the neutral reply leaves Muse's native approval UI in place, whether `PermissionRequest` fires before or after Muse's approval judge decides, and how long the hook runs before the prompt renders.
 
 ### Child threads
 

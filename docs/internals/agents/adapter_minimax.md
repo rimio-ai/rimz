@@ -74,9 +74,9 @@ The declared process names are `minimax-code` and the shared runtime name `node`
 | --- | --- | --- |
 | `SessionStart` | `Registered`, or `CompactionEnded { auto: None, echo: true }` for source `compact` | Startup, resume, clear, and fork all register. `Registered` sets the card idle; source `compact` is a compaction echo. |
 | `UserPromptSubmit` | `TurnStarted` | Sets the sanitized prompt and the card's task. |
-| `PreToolUse` | `ToolUsed` | Activity only: no tool name, no mutate or edit count. |
+| `PreToolUse` | `ToolUsed` | Activity only on the lifecycle signal (no tool name, mutate, or edit count); also attaches the running tool name and target for the card from `tool_name`, `tool_input`, and `cwd`. |
 | `PostToolUse` | `ToolUsed` | Counts `tool_name`. `bash`, `write`, `edit`, and `task` mutate, and `write` and `edit` edit files. |
-| `PermissionRequest` | `AwaitingInput(Permission)` | Installed synchronous. The user answers in the pane, since `rimz answer` is unsupported. |
+| `PermissionRequest` | `AwaitingInput(Permission)` | Installed synchronous; attaches `permission_tool` from `tool_name`, `tool_input`, and `cwd`. The user answers in the pane, since `rimz answer` is unsupported. |
 | `Stop` | `TurnEnded` | Never errored. `last_assistant_message`, when present, is the supervised run's final message. |
 | `PreCompact` | `Compacting` | No gauge or summary follows. |
 | `PostCompact` | `CompactionEnded` | `trigger` sets the automatic flag. |
