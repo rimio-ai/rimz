@@ -62,6 +62,7 @@ pub(crate) fn invariants(root: &Path) -> Result<()> {
     ensure_no_zellij_runtime_list_panes(root, &files)?;
     ensure_zellij_actions_name_the_session(root, &files)?;
     ensure_sidebar_event_log_reads_through_rollup(root, &files)?;
+    ensure_no_display_agent_kind_decisions(root, &files)?;
     ensure_snapshot_json_writes_stay_in_produce(root, &files)?;
     ensure_snapshot_projection_stays_quiet(root, &files)?;
     ensure_diag_writes_stay_in_diag(root, &files)?;
@@ -1104,6 +1105,544 @@ fn ensure_sidebar_event_log_reads_through_rollup(root: &Path, files: &[PathBuf])
         )?;
     }
     Ok(())
+}
+
+struct DisplayKindAllowlistEntry {
+    relative_path: &'static str,
+    item: &'static str,
+    reason: &'static str,
+}
+
+const DISPLAY_KIND_DECISION_ALLOWLIST: &[DisplayKindAllowlistEntry] = &[
+    DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar/enrich.rs",
+        item: "RemoteControlServerHealth",
+        reason: "remote-control server health carriers for Claude and Codex",
+    },
+    DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar/enrich.rs",
+        item: "claude_host_serving",
+        reason: "remote-control host liveness predicate for Claude",
+    },
+    DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar/enrich.rs",
+        item: "RemoteControlServerHealth::probe",
+        reason: "remote-control server health probe for Claude and Codex",
+    },
+    DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar/enrich.rs",
+        item: "RemoteControlServerHealth::for_kind",
+        reason: "remote-control server health lookup by kind",
+    },
+    DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar/refresh/mod.rs",
+        item: "remote_control_daemon_reap_wanted",
+        reason: "remote-control toggle passed into the daemon reap probe",
+    },
+    DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar_pane/pets/catalog.rs",
+        item: "BUILTIN_PETS",
+        reason: "art: built-in pet catalog id selected by config.pet",
+    },
+    DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar_pane/render/theme.rs",
+        item: "Theme::clay",
+        reason: "art: fixed brand clay tone for cockpit live-agent counts",
+    },
+];
+
+fn ensure_no_display_agent_kind_decisions(root: &Path, files: &[PathBuf]) -> Result<()> {
+    ensure_no_display_agent_kind_decisions_with(root, files, DISPLAY_KIND_DECISION_ALLOWLIST)
+}
+
+fn ensure_no_display_agent_kind_decisions_with(
+    root: &Path,
+    files: &[PathBuf],
+    allowlist: &[DisplayKindAllowlistEntry],
+) -> Result<()> {
+    let kinds = derive_builtin_agent_kinds(root)?;
+    let candidates: Vec<&PathBuf> = files
+        .iter()
+        .filter(|path| {
+            path.extension().and_then(OsStr::to_str) == Some("rs")
+                && is_sidebar_runtime_source(root, path)
+                && !is_test_source_path(root, path)
+        })
+        .collect();
+
+    let mut excluded_files = BTreeSet::new();
+    let mut excluded_dirs = Vec::new();
+    let mut parsed_files = Vec::with_capacity(candidates.len());
+    for path in candidates {
+        let source = fs::read_to_string(path)
+            .with_context(|| format!("read display source {}", path.display()))?;
+        let syntax = syn::parse_file(&source)
+            .with_context(|| format!("parse display source {}", path.display()))?;
+        collect_non_runtime_external_mods(
+            path,
+            &syntax.items,
+            &mut excluded_files,
+            &mut excluded_dirs,
+        );
+        parsed_files.push((path, syntax));
+    }
+
+    let mut matched_allowlist = vec![false; allowlist.len()];
+    let mut violations = Vec::new();
+    for (path, syntax) in parsed_files {
+        if excluded_files.contains(path) || excluded_dirs.iter().any(|dir| path.starts_with(dir)) {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut visitor = DisplayKindDecisionVisitor {
+            path,
+            relative,
+            kinds: &kinds,
+            allowlist,
+            matched_allowlist: &mut matched_allowlist,
+            current_impl_type: None,
+            current_item: None,
+            violations: &mut violations,
+        };
+        syn::visit::visit_file(&mut visitor, &syntax);
+    }
+
+    for (idx, entry) in allowlist.iter().enumerate() {
+        if !matched_allowlist[idx] {
+            violations.push(format!(
+                "{}::{}: stale display kind-decision allowlist entry ({})",
+                entry.relative_path, entry.item, entry.reason
+            ));
+        }
+    }
+
+    if violations.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "sidebar and sidebar_pane non-test code must not decide on agent kind outside the named art and remote-control allowlists\n{}",
+        violations.join("\n")
+    );
+}
+
+fn derive_builtin_agent_kinds(root: &Path) -> Result<BTreeSet<String>> {
+    let adapters_dir = root.join("crates/rimz/src/agents/adapters");
+    let entries = fs::read_dir(&adapters_dir)
+        .with_context(|| format!("read built-in adapters dir {}", adapters_dir.display()))?;
+    let mut kinds = BTreeSet::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_dir() || path.file_name().and_then(OsStr::to_str) == Some("plugin") {
+            continue;
+        }
+        let mod_file = path.join("mod.rs");
+        if !mod_file.is_file() {
+            continue;
+        }
+        let source = fs::read_to_string(&mod_file)
+            .with_context(|| format!("read adapter spec {}", mod_file.display()))?;
+        let syntax = syn::parse_file(&source)
+            .with_context(|| format!("parse adapter spec {}", mod_file.display()))?;
+        let mut collector = AgentSpecKindCollector { kinds: &mut kinds };
+        syn::visit::visit_file(&mut collector, &syntax);
+    }
+    if kinds.is_empty() {
+        bail!(
+            "derived zero built-in agent kinds from {}",
+            adapters_dir.display()
+        );
+    }
+    Ok(kinds)
+}
+
+struct AgentSpecKindCollector<'a> {
+    kinds: &'a mut BTreeSet<String>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for AgentSpecKindCollector<'_> {
+    fn visit_expr_struct(&mut self, expr: &'ast syn::ExprStruct) {
+        if expr
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "AgentSpec")
+        {
+            for field in &expr.fields {
+                let syn::Member::Named(ident) = &field.member else {
+                    continue;
+                };
+                if ident == "kind" {
+                    if let Some(value) = string_literal_value(&field.expr) {
+                        self.kinds.insert(value.to_ascii_lowercase());
+                    }
+                } else if ident == "aliases" {
+                    let array_expr = match &field.expr {
+                        syn::Expr::Reference(reference) => reference.expr.as_ref(),
+                        other => other,
+                    };
+                    if let syn::Expr::Array(array) = array_expr {
+                        for elem in &array.elems {
+                            if let Some(value) = string_literal_value(elem) {
+                                self.kinds.insert(value.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        syn::visit::visit_expr_struct(self, expr);
+    }
+}
+
+fn string_literal_value(expr: &syn::Expr) -> Option<String> {
+    let syn::Expr::Lit(lit) = expr else {
+        return None;
+    };
+    let syn::Lit::Str(lit_str) = &lit.lit else {
+        return None;
+    };
+    Some(lit_str.value())
+}
+
+fn collect_non_runtime_external_mods(
+    parent_file: &Path,
+    items: &[syn::Item],
+    files: &mut BTreeSet<PathBuf>,
+    dirs: &mut Vec<PathBuf>,
+) {
+    let Some(base_dir) = module_child_dir(parent_file) else {
+        return;
+    };
+    for item in items {
+        let syn::Item::Mod(item_mod) = item else {
+            continue;
+        };
+        if item_mod.content.is_none() && is_cfg_test_or_testkit(&item_mod.attrs) {
+            let name = item_mod.ident.to_string();
+            files.insert(base_dir.join(format!("{name}.rs")));
+            dirs.push(base_dir.join(name));
+        }
+    }
+}
+
+fn is_cfg_test_or_testkit(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let Ok(meta) = attr.parse_args::<syn::Meta>() else {
+            return false;
+        };
+        cfg_meta_requires_test_or_testkit(&meta)
+    })
+}
+
+fn cfg_meta_requires_test_or_testkit(meta: &syn::Meta) -> bool {
+    match meta {
+        syn::Meta::Path(path) => path.is_ident("test"),
+        syn::Meta::NameValue(nv) if nv.path.is_ident("feature") => {
+            string_literal_value(&nv.value).as_deref() == Some("testkit")
+        }
+        syn::Meta::List(list) if list.path.is_ident("all") => {
+            let Ok(nested) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                return false;
+            };
+            nested.iter().any(cfg_meta_requires_test_or_testkit)
+        }
+        syn::Meta::List(list) if list.path.is_ident("any") => {
+            let Ok(nested) = list.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) else {
+                return false;
+            };
+            !nested.is_empty() && nested.iter().all(cfg_meta_requires_test_or_testkit)
+        }
+        _ => false,
+    }
+}
+
+struct DisplayKindDecisionVisitor<'a> {
+    path: &'a Path,
+    relative: String,
+    kinds: &'a BTreeSet<String>,
+    allowlist: &'a [DisplayKindAllowlistEntry],
+    matched_allowlist: &'a mut [bool],
+    current_impl_type: Option<String>,
+    current_item: Option<String>,
+    violations: &'a mut Vec<String>,
+}
+
+impl DisplayKindDecisionVisitor<'_> {
+    fn record_hit(&mut self, line: usize, detail: String) {
+        let item_name = self.current_item.as_deref().unwrap_or("");
+        if let Some(idx) = self
+            .allowlist
+            .iter()
+            .position(|entry| entry.relative_path == self.relative && entry.item == item_name)
+        {
+            self.matched_allowlist[idx] = true;
+            return;
+        }
+        self.violations
+            .push(format!("{}:{line}: {detail}", self.path.display()));
+    }
+
+    fn scan_macro_tokens(&mut self, tokens: proc_macro2::TokenStream) {
+        use proc_macro2::{Spacing, TokenTree};
+
+        let items: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut idx = 0;
+        while idx < items.len() {
+            match &items[idx] {
+                TokenTree::Group(group) => {
+                    self.scan_macro_tokens(group.stream());
+                    idx += 1;
+                }
+                TokenTree::Ident(ident) => {
+                    let is_std_root = ident == "std" || ident == "core";
+                    if is_std_root && idx + 2 < items.len() {
+                        let is_colons = matches!(
+                            (&items[idx + 1], &items[idx + 2]),
+                            (TokenTree::Punct(a), TokenTree::Punct(b))
+                                if a.as_char() == ':'
+                                    && a.spacing() == Spacing::Joint
+                                    && b.as_char() == ':'
+                        );
+                        if is_colons {
+                            idx += 1;
+                            while idx + 2 < items.len() {
+                                let next_colons = matches!(
+                                    (&items[idx], &items[idx + 1]),
+                                    (TokenTree::Punct(a), TokenTree::Punct(b))
+                                        if a.as_char() == ':'
+                                            && a.spacing() == Spacing::Joint
+                                            && b.as_char() == ':'
+                                );
+                                if next_colons && matches!(items[idx + 2], TokenTree::Ident(_)) {
+                                    idx += 3;
+                                } else {
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    syn::visit::Visit::visit_ident(self, ident);
+                    idx += 1;
+                }
+                TokenTree::Literal(lit) => {
+                    if let Ok(lit_str) =
+                        syn::parse2::<syn::LitStr>(TokenTree::Literal(lit.clone()).into())
+                    {
+                        syn::visit::Visit::visit_lit_str(self, &lit_str);
+                    }
+                    idx += 1;
+                }
+                _ => idx += 1,
+            }
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for DisplayKindDecisionVisitor<'_> {
+    fn visit_attribute(&mut self, _attr: &'ast syn::Attribute) {}
+
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        if is_cfg_test_or_testkit(item_attrs(item)) {
+            return;
+        }
+        let prev_item = self.current_item.clone();
+        let prev_impl = self.current_impl_type.clone();
+        match item {
+            syn::Item::Fn(item_fn) => self.current_item = Some(item_fn.sig.ident.to_string()),
+            syn::Item::Struct(item_struct) => {
+                self.current_item = Some(item_struct.ident.to_string())
+            }
+            syn::Item::Enum(item_enum) => self.current_item = Some(item_enum.ident.to_string()),
+            syn::Item::Const(item_const) => self.current_item = Some(item_const.ident.to_string()),
+            syn::Item::Static(item_static) => {
+                self.current_item = Some(item_static.ident.to_string())
+            }
+            syn::Item::Type(item_type) => self.current_item = Some(item_type.ident.to_string()),
+            syn::Item::Trait(item_trait) => self.current_item = Some(item_trait.ident.to_string()),
+            syn::Item::Impl(item_impl) => {
+                self.current_impl_type = impl_self_type_name(&item_impl.self_ty);
+            }
+            _ => {}
+        }
+        syn::visit::visit_item(self, item);
+        self.current_item = prev_item;
+        self.current_impl_type = prev_impl;
+    }
+
+    fn visit_item_use(&mut self, item_use: &'ast syn::ItemUse) {
+        if let syn::UseTree::Path(root_path) = &item_use.tree
+            && (root_path.ident == "std" || root_path.ident == "core")
+        {
+            return;
+        }
+        syn::visit::visit_item_use(self, item_use);
+    }
+
+    fn visit_impl_item(&mut self, item: &'ast syn::ImplItem) {
+        if is_cfg_test_or_testkit(impl_item_attrs(item)) {
+            return;
+        }
+        let prev_item = self.current_item.clone();
+        let member = match item {
+            syn::ImplItem::Fn(method) => Some(method.sig.ident.to_string()),
+            syn::ImplItem::Const(assoc_const) => Some(assoc_const.ident.to_string()),
+            syn::ImplItem::Type(assoc_type) => Some(assoc_type.ident.to_string()),
+            _ => None,
+        };
+        if let Some(member) = member {
+            self.current_item = Some(match &self.current_impl_type {
+                Some(ty) => format!("{ty}::{member}"),
+                None => member,
+            });
+        }
+        syn::visit::visit_impl_item(self, item);
+        self.current_item = prev_item;
+    }
+
+    fn visit_field(&mut self, field: &'ast syn::Field) {
+        if is_cfg_test_or_testkit(&field.attrs) {
+            return;
+        }
+        syn::visit::visit_field(self, field);
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast syn::Stmt) {
+        if is_cfg_test_or_testkit(stmt_attrs(stmt)) {
+            return;
+        }
+        syn::visit::visit_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast syn::Expr) {
+        if is_cfg_test_or_testkit(expr_attrs(expr)) {
+            return;
+        }
+        syn::visit::visit_expr(self, expr);
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if path
+            .segments
+            .first()
+            .is_some_and(|seg| seg.ident == "std" || seg.ident == "core")
+        {
+            for segment in &path.segments {
+                syn::visit::visit_path_arguments(self, &segment.arguments);
+            }
+            return;
+        }
+        syn::visit::visit_path(self, path);
+    }
+
+    fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+        let value = lit.value();
+        let lower = value.to_ascii_lowercase();
+        if self.kinds.contains(&lower) {
+            self.record_hit(lit.span().start().line, format!("kind literal \"{value}\""));
+        }
+    }
+
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        let name = ident.to_string();
+        if name == concat!("home_", "series") {
+            self.record_hit(
+                ident.span().start().line,
+                format!("direct {} lookup", concat!("home_", "series")),
+            );
+            return;
+        }
+        if let Some(matched) = ident_matches_kind(&name, self.kinds) {
+            self.record_hit(
+                ident.span().start().line,
+                format!("provider-named identifier `{name}` (matches `{matched}`)"),
+            );
+        }
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.visit_path(&mac.path);
+        self.scan_macro_tokens(mac.tokens.clone());
+    }
+}
+
+fn impl_self_type_name(ty: &syn::Type) -> Option<String> {
+    let syn::Type::Path(type_path) = ty else {
+        return None;
+    };
+    type_path
+        .path
+        .segments
+        .last()
+        .map(|segment| segment.ident.to_string())
+}
+
+fn ident_matches_kind<'a>(ident: &str, kinds: &'a BTreeSet<String>) -> Option<&'a str> {
+    let lower = ident.to_ascii_lowercase();
+    if let Some(found) = kinds.get(&lower) {
+        return Some(found.as_str());
+    }
+    let words = split_ident_words(ident);
+    for word in &words {
+        if let Some(found) = kinds.get(word) {
+            return Some(found.as_str());
+        }
+    }
+    for pair in words.windows(2) {
+        let joined = format!("{}{}", pair[0], pair[1]);
+        if let Some(found) = kinds.get(&joined) {
+            return Some(found.as_str());
+        }
+    }
+    None
+}
+
+fn split_ident_words(ident: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for segment in ident.split('_') {
+        if segment.is_empty() {
+            continue;
+        }
+        let chars: Vec<char> = segment.chars().collect();
+        let mut start = 0;
+        for idx in 1..chars.len() {
+            let prev = chars[idx - 1];
+            let curr = chars[idx];
+            let next = chars.get(idx + 1).copied();
+            let boundary = (curr.is_ascii_uppercase() && !prev.is_ascii_uppercase())
+                || (curr.is_ascii_uppercase()
+                    && prev.is_ascii_uppercase()
+                    && next.is_some_and(|ch| ch.is_ascii_lowercase()));
+            if boundary {
+                words.push(
+                    chars[start..idx]
+                        .iter()
+                        .collect::<String>()
+                        .to_ascii_lowercase(),
+                );
+                start = idx;
+            }
+        }
+        words.push(
+            chars[start..]
+                .iter()
+                .collect::<String>()
+                .to_ascii_lowercase(),
+        );
+    }
+    words
 }
 
 fn is_sidebar_runtime_source(root: &Path, path: &Path) -> bool {

@@ -3366,3 +3366,223 @@ fn trust_review_shows_privilege_in_human_and_json_without_refusing_or_leaking_en
     trust::ensure_trust_review_surfaces_show_privilege(&root).unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn seed_display_kind_adapters(root: &Path) {
+    let specs = [
+        ("codex", "codex", "&[]"),
+        ("claude", "claude", "&[]"),
+        ("pi", "pi", "&[]"),
+        ("opencode", "opencode", "&[]"),
+        ("antigravity", "antigravity", "&[\"agy\"]"),
+    ];
+    for (dir, kind, aliases) in specs {
+        let path = root.join(format!("crates/rimz/src/agents/adapters/{dir}/mod.rs"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "static SPEC: AgentSpec = AgentSpec {{ kind: \"{kind}\", aliases: {aliases} }};\n"
+            ),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn display_agent_kind_decisions_reject_new_branches_and_skip_non_runtime() {
+    let root = temp_repo_root("display-kind-decisions");
+    seed_display_kind_adapters(&root);
+
+    let sidebar_mod = root.join("crates/rimz/src/sidebar/mod.rs");
+    let test_support = root.join("crates/rimz/src/sidebar/test_support.rs");
+    let scenario_presets = root.join("crates/rimz/src/sidebar/scenario/presets.rs");
+    let tests_rs = root.join("crates/rimz/src/sidebar/refresh/tests.rs");
+    let app_rs = root.join("crates/rimz/src/sidebar_pane/app.rs");
+    let play_live = root.join("crates/rimz/src/sidebar_pane/app/play/live.rs");
+    let benign = root.join("crates/rimz/src/sidebar_pane/render/benign.rs");
+    let bad_sidebar = root.join("crates/rimz/src/sidebar/refresh/bad.rs");
+    let bad_renderer = root.join("crates/rimz/src/sidebar_pane/render/bad.rs");
+
+    for path in [
+        &sidebar_mod,
+        &test_support,
+        &scenario_presets,
+        &tests_rs,
+        &app_rs,
+        &play_live,
+        &benign,
+        &bad_sidebar,
+        &bad_renderer,
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    std::fs::write(
+        &sidebar_mod,
+        "#[cfg(test)]\nmod test_support;\n#[cfg(feature = \"testkit\")]\npub mod scenario;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &test_support,
+        "fn fixture() -> &'static str { \"codex\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &scenario_presets,
+        "fn preset() -> &'static str { \"claude\" }\n",
+    )
+    .unwrap();
+    std::fs::write(&tests_rs, "fn test_codex() { let _ = \"codex\"; }\n").unwrap();
+    std::fs::write(&app_rs, "#[cfg(feature = \"testkit\")]\nmod play;\n").unwrap();
+    std::fs::write(&play_live, "fn play_codex() { let _ = \"claude\"; }\n").unwrap();
+    std::fs::write(
+        &benign,
+        "/// Doc comment mentioning Codex and Claude.\n\
+         fn draw_pipe_pixel_sample() -> f32 {\n\
+             let _ = home_series_owner(\"neutral label\");\n\
+             let compact = std::f32::consts::PI + std::f32::consts::FRAC_PI_2;\n\
+             compact\n\
+         }\n\
+         #[cfg(test)]\n\
+         mod test_support {\n\
+             fn codex_inline() { let _ = \"codex\"; }\n\
+         }\n\
+         #[cfg(any(test, feature = \"testkit\"))]\n\
+         fn testkit_codex_helper() { let _ = \"codex\"; }\n",
+    )
+    .unwrap();
+
+    let clean_files = vec![
+        sidebar_mod.clone(),
+        test_support.clone(),
+        scenario_presets.clone(),
+        tests_rs.clone(),
+        app_rs.clone(),
+        play_live.clone(),
+        benign.clone(),
+    ];
+    ensure_no_display_agent_kind_decisions_with(&root, &clean_files, &[]).unwrap();
+
+    for (label, target, body) in [
+        (
+            "sidebar kind literal",
+            &bad_sidebar,
+            "fn decide(kind: &str) -> bool { kind == \"codex\" }\n",
+        ),
+        (
+            "sidebar titlecase kind literal",
+            &bad_sidebar,
+            "fn decide(kind: &str) -> bool { kind.eq_ignore_ascii_case(\"Claude\") }\n",
+        ),
+        (
+            "sidebar alias literal",
+            &bad_sidebar,
+            "fn decide(kind: &str) -> bool { kind == \"agy\" }\n",
+        ),
+        (
+            "sidebar snake_case provider ident",
+            &bad_sidebar,
+            "fn codex_helper() {}\n",
+        ),
+        (
+            "sidebar camel_case compound provider ident",
+            &bad_sidebar,
+            "struct OpenCodeHelper;\n",
+        ),
+        (
+            "renderer kind literal in macro",
+            &bad_renderer,
+            "fn label(kind: &str) -> bool { matches!(kind, \"claude\") }\n",
+        ),
+        (
+            "renderer direct home_series call",
+            &bad_renderer,
+            concat!(
+                "fn label(kind: &str) { let _ = ",
+                "home_",
+                "series(kind); }\n"
+            ),
+        ),
+    ] {
+        std::fs::write(target, body).unwrap();
+        let mut with_bad = clean_files.clone();
+        with_bad.push(target.clone());
+        let err = ensure_no_display_agent_kind_decisions_with(&root, &with_bad, &[])
+            .expect_err(&format!("{label} must fail"))
+            .to_string();
+        assert!(
+            err.contains(&target.display().to_string()),
+            "{label}: expected bad path in error: {err}"
+        );
+        assert!(
+            !err.contains(&tests_rs.display().to_string())
+                && !err.contains(&test_support.display().to_string())
+                && !err.contains(&scenario_presets.display().to_string())
+                && !err.contains(&play_live.display().to_string())
+                && !err.contains(&benign.display().to_string()),
+            "{label}: non-runtime or benign file flagged: {err}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn display_agent_kind_decisions_fail_when_allowlist_entry_is_stale() {
+    let root = temp_repo_root("display-kind-stale-allowlist");
+    seed_display_kind_adapters(&root);
+
+    let file = root.join("crates/rimz/src/sidebar/enrich.rs");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let allowlist = [DisplayKindAllowlistEntry {
+        relative_path: "crates/rimz/src/sidebar/enrich.rs",
+        item: "RemoteControlServerHealth::for_kind",
+        reason: "remote-control server health lookup by kind",
+    }];
+
+    std::fs::write(
+        &file,
+        "struct RemoteControlServerHealth;\n\
+         impl RemoteControlServerHealth {\n\
+             fn for_kind(&self, kind: &str) -> bool { kind == \"codex\" }\n\
+         }\n",
+    )
+    .unwrap();
+    ensure_no_display_agent_kind_decisions_with(&root, std::slice::from_ref(&file), &allowlist)
+        .unwrap();
+
+    std::fs::write(
+        &file,
+        "struct RemoteControlServerHealth;\n\
+         impl RemoteControlServerHealth {\n\
+             fn for_kind(&self, kind: &str) -> bool { kind == \"codex\" }\n\
+             fn other(&self, kind: &str) -> bool { kind == \"claude\" }\n\
+         }\n",
+    )
+    .unwrap();
+    let outside =
+        ensure_no_display_agent_kind_decisions_with(&root, std::slice::from_ref(&file), &allowlist)
+            .expect_err("hit outside allowlisted item must fail")
+            .to_string();
+    assert!(outside.contains(&file.display().to_string()), "{outside}");
+
+    std::fs::write(
+        &file,
+        "struct RemoteControlServerHealth;\n\
+         impl RemoteControlServerHealth {\n\
+             fn for_kind(&self, _kind: &str) -> bool { false }\n\
+         }\n",
+    )
+    .unwrap();
+    let stale =
+        ensure_no_display_agent_kind_decisions_with(&root, std::slice::from_ref(&file), &allowlist)
+            .expect_err("stale allowlist entry must fail")
+            .to_string();
+    assert!(
+        stale.contains("stale display kind-decision allowlist entry")
+            && stale.contains("RemoteControlServerHealth::for_kind"),
+        "{stale}"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
