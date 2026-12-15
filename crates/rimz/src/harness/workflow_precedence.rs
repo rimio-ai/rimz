@@ -102,13 +102,6 @@ impl InstalledWorkflowCatalog {
         )
     }
 
-    fn machine_entry(&self, name: &str) -> Option<(&ClaimResolution, Vec<&PackName>)> {
-        self.installed
-            .entries()
-            .find(|(entry_name, ..)| *entry_name == name)
-            .map(|(_, resolution, overrides)| (resolution, overrides))
-    }
-
     fn resolve_machine_in(
         installed: &InstalledWorkflows,
         name: &str,
@@ -117,11 +110,7 @@ impl InstalledWorkflowCatalog {
             .find(name)
             .map_err(|conflict| WorkflowPrecedenceErr::Conflict(conflict.to_string()))?;
         Ok(found.map(|dir| {
-            let origin = match installed
-                .entries()
-                .find(|(entry_name, ..)| *entry_name == name)
-                .map(|(_, resolution, overrides)| (resolution, overrides))
-            {
+            let origin = match machine_entry(installed, name) {
                 Some((ClaimResolution::Home(_), overrides)) => WorkflowOrigin::Home {
                     overrides: overrides.into_iter().cloned().collect(),
                 },
@@ -163,7 +152,7 @@ impl InstalledWorkflowCatalog {
                 });
             }
             Some(RepoWorkflowEntry::Granted(dir)) => {
-                let entry = self.machine_entry(name);
+                let entry = machine_entry(&self.installed, name);
                 let (overrides_home, overrides) = repo_overrides(entry.as_ref());
                 return Ok(Some(ResolvedWorkflow {
                     name: name.to_owned(),
@@ -264,6 +253,16 @@ impl InstalledWorkflowCatalog {
         }
         rows
     }
+}
+
+fn machine_entry<'a>(
+    installed: &'a InstalledWorkflows,
+    name: &str,
+) -> Option<(&'a ClaimResolution, Vec<&'a PackName>)> {
+    installed
+        .entries()
+        .find(|(entry_name, ..)| *entry_name == name)
+        .map(|(_, resolution, overrides)| (resolution, overrides))
 }
 
 fn repo_overrides(
