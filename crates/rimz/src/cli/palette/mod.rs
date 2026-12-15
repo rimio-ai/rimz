@@ -1923,33 +1923,42 @@ fn has_mux_flag_before_passthrough(args: &[String]) -> bool {
     false
 }
 
-fn strip_mux_flags_before_passthrough(args: &[String], keep_mux_flag: bool) -> Vec<String> {
+fn strip_mux_flags_before_passthrough(
+    args: &[String],
+    keep_local_mux_from: Option<usize>,
+) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
-    let mut iter = args.iter();
+    let mut index = 0;
     let mut after_dd = false;
-    while let Some(arg) = iter.next() {
+    while let Some(arg) = args.get(index) {
         if after_dd {
             out.push(arg.clone());
+            index += 1;
             continue;
         }
         if arg == "--" {
             after_dd = true;
             out.push(arg.clone());
+            index += 1;
             continue;
         }
-        if !keep_mux_flag {
+        let keep_mux = keep_local_mux_from.is_some_and(|start| index >= start);
+        if !keep_mux {
             if arg == "--mux" {
-                let _ = iter.next();
+                index += 2;
                 continue;
             }
             if arg.starts_with("--mux=") {
+                index += 1;
                 continue;
             }
         }
         if matches!(arg.as_str(), "--tmux" | "--zellij") {
+            index += 1;
             continue;
         }
         out.push(arg.clone());
+        index += 1;
     }
     out
 }
@@ -1980,15 +1989,17 @@ pub(super) fn child_command(
     args: &[String],
 ) -> Command {
     let mut command = Command::new(program);
-    if !crate::cli::catalog::classify::forwards_room_mux(args) {
+    let subcmd_start = crate::cli::catalog::leading_root_flags_len(args);
+    let subcmd_args = &args[subcmd_start..];
+    if !crate::cli::catalog::classify::forwards_room_mux(subcmd_args) {
         command.args(args);
-    } else if has_mux_flag_before_passthrough(args)
-        && commands::subcmd_declares_local_arg(args, "mux")
+    } else if has_mux_flag_before_passthrough(subcmd_args)
+        && commands::subcmd_declares_local_arg(subcmd_args, "mux")
     {
-        let stripped = strip_mux_flags_before_passthrough(args, true);
+        let stripped = strip_mux_flags_before_passthrough(args, Some(subcmd_start));
         command.args(&stripped);
     } else {
-        let stripped = strip_mux_flags_before_passthrough(args, false);
+        let stripped = strip_mux_flags_before_passthrough(args, None);
         command.args(["--mux", mux.as_str()]).args(&stripped);
     }
     command

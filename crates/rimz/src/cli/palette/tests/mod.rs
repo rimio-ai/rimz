@@ -32780,6 +32780,151 @@ fn child_command_and_launch_command_forward_mux_flag() {
         snapshot_argv,
         vec!["--mux", "zellij", "sidebar", "snapshot", "--json"]
     );
+
+    for no_forward_with_globals in [
+        vec![
+            "--color".to_owned(),
+            "never".to_owned(),
+            "remote".to_owned(),
+            "add".to_owned(),
+            "box1".to_owned(),
+            "me@host:sess".to_owned(),
+        ],
+        vec![
+            "--color=never".to_owned(),
+            "remote".to_owned(),
+            "update".to_owned(),
+            "box1".to_owned(),
+            "me@host:other".to_owned(),
+        ],
+        vec![
+            "--root".to_owned(),
+            "/tmp".to_owned(),
+            "--color".to_owned(),
+            "always".to_owned(),
+            "setup".to_owned(),
+            "--config-only".to_owned(),
+        ],
+    ] {
+        for mux in [rimz::ids::MuxName::Tmux, rimz::ids::MuxName::Zellij] {
+            let cmd = child_command(
+                std::path::Path::new("/bin/rimz"),
+                &workspace,
+                mux,
+                &no_forward_with_globals,
+            );
+            let argv: Vec<&str> = cmd
+                .get_args()
+                .map(|arg| arg.to_str().expect("utf8 arg"))
+                .collect();
+            let expected: Vec<&str> = no_forward_with_globals.iter().map(String::as_str).collect();
+            assert_eq!(
+                argv, expected,
+                "leading root globals must not cause room --mux injection on no-forward commands"
+            );
+        }
+    }
+
+    for local_mux_with_globals in [
+        vec![
+            "--color".to_owned(),
+            "always".to_owned(),
+            "sidebar".to_owned(),
+            "snapshot".to_owned(),
+            "--mux".to_owned(),
+            "tmux".to_owned(),
+        ],
+        vec![
+            "--color=always".to_owned(),
+            "sidebar".to_owned(),
+            "frame".to_owned(),
+            "--mux=tmux".to_owned(),
+        ],
+    ] {
+        let cmd = child_command(
+            std::path::Path::new("/bin/rimz"),
+            &workspace,
+            rimz::ids::MuxName::Zellij,
+            &local_mux_with_globals,
+        );
+        let argv: Vec<&str> = cmd
+            .get_args()
+            .map(|arg| arg.to_str().expect("utf8 arg"))
+            .collect();
+        let expected: Vec<&str> = local_mux_with_globals.iter().map(String::as_str).collect();
+        assert_eq!(
+            argv, expected,
+            "leading root globals must preserve command-level --mux without prepending room --mux"
+        );
+    }
+
+    let leading_global_mux_only = vec![
+        "--mux".to_owned(),
+        "tmux".to_owned(),
+        "sidebar".to_owned(),
+        "snapshot".to_owned(),
+    ];
+    let leading_global_cmd = child_command(
+        std::path::Path::new("/bin/rimz"),
+        &workspace,
+        rimz::ids::MuxName::Zellij,
+        &leading_global_mux_only,
+    );
+    let leading_global_argv: Vec<&str> = leading_global_cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf8 arg"))
+        .collect();
+    assert_eq!(
+        leading_global_argv,
+        vec!["--mux", "zellij", "sidebar", "snapshot"],
+        "leading global --mux without a local --mux must be replaced by room --mux"
+    );
+
+    let leading_global_and_local_mux = vec![
+        "--mux".to_owned(),
+        "zellij".to_owned(),
+        "sidebar".to_owned(),
+        "snapshot".to_owned(),
+        "--mux".to_owned(),
+        "tmux".to_owned(),
+    ];
+    let both_mux_cmd = child_command(
+        std::path::Path::new("/bin/rimz"),
+        &workspace,
+        rimz::ids::MuxName::Zellij,
+        &leading_global_and_local_mux,
+    );
+    let both_mux_argv: Vec<&str> = both_mux_cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf8 arg"))
+        .collect();
+    assert_eq!(
+        both_mux_argv,
+        vec!["sidebar", "snapshot", "--mux", "tmux"],
+        "leading global --mux must be stripped while preserving the subcommand's local --mux"
+    );
+
+    let ordinary_with_globals = vec![
+        "--color".to_owned(),
+        "never".to_owned(),
+        "pane".to_owned(),
+        "focus".to_owned(),
+        "@a".to_owned(),
+    ];
+    let ordinary_cmd = child_command(
+        std::path::Path::new("/bin/rimz"),
+        &workspace,
+        rimz::ids::MuxName::Zellij,
+        &ordinary_with_globals,
+    );
+    let ordinary_argv: Vec<&str> = ordinary_cmd
+        .get_args()
+        .map(|arg| arg.to_str().expect("utf8 arg"))
+        .collect();
+    assert_eq!(
+        ordinary_argv,
+        vec!["--mux", "zellij", "--color", "never", "pane", "focus", "@a"]
+    );
 }
 
 #[test]
