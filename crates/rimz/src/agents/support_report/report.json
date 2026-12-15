@@ -241,6 +241,26 @@
       "not_replay_provable": null
     },
     {
+      "id": "state.current_tool",
+      "row": "S71",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected running card current tool (AgentCard::current_tool()) surfaces the active tool name (and optional target) from a pre-tool hook while the tool runs.",
+      "check": {
+        "scenario": "pre_tool_progress",
+        "witnesses": [
+          {
+            "status": "running"
+          },
+          {
+            "current_tool": true
+          }
+        ]
+      },
+      "not_replay_provable": null
+    },
+    {
       "id": "state.tool_call_counted",
       "row": "S18",
       "area": "state",
@@ -2541,8 +2561,8 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 28,
-          "applicable": 39
+          "supplied": 29,
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 13,
@@ -3029,6 +3049,11 @@
               "state": "untested"
             },
             "state.pre_tool_activity": {
+              "state": "observed",
+              "scenario": "pre_tool_progress",
+              "provenance": "captured"
+            },
+            "state.current_tool": {
               "state": "observed",
               "scenario": "pre_tool_progress",
               "provenance": "captured"
@@ -3563,7 +3588,7 @@
       "progress": {
         "state": {
           "supplied": 3,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 8,
@@ -3829,6 +3854,9 @@
               "state": "untested"
             },
             "state.pre_tool_activity": {
+              "state": "untested"
+            },
+            "state.current_tool": {
               "state": "untested"
             },
             "state.tool_call_counted": {
@@ -4264,7 +4292,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -4526,7 +4554,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -4783,7 +4811,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -5027,7 +5055,7 @@
       "progress": {
         "state": {
           "supplied": 8,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -5322,6 +5350,9 @@
               "state": "untested"
             },
             "state.pre_tool_activity": {
+              "state": "untested"
+            },
+            "state.current_tool": {
               "state": "untested"
             },
             "state.tool_call_counted": {
@@ -5719,7 +5750,7 @@
       "progress": {
         "state": {
           "supplied": 17,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 5,
@@ -6179,6 +6210,10 @@
             },
             "state.pre_tool_activity": {
               "state": "untested"
+            },
+            "state.current_tool": {
+              "state": "unsupported",
+              "reason": "no_current_tool"
             },
             "state.tool_call_counted": {
               "state": "observed",
@@ -6641,7 +6676,7 @@
       "progress": {
         "state": {
           "supplied": 17,
-          "applicable": 38
+          "applicable": 39
         },
         "live_figures": {
           "supplied": 5,
@@ -6917,6 +6952,10 @@
             },
             "state.pre_tool_activity": {
               "state": "untested"
+            },
+            "state.current_tool": {
+              "state": "unsupported",
+              "reason": "no_current_tool"
             },
             "state.tool_call_counted": {
               "state": "untested"
@@ -7525,6 +7564,10 @@
             "state.pre_tool_activity": {
               "state": "untested"
             },
+            "state.current_tool": {
+              "state": "unsupported",
+              "reason": "no_current_tool"
+            },
             "state.tool_call_counted": {
               "state": "observed",
               "scenario": "tool_progress",
@@ -8012,7 +8055,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -8268,7 +8311,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -8527,7 +8570,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -8748,7 +8791,7 @@
       "progress": {
         "state": {
           "supplied": 20,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 5,
@@ -9180,6 +9223,10 @@
             },
             "state.pre_tool_activity": {
               "state": "untested"
+            },
+            "state.current_tool": {
+              "state": "unsupported",
+              "reason": "no_current_tool"
             },
             "state.tool_call_counted": {
               "state": "observed",
@@ -9679,7 +9726,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -9938,7 +9985,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -10194,7 +10241,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -10449,7 +10496,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -10708,7 +10755,7 @@
       "progress": {
         "state": {
           "supplied": 0,
-          "applicable": 39
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 0,
@@ -10933,8 +10980,8 @@
       "missing": [],
       "progress": {
         "state": {
-          "supplied": 20,
-          "applicable": 39
+          "supplied": 21,
+          "applicable": 40
         },
         "live_figures": {
           "supplied": 8,
@@ -11385,6 +11432,11 @@
               "state": "untested"
             },
             "state.pre_tool_activity": {
+              "state": "observed",
+              "scenario": "pre_tool_progress",
+              "provenance": "captured"
+            },
+            "state.current_tool": {
               "state": "observed",
               "scenario": "pre_tool_progress",
               "provenance": "captured"

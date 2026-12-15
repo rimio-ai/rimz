@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires, #schema, #field-reference, #transcript-jsonl); captured 2026-12-11 from Claude Code 2.1.345, an interactive session on model claude-haiku-5-5 (--model haiku), --permission-mode default, with CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 in its environment; one turn whose REPL tool call reads a file; the checkpoint after the REPL PreToolUse stands before the PostToolUse hooks that follow it. The sample holds the whole session through SessionEnd. A SubagentStop hook with an empty agent_type follows the Stop: it names an agent transcript file that never reached the disk, so no step stages that file. Holds every installed hook event and statusline frame of the capture in receive order. Statusline frames leave out the rate_limits key. Before minimization by `cargo xtask sample-trim`, captured transcript rows kept the types the adapter reads (user, assistant, system, api-request) without stop_hook_summary rows, each staged when it reached the disk. Paths, session, message and request ids, and request digests are placeholders; account values read <redacted>.",
   "clock_epoch": "2026-12-11T16:29:15Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "1f916dc77a27e338",
+  "trim_stamp": "62d8620520a779b7",
   "steps": [
     {
       "kind": "input",
@@ -167,7 +167,11 @@
     {
       "kind": "checkpoint",
       "status": "running",
-      "last_activity_offset_ms": 6603
+      "last_activity_offset_ms": 6603,
+      "current_tool": {
+        "state": "present",
+        "name": "REPL"
+      }
     },
     {
       "kind": "input",
@@ -188,9 +192,20 @@
           },
           "hook_event_name": "PreToolUse",
           "tool_name": "Read",
-          "tool_input": {},
+          "tool_input": {
+            "file_path": "/workspace/sample/notes.txt"
+          },
           "tool_use_id": "repl_00000000-0000-4000-8000-000000023010"
         }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "current_tool": {
+        "state": "present",
+        "name": "Read",
+        "target": "notes.txt"
       }
     },
     {
@@ -263,6 +278,13 @@
       }
     },
     {
+      "kind": "checkpoint",
+      "status": "running",
+      "current_tool": {
+        "state": "absent"
+      }
+    },
+    {
       "kind": "input",
       "offset_ms": 6812,
       "channel": {
@@ -292,6 +314,9 @@
       "tool_calls": {
         "REPL": 1,
         "Read": 1
+      },
+      "current_tool": {
+        "state": "absent"
       }
     },
     {

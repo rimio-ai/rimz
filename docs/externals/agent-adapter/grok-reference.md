@@ -1022,6 +1022,7 @@ Mapping from each catalog observation element applicable to Grok to the upstream
 | `state.turn_limit_outcome` | [Top-level CLI flags](#top-level-cli-flags), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Headless structured output](#headless-structured-output) | untested: no trigger (headless-only) |
 | `state.denial_vs_interrupt` | [Common input envelope](#common-input-envelope), [Event catalog](#event-catalog), [Turn-end reports and notifications](#turn-end-reports-and-notifications), [Stdin JSON payload](#stdin-json-payload) | untested: not captured |
 | `state.pre_tool_activity` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names), [Transcripts (`agent-transcripts`)](#transcripts-agent-transcripts) | untested: not captured |
+| `state.current_tool` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | untested: reader gap (PreToolUse is not installed) |
 | `state.tool_call_counted` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |
 | `state.tool_loop_warning` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | untested: reader gap |
 | `state.tool_effect_phase` | [Event catalog](#event-catalog), [Matchers and tool names](#matchers-and-tool-names) | `tool_progress` |

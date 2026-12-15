@@ -861,6 +861,7 @@ Upstream Codex 0.177.1 surfaces for every applicable catalog observation element
 | `state.turn_limit_outcome` | [Rollout records](#rollout-records) | untested: login ruling |
 | `state.denial_vs_interrupt` | [Events](#events), [Rollout records](#rollout-records) | untested: login ruling |
 | `state.pre_tool_activity` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
+| `state.current_tool` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
 | `state.tool_call_counted` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
 | `state.tool_loop_warning` | [Events](#events), [Tool names](#tool-names) | untested: login ruling |
 | `state.tool_effect_phase` | [Tool names](#tool-names), [Events](#events) | untested: login ruling |

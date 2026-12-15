@@ -3500,3 +3500,24 @@ fn capture_recipe_deepseek_signed_out_yaml_loads_as_logged_in() {
         "deepseek.toml signed_out .credentials.yaml must parse as AccountProbe::Found, got {probe:?}"
     );
 }
+
+#[test]
+fn rejects_blank_checkpoint_tool_and_plan_fields() {
+    for (field, value, expected) in [
+        (
+            "current_tool",
+            json!({ "state": "present", "name": "  " }),
+            "invalid sample: step 1: checkpoint `current_tool.name` must not be empty",
+        ),
+        (
+            "current_tool",
+            json!({ "state": "present", "name": "Bash", "target": "  " }),
+            "invalid sample: step 1: checkpoint `current_tool.target` must not be empty",
+        ),
+    ] {
+        let mut doc = valid_sample_json();
+        doc["steps"][1][field] = value;
+        let err = parse_value(&doc).expect_err(&format!("blank `{field}` must fail"));
+        assert_eq!(err, expected);
+    }
+}

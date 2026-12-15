@@ -104,6 +104,9 @@
 //! - `tool_calls` (`BTreeMap<String, u32>`): `AgentCard::tool_calls`.
 //! - `tool_repeat` (`{ tool, count }`, non-empty tool and nonzero count): consecutive repeat
 //!   tracker projected from `AgentCard::tool_repeat`.
+//! - `current_tool` (`{ state: "absent" }` or `{ state: "present", name, target? }`, non-empty
+//!   `name` and non-empty `target` when present): running tool projected from
+//!   `AgentCard::current_tool()`.
 //! - `compacting` (`bool`): `AgentCard::compacting`.
 //! - `compaction_count` (`u32`): `AgentCard::compaction_count`.
 //! - `model` (`String`, non-empty): active card model (`AgentContext::model_id` falling back to
@@ -1072,6 +1075,29 @@ pub(crate) struct CheckpointSubagentTurnDedup {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum CheckpointTool {
+    Absent,
+    Present {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+    },
+}
+
+impl CheckpointTool {
+    pub(super) fn from_tool(tool: Option<&crate::agent_activity::ToolUse>) -> Self {
+        match tool {
+            Some(tool) => Self::Present {
+                name: tool.name.clone(),
+                target: tool.target.clone(),
+            },
+            None => Self::Absent,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum CheckpointDelegatedWait {
     Absent,
     Present {
@@ -1131,6 +1157,8 @@ pub(crate) struct Checkpoint {
     pub tool_calls: Option<BTreeMap<String, u32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_repeat: Option<CheckpointToolRepeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) current_tool: Option<CheckpointTool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compacting: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2099,6 +2127,21 @@ pub(super) fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                     if repeat.count == 0 {
                         return Err(SampleErr::Invalid(format!(
                             "step {index}: checkpoint `tool_repeat.count` must be nonzero"
+                        )));
+                    }
+                }
+                if let Some(CheckpointTool::Present { name, target }) = &checkpoint.current_tool {
+                    if name.trim().is_empty() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `current_tool.name` must not be empty"
+                        )));
+                    }
+                    if target
+                        .as_deref()
+                        .is_some_and(|value| value.trim().is_empty())
+                    {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `current_tool.target` must not be empty"
                         )));
                     }
                 }

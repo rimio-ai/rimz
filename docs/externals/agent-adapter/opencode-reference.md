@@ -287,6 +287,7 @@ Upstream OpenCode 2.5.1 surfaces for every applicable catalog observation elemen
 | `state.turn_limit_outcome` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `state.denial_vs_interrupt` | [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
 | `state.pre_tool_activity` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: not captured |
+| `state.current_tool` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: reader gap (bridge plugin emits no pre-tool event) |
 | `state.tool_call_counted` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | `tool_progress` |
 | `state.tool_loop_warning` | [Server plugin API](#server-plugin-api), [OpenCode 2 events and HTTP](#opencode-2-events-and-http) | untested: reader gap |
 | `state.tool_effect_phase` | [Server plugin API](#server-plugin-api), [OpenCode 2 native requests](#opencode-2-native-requests) | `tool_progress` |

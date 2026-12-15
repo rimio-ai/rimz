@@ -6,7 +6,7 @@
   "citation": "docs/externals/agent-adapter/deepseek-reference.md (#hooks-cordis-plugin-seams-and-osc-7501); DeepSeek dsh-tui 0.20.2 (dsh 0.2.2-rc.5) live capture dated 2026-12-12, truncated after non-editing read tool_start before tool_end. Session-log rows are minimized to the fields RimZ reads and the scenario names.",
   "clock_epoch": "2026-12-12T00:00:00Z",
   "workspace": "/workspace/sample",
-  "trim_stamp": "abbb5204e9d78eea",
+  "trim_stamp": "849d9d248e7f73ba",
   "steps": [
     {
       "kind": "input",
@@ -58,7 +58,11 @@
     {
       "kind": "checkpoint",
       "status": "running",
-      "last_activity_offset_ms": 2714
+      "last_activity_offset_ms": 2714,
+      "current_tool": {
+        "state": "present",
+        "name": "read"
+      }
     }
   ]
 }

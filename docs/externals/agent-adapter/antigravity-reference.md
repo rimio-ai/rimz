@@ -999,6 +999,7 @@ Mapping from each catalog observation element applicable to Antigravity to the u
 | `state.turn_limit_outcome` | [Events](#events) | untested: no trigger (no non-quota trigger) |
 | `state.denial_vs_interrupt` | [Interrupt and queued messages](#interrupt-and-queued-messages), [Events](#events), [Payload](#payload), [Agent state in 1.5.15](#agent-state-in-1515), [Transcripts](#transcripts) | `denial_vs_interrupt` |
 | `state.pre_tool_activity` | [Common input](#common-input), [Events](#events), [Decisions](#decisions), [Payload](#payload), [Transcripts](#transcripts) | untested: not captured |
+| `state.current_tool` | [Common input](#common-input), [Events](#events), [Decisions](#decisions), [Payload](#payload) | untested: reader gap (PreToolUse stays unregistered) |
 | `state.tool_call_counted` | [Common input](#common-input), [Events](#events), [Tool vocabulary](#tool-vocabulary) | `tool_progress` |
 | `state.tool_loop_warning` | [Events](#events), [Tool vocabulary](#tool-vocabulary) | untested: reader gap |
 | `state.tool_effect_phase` | [Events](#events), [Tool vocabulary](#tool-vocabulary) | `tool_progress` |

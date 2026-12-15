@@ -13,7 +13,8 @@ use super::lifecycle::{AskKind, TurnPhase};
 use super::samples::{
     Checkpoint, CheckpointAccountEntitlement, CheckpointAccountExtraCredits,
     CheckpointAccountStatus, CheckpointAskDelivery, CheckpointAskOwner, CheckpointDelegatedWait,
-    CheckpointFolderTrust, CheckpointHookTrust, CheckpointOpenAsk, CheckpointOpenAskEvent, Step,
+    CheckpointFolderTrust, CheckpointHookTrust, CheckpointOpenAsk, CheckpointOpenAskEvent,
+    CheckpointTool, Step,
 };
 use super::state::{AgentStatus, degraded_subagent_label};
 use super::transcript::TranscriptRole;
@@ -404,6 +405,7 @@ pub(super) enum CheckWitness {
     /// A single checkpoint asserts `status: idle` with `turn_interrupted: true`, proving the
     /// current started turn settled via an interrupt rather than a startup or resume reset.
     IdleAfterTurnInterrupted,
+    CurrentTool,
 }
 
 impl CheckWitness {
@@ -1156,6 +1158,12 @@ impl CheckWitness {
                 checkpoint.status == Some(AgentStatus::Idle)
                     && checkpoint.turn_interrupted == Some(true)
             }
+            Self::CurrentTool => {
+                matches!(
+                    checkpoint.current_tool,
+                    Some(CheckpointTool::Present { .. })
+                )
+            }
         }
     }
 
@@ -1318,6 +1326,7 @@ impl Serialize for CheckWitness {
             Self::Phase(phase) => map.serialize_entry("phase", phase)?,
             Self::ToolCalls => map.serialize_entry("tool_calls", &true)?,
             Self::ToolRepeat => map.serialize_entry("tool_repeat", &true)?,
+            Self::CurrentTool => map.serialize_entry("current_tool", &true)?,
             Self::Compacting(compacting) => map.serialize_entry("compacting", compacting)?,
             Self::CompactionCount => map.serialize_entry("compaction_count", &true)?,
             Self::Model => map.serialize_entry("model", &true)?,
@@ -1553,6 +1562,7 @@ pub(super) enum ObservationUnsupportedReason {
     /// `Capabilities::permission_before_auto_review` is false.
     NoAutoReviewPermission,
     NoPreToolActivity,
+    NoCurrentTool,
     NoPlanApprovalAsk,
     NoQuestionAsk,
     NoQueuedQuestions,
@@ -1567,7 +1577,7 @@ pub(super) enum ObservationUnsupportedReason {
 impl ObservationUnsupportedReason {
     /// Every defined observation unsupported reason in canonical order.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 16] = [
+    pub(super) const ALL: [Self; 17] = [
         Self::RequestStartsUnrecorded,
         Self::NoToolInputKey,
         Self::NoDaemonHookedSessions,
@@ -1575,6 +1585,7 @@ impl ObservationUnsupportedReason {
         Self::NoPlanCapacities,
         Self::NoAutoReviewPermission,
         Self::NoPreToolActivity,
+        Self::NoCurrentTool,
         Self::NoPlanApprovalAsk,
         Self::NoQuestionAsk,
         Self::NoQueuedQuestions,
@@ -1596,6 +1607,7 @@ impl ObservationUnsupportedReason {
             Self::NoPlanCapacities => "no_plan_capacities",
             Self::NoAutoReviewPermission => "no_auto_review_permission",
             Self::NoPreToolActivity => "no_pre_tool_activity",
+            Self::NoCurrentTool => "no_current_tool",
             Self::NoPlanApprovalAsk => "no_plan_approval_ask",
             Self::NoQuestionAsk => "no_question_ask",
             Self::NoQueuedQuestions => "no_queued_questions",
@@ -1625,6 +1637,7 @@ impl ObservationUnsupportedReason {
             Self::NoPlanCapacities => spec.plan_capacities.is_none(),
             Self::NoAutoReviewPermission => !spec.capabilities.permission_before_auto_review,
             Self::NoPreToolActivity => !spec.capabilities.observations.pre_tool_activity,
+            Self::NoCurrentTool => !spec.may_supply(ValueClass::Card(CardValue::CurrentTool)),
             Self::NoPlanApprovalAsk => !spec.capabilities.observations.plan_approval_ask,
             Self::NoQuestionAsk => !spec.capabilities.observations.question_ask,
             Self::NoQueuedQuestions => {
@@ -1807,7 +1820,7 @@ pub(super) const USABLE: [&str; 8] = [
 
 /// Adapter-supplied observation elements, grouped in [`Area::ALL`] order.
 pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
-    // State (39)
+    // State (40)
     ObservationElement::new(
         "state.card_before_first_prompt",
         "S1",
@@ -1942,6 +1955,20 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         ],
     )
     .unsupported_if(ObservationUnsupportedReason::NoPreToolActivity),
+    ObservationElement::new(
+        "state.current_tool",
+        "S71",
+        Area::State,
+        "Projected running card current tool (AgentCard::current_tool()) surfaces the active tool name (and optional target) from a pre-tool hook while the tool runs.",
+    )
+    .with_check(
+        "pre_tool_progress",
+        &[
+            CheckWitness::Status(AgentStatus::Running),
+            CheckWitness::CurrentTool,
+        ],
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoCurrentTool),
     ObservationElement::new(
         "state.tool_call_counted",
         "S18",
