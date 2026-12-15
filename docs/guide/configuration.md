@@ -776,7 +776,7 @@ launch = ["prefer-work"]
 | --- | --- | --- |
 | `launch` | `[]` | Ordered list of non-empty file stems (`~/.rimz/middleware/<stem>.js`) containing no `/`, `\`, or NUL byte and not `.` or `..`. Absent table, absent key, or `[]` leaves the chain empty and loads no files. |
 
-Set or clear the list with `rimz config set middleware.launch '["prefer-work"]'` and `rimz config set middleware.launch '[]'`, and inspect it with `rimz config get middleware.launch`. `rimz doctor` runs the same loader on every listed stem under `MACHINE CONFIG` and warns on any missing or broken file before a launch hits it. To disable middleware again, clear `middleware.launch` to `[]` (or remove the stem from the list); leaving the `.js` file on disk does nothing once unlisted.
+Set or clear the list with `rimz config set middleware.launch '["prefer-work"]'` and `rimz config set middleware.launch '[]'`, and inspect it with `rimz config get middleware.launch`. Room entry and `rimz doctor` run the same loader on every listed stem and warn on any missing or broken file before a launch hits it (`rimz doctor` reports each check under `MACHINE CONFIG`, and room entry still opens while listing the enabled chain in each warning). To disable middleware again, clear `middleware.launch` to `[]` (or remove the stem from the list); leaving the `.js` file on disk does nothing once unlisted.
 
 A non-list value, a non-string, empty, separator- or NUL-containing, or `.`/`..` entry, or any unknown key under `[middleware]` makes `config.toml` unreadable and refuses launches and strict config reads with the key and file. A project `[middleware]` table in `.rimz/config.toml` warns as a machine-only key and is ignored.
 

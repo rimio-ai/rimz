@@ -269,6 +269,154 @@ fn account_capacity_warnings_surface_at_room_entry_without_refusing_the_room() {
 }
 
 #[test]
+fn launch_middleware_warnings_surface_at_room_entry_without_refusing_the_room() {
+    let project = tempfile::tempdir().unwrap();
+    let config_root = tempfile::tempdir().unwrap();
+    let mw_dir = config_root.path().join("middleware");
+    std::fs::create_dir_all(&mw_dir).unwrap();
+    std::fs::write(
+        mw_dir.join("ok.js"),
+        "export default function () { throw new Error('must not evaluate at room entry'); }\n",
+    )
+    .unwrap();
+    std::fs::write(mw_dir.join("bad_syntax.js"), "export default ( => {}\n").unwrap();
+    let workspace = crate::WorkspaceResolver::resolve(project.path(), None).unwrap();
+    let admission =
+        crate::harness::hibernate::admit(&crate::config::HibernateConfig::default()).unwrap();
+
+    let run = |machine: &MachineConfig| {
+        judge_with_config_root(
+            machine,
+            &workspace,
+            config_root.path(),
+            MuxName::Tmux,
+            &admission,
+            false,
+            None,
+        )
+        .unwrap()
+        .skipped
+        .into_iter()
+        .filter(|entry| entry.setting.starts_with("middleware.launch"))
+        .collect::<Vec<_>>()
+    };
+
+    let empty_machine = MachineConfig::default();
+    assert!(
+        run(&empty_machine).is_empty(),
+        "empty chain adds no middleware warnings"
+    );
+
+    let mut ok_machine = MachineConfig::default();
+    ok_machine.middleware.launch = vec!["ok".to_owned()];
+    assert!(
+        run(&ok_machine).is_empty(),
+        "healthy chain loads without evaluating and adds no warnings"
+    );
+
+    let mut unreadable_machine = MachineConfig::default();
+    unreadable_machine.middleware.launch = vec!["missing".to_owned()];
+    unreadable_machine
+        .notices
+        .unreadable_files
+        .insert(MachineConfig::config_path(), "parse error".to_owned());
+    assert!(
+        unreadable_machine
+            .require_readable_core_for_launch()
+            .is_err()
+    );
+    assert!(
+        run(&unreadable_machine).is_empty(),
+        "unreadable core config skips middleware load warnings"
+    );
+
+    let mut missing_machine = MachineConfig::default();
+    missing_machine.middleware.launch = vec!["missing".to_owned()];
+    let missing_warnings = run(&missing_machine);
+    assert_eq!(missing_warnings.len(), 1, "{missing_warnings:?}");
+    assert_eq!(missing_warnings[0].setting, "middleware.launch.missing");
+    for fragment in [
+        "missing",
+        "middleware/missing.js",
+        "file does not exist",
+        "launches refuse until it loads",
+        "enabled chain: missing",
+        "[middleware] launch",
+        "config.toml",
+    ] {
+        assert!(
+            missing_warnings[0].message.contains(fragment),
+            "missing `{fragment}` in {:?}",
+            missing_warnings[0].message
+        );
+    }
+
+    let mut broken_machine = MachineConfig::default();
+    broken_machine.middleware.launch = vec!["bad_syntax".to_owned()];
+    let broken_warnings = run(&broken_machine);
+    assert_eq!(broken_warnings.len(), 1, "{broken_warnings:?}");
+    assert_eq!(broken_warnings[0].setting, "middleware.launch.bad_syntax");
+    for fragment in [
+        "bad_syntax",
+        "middleware/bad_syntax.js",
+        "line 1:",
+        "launches refuse until it loads",
+        "enabled chain: bad_syntax",
+        "[middleware] launch",
+        "config.toml",
+    ] {
+        assert!(
+            broken_warnings[0].message.contains(fragment),
+            "missing `{fragment}` in {:?}",
+            broken_warnings[0].message
+        );
+    }
+
+    let mut multi_machine = MachineConfig::default();
+    multi_machine.middleware.launch = vec![
+        "ok".to_owned(),
+        "missing".to_owned(),
+        "bad_syntax".to_owned(),
+    ];
+    let multi_warnings = run(&multi_machine);
+    let settings: Vec<&str> = multi_warnings
+        .iter()
+        .map(|entry| entry.setting.as_str())
+        .collect();
+    assert_eq!(
+        settings,
+        vec!["middleware.launch.missing", "middleware.launch.bad_syntax"],
+        "{multi_warnings:?}"
+    );
+    for warning in &multi_warnings {
+        assert!(
+            warning
+                .message
+                .contains("enabled chain: ok, missing, bad_syntax"),
+            "{:?}",
+            warning.message
+        );
+    }
+
+    let state_root = tempfile::tempdir().unwrap();
+    let state =
+        crate::StatePaths::for_project_root_under(&workspace.project_root, state_root.path())
+            .unwrap();
+    let runtime = crate::RuntimePaths::for_state_under(&state, state_root.path());
+    let store = crate::Store::open(state.clone(), runtime).unwrap();
+    store
+        .set_skipped_settings(&workspace, multi_warnings.clone())
+        .unwrap();
+    let persisted = crate::workspace::record::read_optional(&state.workspace_record)
+        .unwrap()
+        .expect("workspace record must exist");
+    assert_eq!(persisted.skipped, multi_warnings);
+    let sidebar_summary = crate::store::snapshot::SkippedSettings::of(&persisted.skipped)
+        .expect("sidebar must surface both failing stems");
+    assert_eq!(sidebar_summary.count, 2);
+}
+
+#[test]
 fn failed_account_never_prepares_remote_control() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("missing-account");

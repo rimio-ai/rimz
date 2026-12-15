@@ -191,6 +191,36 @@ fn judge_with_config_root(
     if let Err(error) = crate::harness::throttle::preflight(&machine.throttle) {
         warn("throttle".into(), error.to_string());
     }
+    if machine.require_readable_core_for_launch().is_ok() && !machine.middleware.launch.is_empty() {
+        let chain = machine
+            .middleware
+            .launch
+            .iter()
+            .map(|stem| crate::packs::one_line(stem))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let config_file = crate::packs::one_line(&home_relative_path_to(
+            home.as_deref(),
+            &config_root.join("config.toml"),
+        ));
+        for check in crate::harness::middleware::check_chain(
+            &config_root.join("middleware"),
+            &machine.middleware.launch,
+        ) {
+            if let Some(error) = check.format_error() {
+                let stem = crate::packs::one_line(&check.stem);
+                let file =
+                    crate::packs::one_line(&home_relative_path_to(home.as_deref(), &check.file));
+                let error = crate::packs::one_line(&error);
+                warn(
+                    format!("middleware.launch.{stem}"),
+                    format!(
+                        "launch middleware `{stem}` ({file}) failed to load: {error}; launches refuse until it loads (enabled chain: {chain}); repair or create {file}, or remove `{stem}` from `[middleware] launch` in {config_file}"
+                    ),
+                );
+            }
+        }
+    }
     let state = crate::StatePaths::for_project_root(&workspace.project_root)?;
     let agent_shell = agent_shell.cloned().or_else(|| {
         machine.agents.shell.as_deref().map(|shell| {
