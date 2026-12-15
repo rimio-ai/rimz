@@ -232,20 +232,6 @@ fn write_fixture_file(root: &Path, rel: &str, body: &str) {
     std::fs::write(path, body).unwrap();
 }
 
-struct PathCleanup(Vec<PathBuf>);
-
-impl Drop for PathCleanup {
-    fn drop(&mut self) {
-        for path in &self.0 {
-            if path.is_dir() {
-                let _ = std::fs::remove_dir_all(path);
-            } else {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-}
-
 type RecordedStep = (String, Vec<String>, Option<crate::agents::Automation>);
 
 struct InspectRoom {
@@ -2685,6 +2671,11 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
 
 #[test]
 fn home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo() {
+    if crate::harness::schedule::test_homes::reexec_with_private_homes(
+        "launcher::workflow_host::tests::home_workflow_team_call_isolates_from_repo_while_repo_workflow_prefers_repo",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (state, _runtime, _store, project) = test_room_store(dir.path());
     let home = crate::disk::paths::rimz_home();
@@ -2992,15 +2983,14 @@ fn workflow_team_call_resolves_team_ahead_of_same_named_agent_and_refuses_non_te
 
 #[test]
 fn home_workflow_path_helper_isolates_from_repo_while_repo_path_and_doorway_resolve_repo() {
+    if crate::harness::schedule::test_homes::reexec_with_private_homes(
+        "launcher::workflow_host::tests::home_workflow_path_helper_isolates_from_repo_while_repo_path_and_doorway_resolve_repo",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (state, runtime, _store, project) = test_room_store(dir.path());
     let home = crate::disk::paths::rimz_home();
-    let _cleanup = PathCleanup(vec![
-        home.join("agents/w1_reviewer.md"),
-        home.join("agents/w1_claude_dev.md"),
-        home.join("teams/w1_forge.md"),
-        home.join("workflows/w1_ship"),
-    ]);
 
     write_fixture_file(
         &home,
@@ -3706,16 +3696,14 @@ fn machine_workflow_step_reads_home_headroom_and_ignores_repo_headroom() {
 
 #[test]
 fn home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_repo() {
+    if crate::harness::schedule::test_homes::reexec_with_private_homes(
+        "launcher::workflow_host::tests::home_workflow_name_call_isolates_from_repo_while_repo_and_doorway_resolve_repo",
+    ) {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let (state, _runtime, _store, project) = test_room_store(tmp.path());
     let home = crate::disk::paths::rimz_home();
-    let _cleanup = PathCleanup(vec![
-        home.join("agents/w2_reviewer.md"),
-        home.join("teams/w2_forge.md"),
-        home.join("workflows/w2_outer"),
-        home.join("workflows/w2_outer_repo_only"),
-        home.join("workflows/w2_helper"),
-    ]);
 
     write_fixture_file(
         &home,
