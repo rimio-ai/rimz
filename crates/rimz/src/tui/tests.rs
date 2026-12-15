@@ -544,6 +544,15 @@ fn bracketed_paste_is_disabled_on_panic_hook_restore_and_handoff_paths() {
         assert_eq!(count_seq(after_panic, DISABLE_BRACKETED_PASTE_SEQ), 1);
         assert_eq!(count_seq(after_panic, LEAVE_ALT_SCREEN_SEQ), 1);
 
+        let panic_mouse_bytes = run_in_pty(TEST_NAME, CASE_ENV, "panic_hook_mouse");
+        let enabled_mouse = slice_between(&panic_mouse_bytes, "START", "BEFORE_PANIC");
+        let after_panic_mouse = slice_between(&panic_mouse_bytes, "BEFORE_PANIC", "AFTER_PANIC");
+        assert_eq!(count_seq(enabled_mouse, ENABLE_CLICK_WHEEL_CAPTURE), 1);
+        assert_eq!(count_seq(enabled_mouse, "\x1b[?1003"), 0);
+        assert_eq!(count_seq(after_panic_mouse, DISABLE_CLICK_WHEEL_CAPTURE), 1);
+        assert_eq!(count_seq(after_panic_mouse, DISABLE_BRACKETED_PASTE_SEQ), 1);
+        assert_eq!(count_seq(after_panic_mouse, LEAVE_ALT_SCREEN_SEQ), 1);
+
         let restore_bytes = run_in_pty(TEST_NAME, CASE_ENV, "restore_keep_capture");
         let restored = slice_between(&restore_bytes, "ENABLED", "RESTORED");
         let dropped = slice_between(&restore_bytes, "RESTORED", "DROPPED");
@@ -570,6 +579,25 @@ fn bracketed_paste_is_disabled_on_panic_hook_restore_and_handoff_paths() {
             let guard = std::mem::ManuallyDrop::new(
                 TerminalModeGuard::enable_with_paste(
                     MouseCapture::Off,
+                    Screen::Alternate,
+                    BracketedPaste::On,
+                )
+                .unwrap(),
+            );
+            assert!(terminal::is_raw_mode_enabled().unwrap());
+            emit_marker("BEFORE_PANIC");
+            assert!(panic::catch_unwind(|| panic!("forced panic")).is_err());
+            assert!(!terminal::is_raw_mode_enabled().unwrap());
+            emit_marker("AFTER_PANIC");
+            let mut guard = std::mem::ManuallyDrop::into_inner(guard);
+            guard.restore_hook();
+            std::mem::forget(guard);
+        }
+        "panic_hook_mouse" => {
+            emit_marker("START");
+            let guard = std::mem::ManuallyDrop::new(
+                TerminalModeGuard::enable_with_paste(
+                    MouseCapture::Stdout,
                     Screen::Alternate,
                     BracketedPaste::On,
                 )

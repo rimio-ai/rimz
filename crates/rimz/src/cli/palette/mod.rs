@@ -1123,7 +1123,7 @@ fn run_terminal(
     repeat: bool,
 ) -> Result<()> {
     let mut guard = Some(TerminalModeGuard::enable_with_paste(
-        MouseCapture::Off,
+        MouseCapture::Stdout,
         Screen::Alternate,
         BracketedPaste::On,
     )?);

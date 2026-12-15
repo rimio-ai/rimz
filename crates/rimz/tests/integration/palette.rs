@@ -1538,3 +1538,237 @@ fn palette_quick_settings_write_config_and_offer_reload() {
     assert!(child.wait().unwrap().success());
     terminal.finish();
 }
+
+#[cfg(unix)]
+fn assert_mouse_capture_suspended_around_handoff(
+    raw: &str,
+    start_marker: &str,
+    end_marker: &str,
+    label: &str,
+) {
+    const ENABLE_MOUSE: &str = "\x1b[?1000h\x1b[?1006h";
+    const DISABLE_MOUSE: &str = "\x1b[?1006l\x1b[?1000l";
+
+    let start_idx = raw
+        .find(start_marker)
+        .unwrap_or_else(|| panic!("{label}: missing start marker {start_marker:?}"));
+    let end_rel = raw[start_idx..]
+        .find(end_marker)
+        .unwrap_or_else(|| panic!("{label}: missing end marker {end_marker:?}"));
+    let end_idx = start_idx + end_rel + end_marker.len();
+
+    let before = &raw[..start_idx];
+    let during = &raw[start_idx..end_idx];
+    let after = &raw[end_idx..];
+
+    let enable_before = before
+        .find(ENABLE_MOUSE)
+        .unwrap_or_else(|| panic!("{label}: mouse capture was never enabled before handoff"));
+    let disable_before = before[enable_before + ENABLE_MOUSE.len()..]
+        .rfind(DISABLE_MOUSE)
+        .map(|idx| enable_before + ENABLE_MOUSE.len() + idx)
+        .unwrap_or_else(|| panic!("{label}: mouse capture was not suspended before handoff"));
+    assert!(
+        !before[disable_before + DISABLE_MOUSE.len()..].contains(ENABLE_MOUSE),
+        "{label}: mouse capture was re-enabled before handoff started"
+    );
+    assert!(
+        !during.contains(ENABLE_MOUSE),
+        "{label}: mouse capture was active during handoff"
+    );
+    let resume_after = after
+        .find(ENABLE_MOUSE)
+        .unwrap_or_else(|| panic!("{label}: mouse capture was not resumed after handoff"));
+    assert!(
+        after[resume_after + ENABLE_MOUSE.len()..].contains(DISABLE_MOUSE),
+        "{label}: mouse capture was not disabled on exit after resume"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn palette_suspends_and_resumes_mouse_capture_around_terminal_and_editor_handoffs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    command.cwd(&env.project_root);
+    command.args([
+        "palette",
+        "--mode",
+        "commands",
+        "--session-name",
+        &session,
+        "--mux",
+        "tmux",
+    ]);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
+    let wait_screen = |term: &FakeTerminal, rows: u16, label: &str, pred: &dyn Fn(&str) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(rows).unwrap(),
+                NonZeroU16::new(100).unwrap(),
+                0,
+            );
+            parser.process(&term.output());
+            let screen = parser.screen().contents();
+            if pred(&screen) {
+                return screen;
+            }
+            assert!(Instant::now() < deadline, "{label} timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let wait_raw = |term: &FakeTerminal, label: &str, needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let raw = String::from_utf8_lossy(&term.output()).into_owned();
+            if raw.contains(needle) {
+                return raw;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label} timed out waiting for {needle:?}:\n{raw}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+
+    wait_screen(&terminal, 24, "commands ready", &|screen| {
+        screen.contains("[> Commands]")
+    });
+    terminal.write(b"notes add handoff capture-check");
+    wait_screen(&terminal, 24, "notes add selected", &|screen| {
+        screen.contains("> notes add handoff capture-check")
+            && screen.contains("$ rimz notes add handoff capture-check")
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"\r");
+    wait_raw(
+        &terminal,
+        "handoff header",
+        "$ rimz notes add handoff capture-check",
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    terminal.write(b"handoff body\n\x04");
+    wait_raw(
+        &terminal,
+        "handoff exit banner",
+        "any key returns to the palette",
+    );
+    terminal.write(b" ");
+    wait_screen(&terminal, 24, "returned to commands", &|screen| {
+        screen.contains("[> Commands]") && screen.contains("> notes add handoff capture-check")
+    });
+    terminal.write(b"\x03");
+    assert!(child.wait().unwrap().success());
+    let term_raw = String::from_utf8_lossy(&terminal.finish()).into_owned();
+    assert_mouse_capture_suspended_around_handoff(
+        &term_raw,
+        "$ rimz notes add handoff capture-check",
+        "any key returns to the palette",
+        "terminal handoff",
+    );
+
+    let editor_env = crate::agent_launch::team_worktree_launch_env();
+    std::fs::write(
+        editor_env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n[mux]\ndefault = 'zellij'\n",
+    )
+    .unwrap();
+    let editor_script = editor_env.home_root.join("fake-editor.sh");
+    std::fs::write(
+        &editor_script,
+        "#!/bin/sh\nprintf 'RIMZ_EDITOR_HANDOFF_MARKER\\n'\nprintf 'edited from handoff\\n' > \"$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&editor_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let shim = crate::common::write_env_dump_shim(&editor_env, "claude");
+    let workspace = editor_env.resolve_workspace(&editor_env.project_root);
+    crate::common::room::seed_live_zellij_room(
+        &editor_env.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(crate::common::room::MATERIALIZED_ROOM_PANES).unwrap(),
+    );
+
+    let editor_pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 30,
+            cols: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut editor_cmd = CommandBuilder::new(editor_env.rimz_bin());
+    editor_env.pin_pty_command(&mut editor_cmd);
+    editor_cmd.cwd(&editor_env.project_root);
+    editor_cmd.env(
+        "SHELL",
+        crate::common::write_fake_login_shell(&editor_env, "rimz-test-sh", &[]),
+    );
+    editor_cmd.env("VISUAL", &editor_script);
+    editor_cmd.env("EDITOR", &editor_script);
+    editor_cmd.env("ZELLIJ_SESSION_NAME", &workspace.session_name);
+    editor_cmd.env("PATH", crate::common::path_with_front(&shim));
+    editor_cmd.env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim());
+    editor_cmd.env("RIMZ_TEST_ZELLIJ_LOG", editor_env.home_root.join("mux.log"));
+    editor_cmd.env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1");
+    editor_cmd.env(
+        "RIMZ_TEST_ZELLIJ_LIST_CLIENTS",
+        "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_3 claude\n",
+    );
+    editor_cmd.env(
+        "RIMZ_TEST_ZELLIJ_LIST_PANES",
+        r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"sh"},{"id":3,"is_plugin":false,"tab_id":2,"title":"claude","pane_command":"claude"}]"#,
+    );
+    editor_cmd.env(
+        "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+        format!("{} [Created 1s ago]\n", workspace.session_name),
+    );
+    editor_cmd.args([
+        "palette",
+        "--mode",
+        "new",
+        "--session-name",
+        &workspace.session_name,
+        "--mux",
+        "zellij",
+    ]);
+    let mut editor_child = editor_pair.slave.spawn_command(editor_cmd).unwrap();
+    drop(editor_pair.slave);
+    let editor_term = FakeTerminal::new(editor_pair.master, Duration::ZERO, Answers::StatusOnly);
+
+    wait_screen(&editor_term, 30, "new mode ready", &|screen| {
+        screen.contains("worker") && screen.contains("$ rimz agents launch")
+    });
+    editor_term.write(b"\x1b[Z");
+    wait_screen(&editor_term, 30, "prompt editor open", &|screen| {
+        screen.contains("› prompt") && screen.contains("PROMPT")
+    });
+    editor_term.write(b"\x07");
+    wait_screen(&editor_term, 30, "editor text applied", &|screen| {
+        screen.contains("edited from handoff")
+    });
+    editor_term.write(b"\x03");
+    assert!(editor_child.wait().unwrap().success());
+    let editor_raw = String::from_utf8_lossy(&editor_term.finish()).into_owned();
+    assert_mouse_capture_suspended_around_handoff(
+        &editor_raw,
+        "RIMZ_EDITOR_HANDOFF_MARKER",
+        "RIMZ_EDITOR_HANDOFF_MARKER",
+        "editor handoff",
+    );
+}
