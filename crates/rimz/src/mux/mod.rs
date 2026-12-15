@@ -638,7 +638,14 @@ pub struct PopupRequest {
     pub cwd: PathBuf,
     pub client: Option<String>,
     pub anchor_pane: Option<PaneId>,
+    pub runtime_paths: Option<crate::disk::paths::RuntimePaths>,
     pub size: crate::config::PopupConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PopupOutcome {
+    Opened,
+    Revealed(PaneId),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -866,7 +873,7 @@ pub enum SessionLiveness {
 }
 
 pub trait MuxBackend: Send + Sync {
-    fn open_popup(&self, _request: &PopupRequest) -> Result<()> {
+    fn open_popup(&self, _request: &PopupRequest) -> Result<PopupOutcome> {
         Err(MuxErr::Output {
             program: self.name().to_string(),
             reason: "popups are not supported".to_owned(),

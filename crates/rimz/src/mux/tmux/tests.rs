@@ -41,9 +41,9 @@ fn popup_argv_preserves_words_and_job_exit_is_not_an_open_failure() {
             ..Default::default()
         };
         let result = backend.open_popup(&request);
-        assert!(
-            result.is_ok(),
-            "popup should accept the job's exit: {result:?}"
+        assert_eq!(
+            result.expect("popup should accept the job's exit"),
+            crate::mux::PopupOutcome::Opened,
         );
         let argv = std::fs::read_to_string(temp.path().join("argv")).unwrap();
         let mut expected = vec!["-S", "/test/socket", "-u", "display-popup"];

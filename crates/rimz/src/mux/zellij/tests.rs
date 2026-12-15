@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 #[cfg(unix)]
 #[test]
-fn popup_argv_and_cached_floating_title_guard() {
+fn popup_argv_opens_new_floating_pane_when_no_palette_float_is_cached() {
     let room = TestRoom::new();
     room.publish_workspace();
     let (temp, shim) = support::zellij_shim(
@@ -29,18 +29,17 @@ fn popup_argv_and_cached_floating_title_guard() {
     let unviewed = format!("[{}]", tab(0, false, 255, 76));
     let zero = format!("[{}]", tab(0, true, 0, 76));
     for (title, floating, tabs, size) in [
-        ("work", false, Some(viewed.as_str()), Some(["153", "38"])),
+        ("work", false, Some(viewed.as_str()), ["153", "38"]),
         (
             "rimz palette",
             false,
             Some(disagreeing.as_str()),
-            Some(["60%", "50%"]),
+            ["60%", "50%"],
         ),
-        ("work", false, Some(unviewed.as_str()), Some(["60%", "50%"])),
-        ("work", false, Some(zero.as_str()), Some(["60%", "50%"])),
-        ("work", false, Some("not json"), Some(["60%", "50%"])),
-        ("work", false, None, Some(["60%", "50%"])),
-        ("rimz palette", true, Some(viewed.as_str()), None),
+        ("work", false, Some(unviewed.as_str()), ["60%", "50%"]),
+        ("work", false, Some(zero.as_str()), ["60%", "50%"]),
+        ("work", false, Some("not json"), ["60%", "50%"]),
+        ("work", false, None, ["60%", "50%"]),
     ] {
         let mut pane = terminal_pane(3, 0, 80, 0, title);
         pane.is_floating = floating;
@@ -56,11 +55,10 @@ fn popup_argv_and_cached_floating_title_guard() {
             }
         }
         let result = backend.open_popup(&request);
-        assert!(result.is_ok(), "popup opens or is already open: {result:?}");
-        let Some(size) = size else {
-            assert!(!calls_path.exists(), "an open palette issues no command");
-            continue;
-        };
+        assert_eq!(
+            result.expect("popup opens"),
+            crate::mux::PopupOutcome::Opened,
+        );
         let calls = std::fs::read_to_string(&calls_path).unwrap();
         assert_eq!(
             calls.lines().collect::<Vec<_>>()[0],
@@ -94,6 +92,596 @@ fn popup_argv_and_cached_floating_title_guard() {
         );
         assert_eq!(calls.lines().count(), 2, "no retry: {calls}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn popup_reopen_confirms_live_palette_and_routes_focus_by_opener() {
+    let room = TestRoom::new();
+    room.publish_workspace();
+    let (temp, shim) = support::zellij_shim(
+        "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$*\" >> \"$d/calls\"\n\
+         case \"$*\" in\n\
+           *list-panes*)\n\
+             cat \"$d/panes\"\n\
+             exit 0\n\
+             ;;\n\
+           *focus-pane-id*)\n\
+             [ -f \"$d/focus_err\" ] && cat \"$d/focus_err\" >&2\n\
+             exit \"$(cat \"$d/focus_code\")\"\n\
+             ;;\n\
+           *\" pipe \"*) exit 0;;\n\
+           *list-clients*)\n\
+             printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\\n1 terminal_9 rimz\\n'\n\
+             exit 0\n\
+             ;;\n\
+           *) echo \"unexpected call: $*\" >&2; exit 9;;\n\
+         esac\n",
+    );
+    let backend = room.backend(&shim);
+    let mut cached_palette = terminal_pane(7, 0, 80, 0, "rimz palette");
+    cached_palette.is_floating = true;
+    cached_palette.stable_tab_id = Some(42);
+    room.write_cache(unix_now_ms(), None, None, vec![cached_palette]);
+    std::fs::write(
+        temp.path().join("panes"),
+        r#"[{"id":9,"tab_id":42,"is_floating":true,"title":"rimz palette"}]"#,
+    )
+    .unwrap();
+    let expected_pane = PaneId::from_parts(crate::MuxName::Zellij, "terminal_9");
+
+    for (label, focus_code, focus_err) in [
+        ("hidden or unfocused", "0", ""),
+        (
+            "already focused",
+            "2",
+            "Pane Terminal(9) is already focused\n",
+        ),
+    ] {
+        let calls_path = temp.path().join("calls");
+        let _ = std::fs::remove_file(&calls_path);
+        std::fs::write(temp.path().join("focus_code"), focus_code).unwrap();
+        std::fs::write(temp.path().join("focus_err"), focus_err).unwrap();
+
+        let request = crate::mux::PopupRequest {
+            session_name: "rimz-test".to_owned(),
+            program: "/bin/rimz".to_owned(),
+            args: vec!["palette".to_owned()],
+            cwd: "/project".into(),
+            anchor_pane: None,
+            runtime_paths: Some(room.runtime.clone()),
+            ..Default::default()
+        };
+        let outcome = backend
+            .open_popup(&request)
+            .unwrap_or_else(|err| panic!("{label}: expected reveal, got {err:?}"));
+        assert_eq!(
+            outcome,
+            crate::mux::PopupOutcome::Revealed(expected_pane.clone()),
+            "{label}"
+        );
+        let calls = std::fs::read_to_string(&calls_path).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            [
+                "--session rimz-test action list-panes --all --json",
+                "--session rimz-test action focus-pane-id terminal_9",
+            ],
+            "{label}: must confirm live pane id and focus directly without show-floating-panes"
+        );
+    }
+
+    let calls_path = temp.path().join("calls");
+    let _ = std::fs::remove_file(&calls_path);
+    let request_with_opener = crate::mux::PopupRequest {
+        session_name: "rimz-test".to_owned(),
+        program: "/bin/rimz".to_owned(),
+        args: vec!["palette".to_owned()],
+        cwd: "/project".into(),
+        anchor_pane: Some(PaneId::from_parts(crate::MuxName::Zellij, "terminal_2")),
+        runtime_paths: Some(room.runtime.clone()),
+        ..Default::default()
+    };
+    let outcome = backend
+        .open_popup(&request_with_opener)
+        .expect("opener-scoped reveal");
+    assert_eq!(outcome, crate::mux::PopupOutcome::Revealed(expected_pane));
+    let calls = std::fs::read_to_string(&calls_path).unwrap();
+    let lines: Vec<_> = calls.lines().collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "live listing, presence focus pipe, and client confirmation only (no CLI focus fallback): {calls}"
+    );
+    assert_eq!(
+        lines[0],
+        "--session rimz-test action list-panes --all --json"
+    );
+    assert!(
+        lines[1].starts_with("--session rimz-test pipe --name rimz:focus_pane -- "),
+        "known opener must use presence route, got: {}",
+        lines[1]
+    );
+    let payload_json = lines[1]
+        .strip_prefix("--session rimz-test pipe --name rimz:focus_pane -- ")
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(payload_json).unwrap();
+    assert_eq!(
+        payload,
+        serde_json::json!({ "target": "terminal_9", "source": "terminal_2" })
+    );
+    assert_eq!(lines[2], "--session rimz-test action list-clients");
+}
+
+#[cfg(unix)]
+#[test]
+fn popup_reopen_confirms_stale_match_before_opening_and_propagates_errors() {
+    let room = TestRoom::new();
+    room.publish_workspace();
+    let (temp, shim) = support::zellij_shim(
+        "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$*\" >> \"$d/calls\"\n\
+         case \"$*\" in\n\
+           *focus-pane-id*)\n\
+             [ -f \"$d/focus_err\" ] && cat \"$d/focus_err\" >&2\n\
+             exit \"$(cat \"$d/focus_code\")\"\n\
+             ;;\n\
+           *list-panes*)\n\
+             [ -f \"$d/list_err\" ] && cat \"$d/list_err\" >&2\n\
+             [ -f \"$d/panes\" ] && cat \"$d/panes\"\n\
+             exit \"$(cat \"$d/list_code\")\"\n\
+             ;;\n\
+           *list-tabs*)\n\
+             printf '[{\"name\":\"t0\",\"tab_id\":0,\"active\":true,\"viewport_columns\":255,\"viewport_rows\":76}]'\n\
+             exit 0\n\
+             ;;\n\
+           *new-pane*) exit 0;;\n\
+           *) echo \"unexpected call: $*\" >&2; exit 9;;\n\
+         esac\n",
+    );
+    let backend = room.backend(&shim);
+    let mut palette = terminal_pane(7, 1, 80, 0, "rimz palette");
+    palette.is_floating = true;
+    palette.stable_tab_id = Some(42);
+    room.write_cache(unix_now_ms(), None, None, vec![palette]);
+
+    let base_request = crate::mux::PopupRequest {
+        session_name: "rimz-test".to_owned(),
+        program: "/bin/rimz".to_owned(),
+        args: vec!["palette".to_owned()],
+        cwd: "/project".into(),
+        runtime_paths: Some(room.runtime.clone()),
+        ..Default::default()
+    };
+
+    let live_without_palette = r#"[{"id":1,"tab_id":0,"is_floating":false,"title":"work"}]"#;
+    let live_with_other_float = r#"[{"id":1,"tab_id":42,"is_floating":false,"title":"work"},{"id":8,"tab_id":42,"is_floating":true,"title":"other-float"}]"#;
+    let live_with_palette = r#"[{"id":7,"tab_id":42,"is_floating":true,"title":"rimz palette"}]"#;
+
+    for (label, anchor, panes) in [
+        ("stale cache empty", None, live_without_palette),
+        (
+            "stale cache with another float and known opener",
+            Some(PaneId::from_parts(crate::MuxName::Zellij, "terminal_1")),
+            live_with_other_float,
+        ),
+    ] {
+        let calls_path = temp.path().join("calls");
+        let _ = std::fs::remove_file(&calls_path);
+        let _ = std::fs::remove_file(temp.path().join("list_err"));
+        std::fs::write(temp.path().join("list_code"), "0").unwrap();
+        std::fs::write(temp.path().join("panes"), panes).unwrap();
+
+        let request = crate::mux::PopupRequest {
+            anchor_pane: anchor,
+            ..base_request.clone()
+        };
+        let outcome = backend
+            .open_popup(&request)
+            .unwrap_or_else(|err| panic!("{label}: stale match must open new pane, got {err:?}"));
+        assert_eq!(outcome, crate::mux::PopupOutcome::Opened, "{label}");
+        let calls = std::fs::read_to_string(&calls_path).unwrap();
+        assert!(
+            calls.contains("action list-panes --all --json"),
+            "{label}: must confirm absence via live listing: {calls}"
+        );
+        assert!(
+            !calls.contains("focus-pane-id") && !calls.contains("rimz:focus_pane"),
+            "{label}: stale match must not attempt focus: {calls}"
+        );
+        assert!(
+            calls.contains("action new-pane --floating"),
+            "{label}: must open new pane once absence is confirmed: {calls}"
+        );
+    }
+
+    let calls_path = temp.path().join("calls");
+    let _ = std::fs::remove_file(&calls_path);
+    std::fs::write(temp.path().join("list_code"), "0").unwrap();
+    std::fs::write(temp.path().join("panes"), live_with_palette).unwrap();
+    std::fs::write(temp.path().join("focus_code"), "2").unwrap();
+    std::fs::write(
+        temp.path().join("focus_err"),
+        "Pane with id Terminal(7) not found\n",
+    )
+    .unwrap();
+    let outcome = backend
+        .open_popup(&base_request)
+        .expect("focus not-found means absent and opens a new palette");
+    assert_eq!(outcome, crate::mux::PopupOutcome::Opened);
+    let calls = std::fs::read_to_string(&calls_path).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.contains("action list-panes --all --json"))
+            .count(),
+        1,
+        "focus not-found opens a new pane directly without a second listing: {calls}"
+    );
+    assert!(calls.contains("action focus-pane-id terminal_7"), "{calls}");
+    assert!(calls.contains("action new-pane --floating"), "{calls}");
+
+    for (label, list_code, list_err, focus_code, focus_err) in [
+        ("list failure", "1", "list failed\n", "0", ""),
+        (
+            "list session not found",
+            "1",
+            "Session 'rimz-test' not found. The following sessions are active:\n",
+            "0",
+            "",
+        ),
+        ("focus non-absence stderr", "0", "", "1", "focus failed\n"),
+        (
+            "focus session not found",
+            "0",
+            "",
+            "1",
+            "Session 'rimz-test' not found. The following sessions are active:\n",
+        ),
+    ] {
+        let _ = std::fs::remove_file(&calls_path);
+        std::fs::write(temp.path().join("list_code"), list_code).unwrap();
+        std::fs::write(temp.path().join("list_err"), list_err).unwrap();
+        std::fs::write(temp.path().join("panes"), live_with_palette).unwrap();
+        std::fs::write(temp.path().join("focus_code"), focus_code).unwrap();
+        std::fs::write(temp.path().join("focus_err"), focus_err).unwrap();
+
+        let err = backend
+            .open_popup(&base_request)
+            .expect_err("non-absence failure must error");
+        assert!(
+            matches!(err, MuxErr::Command { .. } | MuxErr::SessionNotFound { .. }),
+            "{label}: unexpected error variant {err:?}"
+        );
+        let calls = std::fs::read_to_string(&calls_path).unwrap();
+        assert!(
+            !calls.contains("new-pane"),
+            "{label}: non-absence failure must not open a new pane: {calls}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn popup_reopen_shares_one_deadline_across_listing_and_focus() {
+    let room = TestRoom::new();
+    room.publish_workspace();
+    let (_temp, shim) = support::zellij_shim(
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+           *list-panes*)\n\
+             sleep 0.35\n\
+             printf '[{\"id\":7,\"tab_id\":42,\"is_floating\":true,\"title\":\"rimz palette\"}]'\n\
+             exit 0\n\
+             ;;\n\
+           *focus-pane-id*) sleep 0.5; exit 0;;\n\
+           *) echo \"unexpected call: $*\" >&2; exit 9;;\n\
+         esac\n",
+    );
+    let backend = room
+        .backend(&shim)
+        .with_popup_reveal_timeout_for_test(Duration::from_millis(600));
+    let mut palette = terminal_pane(7, 0, 80, 0, "rimz palette");
+    palette.is_floating = true;
+    palette.stable_tab_id = Some(42);
+    room.write_cache(unix_now_ms(), None, None, vec![palette]);
+
+    let request = crate::mux::PopupRequest {
+        session_name: "rimz-test".to_owned(),
+        program: "/bin/rimz".to_owned(),
+        args: vec!["palette".to_owned()],
+        cwd: "/project".into(),
+        runtime_paths: Some(room.runtime.clone()),
+        ..Default::default()
+    };
+    let err = backend
+        .open_popup(&request)
+        .expect_err("shared 600ms deadline must expire during the 500ms focus after a 350ms list");
+    assert!(
+        matches!(err, MuxErr::Timeout { ref args, .. } if args.contains("focus-pane-id")),
+        "expected focus timeout under shared deadline, got {err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn popup_reopen_presence_focus_confirms_and_falls_back_to_cli_when_unlanded() {
+    let room = TestRoom::new();
+    room.publish_workspace();
+    let (temp, shim) = support::zellij_shim(
+        "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$*\" >> \"$d/calls\"\n\
+         case \"$*\" in\n\
+           *list-panes*)\n\
+             printf '[{\"id\":9,\"tab_id\":42,\"is_floating\":true,\"title\":\"rimz palette\"}]'\n\
+             exit 0\n\
+             ;;\n\
+           *\" pipe \"*) exit 0;;\n\
+           *list-clients*)\n\
+             cat \"$d/clients\"\n\
+             exit 0\n\
+             ;;\n\
+           *focus-pane-id*)\n\
+             [ -f \"$d/focus_err\" ] && cat \"$d/focus_err\" >&2\n\
+             exit \"$(cat \"$d/focus_code\")\"\n\
+             ;;\n\
+           *list-tabs*)\n\
+             printf '[{\"name\":\"t0\",\"tab_id\":0,\"active\":true,\"viewport_columns\":255,\"viewport_rows\":76}]'\n\
+             exit 0\n\
+             ;;\n\
+           *new-pane*) exit 0;;\n\
+           *) echo \"unexpected call: $*\" >&2; exit 9;;\n\
+         esac\n",
+    );
+    let backend = room.backend(&shim);
+    let mut cached_palette = terminal_pane(7, 0, 80, 0, "rimz palette");
+    cached_palette.is_floating = true;
+    cached_palette.stable_tab_id = Some(42);
+    room.write_cache(unix_now_ms(), None, None, vec![cached_palette]);
+    let expected_pane = PaneId::from_parts(crate::MuxName::Zellij, "terminal_9");
+    let source = PaneId::from_parts(crate::MuxName::Zellij, "terminal_1");
+    let base_request = crate::mux::PopupRequest {
+        session_name: "rimz-test".to_owned(),
+        program: "/bin/rimz".to_owned(),
+        args: vec!["palette".to_owned()],
+        cwd: "/project".into(),
+        anchor_pane: Some(source.clone()),
+        runtime_paths: Some(room.runtime.clone()),
+        ..Default::default()
+    };
+
+    for (label, clients_out) in [
+        (
+            "client still on sidebar source (wrong source or no plugin)",
+            "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 rimz\n",
+        ),
+        (
+            "second client already on palette while requester stayed on source",
+            "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 rimz\n2 terminal_9 rimz\n",
+        ),
+    ] {
+        let calls_path = temp.path().join("calls");
+        let _ = std::fs::remove_file(&calls_path);
+        std::fs::write(temp.path().join("clients"), clients_out).unwrap();
+        std::fs::write(temp.path().join("focus_code"), "0").unwrap();
+        std::fs::write(temp.path().join("focus_err"), "").unwrap();
+
+        let outcome = backend
+            .open_popup(&base_request)
+            .unwrap_or_else(|err| panic!("{label}: fallback must succeed, got {err:?}"));
+        assert_eq!(
+            outcome,
+            crate::mux::PopupOutcome::Revealed(expected_pane.clone()),
+            "{label}"
+        );
+        let calls = std::fs::read_to_string(&calls_path).unwrap();
+        let lines: Vec<_> = calls.lines().collect();
+        assert_eq!(lines.len(), 4, "{label}: {calls}");
+        assert_eq!(
+            lines[0],
+            "--session rimz-test action list-panes --all --json"
+        );
+        assert!(lines[1].starts_with("--session rimz-test pipe --name rimz:focus_pane -- "));
+        assert_eq!(lines[2], "--session rimz-test action list-clients");
+        assert_eq!(
+            lines[3],
+            "--session rimz-test action focus-pane-id terminal_9"
+        );
+    }
+
+    let calls_path = temp.path().join("calls");
+    let _ = std::fs::remove_file(&calls_path);
+    std::fs::write(
+        temp.path().join("clients"),
+        "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 rimz\n",
+    )
+    .unwrap();
+    std::fs::write(temp.path().join("focus_code"), "2").unwrap();
+    std::fs::write(
+        temp.path().join("focus_err"),
+        "Pane with id Terminal(9) not found\n",
+    )
+    .unwrap();
+    let outcome = backend
+        .open_popup(&base_request)
+        .expect("unconfirmed presence plus CLI not-found opens a new palette");
+    assert_eq!(outcome, crate::mux::PopupOutcome::Opened);
+    let calls = std::fs::read_to_string(&calls_path).unwrap();
+    assert!(calls.contains("action list-clients"), "{calls}");
+    assert!(calls.contains("action focus-pane-id terminal_9"), "{calls}");
+    assert!(calls.contains("action new-pane --floating"), "{calls}");
+
+    for (label, anchor) in [
+        ("requester moved to palette", source),
+        ("palette was already focused", expected_pane.clone()),
+    ] {
+        let _ = std::fs::remove_file(&calls_path);
+        std::fs::write(
+            temp.path().join("clients"),
+            "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_9 rimz\n",
+        )
+        .unwrap();
+        let request = crate::mux::PopupRequest {
+            anchor_pane: Some(anchor),
+            ..base_request.clone()
+        };
+        let outcome = backend
+            .open_popup(&request)
+            .unwrap_or_else(|err| panic!("{label}: confirmed presence reveal failed: {err:?}"));
+        assert_eq!(
+            outcome,
+            crate::mux::PopupOutcome::Revealed(expected_pane.clone()),
+            "{label}"
+        );
+        let calls = std::fs::read_to_string(&calls_path).unwrap();
+        let lines: Vec<_> = calls.lines().collect();
+        assert_eq!(lines.len(), 3, "{label}: {calls}");
+        assert_eq!(
+            lines[0],
+            "--session rimz-test action list-panes --all --json"
+        );
+        assert!(lines[1].starts_with("--session rimz-test pipe --name rimz:focus_pane -- "));
+        assert_eq!(lines[2], "--session rimz-test action list-clients");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn popup_reopen_presence_confirm_and_fallback_share_one_deadline() {
+    let room = TestRoom::new();
+    room.publish_workspace();
+    let (_temp, shim) = support::zellij_shim(
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+           *list-panes*)\n\
+             sleep 0.25\n\
+             printf '[{\"id\":9,\"tab_id\":42,\"is_floating\":true,\"title\":\"rimz palette\"}]'\n\
+             exit 0\n\
+             ;;\n\
+           *\" pipe \"*)\n\
+             sleep 0.15\n\
+             exit 0\n\
+             ;;\n\
+           *list-clients*)\n\
+             printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\\n1 terminal_1 rimz\\n'\n\
+             exit 0\n\
+             ;;\n\
+           *focus-pane-id*)\n\
+             sleep 0.5\n\
+             exit 0\n\
+             ;;\n\
+           *) echo \"unexpected call: $*\" >&2; exit 9;;\n\
+         esac\n",
+    );
+    let backend = room
+        .backend(&shim)
+        .with_popup_reveal_timeout_for_test(Duration::from_millis(600));
+    let mut palette = terminal_pane(7, 0, 80, 0, "rimz palette");
+    palette.is_floating = true;
+    palette.stable_tab_id = Some(42);
+    room.write_cache(unix_now_ms(), None, None, vec![palette]);
+
+    let request = crate::mux::PopupRequest {
+        session_name: "rimz-test".to_owned(),
+        program: "/bin/rimz".to_owned(),
+        args: vec!["palette".to_owned()],
+        cwd: "/project".into(),
+        anchor_pane: Some(PaneId::from_parts(crate::MuxName::Zellij, "terminal_1")),
+        runtime_paths: Some(room.runtime.clone()),
+        ..Default::default()
+    };
+    let err = backend
+        .open_popup(&request)
+        .expect_err("shared 600ms deadline must expire during fallback focus");
+    assert!(
+        matches!(err, MuxErr::Timeout { ref args, .. } if args.contains("focus-pane-id")),
+        "expected fallback focus timeout under shared deadline, got {err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn popup_reopen_requires_two_live_absences_before_opening_duplicate() {
+    let room = TestRoom::new();
+    room.publish_workspace();
+    let (temp, shim) = support::zellij_shim(
+        "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$*\" >> \"$d/calls\"\n\
+         case \"$*\" in\n\
+           *list-panes*)\n\
+             n=0\n\
+             [ -f \"$d/list_n\" ] && n=$(cat \"$d/list_n\")\n\
+             n=$((n + 1))\n\
+             printf '%s' \"$n\" > \"$d/list_n\"\n\
+             if [ \"$n\" -eq 1 ]; then cat \"$d/panes_1\"; else cat \"$d/panes_2\"; fi\n\
+             exit 0\n\
+             ;;\n\
+           *focus-pane-id*) exit 0;;\n\
+           *list-tabs*)\n\
+             printf '[{\"name\":\"t0\",\"tab_id\":0,\"active\":true,\"viewport_columns\":255,\"viewport_rows\":76}]'\n\
+             exit 0\n\
+             ;;\n\
+           *new-pane*) exit 0;;\n\
+           *) echo \"unexpected call: $*\" >&2; exit 9;;\n\
+         esac\n",
+    );
+    let backend = room.backend(&shim);
+    let mut cached_palette = terminal_pane(7, 0, 80, 0, "rimz palette");
+    cached_palette.is_floating = true;
+    cached_palette.stable_tab_id = Some(42);
+    room.write_cache(unix_now_ms(), None, None, vec![cached_palette]);
+
+    let request = crate::mux::PopupRequest {
+        session_name: "rimz-test".to_owned(),
+        program: "/bin/rimz".to_owned(),
+        args: vec!["palette".to_owned()],
+        cwd: "/project".into(),
+        runtime_paths: Some(room.runtime.clone()),
+        ..Default::default()
+    };
+
+    let omitted = r#"[{"id":1,"tab_id":0,"is_floating":false,"title":"work"}]"#;
+    let present = r#"[{"id":1,"tab_id":0,"is_floating":false,"title":"work"},{"id":9,"tab_id":42,"is_floating":true,"title":"rimz palette"}]"#;
+
+    std::fs::write(temp.path().join("panes_1"), omitted).unwrap();
+    std::fs::write(temp.path().join("panes_2"), present).unwrap();
+    let outcome = backend
+        .open_popup(&request)
+        .expect("second live listing finding palette must reveal instead of duplicating");
+    assert_eq!(
+        outcome,
+        crate::mux::PopupOutcome::Revealed(PaneId::from_parts(
+            crate::MuxName::Zellij,
+            "terminal_9"
+        ))
+    );
+    let calls = std::fs::read_to_string(temp.path().join("calls")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.contains("action list-panes --all --json"))
+            .count(),
+        2,
+        "{calls}"
+    );
+    assert!(calls.contains("action focus-pane-id terminal_9"), "{calls}");
+    assert!(!calls.contains("new-pane"), "{calls}");
+
+    let _ = std::fs::remove_file(temp.path().join("calls"));
+    let _ = std::fs::remove_file(temp.path().join("list_n"));
+    std::fs::write(temp.path().join("panes_1"), omitted).unwrap();
+    std::fs::write(temp.path().join("panes_2"), omitted).unwrap();
+    let outcome = backend
+        .open_popup(&request)
+        .expect("two live absences must open a new palette");
+    assert_eq!(outcome, crate::mux::PopupOutcome::Opened);
+    let calls = std::fs::read_to_string(temp.path().join("calls")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|line| line.contains("action list-panes --all --json"))
+            .count(),
+        2,
+        "{calls}"
+    );
+    assert!(calls.contains("action new-pane --floating"), "{calls}");
 }
 
 #[cfg(unix)]

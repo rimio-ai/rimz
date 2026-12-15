@@ -34,18 +34,20 @@ impl SpawnReport {
     }
 }
 
-/// The palette popup's argv: the mode `args`, then the room, the card it
-/// starts on and, on tmux, the client to open on.
 pub(super) fn palette_argv(
     args: &[String],
     session: &str,
     mux: MuxName,
+    focus_pane: &PaneId,
     from_pane: Option<&PaneId>,
     client: Option<&str>,
 ) -> Vec<String> {
     let mut argv = vec!["palette".to_owned()];
     argv.extend_from_slice(args);
     argv.extend(["--popup", "--session-name", session, "--mux", mux.as_str()].map(str::to_owned));
+    if mux == MuxName::Zellij {
+        argv.extend(["--focus-pane".to_owned(), focus_pane.to_string()]);
+    }
     if let Some(pane) = from_pane {
         argv.extend(["--from-pane".to_owned(), pane.to_string()]);
     }
@@ -187,12 +189,14 @@ mod tests {
     #[test]
     fn palette_argv_adds_the_room_the_card_and_only_a_named_client() {
         let mode = strings(&["--mode", "commands"]);
+        let own = PaneId::from_parts(MuxName::Tmux, "%1");
         let card = PaneId::from_parts(MuxName::Tmux, "%4");
         assert_eq!(
             palette_argv(
                 &mode,
                 "rimz-demo",
                 MuxName::Tmux,
+                &own,
                 Some(&card),
                 Some("/dev/pts/3")
             ),
@@ -212,7 +216,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            palette_argv(&mode, "rimz-demo", MuxName::Tmux, None, None),
+            palette_argv(&mode, "rimz-demo", MuxName::Tmux, &own, None, None),
             strings(&[
                 "palette",
                 "--mode",
@@ -222,6 +226,22 @@ mod tests {
                 "rimz-demo",
                 "--mux",
                 "tmux",
+            ])
+        );
+        let sidebar = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+        assert_eq!(
+            palette_argv(&mode, "rimz-demo", MuxName::Zellij, &sidebar, None, None),
+            strings(&[
+                "palette",
+                "--mode",
+                "commands",
+                "--popup",
+                "--session-name",
+                "rimz-demo",
+                "--mux",
+                "zellij",
+                "--focus-pane",
+                "zellij:terminal_1",
             ])
         );
     }

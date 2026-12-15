@@ -14,18 +14,19 @@ use super::window::{SplitAxis, TmuxPaneGeometry};
 use super::{TmuxBackend, format_literal, output_error};
 use crate::ids::{MuxName, PaneId, WorkspaceId};
 use crate::mux::LayoutPanes;
-use crate::mux::popup::PopupSize;
+use crate::mux::popup::{PALETTE_POPUP_TITLE, PopupSize};
 use crate::mux::tab_name::{TabNameIntent, tmux_window_name};
 use crate::mux::width::sidebar_width_off_spec;
 use crate::mux::{
     BackgroundViewLaunch, BackgroundViewOptions, ClientFocusOptions, ClientView, CommandSpec,
     CompanionAppendErr, CompanionPaneAppend, DaemonView, MuxBackend, MuxErr, PaneCapture,
-    PaneListOptions, PaneListing, ReconcileAddErr, ReconcileAddOutcome, ReconcilePane,
-    ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed, SessionOptions,
-    SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions, SidebarRecovery, SplitDirection,
-    SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions, ViewShown, ViewSidebars,
-    WidthSyncOptions, confirm_resume_tab_shapes, ensure_pane_backend, execute_close_plan,
-    execute_reconcile_plan, group_reconcile_panes, memoized_version, sidebar_serve_argv,
+    PaneListOptions, PaneListing, PopupOutcome, ReconcileAddErr, ReconcileAddOutcome,
+    ReconcilePane, ReconcileScope, Result, ResumeTab, ResumeTabShape, ResumeTabUnconfirmed,
+    SessionOptions, SidebarLiveness, SidebarLivenessSource, SidebarPaneOptions, SidebarRecovery,
+    SplitDirection, SplitPaneOptions, SplitPlacement, SplitTarget, TabOptions, ViewShown,
+    ViewSidebars, WidthSyncOptions, confirm_resume_tab_shapes, ensure_pane_backend,
+    execute_close_plan, execute_reconcile_plan, group_reconcile_panes, memoized_version,
+    sidebar_serve_argv,
 };
 use crate::pane::keys::{BRACKET_PASTE_CLOSE, BRACKET_PASTE_OPEN, NamedKey, paste_payload};
 
@@ -515,7 +516,7 @@ impl TmuxBackend {
 }
 
 impl MuxBackend for TmuxBackend {
-    fn open_popup(&self, request: &crate::mux::PopupRequest) -> Result<()> {
+    fn open_popup(&self, request: &crate::mux::PopupRequest) -> Result<PopupOutcome> {
         let mut spec = self.cmd().arg("display-popup");
         if let Some(client) = &request.client {
             spec = spec.args(["-c", client]);
@@ -537,7 +538,7 @@ impl MuxBackend for TmuxBackend {
                 "-h",
                 &height,
                 "-T",
-                "rimz palette",
+                PALETTE_POPUP_TITLE,
                 "-d",
             ])
             .arg(format_literal(&request.cwd.to_string_lossy()))
@@ -554,7 +555,7 @@ impl MuxBackend for TmuxBackend {
         if !output.status.success() {
             tracing::debug!(status = %output.status, "palette popup job exited unsuccessfully");
         }
-        Ok(())
+        Ok(PopupOutcome::Opened)
     }
 
     fn close_pane_on_exit(&self, pane: &PaneId) -> Result<()> {
