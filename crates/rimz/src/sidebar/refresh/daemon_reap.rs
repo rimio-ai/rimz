@@ -341,15 +341,15 @@ mod tests {
             None,
             Default::default(),
         );
-        let probes = std::cell::Cell::new(0usize);
-        refresh_daemon_reap_cache_with(&[], &runtime, &logins, now_ms, true, |_, _| {
-            probes.set(probes.get() + 1);
+        let rc_probed_kinds = std::cell::RefCell::new(Vec::new());
+        refresh_daemon_reap_cache_with(&[], &runtime, &logins, now_ms, true, |probed_kind, _| {
+            rc_probed_kinds.borrow_mut().push(probed_kind.to_owned());
             crate::agents::session::DaemonSessionEvidence {
                 pids: BTreeSet::from([99]),
                 loaded_session_ids: Some(BTreeSet::new()),
             }
         });
-        assert_eq!(probes.get(), 1);
+        assert_eq!(*rc_probed_kinds.borrow(), vec!["codex".to_owned()]);
         assert_eq!(
             read_daemon_reap(&runtime, now_ms)
                 .expect("rc-triggered reap cache")
