@@ -179,13 +179,13 @@ fn contained_entry_file(dir: &Path, path: &Path) -> Result<bool, String> {
     }
 }
 
-pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn find_script(dir: &Path) -> Result<Option<PathBuf>, String> {
     let script = dir.join(SCRIPT);
     let table = crate::disk::paths::workflow_spec_file(dir);
     let has_script = contained_entry_file(dir, &script)?;
     let has_table = contained_entry_file(dir, &table)?;
     if has_script {
-        return Ok(script);
+        return Ok(Some(script));
     }
     if has_table {
         return Err(format!(
@@ -195,7 +195,11 @@ pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
             script.display()
         ));
     }
-    Err(format!("{}: no {SCRIPT} here", dir.display()))
+    Ok(None)
+}
+
+pub(crate) fn require_script(dir: &Path) -> Result<PathBuf, String> {
+    find_script(dir)?.ok_or_else(|| format!("{}: no {SCRIPT} here", dir.display()))
 }
 
 pub(crate) fn refuse_embedded_trees(
@@ -611,6 +615,14 @@ mod tests {
             ),
         ];
         assert_eq!(actual, expected);
+
+        let empty = make_dir("empty");
+        assert_eq!(find_script(&empty), Ok(None));
+        assert_eq!(find_script(&contained_non_file), Ok(None));
+        assert_eq!(
+            find_script(&contained_file),
+            Ok(Some(contained_file.join("workflow.js")))
+        );
 
         let loop_err =
             require_script(&self_loop).expect_err("self-looping workflow.js must refuse");

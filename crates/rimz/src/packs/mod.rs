@@ -14,7 +14,9 @@ mod source;
 pub mod transaction;
 mod workflows;
 
-pub(crate) use workflows::{InstalledWorkflows, refuse_embedded_trees, require_script};
+pub(crate) use workflows::{
+    InstalledWorkflows, find_script, refuse_embedded_trees, require_script,
+};
 
 #[cfg(test)]
 mod tests;

@@ -248,15 +248,12 @@ enum Source {
 
 fn classify_source(read_path: &Path, display_path: &Path) -> Result<PathSource, String> {
     if read_path.is_dir() {
-        match crate::packs::require_script(read_path) {
-            Ok(script) => Ok(PathSource::Dir {
+        match crate::packs::find_script(read_path)? {
+            Some(script) => Ok(PathSource::Dir {
                 dir: read_path.to_path_buf(),
                 script,
             }),
-            Err(error) if error == format!("{}: no workflow.js here", read_path.display()) => {
-                Err(format!("{} holds no `workflow.js`", display_path.display()))
-            }
-            Err(error) => Err(error),
+            None => Err(format!("{} holds no `workflow.js`", display_path.display())),
         }
     } else if read_path.is_file() {
         Ok(PathSource::File(read_path.to_path_buf()))
