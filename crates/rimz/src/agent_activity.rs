@@ -13,6 +13,26 @@ use crate::disk::paths::RuntimePaths;
 use crate::ids::{AgentKind, AgentSessionId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolUse {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolActivityChange<'a> {
+    Keep,
+    Start(&'a ToolUse),
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HookActivityOutcome {
+    pub(crate) repeat_count: u32,
+    pub(crate) running_tool_changed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentActivity {
     pub kind: AgentKind,
     pub agent_id: AgentSessionId,
@@ -21,6 +41,16 @@ pub struct AgentActivity {
     pub tool_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<ToolRepeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_tool: Option<ToolUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_tool_at: Option<Timestamp>,
+}
+
+impl AgentActivity {
+    pub fn current_tool(&self) -> Option<ToolUse> {
+        self.running_tool.clone()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,59 +88,130 @@ pub fn touch(
     tool_used: bool,
     observed_at: Timestamp,
 ) -> Result<u32, atomic::AtomicErr> {
-    let path = activity_path(runtime, kind, agent_id);
-    let prior = read_one(path.clone());
-    let at = prior
-        .as_ref()
-        .map_or(observed_at, |record| record.at.max(observed_at));
-    let tool_at = prior
-        .as_ref()
-        .and_then(|record| record.tool_at)
-        .max(tool_used.then_some(observed_at));
-    let repeat = match run {
-        ToolRun::Call { tool, digest } => match prior.and_then(|record| record.repeat) {
-            Some(mut repeat) if repeat.digest == digest => {
-                repeat.count = repeat.count.saturating_add(1);
-                repeat.tool = tool.to_owned();
-                Some(repeat)
-            }
-            prior_repeat => Some(ToolRepeat {
-                digest: digest.to_owned(),
-                tool: tool.to_owned(),
-                count: 1,
-                since: prior_repeat.map_or(at, |repeat| at.max(repeat.since)),
-            }),
-        },
-        ToolRun::Reset => None,
-    };
-    let count = repeat.as_ref().map_or(0, |repeat| repeat.count);
-    let record = AgentActivity {
-        kind: AgentKind::new_unchecked(kind),
-        agent_id: agent_id.into(),
-        at,
-        tool_at,
-        repeat,
-    };
-    atomic::write_temp_then_rename_cache(&path, &record)?;
-    Ok(count)
+    record_activity(
+        runtime,
+        kind,
+        agent_id,
+        Some(run),
+        tool_used,
+        ToolActivityChange::Keep,
+        observed_at,
+    )
+    .map(|outcome| outcome.repeat_count)
 }
 
-pub(crate) fn touch_tool_clock(
+fn apply_tool_change(running_tool: &mut Option<ToolUse>, change: ToolActivityChange<'_>) -> bool {
+    match change {
+        ToolActivityChange::Keep => false,
+        ToolActivityChange::Start(tool) => {
+            running_tool.replace(tool.clone()).as_ref() != Some(tool)
+        }
+        ToolActivityChange::Clear => running_tool.take().is_some(),
+    }
+}
+
+pub(crate) fn record_activity(
     runtime: &RuntimePaths,
     kind: &str,
     agent_id: &str,
+    heartbeat: Option<ToolRun<'_>>,
+    tool_used: bool,
+    tool_change: ToolActivityChange<'_>,
     observed_at: Timestamp,
-) -> Result<(), atomic::AtomicErr> {
+) -> Result<HookActivityOutcome, atomic::AtomicErr> {
     let path = activity_path(runtime, kind, agent_id);
-    let Some(mut record) = read_one(path.clone()) else {
-        return Ok(());
+    let prior = read_one(path.clone());
+    let mut running_tool = prior
+        .as_ref()
+        .and_then(|record| record.running_tool.clone());
+    let prior_running_tool_at = prior.as_ref().and_then(|record| record.running_tool_at);
+    let slot_changed = apply_tool_change(&mut running_tool, tool_change);
+    let running_tool_at = match tool_change {
+        ToolActivityChange::Start(_) => {
+            Some(prior_running_tool_at.map_or(observed_at, |at| at.max(observed_at)))
+        }
+        _ if running_tool.is_none() => None,
+        _ => prior_running_tool_at,
     };
-    let next = record.tool_at.max(Some(observed_at));
-    if next == record.tool_at {
-        return Ok(());
+    let running_tool_changed = slot_changed || running_tool_at != prior_running_tool_at;
+
+    if let Some(run) = heartbeat {
+        let at = prior
+            .as_ref()
+            .map_or(observed_at, |record| record.at.max(observed_at));
+        let tool_at = prior
+            .as_ref()
+            .and_then(|record| record.tool_at)
+            .max(tool_used.then_some(observed_at));
+        let repeat = match run {
+            ToolRun::Call { tool, digest } => match prior.and_then(|record| record.repeat) {
+                Some(mut repeat) if repeat.digest == digest => {
+                    repeat.count = repeat.count.saturating_add(1);
+                    repeat.tool = tool.to_owned();
+                    Some(repeat)
+                }
+                prior_repeat => Some(ToolRepeat {
+                    digest: digest.to_owned(),
+                    tool: tool.to_owned(),
+                    count: 1,
+                    since: prior_repeat.map_or(at, |repeat| at.max(repeat.since)),
+                }),
+            },
+            ToolRun::Reset => None,
+        };
+        let count = repeat.as_ref().map_or(0, |repeat| repeat.count);
+        let record = AgentActivity {
+            kind: AgentKind::new_unchecked(kind),
+            agent_id: agent_id.into(),
+            at,
+            tool_at,
+            repeat,
+            running_tool,
+            running_tool_at,
+        };
+        atomic::write_temp_then_rename_cache(&path, &record)?;
+        return Ok(HookActivityOutcome {
+            repeat_count: count,
+            running_tool_changed,
+        });
     }
-    record.tool_at = next;
-    atomic::write_temp_then_rename_cache(&path, &record)
+
+    let Some(mut record) = prior else {
+        if !running_tool_changed {
+            return Ok(HookActivityOutcome::default());
+        }
+        let record = AgentActivity {
+            kind: AgentKind::new_unchecked(kind),
+            agent_id: agent_id.into(),
+            at: Timestamp::UNIX_EPOCH,
+            tool_at: tool_used.then_some(observed_at),
+            repeat: None,
+            running_tool,
+            running_tool_at,
+        };
+        atomic::write_temp_then_rename_cache(&path, &record)?;
+        return Ok(HookActivityOutcome {
+            repeat_count: 0,
+            running_tool_changed: true,
+        });
+    };
+
+    let next_tool_at = if tool_used {
+        record.tool_at.max(Some(observed_at))
+    } else {
+        record.tool_at
+    };
+    if next_tool_at == record.tool_at && !running_tool_changed {
+        return Ok(HookActivityOutcome::default());
+    }
+    record.tool_at = next_tool_at;
+    record.running_tool = running_tool;
+    record.running_tool_at = running_tool_at;
+    atomic::write_temp_then_rename_cache(&path, &record)?;
+    Ok(HookActivityOutcome {
+        repeat_count: 0,
+        running_tool_changed,
+    })
 }
 
 fn read_one(path: PathBuf) -> Option<AgentActivity> {

@@ -1935,6 +1935,8 @@ fn same_second_local_wait_keeps_hook_subsecond_floor_across_activity_join() {
         at: hook_instant,
         tool_at: None,
         repeat: None,
+        running_tool: None,
+        running_tool_at: None,
     };
     let waiting = room(vec![durable.clone()])
         .with_local_sessions(std::slice::from_ref(&pane), vec![local.clone()])
