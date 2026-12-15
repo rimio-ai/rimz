@@ -163,36 +163,9 @@ fn build_layout_launch(
             max_turns: launch.max_turns,
         }
     } else {
-        let mode = interactive_permission_mode_from_flags(
-            launch.overrides.ask,
-            launch.overrides.auto_approve,
-            launch.overrides.yolo,
-        )?;
-        let fast = launch.overrides.fast_override();
-        let seat =
-            rimz::harness::seat::SeatRequest::from_choices(rimz::harness::seat::SeatChoices {
-                profile: launch.spec.take(),
-                harness: launch.overrides.harness,
-                model: launch.overrides.model,
-                tier: launch.overrides.tier,
-                effort: launch.overrides.effort,
-                account: launch.overrides.account,
-                mode,
-                isolation: launch.overrides.isolation,
-                budget: None,
-                timeout: None,
-                max_turns: launch.max_turns,
-                fast,
-            })?;
-        rimz::launcher::LayoutAsk::fresh(
-            seat,
-            rimz::harness::seat::LaunchKnobs {
-                auto_compact: None,
-                system_prompt_file: launch.overrides.system_prompt_file,
-                append_system_prompt_files: launch.overrides.append_system_prompt_files,
-                passthrough: launch.overrides.passthrough,
-            },
-        )
+        let (seat, knobs) =
+            fresh_seat_and_knobs(launch.spec.take(), &launch.overrides, launch.max_turns)?;
+        rimz::launcher::LayoutAsk::fresh(seat, knobs)
     };
     Ok(rimz::launcher::LayoutLaunch {
         ask,
