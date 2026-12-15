@@ -109,16 +109,19 @@ impl InstalledWorkflowCatalog {
             .map(|(_, resolution, overrides)| (resolution, overrides))
     }
 
-    pub fn resolve_machine(
-        &self,
+    fn resolve_machine_in(
+        installed: &InstalledWorkflows,
         name: &str,
     ) -> Result<Option<ResolvedWorkflow>, WorkflowPrecedenceErr> {
-        let found = self
-            .installed
+        let found = installed
             .find(name)
             .map_err(|conflict| WorkflowPrecedenceErr::Conflict(conflict.to_string()))?;
         Ok(found.map(|dir| {
-            let origin = match self.machine_entry(name) {
+            let origin = match installed
+                .entries()
+                .find(|(entry_name, ..)| *entry_name == name)
+                .map(|(_, resolution, overrides)| (resolution, overrides))
+            {
                 Some((ClaimResolution::Home(_), overrides)) => WorkflowOrigin::Home {
                     overrides: overrides.into_iter().cloned().collect(),
                 },
@@ -133,6 +136,19 @@ impl InstalledWorkflowCatalog {
                 origin,
             }
         }))
+    }
+
+    pub fn resolve_machine(
+        agents_home: &Path,
+        name: &str,
+    ) -> Result<Option<ResolvedWorkflow>, WorkflowPrecedenceErr> {
+        let installed = InstalledWorkflows::load(agents_home).map_err(|source| {
+            WorkflowPrecedenceErr::InstalledIo {
+                path: paths::workflows_dir_under(agents_home),
+                source,
+            }
+        })?;
+        Self::resolve_machine_in(&installed, name)
     }
 
     pub fn resolve(&self, name: &str) -> Result<Option<ResolvedWorkflow>, WorkflowPrecedenceErr> {
@@ -161,7 +177,7 @@ impl InstalledWorkflowCatalog {
             None => {}
         }
 
-        match self.resolve_machine(name)? {
+        match Self::resolve_machine_in(&self.installed, name)? {
             Some(resolved) => Ok(Some(resolved)),
             None => {
                 if let Some(reason) = &self.repo.refused_dir {
@@ -467,8 +483,7 @@ mod tests {
                 .unwrap();
 
         assert!(catalog.resolve("ship").unwrap().unwrap().origin.is_repo());
-        let machine_ship = catalog
-            .resolve_machine("ship")
+        let machine_ship = InstalledWorkflowCatalog::resolve_machine(home.path(), "ship")
             .unwrap()
             .expect("home ship resolves");
         assert_eq!(machine_ship.dir, home.path().join("workflows/ship"));
@@ -478,8 +493,7 @@ mod tests {
             catalog.resolve("pack-only"),
             Err(WorkflowPrecedenceErr::Held(_))
         ));
-        let machine_pack = catalog
-            .resolve_machine("pack-only")
+        let machine_pack = InstalledWorkflowCatalog::resolve_machine(home.path(), "pack-only")
             .unwrap()
             .expect("pack-only resolves in machine tier");
         assert!(matches!(
@@ -487,8 +501,7 @@ mod tests {
             WorkflowOrigin::Pack(ref pack) if pack.as_str() == "alpha"
         ));
 
-        let machine_hop = catalog
-            .resolve_machine("home-over-pack")
+        let machine_hop = InstalledWorkflowCatalog::resolve_machine(home.path(), "home-over-pack")
             .unwrap()
             .expect("home beats pack");
         assert_eq!(
@@ -509,15 +522,23 @@ mod tests {
                 .origin
                 .is_repo()
         );
-        assert!(catalog.resolve_machine("repo-only").unwrap().is_none());
+        assert!(
+            InstalledWorkflowCatalog::resolve_machine(home.path(), "repo-only")
+                .unwrap()
+                .is_none()
+        );
         assert!(matches!(
             catalog.resolve("repo-only-held"),
             Err(WorkflowPrecedenceErr::Held(_))
         ));
-        assert!(catalog.resolve_machine("repo-only-held").unwrap().is_none());
+        assert!(
+            InstalledWorkflowCatalog::resolve_machine(home.path(), "repo-only-held")
+                .unwrap()
+                .is_none()
+        );
 
         assert!(matches!(
-            catalog.resolve_machine("clash"),
+            InstalledWorkflowCatalog::resolve_machine(home.path(), "clash"),
             Err(WorkflowPrecedenceErr::Conflict(_))
         ));
 
@@ -538,8 +559,7 @@ mod tests {
                 symlink_catalog.resolve("ship"),
                 Err(WorkflowPrecedenceErr::Refused { .. })
             ));
-            let resolved = symlink_catalog
-                .resolve_machine("ship")
+            let resolved = InstalledWorkflowCatalog::resolve_machine(home.path(), "ship")
                 .unwrap()
                 .expect("refused repo symlink must not block machine lookup");
             assert_eq!(resolved.dir, home.path().join("workflows/ship"));
@@ -555,8 +575,7 @@ mod tests {
                 Err(WorkflowPrecedenceErr::Refused { .. })
             ));
             assert!(
-                refused_dir_catalog
-                    .resolve_machine("missing")
+                InstalledWorkflowCatalog::resolve_machine(home.path(), "missing")
                     .unwrap()
                     .is_none()
             );
