@@ -135,6 +135,7 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,
+            permission_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -430,19 +431,33 @@ fn kimi_root_signal(
                 detail: ask_detail,
                 native_key: parsed.tool_call_id.clone(),
                 granted_mode: None,
+                permission_tool: None,
             })
         }
-        "PermissionRequest" => Some(LifecycleSignal::AwaitingInput {
-            extra_questions: 0,
-            kind: adapter
+        "PermissionRequest" => {
+            let kind = adapter
                 .spec()
                 .blocking_tool_kind(parsed.tool_name.as_deref())
-                .unwrap_or(super::AskKind::Permission),
-            ask_id: None,
-            detail: ask_detail,
-            native_key: parsed.tool_call_id.clone(),
-            granted_mode: None,
-        }),
+                .unwrap_or(super::AskKind::Permission);
+            let permission_tool = (kind == super::AskKind::Permission)
+                .then(|| {
+                    crate::agent_activity::ToolUse::from_parts(
+                        parsed.tool_name.as_deref(),
+                        parsed.tool_input.as_ref(),
+                        parsed.cwd.as_deref(),
+                    )
+                })
+                .flatten();
+            Some(LifecycleSignal::AwaitingInput {
+                extra_questions: 0,
+                kind,
+                ask_id: None,
+                detail: ask_detail,
+                native_key: parsed.tool_call_id.clone(),
+                granted_mode: None,
+                permission_tool,
+            })
+        }
         "PermissionResult" => Some(LifecycleSignal::AskResolved {
             native_key: parsed.tool_call_id.clone(),
         }),

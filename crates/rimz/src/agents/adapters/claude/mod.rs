@@ -186,6 +186,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,
+            permission_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -1342,7 +1343,13 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             statusline::RestingTurnOutcome::Interrupted(_) => None,
         });
         let is_cursor = payload.get("cursor_version").is_some();
-        let signal = map_claude_lifecycle_signal(self.spec(), payload, &hook, turn_error.as_ref());
+        let signal = map_claude_lifecycle_signal(
+            self.spec(),
+            payload,
+            &hook,
+            turn_error.as_ref(),
+            is_cursor,
+        );
         let ask_kind = match &signal {
             Some(LifecycleSignal::AwaitingInput { kind, .. }) => Some(*kind),
             _ => None,
@@ -1792,6 +1799,7 @@ fn map_claude_lifecycle_signal(
     payload: &Value,
     hook: &ClaudeHook,
     turn_error: Option<&AgentTurnError>,
+    is_cursor: bool,
 ) -> Option<LifecycleSignal> {
     // Claude stamps the same `tool_use_id` on a call's `PreToolUse` and
     // `PostToolUse`, and a distinct one per parallel call, so it is the native
@@ -1800,14 +1808,16 @@ fn map_claude_lifecycle_signal(
     // no id on the wire and stays keyless on purpose: its clearing edge is the
     // approved tool's keyed `PostToolUse`, which the sibling guard admits
     // because the guard needs the *open ask* to be keyed.
-    let awaiting = |kind, native_key, granted_mode| LifecycleSignal::AwaitingInput {
-        extra_questions: 0,
-        kind,
-        ask_id: None,
-        detail: None,
-        native_key,
-        granted_mode,
-    };
+    let awaiting =
+        |kind, native_key, granted_mode, permission_tool| LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind,
+            ask_id: None,
+            detail: None,
+            native_key,
+            granted_mode,
+            permission_tool,
+        };
     let tool_use_id = optional_payload_string(payload, &["tool_use_id"]);
     match hook {
         ClaudeHook::SessionStart(start) => Some(start.source.session_start_compaction_echo()),
@@ -1839,7 +1849,12 @@ fn map_claude_lifecycle_signal(
         } => spec
             .blocking_tool_kind(tool_name.as_deref())
             .is_none()
-            .then(|| awaiting(AskKind::Permission, None, *granted_mode)),
+            .then(|| {
+                let permission_tool = (!is_cursor)
+                    .then(|| crate::agent_activity::ToolUse::from_payload(payload))
+                    .flatten();
+                awaiting(AskKind::Permission, None, *granted_mode, permission_tool)
+            }),
         ClaudeHook::PostToolUse(tool) => Some(LifecycleSignal::ToolUsed {
             effect: spec.tool_effect(payload),
             name: tool.tool_name.clone(),
@@ -1848,7 +1863,7 @@ fn map_claude_lifecycle_signal(
         }),
         ClaudeHook::PreToolUse { tool_name, .. } => {
             match spec.blocking_tool_kind(tool_name.as_deref()) {
-                Some(kind) => Some(awaiting(kind, tool_use_id, None)),
+                Some(kind) => Some(awaiting(kind, tool_use_id, None, None)),
                 None => Some(LifecycleSignal::ToolUsed {
                     effect: ToolEffect::Observed,
                     name: None,

@@ -1394,6 +1394,7 @@ fn opencode_observes_lifecycle_enrichment_and_boundaries() {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         }
     );
     let error = hook_lifecycle(
@@ -1484,6 +1485,7 @@ fn opencode_observes_native_questions() {
             detail: Some("Which database?".to_owned()),
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         }
     );
 }
@@ -1685,6 +1687,7 @@ fn opencode_asks_carry_native_request_ids() {
                 detail: None,
                 native_key: Some("request-1".to_owned()),
                 granted_mode: None,
+                permission_tool: None,
             }
         })
     );
@@ -2296,4 +2299,88 @@ fn opencode_decode_hook_emits_marked_call_reading_and_clears_on_compaction() {
             .and_then(|reading| reading.occupancy_tokens()),
         Some(100)
     );
+}
+
+#[test]
+fn permission_ask_emits_permission_tool_from_tool_name_and_patterns() {
+    use crate::agent_activity::ToolUse;
+
+    let single = hook_output(
+        &OpencodeAdapter,
+        "permission_ask",
+        &json!({
+            "session_id": "ses_1",
+            "request_id": "per_1",
+            "tool_name": "bash",
+            "patterns": ["echo hello-permission"],
+            "title": "Run shell command"
+        }),
+    );
+    assert_eq!(
+        single.permission_tool(),
+        Some(&ToolUse {
+            name: "bash".to_owned(),
+            target: Some("echo hello-permission".to_owned()),
+        })
+    );
+    assert_eq!(
+        single.lifecycle().map(|obs| &obs.signal),
+        Some(&LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: Some("Run shell command".to_owned()),
+            native_key: Some("per_1".to_owned()),
+            granted_mode: None,
+            permission_tool: Some(ToolUse {
+                name: "bash".to_owned(),
+                target: Some("echo hello-permission".to_owned()),
+            }),
+        })
+    );
+
+    let multi = hook_output(
+        &OpencodeAdapter,
+        "permission_ask",
+        &json!({
+            "session_id": "ses_1",
+            "tool_name": "edit",
+            "patterns": ["notes.txt", "  README.md  ", ""]
+        }),
+    );
+    assert_eq!(
+        multi.permission_tool(),
+        Some(&ToolUse {
+            name: "edit".to_owned(),
+            target: Some("notes.txt, README.md".to_owned()),
+        })
+    );
+
+    let tool_only = hook_output(
+        &OpencodeAdapter,
+        "permission_ask",
+        &json!({
+            "session_id": "ses_1",
+            "tool_name": "bash",
+            "patterns": []
+        }),
+    );
+    assert_eq!(
+        tool_only.permission_tool(),
+        Some(&ToolUse {
+            name: "bash".to_owned(),
+            target: None,
+        })
+    );
+
+    let question = hook_output(
+        &OpencodeAdapter,
+        "question_ask",
+        &json!({
+            "session_id": "ses_1",
+            "tool_name": "question",
+            "patterns": ["ignored"]
+        }),
+    );
+    assert_eq!(question.permission_tool(), None);
 }

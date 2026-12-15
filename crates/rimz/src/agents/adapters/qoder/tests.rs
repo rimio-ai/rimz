@@ -105,17 +105,32 @@ fn new_session_is_fresh_resume_is_not_and_compact_closes() {
 
 #[test]
 fn permission_kind_comes_from_the_native_tool() {
-    for (tool, kind) in [
-        ("AskUserQuestion", AskKind::Question),
-        ("ExitPlanMode", AskKind::PlanApproval),
-        ("Bash", AskKind::Permission),
+    use crate::agent_activity::ToolUse;
+
+    for (tool, kind, expected_tool) in [
+        ("AskUserQuestion", AskKind::Question, None),
+        ("ExitPlanMode", AskKind::PlanApproval, None),
+        (
+            "Bash",
+            AskKind::Permission,
+            Some(ToolUse {
+                name: "Bash".to_owned(),
+                target: Some("git status".to_owned()),
+            }),
+        ),
     ] {
         let decoded = hook_output(
             &QoderAdapter,
             "PermissionRequest",
-            &json!({"session_id":"root","tool_name":tool,"tool_use_id":"call"}),
+            &json!({
+                "session_id": "root",
+                "tool_name": tool,
+                "tool_use_id": "call",
+                "tool_input": { "command": "git status" }
+            }),
         );
         assert_eq!(decoded.ask_kind(), Some(kind), "{tool}");
+        assert_eq!(decoded.permission_tool(), expected_tool.as_ref(), "{tool}");
         assert!(
             matches!(decoded.lifecycle().map(|o| &o.signal), Some(LifecycleSignal::AwaitingInput { kind: actual, native_key: Some(key), .. }) if *actual == kind && key == "call")
         );

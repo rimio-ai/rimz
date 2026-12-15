@@ -60,6 +60,7 @@ pub(super) fn project_display_status(
             &mut agent.overlay_raised_at,
             &mut agent.ask_detail,
             &mut agent.extra_questions,
+            &mut agent.permission_tool,
             &mut agent.delegated_wait,
             agent.context.as_ref(),
             last_activity,

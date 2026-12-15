@@ -185,6 +185,15 @@ pub(super) fn tool_name_and_target(
     Some(crate::agent_activity::ToolUse { name, target })
 }
 
+pub(super) fn join_tool_targets(targets: &[String]) -> Option<String> {
+    let joined = targets
+        .iter()
+        .filter_map(|entry| super::single_line_description(entry))
+        .collect::<Vec<_>>()
+        .join(", ");
+    (!joined.is_empty()).then(|| bounded_summary(&joined))
+}
+
 impl crate::agent_activity::ToolUse {
     pub(in crate::agents) fn from_parts(
         name: Option<&str>,
@@ -204,6 +213,15 @@ impl crate::agent_activity::ToolUse {
             payload.get("tool_input"),
             payload.get("cwd").and_then(Value::as_str),
         )
+    }
+
+    pub(in crate::agents) fn from_name_and_patterns(
+        name: Option<&str>,
+        patterns: Option<&[String]>,
+    ) -> Option<Self> {
+        let name = name.and_then(super::single_line_description)?;
+        let target = patterns.and_then(join_tool_targets);
+        Some(Self { name, target })
     }
 
     pub(in crate::agents) fn name_only(name: Option<&str>) -> Option<Self> {
@@ -708,5 +726,29 @@ mod tests {
                 target: Some("/repo/a  b.rs".to_owned()),
             })
         );
+    }
+
+    #[test]
+    fn join_tool_targets_joins_trims_folds_and_bounds() {
+        assert_eq!(join_tool_targets(&[]), None);
+        assert_eq!(
+            join_tool_targets(&["   ".to_owned(), "\n\t".to_owned()]),
+            None
+        );
+        assert_eq!(
+            join_tool_targets(&["  notes.txt ".to_owned()]),
+            Some("notes.txt".to_owned())
+        );
+        assert_eq!(
+            join_tool_targets(&[
+                "src/a.rs".to_owned(),
+                "  ".to_owned(),
+                "src/b.rs\n--flag".to_owned(),
+            ]),
+            Some("src/a.rs, src/b.rs --flag".to_owned())
+        );
+        let long = join_tool_targets(&["a".repeat(100), "b".repeat(100)]).expect("bounded");
+        assert_eq!(long.chars().count(), 160);
+        assert!(long.ends_with('…'));
     }
 }

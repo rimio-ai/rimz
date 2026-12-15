@@ -354,6 +354,7 @@ fn actionable_asks_put_the_blocking_prompt_before_queued_questions() {
         native_key: None,
         since: agent.last_activity,
         granted_mode: None,
+        permission_tool: None,
     });
     agent.queued_asks.push(QueuedAsk {
         id: first.clone(),
@@ -2161,6 +2162,7 @@ fn parked_launched_child_with_listed_shell_projects_running_parked_while_operati
     let mut overlay_raised_at = None;
     let mut ask_detail = None;
     let mut extra_questions = 0;
+    let mut permission_tool = None;
     let mut delegated_wait = None;
     let mut stalled = false;
     project_display(
@@ -2173,6 +2175,7 @@ fn parked_launched_child_with_listed_shell_projects_running_parked_while_operati
         &mut overlay_raised_at,
         &mut ask_detail,
         &mut extra_questions,
+        &mut permission_tool,
         &mut delegated_wait,
         None,
         child.last_activity,
@@ -2605,6 +2608,7 @@ fn auto_review_permission() -> AgentState {
         native_key: None,
         since: agent.last_activity,
         granted_mode: None,
+        permission_tool: None,
     });
     agent
 }
@@ -2798,6 +2802,7 @@ fn agent_state_diff_review_wire_stays_readable_by_three_kind_binaries() {
         native_key: Some("prompt-1".to_owned()),
         since,
         granted_mode: None,
+        permission_tool: None,
     });
     let value = serde_json::to_value(&row).unwrap();
     assert_eq!(value["open_ask"]["kind"], serde_json::json!("permission"));
@@ -3209,6 +3214,7 @@ fn waiting_without_answer_evidence_stays_waiting() {
         native_key: Some("ask-call".to_owned()),
         since: agent.waiting_since.unwrap(),
         granted_mode: None,
+        permission_tool: None,
     });
     assert_eq!(agent.effective_status(now), AgentStatus::Waiting);
     assert_eq!(
@@ -3333,6 +3339,7 @@ fn keyed_wait_outranks_newer_activity_while_keyless_wait_self_clears() {
         native_key: Some("ask-call".to_owned()),
         since: waiting_since,
         granted_mode: None,
+        permission_tool: None,
     });
     assert!(keyed.is_awaiting_input());
 
@@ -3358,6 +3365,7 @@ fn an_admitted_interruption_marker_releases_a_waiting_ask() {
         native_key: Some("toolu_ask".to_owned()),
         since: waiting_since,
         granted_mode: None,
+        permission_tool: None,
     });
     let mut keyless = keyed.clone();
     keyless.open_ask.as_mut().unwrap().native_key = None;
@@ -4294,7 +4302,8 @@ fn project_display_stall_rung_takes_the_wait_release_clock() {
         let mut status = agent.status;
         let mut stalled = false;
         let mut phase = agent.phase;
-        let (mut label, mut overlay, mut detail, mut extra, mut wait) = (None, None, None, 0, None);
+        let (mut label, mut overlay, mut detail, mut extra, mut permission_tool, mut wait) =
+            (None, None, None, 0, None, None);
         project_display(
             source,
             Some(agent),
@@ -4305,6 +4314,7 @@ fn project_display_stall_rung_takes_the_wait_release_clock() {
             &mut overlay,
             &mut detail,
             &mut extra,
+            &mut permission_tool,
             &mut wait,
             agent.context.as_ref(),
             agent.last_activity,
@@ -4542,4 +4552,172 @@ fn compaction_latch_pins_every_builtin_and_unknown_kind() {
         assert_eq!(plugin.has_native_turn_started(), expected, "plugin {kind}");
         assert_eq!(plugin.compacted_since_prompt(), expected, "plugin {kind}");
     }
+}
+
+#[test]
+fn open_ask_permission_tool_serde_and_project_display_clears_on_overlays() {
+    use crate::agent_activity::ToolUse;
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::agents::{DelegatedWait, DelegatedWaitStart};
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let sample_tool = || ToolUse {
+        name: "Bash".to_owned(),
+        target: Some("cargo test".to_owned()),
+    };
+
+    let legacy: OpenAsk = serde_json::from_value(serde_json::json!({
+        "id": "ask_0123456789abcdef",
+        "kind": "permission",
+        "since": now,
+    }))
+    .unwrap();
+    assert_eq!(legacy.permission_tool, None);
+    let legacy_wire = serde_json::to_value(&legacy).unwrap();
+    assert!(legacy_wire.get("permission_tool").is_none());
+
+    let mut waiting = AgentState::stub("claude", "sess-perm", AgentStatus::Waiting);
+    waiting.waiting_since = Some(now);
+    waiting.open_ask = Some(OpenAsk {
+        id: AskId::parse("ask_0123456789abcdef").unwrap(),
+        kind: AskKind::Permission,
+        detail: Some("Bash: cargo test".to_owned()),
+        extra_questions: 0,
+        native_key: Some("toolu_1".to_owned()),
+        since: now,
+        granted_mode: None,
+        permission_tool: Some(sample_tool()),
+    });
+    let mut status = AgentStatus::Waiting;
+    let mut stalled = false;
+    let mut phase = TurnPhase::Idle;
+    let mut label = None;
+    let mut overlay = None;
+    let mut ask_detail = Some("Bash: cargo test".to_owned());
+    let mut extra = 0;
+    let mut permission_tool = Some(sample_tool());
+    let mut delegated_slot = None;
+    project_display(
+        Some(&waiting),
+        Some(&waiting),
+        &mut status,
+        &mut stalled,
+        &mut phase,
+        &mut label,
+        &mut overlay,
+        &mut ask_detail,
+        &mut extra,
+        &mut permission_tool,
+        &mut delegated_slot,
+        None,
+        now,
+        None,
+        false,
+        None,
+        None,
+        &ParkDemotion::default(),
+        now,
+        1_800,
+        60,
+        20,
+    );
+    assert_eq!(status, AgentStatus::Waiting);
+    assert_eq!(permission_tool, Some(sample_tool()));
+
+    let mut raised = AgentState::stub("claude", "sess-raised", AgentStatus::Idle);
+    raised.raised_ask = Some(RaisedAsk {
+        ask_id: AskId::parse("ask_0123456789abcdef").unwrap(),
+        state: RaisedAskState::Open,
+        raised_at: now,
+        basis_at: now,
+        opened_at: Some(now),
+        raised_by: None,
+        text: Some("Need a decision".to_owned()),
+        brief: None,
+    });
+    let mut raised_status = AgentStatus::Idle;
+    let mut raised_phase = TurnPhase::Idle;
+    let mut raised_tool = Some(sample_tool());
+    let mut raised_detail = None;
+    let mut raised_extra = 0;
+    let mut raised_overlay = None;
+    let mut raised_label = None;
+    let mut raised_delegated = None;
+    project_display(
+        Some(&raised),
+        Some(&raised),
+        &mut raised_status,
+        &mut stalled,
+        &mut raised_phase,
+        &mut raised_label,
+        &mut raised_overlay,
+        &mut raised_detail,
+        &mut raised_extra,
+        &mut raised_tool,
+        &mut raised_delegated,
+        None,
+        now,
+        None,
+        false,
+        None,
+        None,
+        &ParkDemotion::default(),
+        now,
+        1_800,
+        60,
+        20,
+    );
+    assert_eq!(raised_status, AgentStatus::Waiting);
+    assert_eq!(
+        raised_tool, None,
+        "raised ask overlay must clear permission_tool"
+    );
+
+    let idle = AgentState::stub("claude", "sess-delegated", AgentStatus::Idle);
+    let wait = DelegatedWait {
+        child_id: "child-1".to_owned(),
+        kind: AgentKind::new_unchecked("claude"),
+        handle: "@worker".to_owned(),
+        pane: None,
+        start: DelegatedWaitStart::default(),
+        detail: Some("child ask".to_owned()),
+        own_turn_running: false,
+    };
+    let mut del_status = AgentStatus::Idle;
+    let mut del_phase = TurnPhase::Idle;
+    let mut del_tool = Some(sample_tool());
+    let mut del_detail = Some("Bash: cargo test".to_owned());
+    let mut del_extra = 1;
+    let mut del_overlay = None;
+    let mut del_label = None;
+    let mut del_slot = None;
+    project_display(
+        Some(&idle),
+        Some(&idle),
+        &mut del_status,
+        &mut stalled,
+        &mut del_phase,
+        &mut del_label,
+        &mut del_overlay,
+        &mut del_detail,
+        &mut del_extra,
+        &mut del_tool,
+        &mut del_slot,
+        None,
+        now,
+        None,
+        false,
+        None,
+        Some(&wait),
+        &ParkDemotion::default(),
+        now,
+        1_800,
+        60,
+        20,
+    );
+    assert_eq!(del_status, AgentStatus::Waiting);
+    assert_eq!(
+        del_tool, None,
+        "delegated wait overlay must clear permission_tool"
+    );
 }

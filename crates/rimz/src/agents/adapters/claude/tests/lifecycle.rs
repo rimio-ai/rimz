@@ -1792,3 +1792,88 @@ fn pre_tool_use_emits_tool_start_and_excludes_asks_post_tool_and_cursor() {
     );
     assert_eq!(cursor.tool_start(), None);
 }
+
+#[test]
+fn permission_request_emits_permission_tool_and_leaves_detail_and_non_permissions_intact() {
+    use crate::agent_activity::ToolUse;
+
+    let bash = hook_output(
+        &ClaudeAdapter,
+        "PermissionRequest",
+        &json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "tool_name": "Bash",
+            "tool_use_id": "toolu_bash",
+            "tool_input": { "command": "cargo test" }
+        }),
+    );
+    assert_eq!(
+        bash.permission_tool(),
+        Some(&ToolUse {
+            name: "Bash".to_owned(),
+            target: Some("cargo test".to_owned()),
+        })
+    );
+    assert_eq!(bash.ask_detail(), Some("Bash: cargo test"));
+
+    let edit = hook_output(
+        &ClaudeAdapter,
+        "PermissionRequest",
+        &json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "tool_name": "Edit",
+            "tool_input": { "file_path": "/repo/src/lib.rs" }
+        }),
+    );
+    assert_eq!(
+        edit.permission_tool(),
+        Some(&ToolUse {
+            name: "Edit".to_owned(),
+            target: Some("src/lib.rs".to_owned()),
+        })
+    );
+
+    let opaque = hook_output(
+        &ClaudeAdapter,
+        "PermissionRequest",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "mcp_custom",
+            "tool_input": { "opaque": 1 }
+        }),
+    );
+    assert_eq!(
+        opaque.permission_tool(),
+        Some(&ToolUse {
+            name: "mcp_custom".to_owned(),
+            target: None,
+        })
+    );
+
+    for tool in ["AskUserQuestion", "ExitPlanMode"] {
+        let non_perm = hook_output(
+            &ClaudeAdapter,
+            "PermissionRequest",
+            &json!({
+                "session_id": "sess-1",
+                "tool_name": tool,
+                "tool_input": { "command": "ignored" }
+            }),
+        );
+        assert_eq!(non_perm.permission_tool(), None, "{tool}");
+    }
+
+    let cursor = hook_output(
+        &ClaudeAdapter,
+        "PermissionRequest",
+        &json!({
+            "cursor_version": "1.7.0",
+            "session_id": "sess-1",
+            "tool_name": "Bash",
+            "tool_input": { "command": "ls" }
+        }),
+    );
+    assert_eq!(cursor.permission_tool(), None);
+}

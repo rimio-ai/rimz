@@ -88,6 +88,7 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,
+            permission_tool: true,
             plan_approval_ask: false,
             question_ask: false,
             queued_questions: false,
@@ -471,6 +472,7 @@ impl HookCapability for MiniMaxAdapter {
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: crate::agent_activity::ToolUse::from_payload(payload),
             },
             "Stop" => LifecycleSignal::TurnEnded {
                 errored: false,

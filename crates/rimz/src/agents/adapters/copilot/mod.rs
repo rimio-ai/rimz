@@ -128,6 +128,7 @@ static COPILOT_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: false,
+            permission_tool: true,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
@@ -532,13 +533,14 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
         if payload_has_context_observation(payload) {
             decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
         }
-        let awaiting = |kind, detail, native_key| LifecycleSignal::AwaitingInput {
+        let awaiting = |kind, detail, native_key, permission_tool| LifecycleSignal::AwaitingInput {
             extra_questions: 0,
             kind,
             ask_id: None,
             detail,
             native_key,
             granted_mode: None,
+            permission_tool,
         };
         let signal = match (event_name, ask_kind) {
             ("sessionStart", _)
@@ -551,9 +553,24 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
             }
             ("sessionStart", _) => LifecycleSignal::Registered,
             ("userPromptSubmitted", _) => LifecycleSignal::TurnStarted { turn_id: None },
-            ("notification", Some(kind)) => awaiting(kind, parsed.message.clone(), None),
-            ("permissionRequest", Some(kind)) => awaiting(kind, None, tools.command_key()),
-            ("preToolUse", Some(kind)) => awaiting(kind, None, None),
+            ("notification", Some(kind)) => awaiting(kind, parsed.message.clone(), None, None),
+            ("permissionRequest", Some(kind)) => awaiting(
+                kind,
+                None,
+                tools.command_key(),
+                (kind == AskKind::Permission)
+                    .then(|| {
+                        tool.and_then(|tool| {
+                            crate::agent_activity::ToolUse::from_parts(
+                                tool.name,
+                                tool.args,
+                                payload.get("cwd").and_then(Value::as_str),
+                            )
+                        })
+                    })
+                    .flatten(),
+            ),
+            ("preToolUse", Some(kind)) => awaiting(kind, None, None, None),
             ("preToolUse", None) => LifecycleSignal::ToolUsed {
                 effect: ToolEffect::Observed,
                 name: None,

@@ -109,6 +109,7 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: false,
             current_tool: false,
+            permission_tool: false,
             plan_approval_ask: false,
             question_ask: true,
             queued_questions: false,
@@ -508,6 +509,7 @@ fn notification_signal(notification: &DroidNotification) -> Option<LifecycleSign
         detail: notification.message.clone(),
         native_key: None,
         granted_mode: None,
+        permission_tool: None,
     })
 }
 

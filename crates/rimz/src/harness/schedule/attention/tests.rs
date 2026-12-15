@@ -1620,6 +1620,7 @@ fn read_room_folds_asking_agent_when_checkpoint_trails_log() {
                     detail: None,
                     native_key: None,
                     granted_mode: None,
+                    permission_tool: None,
                 },
             ),
         ],

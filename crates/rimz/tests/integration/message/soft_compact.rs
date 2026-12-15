@@ -725,6 +725,7 @@ fn a_hard_stop_that_types_nothing_after_its_key_keeps_the_debt_while_its_command
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: None,
             });
         }
         held.write_all(&[0]).unwrap();
@@ -931,6 +932,7 @@ fn a_hard_request_falls_back_to_the_turn_end_and_names_why() {
         detail: None,
         native_key: None,
         granted_mode: None,
+        permission_tool: None,
     });
     let output = waiting.person_compact(&["--hard"]).output().unwrap();
     assert!(output.status.success(), "{output:?}");

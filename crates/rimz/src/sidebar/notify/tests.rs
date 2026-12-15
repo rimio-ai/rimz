@@ -798,6 +798,7 @@ fn projected_ask_rows_notify_as_waiting() {
         native_key: None,
         since: agent.last_activity,
         granted_mode: None,
+        permission_tool: None,
     });
     let next = snapshot_with(vec![agent]);
     assert_eq!(

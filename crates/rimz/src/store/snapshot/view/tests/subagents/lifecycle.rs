@@ -534,6 +534,7 @@ fn keyed_launched_child_keeps_parent_card_attention_after_activity() {
         native_key: Some("ask-call".to_owned()),
         since: child.waiting_since.unwrap(),
         granted_mode: None,
+        permission_tool: None,
     });
     let snapshot = room_with_agent_panes(vec![parent, child]);
     let parent_row = row(&snapshot, "sess-root");
@@ -752,6 +753,7 @@ fn settle_marker_folded_under_a_finished_child_settles_on_the_parent_clock() {
         native_key: None,
         since: ago(50),
         granted_mode: None,
+        permission_tool: None,
     });
     let mut child = child_state("review", "child", AgentStatus::Success, 10);
     child.kind = AgentKind::new_unchecked("codex");

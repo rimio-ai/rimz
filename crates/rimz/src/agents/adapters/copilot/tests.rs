@@ -85,6 +85,10 @@ fn classifies_native_asks_and_lifecycle_events() {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: Some(crate::agent_activity::ToolUse {
+                name: "bash".to_owned(),
+                target: None,
+            }),
         })
     );
     assert_eq!(
@@ -101,6 +105,7 @@ fn classifies_native_asks_and_lifecycle_events() {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         })
     );
     assert_eq!(
@@ -609,6 +614,7 @@ fn elicitation_notifications_raise_questions_only() {
             detail: Some("Please answer".to_owned()),
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         }
     );
     for notification in [
@@ -1362,6 +1368,7 @@ fn awaiting_input_channels_stay_event_specific() {
             detail,
             native_key,
             granted_mode: None,
+            ..
         } = output.lifecycle().unwrap().signal.clone()
         else {
             panic!("{event} must await input");
@@ -1473,4 +1480,55 @@ fn decode_hook_reads_session_transcript_from_passed_login_env() {
             (None, None),
         )
     );
+}
+
+#[test]
+fn permission_request_emits_permission_tool_from_object_and_json_string_args() {
+    use crate::agent_activity::ToolUse;
+
+    let obj = hook_output(
+        &CopilotAdapter,
+        "permissionRequest",
+        &json!({
+            "sessionId": "s",
+            "cwd": "/repo",
+            "toolName": "edit",
+            "toolArgs": { "path": "/repo/src/main.rs" }
+        }),
+    );
+    assert_eq!(
+        obj.permission_tool(),
+        Some(&ToolUse {
+            name: "edit".to_owned(),
+            target: Some("src/main.rs".to_owned()),
+        })
+    );
+
+    let encoded = hook_output(
+        &CopilotAdapter,
+        "permissionRequest",
+        &json!({
+            "sessionId": "s",
+            "toolName": "bash",
+            "toolArgs": "{\"command\":\"cargo test\"}"
+        }),
+    );
+    assert_eq!(
+        encoded.permission_tool(),
+        Some(&ToolUse {
+            name: "bash".to_owned(),
+            target: Some("cargo test".to_owned()),
+        })
+    );
+
+    let question = hook_output(
+        &CopilotAdapter,
+        "preToolUse",
+        &json!({
+            "sessionId": "s",
+            "toolName": "ask_user",
+            "toolArgs": { "question": "Proceed?" }
+        }),
+    );
+    assert_eq!(question.permission_tool(), None);
 }

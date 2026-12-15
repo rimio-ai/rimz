@@ -115,6 +115,7 @@ fn team_signal_handles_match_owned_audit_across_a_swap() {
         detail: None,
         native_key: None,
         granted_mode: None,
+        permission_tool: None,
     };
     let mut prior = rows[2].lifecycle();
     prior.status = AgentStatus::Running;

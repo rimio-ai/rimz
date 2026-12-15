@@ -96,6 +96,7 @@ fn native_wait_marker_wins_before_the_alert_overlay_writes_anything() {
         native_key: None,
         since: ago(50),
         granted_mode: None,
+        permission_tool: None,
     });
     state.alert = Some(CardAlert {
         text: "Please check the result".into(),

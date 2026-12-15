@@ -113,6 +113,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: true,
+            permission_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -1057,6 +1058,9 @@ impl HookCapability for DeepSeekAdapter {
                     extra_questions: 0,
                     native_key: parsed.call_id.as_deref().and_then(non_empty_trimmed),
                     granted_mode: None,
+                    permission_tool: crate::agent_activity::ToolUse::name_only(
+                        parsed.tool_name.as_deref(),
+                    ),
                 }
             }
             "approval_resolved" => LifecycleSignal::AskResolved {
@@ -1080,6 +1084,7 @@ impl HookCapability for DeepSeekAdapter {
                     extra_questions: 0,
                     native_key: parsed.request_id.as_deref().and_then(non_empty_trimmed),
                     granted_mode: None,
+                    permission_tool: None,
                 }
             }
             "user_questions_resolved" => LifecycleSignal::AskResolved {

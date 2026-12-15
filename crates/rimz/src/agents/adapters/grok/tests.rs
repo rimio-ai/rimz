@@ -555,6 +555,7 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
             extra_questions: 0,
             native_key: Some("f5ece7fc-e4a8-4911-974c-fcac9c71e156".to_owned()),
             granted_mode: Some(PermissionMode::Auto),
+            permission_tool: None,
         }
     );
 
@@ -586,6 +587,7 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
             extra_questions: 0,
             native_key: Some("1036696c-2e7b-4e21-a9a0-ca0df46047bd".to_owned()),
             granted_mode: Some(PermissionMode::Ask),
+            permission_tool: None,
         }
     );
 
@@ -619,6 +621,7 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
                 extra_questions: 0,
                 native_key: Some("p1".to_owned()),
                 granted_mode: expected,
+                permission_tool: None,
             },
             "permissionMode={raw}"
         );
@@ -643,6 +646,7 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
             extra_questions: 0,
             native_key: Some("p1".to_owned()),
             granted_mode: None,
+            permission_tool: None,
         }
     );
 
@@ -665,6 +669,7 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
             extra_questions: 0,
             native_key: None,
             granted_mode: Some(PermissionMode::Auto),
+            permission_tool: None,
         }
     );
 
@@ -706,6 +711,7 @@ fn permission_prompt_decodes_verbatim_granted_mode_and_keeps_prompt_id_key() {
                 extra_questions: 0,
                 native_key: Some("p-other".to_owned()),
                 granted_mode: None,
+                permission_tool: None,
             },
             "{message}"
         );

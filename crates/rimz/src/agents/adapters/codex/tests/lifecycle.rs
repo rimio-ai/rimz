@@ -248,6 +248,7 @@ fn stop_on_resting_plan_becomes_plan_approval_with_detail() {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         }
     );
     let questions = hook_output(&CodexAdapter, "Stop", &payload)
@@ -395,6 +396,10 @@ fn root_and_child_lifecycle_events_keep_identity_boundaries() {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: Some(crate::agent_activity::ToolUse {
+                name: "shell".to_owned(),
+                target: None,
+            }),
         }
     );
     assert_eq!(permission.task.as_deref(), Some("review"));
@@ -420,6 +425,7 @@ fn root_and_child_lifecycle_events_keep_identity_boundaries() {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         }
     );
     assert_eq!(question.task.as_deref(), Some("review"));
@@ -1363,4 +1369,53 @@ fn pre_tool_use_emits_tool_start_and_excludes_asks_and_post_tool() {
         }),
     );
     assert_eq!(post.tool_start(), None);
+}
+
+#[test]
+fn permission_request_emits_permission_tool_with_target_and_keeps_detail_none() {
+    use crate::agent_activity::ToolUse;
+
+    let mut decoded = hook_output(
+        &CodexAdapter,
+        "PermissionRequest",
+        &json!({
+            "session_id": "sess-1",
+            "cwd": "/repo",
+            "tool_name": "Bash",
+            "tool_input": { "command": "echo ok" }
+        }),
+    );
+    assert_eq!(
+        decoded.permission_tool(),
+        Some(&ToolUse {
+            name: "Bash".to_owned(),
+            target: Some("echo ok".to_owned()),
+        })
+    );
+    assert_eq!(
+        decoded.take_lifecycle().unwrap().signal,
+        LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: None,
+            native_key: None,
+            granted_mode: None,
+            permission_tool: Some(ToolUse {
+                name: "Bash".to_owned(),
+                target: Some("echo ok".to_owned()),
+            }),
+        }
+    );
+
+    let question = hook_output(
+        &CodexAdapter,
+        "PreToolUse",
+        &json!({
+            "session_id": "sess-1",
+            "tool_name": "request_user_input",
+            "tool_input": { "questions": [{ "question": "Continue?" }] }
+        }),
+    );
+    assert_eq!(question.permission_tool(), None);
 }

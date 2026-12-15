@@ -609,3 +609,50 @@ fn pre_tool_use_emits_tool_start_and_excludes_child_and_post_tool() {
     );
     assert_eq!(post.tool_start(), None);
 }
+
+#[test]
+fn pre_tool_use_extracts_target_and_permission_request_emits_permission_tool() {
+    use crate::agent_activity::ToolUse;
+    use crate::agents::{CardValue, ValueClass};
+
+    assert!(
+        adapter()
+            .spec()
+            .may_supply(ValueClass::Card(CardValue::PermissionTool))
+    );
+
+    let pre = decode(
+        "PreToolUse",
+        json!({
+            "session_id": "mvs_root",
+            "cwd": "/repo",
+            "tool_name": "read",
+            "tool_use_id": "read-2",
+            "tool_input": { "file_path": "/repo/src/lib.rs" }
+        }),
+    );
+    assert_eq!(
+        pre.tool_start(),
+        Some(&ToolUse {
+            name: "read".to_owned(),
+            target: Some("src/lib.rs".to_owned()),
+        })
+    );
+
+    let ask = decode(
+        "PermissionRequest",
+        json!({
+            "session_id": "mvs_root",
+            "cwd": "/repo",
+            "tool_name": "bash",
+            "tool_input": { "command": "cargo check" }
+        }),
+    );
+    assert_eq!(
+        ask.permission_tool(),
+        Some(&ToolUse {
+            name: "bash".to_owned(),
+            target: Some("cargo check".to_owned()),
+        })
+    );
+}

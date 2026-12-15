@@ -407,6 +407,7 @@ fn wait_attention_handles_round_trip_beside_teamless_role_rivals() {
             detail: None,
             native_key: None,
             granted_mode: None,
+            permission_tool: None,
         },
     ] {
         let observation = AgentLifecycleObservation::new(Some("launch_coder-a".into()), signal);

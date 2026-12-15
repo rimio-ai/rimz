@@ -127,6 +127,7 @@ static QWEN_DESCRIPTOR: AgentSpec = AgentSpec {
         observations: DecoderObservations {
             pre_tool_activity: true,
             current_tool: false,
+            permission_tool: true,
             plan_approval_ask: true,
             question_ask: true,
             queued_questions: false,
@@ -859,19 +860,31 @@ fn lifecycle_signal(
                     detail: None,
                     native_key: tool.tool_use_id,
                     granted_mode: None,
+                    permission_tool: None,
                 })
         }
         "PermissionRequest" => {
             let tool = parse_tool_use(payload);
+            let kind = spec
+                .blocking_tool_kind(tool.tool_name.as_deref())
+                .unwrap_or(AskKind::Permission);
+            let permission_tool = (kind == AskKind::Permission)
+                .then(|| {
+                    crate::agent_activity::ToolUse::from_parts(
+                        tool.tool_name.as_deref(),
+                        tool.tool_input.as_ref(),
+                        payload.get("cwd").and_then(Value::as_str),
+                    )
+                })
+                .flatten();
             Some(LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
-                kind: spec
-                    .blocking_tool_kind(tool.tool_name.as_deref())
-                    .unwrap_or(AskKind::Permission),
+                kind,
                 ask_id: None,
                 detail: None,
                 native_key: tool.tool_use_id,
                 granted_mode: None,
+                permission_tool,
             })
         }
         "Stop" => {

@@ -63,6 +63,7 @@ impl TestRoom {
                     extra_questions: 0,
                     native_key: None,
                     granted_mode: None,
+                    permission_tool: None,
                 }
             } else {
                 LifecycleSignal::TurnStarted { turn_id: None }

@@ -124,6 +124,7 @@ fn attention_uses_ask_age_and_error_description() {
         native_key: None,
         since: ago(120),
         granted_mode: None,
+        permission_tool: None,
     });
     let row = row_from_agent(&state, epoch());
     let attention = needs_you(&state, Some(&row), None, &Default::default(), epoch()).unwrap();
@@ -377,6 +378,7 @@ fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
         native_key: None,
         since: ago(90),
         granted_mode: None,
+        permission_tool: None,
     });
     let reviewed_snapshot = room_with_agent_panes(vec![reviewed]);
     let reviewed_row = row(&reviewed_snapshot, "review_shown");
@@ -420,6 +422,7 @@ fn needs_you_branch_table_sets_clock_and_ask_for_every_branch() {
             native_key: None,
             since: ago(120),
             granted_mode: None,
+            permission_tool: None,
         });
         let asked_snapshot = room_with_agent_panes(vec![asked]);
         let asked_row = row(&asked_snapshot, "asked");
@@ -806,6 +809,7 @@ fn needs_you_plan_proposed_does_not_misclassify_auto_reviewed_permission() {
         native_key: None,
         since: ago(20),
         granted_mode: None,
+        permission_tool: None,
     });
     let in_review_snapshot = room_with_agent_panes(vec![in_review]);
     let in_review_row = row(&in_review_snapshot, "auto_in_review");
@@ -845,6 +849,7 @@ fn needs_you_plan_proposed_does_not_misclassify_auto_reviewed_permission() {
         native_key: None,
         since: ago(90),
         granted_mode: None,
+        permission_tool: None,
     });
     let past_review_snapshot = room_with_agent_panes(vec![past_review]);
     let past_review_row = row(&past_review_snapshot, "auto_past_review");

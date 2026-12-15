@@ -393,7 +393,8 @@ impl SidebarRow {
             crate::agents::CardValue::ContextWindow => agent.context_window().is_some(),
             crate::agents::CardValue::Cost => agent.cost_usd().is_some(),
             crate::agents::CardValue::Description => {
-                agent.open_ask().is_some()
+                agent.permission_tool().is_some()
+                    || agent.open_ask().is_some()
                     || !matches!(agent.description(now), CardDescription::None)
             }
             crate::agents::CardValue::CacheGuidance => {
@@ -402,6 +403,7 @@ impl SidebarRow {
             }
             crate::agents::CardValue::QueuedQuestion => agent.queued_question().is_some(),
             crate::agents::CardValue::CurrentTool => agent.current_tool().is_some(),
+            crate::agents::CardValue::PermissionTool => agent.permission_tool().is_some(),
         };
         self.card_value_state(value, reported)
     }
@@ -558,6 +560,8 @@ pub struct AgentCard {
     pub ask_detail: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub extra_questions: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_tool: Option<crate::agent_activity::ToolUse>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_asks: Vec<crate::agents::QueuedAsk>,
     /// Every armed one-shot delivery, soonest first, copied from the enriched rollup.
@@ -788,6 +792,7 @@ impl Default for AgentCard {
             stalled: false,
             ask_detail: None,
             extra_questions: 0,
+            permission_tool: None,
             queued_asks: Vec::new(),
             pending_waits: Vec::new(),
             due_messages: 0,
@@ -1156,8 +1161,11 @@ impl AgentCard {
         let ask_detail = ask
             .and_then(|ask| ask.detail.as_deref())
             .and_then(crate::agents::single_line_description);
+        let permission_tool = ask
+            .filter(|ask| ask.kind == crate::agents::AskKind::Permission)
+            .and_then(|ask| ask.permission_tool.clone());
         let extra_questions = ask
-            .filter(|_| ask_detail.is_some())
+            .filter(|_| ask_detail.is_some() || permission_tool.is_some())
             .map_or(0, |ask| ask.extra_questions);
         let compacted_unmeasured = agent.compacted_unmeasured
             && !agent
@@ -1169,6 +1177,7 @@ impl AgentCard {
             stalled: false,
             ask_detail,
             extra_questions,
+            permission_tool,
             queued_asks: agent.queued_asks.clone(),
             pending_waits: agent.pending_waits.clone(),
             due_messages: agent.due_messages,
@@ -1258,6 +1267,13 @@ impl AgentCard {
             return None;
         }
         self.ask_detail.as_deref()
+    }
+
+    pub fn permission_tool(&self) -> Option<&crate::agent_activity::ToolUse> {
+        if self.status != AgentStatus::Waiting || self.delegated_wait.is_some() {
+            return None;
+        }
+        self.permission_tool.as_ref()
     }
 
     pub(crate) fn queued_question(&self) -> Option<&crate::agents::QueuedAsk> {

@@ -678,7 +678,7 @@ mod tests {
         assert!(
             !write_json_line(
                 &mut BrokenPipe,
-                &rimz::store::follow::FollowEvent::Lifecycle(event)
+                &rimz::store::follow::FollowEvent::Lifecycle(Box::new(event))
             )
             .unwrap()
         );

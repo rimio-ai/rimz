@@ -33,6 +33,10 @@ fn native_events_keep_turn_identity_and_map_without_tool_fallbacks() {
                 detail: None,
                 native_key: None,
                 granted_mode: None,
+                permission_tool: Some(crate::agent_activity::ToolUse {
+                    name: "ask_user".to_owned(),
+                    target: None,
+                }),
             },
         ),
         (
@@ -392,4 +396,38 @@ fn pre_tool_use_emits_tool_start_and_excludes_user_shell_and_post_tool() {
         }),
     );
     assert_eq!(post.tool_start(), None);
+}
+
+#[test]
+fn pre_tool_use_extracts_target_and_permission_request_emits_permission_tool_from_fixture() {
+    use crate::agent_activity::ToolUse;
+    use crate::agents::{CardValue, ValueClass};
+
+    assert!(
+        muse()
+            .spec()
+            .may_supply(ValueClass::Card(CardValue::PermissionTool))
+    );
+
+    let pre_payload: Value =
+        serde_json::from_str(include_str!("fixtures/ModelPreToolUse.json")).unwrap();
+    let pre = decode("PreToolUse", &pre_payload);
+    assert_eq!(
+        pre.tool_start(),
+        Some(&ToolUse {
+            name: "shell".to_owned(),
+            target: Some("printf model".to_owned()),
+        })
+    );
+
+    let ask_payload: Value =
+        serde_json::from_str(include_str!("fixtures/PermissionRequest.json")).unwrap();
+    let ask = decode("PermissionRequest", &ask_payload);
+    assert_eq!(
+        ask.permission_tool(),
+        Some(&ToolUse {
+            name: "shell".to_owned(),
+            target: Some("touch example".to_owned()),
+        })
+    );
 }

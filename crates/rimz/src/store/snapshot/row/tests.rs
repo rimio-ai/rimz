@@ -414,6 +414,7 @@ fn card_open_ask_round_trips_and_follows_display_status() {
         native_key: None,
         since: now,
         granted_mode: None,
+        permission_tool: None,
     });
     let card = AgentCard::from_agent(&agent, now);
     assert_eq!(
@@ -2059,6 +2060,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         CardValue::CacheGuidance,
         CardValue::QueuedQuestion,
         CardValue::CurrentTool,
+        CardValue::PermissionTool,
     ];
     let bare_row = |kind: &str| SidebarRow {
         id: format!("agent:{kind}"),
@@ -2078,26 +2080,41 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         card: RowCard::Agent(Arc::new(AgentCard::default())),
     };
 
-    for kind in ["amp", "qoder"] {
-        let row = bare_row(kind);
-        let actual = all_classes.map(|class| row.value_state(class, now));
-        assert_eq!(
-            actual,
-            [
-                ValueState::Unsupported,
-                ValueState::Unsupported,
-                ValueState::Pending,
-                ValueState::Pending,
-                ValueState::Pending,
-                ValueState::Pending,
-                ValueState::Pending,
-                ValueState::Pending,
-                ValueState::Unsupported,
-                ValueState::Unsupported,
-            ],
-            "absent {kind}"
-        );
-    }
+    assert_eq!(
+        all_classes.map(|class| bare_row("amp").value_state(class, now)),
+        [
+            ValueState::Unsupported,
+            ValueState::Unsupported,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Unsupported,
+            ValueState::Unsupported,
+            ValueState::Unsupported,
+        ],
+        "absent amp"
+    );
+
+    assert_eq!(
+        all_classes.map(|class| bare_row("qoder").value_state(class, now)),
+        [
+            ValueState::Unsupported,
+            ValueState::Unsupported,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Pending,
+            ValueState::Unsupported,
+            ValueState::Unsupported,
+            ValueState::Pending,
+        ],
+        "absent qoder"
+    );
 
     for kind in ["minimax", "muse"] {
         let row = bare_row(kind);
@@ -2114,6 +2131,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
                 ValueState::Pending,
                 ValueState::Pending,
                 ValueState::Unsupported,
+                ValueState::Pending,
                 ValueState::Pending,
             ],
             "absent {kind}"
@@ -2133,6 +2151,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
             ValueState::Pending,
             ValueState::Unsupported,
             ValueState::Pending,
+            ValueState::Pending,
         ],
         "absent claude"
     );
@@ -2142,7 +2161,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
         let row = bare_row(kind);
         assert_eq!(
             all_classes.map(|class| row.value_state(class, now)),
-            [ValueState::Pending; 10],
+            [ValueState::Pending; 11],
             "absent {kind}"
         );
     }
@@ -2177,8 +2196,35 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     }
     assert_eq!(
         all_classes.map(|class| reported_amp.value_state(class, now)),
-        [ValueState::Reported; 10],
-        "stored values override unsupported"
+        [
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Reported,
+            ValueState::Unsupported,
+        ],
+        "stored running values override unsupported"
+    );
+
+    let mut waiting_amp = bare_row("amp");
+    {
+        let card = waiting_amp.as_agent_mut().unwrap();
+        card.status = AgentStatus::Waiting;
+        card.permission_tool = Some(crate::agent_activity::ToolUse {
+            name: "Bash".to_owned(),
+            target: Some("ls".to_owned()),
+        });
+    }
+    assert_eq!(
+        waiting_amp.value_state(CardValue::PermissionTool, now),
+        ValueState::Reported,
+        "stored waiting permission tool overrides unsupported"
     );
 
     let mut model_only = bare_row("claude");
@@ -2483,7 +2529,7 @@ fn card_value_states_cover_every_class_constructor_and_version_rule() {
     process.card = RowCard::Process(ProcessCard::default());
     assert_eq!(
         all_classes.map(|class| process.value_state(class, now)),
-        [ValueState::Unsupported; 10]
+        [ValueState::Unsupported; 11]
     );
 }
 
@@ -2624,6 +2670,164 @@ fn card_current_tool_reports_only_while_running_own_turn_and_round_trips() {
         serde_json::json!({ "name": "Read", "target": "src/main.rs" })
     );
     assert_eq!(serde_json::from_value::<AgentCard>(encoded).unwrap(), card);
+}
+
+#[test]
+fn card_permission_tool_gates_auto_review_and_round_trips() {
+    use crate::agent_activity::ToolUse;
+    use crate::agents::{AskKind, CardValue, OpenAsk, PermissionMode, ValueState};
+
+    let now = row_time();
+    let sample_tool = || ToolUse {
+        name: "Bash".to_owned(),
+        target: Some("cargo test".to_owned()),
+    };
+    let make_row = |kind: &str, status: AgentStatus, tool: Option<ToolUse>| SidebarRow {
+        id: format!("agent:{kind}"),
+        name: kind.to_owned(),
+        pane: None,
+        worktree_path: None,
+        checkout: None,
+        worktree_branch: None,
+        channel: None,
+        lane: None,
+        unread: false,
+        inactive: false,
+        archived: false,
+        attention_score: 0,
+        attention_at_ms: None,
+        last_activity: now,
+        card: RowCard::Agent(Arc::new(AgentCard {
+            status,
+            permission_tool: tool,
+            ..AgentCard::default()
+        })),
+    };
+
+    for kind in [
+        "amp",
+        "antigravity",
+        "droid",
+        "grok",
+        "hermes",
+        "kiro",
+        "pi",
+    ] {
+        let row = make_row(kind, AgentStatus::Waiting, None);
+        assert_eq!(
+            row.value_state(CardValue::PermissionTool, now),
+            ValueState::Unsupported,
+            "{kind} absent permission_tool"
+        );
+    }
+    for kind in [
+        "claude", "codex", "copilot", "deepseek", "kimi", "minimax", "muse", "omp", "opencode",
+        "qoder", "qwen",
+    ] {
+        let absent = make_row(kind, AgentStatus::Waiting, None);
+        assert_eq!(
+            absent.value_state(CardValue::PermissionTool, now),
+            ValueState::Pending,
+            "{kind} absent permission_tool"
+        );
+        let waiting = make_row(kind, AgentStatus::Waiting, Some(sample_tool()));
+        assert_eq!(
+            waiting.value_state(CardValue::PermissionTool, now),
+            ValueState::Reported,
+            "{kind} waiting permission_tool"
+        );
+        assert_eq!(
+            waiting.value_state(CardValue::Description, now),
+            ValueState::Reported,
+            "{kind} permission_tool satisfies Description even without ask_detail"
+        );
+        assert_eq!(
+            waiting.as_agent().unwrap().permission_tool(),
+            Some(&sample_tool())
+        );
+    }
+
+    for status in [
+        AgentStatus::Running,
+        AgentStatus::Idle,
+        AgentStatus::Success,
+        AgentStatus::Failed,
+        AgentStatus::Paused,
+    ] {
+        let row = make_row("claude", status, Some(sample_tool()));
+        assert_eq!(
+            row.as_agent().unwrap().permission_tool(),
+            None,
+            "{status:?}"
+        );
+        assert_eq!(
+            row.value_state(CardValue::PermissionTool, now),
+            ValueState::Pending,
+            "{status:?}"
+        );
+    }
+
+    let mut delegated = make_row("claude", AgentStatus::Waiting, Some(sample_tool()));
+    delegated.as_agent_mut().unwrap().delegated_wait = Some(crate::agents::DelegatedWait {
+        child_id: "child-1".to_owned(),
+        kind: crate::ids::AgentKind::new_unchecked("claude"),
+        handle: "@worker".to_owned(),
+        pane: None,
+        start: crate::agents::DelegatedWaitStart::default(),
+        detail: None,
+        own_turn_running: false,
+    });
+    assert_eq!(delegated.as_agent().unwrap().permission_tool(), None);
+
+    let bare_json = serde_json::to_value(AgentCard::default()).unwrap();
+    assert!(bare_json.get("permission_tool").is_none());
+
+    let mut waiting_agent = AgentState::stub("claude", "sess-perm", AgentStatus::Waiting);
+    waiting_agent.waiting_since = Some(now);
+    waiting_agent.open_ask = Some(OpenAsk {
+        id: "ask_0123456789abcdef".parse().unwrap(),
+        kind: AskKind::Permission,
+        detail: Some("Bash: cargo test".to_owned()),
+        extra_questions: 0,
+        native_key: Some("toolu_1".to_owned()),
+        since: now,
+        granted_mode: None,
+        permission_tool: Some(sample_tool()),
+    });
+    let card = AgentCard::from_agent(&waiting_agent, now);
+    assert_eq!(card.permission_tool(), Some(&sample_tool()));
+    let encoded = serde_json::to_value(&card).unwrap();
+    assert_eq!(
+        encoded["permission_tool"],
+        serde_json::json!({ "name": "Bash", "target": "cargo test" })
+    );
+    assert_eq!(serde_json::from_value::<AgentCard>(encoded).unwrap(), card);
+
+    let mut reviewed = waiting_agent.clone();
+    reviewed.kind = AgentKind::new_unchecked("codex");
+    reviewed.mode = Some(PermissionMode::Auto);
+    assert_eq!(
+        AgentCard::from_agent(&reviewed, now).permission_tool,
+        None,
+        "auto-reviewed permission ask must hide permission_tool during review window"
+    );
+    assert_eq!(
+        AgentCard::from_agent(
+            &reviewed,
+            now.checked_add(std::time::Duration::from_secs(61)).unwrap()
+        )
+        .permission_tool(),
+        Some(&sample_tool()),
+        "auto-reviewed permission ask must surface permission_tool once review window elapses"
+    );
+
+    let mut question = waiting_agent;
+    question.open_ask.as_mut().unwrap().kind = AskKind::Question;
+    assert_eq!(
+        AgentCard::from_agent(&question, now).permission_tool,
+        None,
+        "non-permission ask must not surface permission_tool"
+    );
 }
 
 #[test]

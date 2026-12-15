@@ -89,6 +89,14 @@ fn questions_and_permissions_are_keyed_and_headless_is_neutral() {
     headless["has_ui"] = json!(false);
     assert_eq!(signal("tool_call", headless), None);
     let request = json!({"session_id":"s","has_ui":true,"tool_call_id":"p","tool_name":"bash","reason":"Allow command?"});
+    let approval = decode("tool_approval_requested", request.clone());
+    assert_eq!(
+        approval.permission_tool(),
+        Some(&crate::agent_activity::ToolUse {
+            name: "bash".to_owned(),
+            target: None,
+        })
+    );
     assert!(
         matches!(signal("tool_approval_requested", request), Some(LifecycleSignal::AwaitingInput { kind: AskKind::Permission, native_key: Some(key), .. }) if key == "p")
     );
