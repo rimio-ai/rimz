@@ -445,6 +445,7 @@ fn resolve_call_layout_seats(
         embedded,
         teams_scene: launch.teams_scene,
         one_seat: launch.one_seat,
+        single_agent_only: false,
         call: launch.call.as_ref(),
         leader_default_mode: (block == BlockName::Agent)
             .then_some(crate::agents::PermissionMode::Auto),

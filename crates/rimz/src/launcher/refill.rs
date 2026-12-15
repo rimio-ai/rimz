@@ -131,6 +131,7 @@ impl OffKernelAttempt<'_> {
                 },
                 fact_memo: Some(Rc::clone(&self.fact_memo)),
                 now: self.now,
+                context_override: None,
             },
         )
     }

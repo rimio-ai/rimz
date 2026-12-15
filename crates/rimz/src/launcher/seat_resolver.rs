@@ -1094,6 +1094,7 @@ pub(super) struct LayoutPassRequest<'a> {
     pub(super) embedded: EmbeddedAdmission<'a>,
     pub(super) teams_scene: bool,
     pub(super) one_seat: bool,
+    pub(super) single_agent_only: bool,
     pub(super) call: Option<&'a CallSpec>,
     pub(super) leader_default_mode: Option<PermissionMode>,
     pub(super) disallow_team: bool,
@@ -1380,6 +1381,21 @@ pub(super) fn resolve_layout_pass_with_chain(
     if pass.one_seat {
         super::require_one_seat(raw_spec, &resolved.layout, resolved.team_name.as_deref())
             .map_err(ResolveSeatError::plain)?;
+    }
+    if pass.single_agent_only {
+        let count = resolved.layout.agent_cells().count();
+        let cell_count: usize = resolved
+            .layout
+            .columns
+            .iter()
+            .map(|column| column.rows.len())
+            .sum();
+        if count != 1 || cell_count != 1 {
+            return Err(ResolveSeatError::plain(anyhow::anyhow!(
+                "explain describes one agent; `{raw_spec}` is a {cell_count}-cell layout — name a profile or <team>.<role>"
+            ))
+            .into());
+        }
     }
     if pass.call.is_some_and(CallSpec::asks) && resolved.layout.agent_cells().next().is_none() {
         return Err(ResolveSeatError::plain(

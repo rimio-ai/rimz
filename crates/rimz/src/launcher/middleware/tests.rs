@@ -371,6 +371,7 @@ fn seat_ctx_builder_populates_seats_and_updates_plans() {
             machine: &machine,
         },
         fact_memo: Rc::new(RefCell::new(AttemptFactMemo::default())),
+        context_override: None,
     };
     let base = vec![
         SeatRequest::for_profile("duo.lead"),
@@ -449,6 +450,7 @@ fn build_launch_ctx_input_skips_launch_paths_on_empty_chain() {
         },
         fact_memo: None,
         now,
+        context_override: None,
     };
 
     let empty_result = build_launch_ctx_input(&Chain::empty(), make_params(Some("..")))
@@ -2424,6 +2426,7 @@ fn reading_all_ctx_facts_writes_nothing_and_starts_nothing() {
                         },
                         fact_memo: None,
                         now,
+                        context_override: None,
                     },
                 )
                 .unwrap()
@@ -2976,5 +2979,613 @@ fn machine_log_records_every_trigger_outcome_skips_quiet_accept_and_unchanged_re
     assert_eq!(
         serde_json::from_str::<MiddlewareLogRecord>(&plan_wire).unwrap(),
         bounded_plan
+    );
+}
+
+#[test]
+fn context_override_parse_validates_keys_now_and_readings() {
+    let parse_obj = |raw: &str| {
+        let map: serde_json::Map<String, Value> = serde_json::from_str(raw).unwrap();
+        ContextOverride::parse(&map)
+    };
+
+    let err = parse_obj(r#"{"bogus": 1}"#).unwrap_err();
+    assert!(err.contains("bogus"), "unexpected error: {err}");
+    for valid in [
+        "origin", "loop", "workflow", "caller", "launch", "seat", "now", "accounts", "agents",
+        "machine", "reading",
+    ] {
+        assert!(err.contains(valid), "missing valid key `{valid}` in: {err}");
+    }
+
+    assert!(parse_obj(r#"{"now": 123}"#).is_err());
+    assert!(parse_obj(r#"{"now": "not-a-timestamp"}"#).is_err());
+    assert!(parse_obj(r#"{"reading": "bad"}"#).is_err());
+    assert!(parse_obj(r#"{"reading": {"unknown.key": "1"}}"#).is_err());
+    assert!(parse_obj(r#"{"reading": {"ci[main]": 1}}"#).is_err());
+    assert!(parse_obj(r#"{"reading": {"ci[main]": {"claude": "passed"}}}"#).is_err());
+    assert!(parse_obj(r#"{"reading": {"ci[main]": "passed", "ci [main]": "failed"}}"#).is_err());
+    assert!(parse_obj(r#"{"reading": {"window.5h.left": 10}}"#).is_err());
+    assert!(parse_obj(r#"{"reading": {"window.5h.left": {"nope": "10"}}}"#).is_err());
+    assert!(parse_obj(r#"{"reading": {"window.5h.left": {"claude@bad name": "10"}}}"#).is_err());
+    assert!(parse_obj(r#"{"reading": {"window.5h.left": {"claude": 10}}}"#).is_err());
+
+    let parsed = parse_obj(
+        r#"{
+            "origin": "loop",
+            "launch": { "cwd": "/tmp/custom" },
+            "now": "2026-06-01T12:00:00Z",
+            "accounts": [],
+            "machine": { "pressure": { "cpu": { "avg10": 95 } } },
+            "reading": {
+                "ci [main]": "passed",
+                "pr": null,
+                "window.5h.left": { "claude": "12", "claude@work": "80" },
+                "window.7d.left": "45"
+            }
+        }"#,
+    )
+    .expect("valid context override must parse");
+    assert_eq!(
+        parsed.now(),
+        Some("2026-06-01T12:00:00Z".parse::<jiff::Timestamp>().unwrap())
+    );
+}
+
+#[test]
+fn explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing() {
+    use crate::config::effective::ProfileScope;
+    use crate::harness::middleware::TraceOutcome;
+    use crate::harness::plan::EmbeddedAdmission;
+    use crate::harness::seat::LaunchKnobs;
+    use crate::launcher::{
+        ExplainLaunchError, ExplainLaunchRequest, explain_layout_launch, is_launch_refusal_error,
+    };
+
+    crate::testkit::read_only::run_in_sandbox(
+        "RIMZ_TEST_MW_EXPLAIN_READ_ONLY",
+        "launcher::middleware::tests::explain_layout_launch_runs_chain_with_context_overrides_and_writes_nothing",
+        |env| {
+            let project_root = env.home.join("repo");
+            let mw_dir = env.rimz_home.join("middleware");
+            let pressure_root = env.home.join("fake-proc");
+            std::fs::create_dir_all(project_root.join(".git")).unwrap();
+            std::fs::create_dir_all(&mw_dir).unwrap();
+            std::fs::create_dir_all(pressure_root.join("proc/pressure")).unwrap();
+            std::fs::write(
+                pressure_root.join("proc/pressure/cpu"),
+                "some avg10=1.25 avg60=2.50 avg300=3.00 total=10\n",
+            )
+            .unwrap();
+            let project_root = std::fs::canonicalize(&project_root).unwrap();
+            let workspace = dir_workspace(&project_root);
+            let runtime = crate::RuntimePaths::for_project_root(&project_root).unwrap();
+            let mut state = crate::StatePaths::for_project_root(&project_root).unwrap();
+            runtime.ensure_dirs().unwrap();
+            state.ensure_dirs().unwrap();
+            state.bind_runtime_checkpoint(&runtime);
+
+            let work_home = install_claude_home(&env.home, "claude-work");
+            let now = jiff::Timestamp::now();
+            let now_ms = now.as_millisecond() as u64;
+            let claude_work: crate::ids::LoginKey = "claude@work".parse().unwrap();
+            let mut accounts = crate::agents::account::AccountsCache::default();
+            accounts.logins.insert(
+                claude_work.clone(),
+                crate::agents::account::ProviderRecord {
+                    ok: true,
+                    probed_at_ms: now_ms,
+                    login: Some(crate::agents::account::RecordedLogin::LoggedIn),
+                    account: Some(crate::agents::AgentAccount {
+                        plan: Some("max_5x".to_owned()),
+                        plan_name: Some("Max 5x".to_owned()),
+                        metered: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &runtime.shared_accounts_path(),
+                &accounts,
+            )
+            .unwrap();
+            crate::disk::atomic::write_temp_then_rename_cache(
+                &crate::agents::account::RateLimitsCache::shared_path(&runtime),
+                &crate::agents::account::RateLimitsCache {
+                    entries: [(
+                        claude_work.clone().into(),
+                        crate::agents::RateLimitCacheEntry {
+                            limits: crate::agents::AgentRateLimits {
+                                windows: vec![crate::agents::RateLimitWindow {
+                                    duration_mins: Some(300),
+                                    used_percentage: Some(100),
+                                    observed_at: Some(now - jiff::SignedDuration::from_mins(5)),
+                                    resets_at: Some(now + jiff::SignedDuration::from_hours(1)),
+                                    ..Default::default()
+                                }],
+                            },
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+            std::fs::write(
+                mw_dir.join("rewrite.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    log("rewriting model");
+                    const plan = next({ ...req, model: "haiku" });
+                    return note(plan, "pinned haiku");
+                }
+                "#,
+            )
+            .unwrap();
+            std::fs::write(
+                mw_dir.join("deny.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    log("rejecting");
+                    return reject("blocked by policy", ["drop policy"]);
+                }
+                "#,
+            )
+            .unwrap();
+            std::fs::write(
+                mw_dir.join("pause.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    return hold("waiting for quota", { key: "quota-window" });
+                }
+                "#,
+            )
+            .unwrap();
+            std::fs::write(
+                mw_dir.join("boom.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    throw new Error("boom-sentinel");
+                }
+                "#,
+            )
+            .unwrap();
+            std::fs::write(
+                mw_dir.join("swallow.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    try {
+                        return next(req);
+                    } catch (_err) {
+                        return next({ ...req, model: "haiku" });
+                    }
+                }
+                "#,
+            )
+            .unwrap();
+            std::fs::write(
+                mw_dir.join("context_branch.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    const leftRoom = ctx.reading("window.5h.left", { provider: "claude" });
+                    const leftWork = ctx.reading("window.5h.left", { provider: "claude", account: "work" });
+                    const cpu = ctx.machine.pressure.cpu.avg10;
+                    const disk = ctx.machine.disk_free_bytes;
+                    const accCount = ctx.accounts.length;
+                    log(`origin=${ctx.origin} cwd=${ctx.launch.cwd} checkout=${ctx.launch.checkout} cpu=${cpu} disk=${disk} leftRoom=${leftRoom} leftWork=${leftWork} accs=${accCount}`);
+                    if (ctx.origin === "loop" && cpu >= 90 && disk === 987654 && leftRoom === "12" && leftWork === "80" && accCount === 1) {
+                        return next({ ...req, model: "haiku" });
+                    }
+                    return next({ ...req, model: "sonnet" });
+                }
+                "#,
+            )
+            .unwrap();
+            std::fs::write(
+                mw_dir.join("now_check.js"),
+                r#"
+                export default function (req, ctx, next) {
+                    const left = ctx.reading("window.5h.left", { provider: "claude" });
+                    const acc = ctx.accounts.find(row => row.account === "claude@work");
+                    const accLeft = acc && acc.window_readings && acc.window_readings["5h"]
+                        ? acc.window_readings["5h"].remaining_percentage
+                        : null;
+                    const plan = next(req);
+                    log(`left=${left} accLeft=${accLeft} ready=${plan.ready} reason=${plan.reason}`);
+                    if (left === "100" && accLeft === 100 && plan.ready === "no" && plan.reason === "exhausted") {
+                        return next({ ...req, model: "haiku" });
+                    }
+                    return plan;
+                }
+                "#,
+            )
+            .unwrap();
+
+            let load_machine = |launch_entries: &[&str]| {
+                let list = launch_entries
+                    .iter()
+                    .map(|stem| format!("{stem:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let toml = format!(
+                    "[accounts.claude.work]\nhome = {work_home:?}\nhistory = \"standalone\"\n[accounts.use]\nclaude = \"work\"\n[middleware]\nlaunch = [{list}]\n"
+                );
+                let cfg_path = env.rimz_home.join("config.toml");
+                MachineConfig::parse_text(&cfg_path, &toml, &env.rimz_home).unwrap()
+            };
+
+            let mut frame_env = crate::utils::env::snapshot();
+            frame_env.insert(
+                "RIMZ_TEST_PRESSURE_ROOT".to_owned(),
+                pressure_root.to_string_lossy().into_owned(),
+            );
+            frame_env.insert(
+                "RIMZ_TEST_DISK_SPACE".to_owned(),
+                "987654,2000000".to_owned(),
+            );
+            crate::utils::env::with_frame(frame_env, project_root.clone(), || {
+                let roots = [
+                    env.home.as_path(),
+                    env.rimz_home.as_path(),
+                    env.xdg_state.as_path(),
+                    env.xdg_cache.as_path(),
+                    env.xdg_runtime.as_path(),
+                    state.root.as_path(),
+                    runtime.root.as_path(),
+                ];
+                let before = crate::testkit::read_only::snapshot_tree(&roots);
+
+                let empty_machine = load_machine(&[]);
+                let effective =
+                    crate::config::effective::load(&empty_machine, &workspace.project_root)
+                        .unwrap();
+                let base_seat = SeatRequest::for_profile("claude");
+                let knobs = LaunchKnobs::default();
+
+                let empty_out = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &empty_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .expect("empty chain must succeed");
+                assert!(empty_out.trace.is_none());
+                assert_eq!(empty_out.login.name().as_str(), "work");
+
+                let bad_ctx: serde_json::Map<String, Value> =
+                    serde_json::from_str(r#"{"bogus": 1}"#).unwrap();
+                let bad_ctx_err = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &empty_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: Some(&bad_ctx),
+                    now,
+                })
+                .err()
+                .expect("invalid context must fail even with empty chain");
+                assert!(matches!(bad_ctx_err, ExplainLaunchError::InvalidContext(_)));
+
+                let multi_seat = SeatRequest::for_profile("claude,codex");
+                let multi_err = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &empty_machine,
+                    effective: &effective,
+                    seat: &multi_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .err()
+                .expect("multi-cell layout must fail");
+                match multi_err {
+                    ExplainLaunchError::Failed { error, trace, .. } => {
+                        assert!(error.to_string().contains("explain describes one agent"));
+                        assert!(trace.is_none());
+                    }
+                    other => panic!("unexpected error variant: {other:?}"),
+                }
+
+                let missing_machine = load_machine(&["missing"]);
+                let missing_err = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &missing_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .err()
+                .expect("missing middleware must fail");
+                match missing_err {
+                    ExplainLaunchError::Failed { error, trace, .. } => {
+                        assert!(is_launch_refusal_error(&error));
+                        assert!(error.to_string().contains("middleware/missing.js"));
+                        assert!(trace.is_none());
+                    }
+                    other => panic!("unexpected error variant: {other:?}"),
+                }
+
+                let rewrite_machine = load_machine(&["rewrite"]);
+                let rewrite_out = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &rewrite_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .expect("rewrite chain must accept");
+                let cell = rewrite_out.layout.agent_cells().next().unwrap();
+                assert_eq!(cell.launch.model.as_deref(), Some("haiku"));
+                let stamp = cell.launch.middleware.as_ref().expect("stamp attached");
+                assert_eq!(stamp.notes, vec!["pinned haiku".to_owned()]);
+                let trace = rewrite_out.trace.expect("trace present");
+                assert_eq!(trace.chain.len(), 1);
+                assert_eq!(trace.chain[0].stem, "rewrite");
+                assert_eq!(trace.logs.len(), 1);
+                assert!(trace.logs[0].returned);
+                assert!(matches!(trace.result, TraceOutcome::Plan { .. }));
+
+                let reject_machine = load_machine(&["deny"]);
+                let reject_err = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &reject_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .err()
+                .expect("reject chain must fail");
+                match reject_err {
+                    ExplainLaunchError::Failed { error, trace, .. } => {
+                        assert!(is_launch_refusal_error(&error));
+                        assert!(error.to_string().contains("blocked by policy"));
+                        let trace = trace.expect("reject must carry trace");
+                        assert!(matches!(trace.result, TraceOutcome::Reject { .. }));
+                    }
+                    other => panic!("unexpected error variant: {other:?}"),
+                }
+
+                let hold_machine = load_machine(&["pause"]);
+                let started = std::time::Instant::now();
+                let hold_err = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &hold_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .err()
+                .expect("hold chain must fail immediately");
+                assert!(started.elapsed() < Duration::from_secs(2));
+                match hold_err {
+                    ExplainLaunchError::Failed { error, trace, .. } => {
+                        assert!(matches!(
+                            error.downcast_ref::<MiddlewareError>(),
+                            Some(MiddlewareError::Hold { key, .. }) if key == "quota-window"
+                        ));
+                        let trace = trace.expect("hold must carry trace");
+                        assert!(matches!(trace.result, TraceOutcome::Hold { .. }));
+                    }
+                    other => panic!("unexpected error variant: {other:?}"),
+                }
+
+                let fault_machine = load_machine(&["swallow", "boom"]);
+                let fault_err = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &fault_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: None,
+                    now,
+                })
+                .err()
+                .expect("swallowed fault must still fail");
+                match fault_err {
+                    ExplainLaunchError::Failed { error, trace, .. } => {
+                        assert!(is_launch_refusal_error(&error));
+                        assert!(error.to_string().contains("middleware/boom.js"));
+                        let trace = trace.expect("fault must carry trace");
+                        assert!(matches!(trace.result, TraceOutcome::Fault { .. }));
+                    }
+                    other => panic!("unexpected error variant: {other:?}"),
+                }
+
+                let branch_machine = load_machine(&["context_branch"]);
+                let ctx_doc: serde_json::Map<String, Value> = serde_json::from_str(
+                    r#"{
+                        "origin": "loop",
+                        "launch": { "cwd": "/tmp/custom-cwd" },
+                        "machine": { "pressure": { "cpu": { "avg10": 95 } } },
+                        "accounts": [{ "kind": "claude", "account": "claude@fake", "status": "ready" }],
+                        "agents": [],
+                        "reading": {
+                            "window.5h.left": { "claude": "12", "claude@work": "80" },
+                            "ci[main]": "passed"
+                        }
+                    }"#,
+                )
+                .unwrap();
+                let branch_out = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &branch_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: Some(&ctx_doc),
+                    now,
+                })
+                .expect("context branch must succeed");
+                assert_eq!(
+                    branch_out
+                        .layout
+                        .agent_cells()
+                        .next()
+                        .unwrap()
+                        .launch
+                        .model
+                        .as_deref(),
+                    Some("haiku")
+                );
+                let branch_trace = branch_out.trace.expect("trace present");
+                assert!(
+                    branch_trace
+                        .facts
+                        .contains(&FactKey::Property("machine".to_owned()))
+                );
+                assert!(
+                    branch_trace
+                        .facts
+                        .contains(&FactKey::Property("accounts".to_owned()))
+                );
+                assert!(
+                    !branch_trace
+                        .facts
+                        .contains(&FactKey::Property("agents".to_owned()))
+                );
+                assert!(branch_trace.facts.contains(&FactKey::Reading {
+                    key: "window.5h.left".to_owned(),
+                    provider: Some("claude".to_owned()),
+                    account: None,
+                }));
+                assert!(branch_trace.facts.contains(&FactKey::Reading {
+                    key: "window.5h.left".to_owned(),
+                    provider: Some("claude".to_owned()),
+                    account: Some("work".to_owned()),
+                }));
+                assert!(!branch_trace.facts.iter().any(|fact| {
+                    matches!(fact, FactKey::Reading { key, .. } if key == "ci[main]")
+                }));
+
+                let now_machine = load_machine(&["now_check"]);
+                let after_reset = (now + jiff::SignedDuration::from_hours(2)).to_string();
+                let now_doc: serde_json::Map<String, Value> =
+                    serde_json::from_value(json!({ "now": after_reset })).unwrap();
+                let now_out = explain_layout_launch(ExplainLaunchRequest {
+                    workspace: &workspace,
+                    runtime: &runtime,
+                    state: &state,
+                    snapshot: None,
+                    machine: &now_machine,
+                    effective: &effective,
+                    seat: &base_seat,
+                    knobs: &knobs,
+                    scope: ProfileScope::Agents,
+                    budget: None,
+                    lane: None,
+                    embedded: EmbeddedAdmission::Inspect,
+                    agents: &[],
+                    context: Some(&now_doc),
+                    now,
+                })
+                .expect("now override must project un-overridden facts at overridden now");
+                assert_eq!(
+                    now_out
+                        .layout
+                        .agent_cells()
+                        .next()
+                        .unwrap()
+                        .launch
+                        .model
+                        .as_deref(),
+                    Some("haiku")
+                );
+
+                let after = crate::testkit::read_only::snapshot_tree(&roots);
+                assert_eq!(before, after, "explain_layout_launch must write nothing");
+                assert!(
+                    !log_path().exists(),
+                    "explain_layout_launch must never write middleware.log.jsonl"
+                );
+            });
+        },
     );
 }

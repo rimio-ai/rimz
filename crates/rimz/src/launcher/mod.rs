@@ -8,6 +8,8 @@ pub mod checkout;
 pub mod child_resume;
 pub mod context;
 mod execute;
+mod explain;
+pub use explain::{ExplainLaunch, ExplainLaunchError, ExplainLaunchRequest, explain_layout_launch};
 mod history;
 mod layout_launch;
 pub mod lsp_admission;
@@ -780,6 +782,7 @@ fn prepare_layout_with_clock(
                 embedded,
                 teams_scene: args.launch.teams_scene,
                 one_seat: args.launch.one_seat,
+                single_agent_only: false,
                 call: args.launch.call.as_ref(),
                 leader_default_mode: None,
                 disallow_team: false,
@@ -858,6 +861,7 @@ fn prepare_layout_with_clock(
                             },
                             fact_memo: None,
                             now: attempt_now,
+                            context_override: None,
                         },
                     )?;
                     let mut pass = match seat_resolver::resolve_layout_pass_with_chain(
