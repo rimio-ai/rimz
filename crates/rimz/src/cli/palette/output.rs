@@ -547,6 +547,45 @@ impl OutputViewState {
         self.scroll.offset = self.scroll.offset.saturating_add(amount).min(max_offset);
     }
 
+    pub(super) fn wheel_scroll_up(&mut self, amount: usize, fallback_height: usize) -> bool {
+        let prev_offset = self.scroll.offset;
+        let prev_follow = self.follow;
+        if self.follow {
+            self.scroll_to_bottom(self.viewport_height(fallback_height));
+        }
+        self.scroll_up(amount);
+        self.scroll.offset != prev_offset
+            || (self.status.is_running() && self.follow != prev_follow)
+    }
+
+    pub(super) fn wheel_scroll_down(&mut self, amount: usize, fallback_height: usize) -> bool {
+        let prev_offset = self.scroll.offset;
+        let prev_follow = self.follow;
+        let vh = self.viewport_height(fallback_height);
+        let total = self.total_visual_rows(self.text_width());
+        let max_offset = total.saturating_sub(vh);
+        self.scroll.offset = self.scroll.offset.saturating_add(amount).min(max_offset);
+        if self.status.is_running() && self.scroll.offset >= max_offset {
+            self.follow = true;
+        }
+        self.scroll.offset != prev_offset
+            || (self.status.is_running() && self.follow != prev_follow)
+    }
+
+    pub(super) fn wheel_scroll_horiz(&mut self, right: bool) -> bool {
+        if self.wrap {
+            return false;
+        }
+        let prev = self.horiz_scroll;
+        if right {
+            let max = self.max_horiz_scroll();
+            self.horiz_scroll = self.horiz_scroll.saturating_add(HORIZ_SCROLL_STEP).min(max);
+        } else {
+            self.horiz_scroll = self.horiz_scroll.saturating_sub(HORIZ_SCROLL_STEP);
+        }
+        self.horiz_scroll != prev
+    }
+
     fn scroll_to_bottom(&mut self, viewport_height: usize) {
         let total = self.total_visual_rows(self.text_width());
         self.scroll.offset = total.saturating_sub(viewport_height.max(1));

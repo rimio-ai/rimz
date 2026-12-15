@@ -25,6 +25,7 @@ pub(super) struct PromptEditorState {
     pub(super) unsent_draft: String,
     pub(super) pending_ctrl_x: bool,
     pub(super) last_wrap_width: u16,
+    pub(super) last_viewport_height: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +91,7 @@ impl PromptEditorState {
             unsent_draft: String::new(),
             pending_ctrl_x: false,
             last_wrap_width: 56,
+            last_viewport_height: 1,
         }
     }
 }
@@ -165,6 +167,7 @@ pub(super) fn render_prompt_editor(
     }
     let text_rect = Rect::new(area.x + 1, area.y + 1, text_w, text_h);
     editor.last_wrap_width = text_rect.width.max(1);
+    editor.last_viewport_height = text_rect.height.max(1);
     hits.prompt_text_rect = Some(text_rect);
 
     let cursor_style = meta

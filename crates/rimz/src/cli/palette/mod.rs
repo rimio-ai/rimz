@@ -32,7 +32,7 @@ use clap::{Args, ValueEnum};
 use jiff::Timestamp;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseEvent, MouseEventKind};
 use ratatui::crossterm::terminal::{self, ClearType};
 use ratatui::crossterm::{cursor, execute};
 use rimz::RuntimePaths;
@@ -851,6 +851,21 @@ fn spawn_launch_in_frame(
     }
 }
 
+const MAX_COALESCED_WHEEL_EVENTS: usize = 64;
+
+fn is_wheel_event(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight,
+            ..
+        })
+    )
+}
+
 struct LoopDriver {
     dirty: bool,
     dirty_from_input: bool,
@@ -859,6 +874,7 @@ struct LoopDriver {
     body_width: usize,
     defer_first_refresh: bool,
     next_refresh: Instant,
+    pending_event: Option<Event>,
 }
 
 impl LoopDriver {
@@ -871,6 +887,7 @@ impl LoopDriver {
             body_width: 78,
             defer_first_refresh,
             next_refresh,
+            pending_event: None,
         }
     }
 
@@ -1060,6 +1077,50 @@ impl LoopDriver {
         state: &mut PaletteState,
     ) -> Option<KeyOutcome> {
         self.apply_event_at(event, state, None)
+    }
+
+    fn take_pending_event(&mut self) -> Option<Event> {
+        self.pending_event.take()
+    }
+
+    fn apply_event_with_coalescing<E>(
+        &mut self,
+        first: Option<Event>,
+        state: &mut PaletteState,
+        mut now_fn: impl FnMut() -> Instant,
+        mut try_read_ready: impl FnMut() -> std::result::Result<Option<Event>, E>,
+    ) -> std::result::Result<Option<KeyOutcome>, E> {
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let first_is_wheel = is_wheel_event(&first);
+        let mut outcome = self.apply_event_at(Some(first), state, Some(now_fn()));
+        if !first_is_wheel {
+            return Ok(outcome);
+        }
+        for _ in 1..MAX_COALESCED_WHEEL_EVENTS {
+            let Some(next) = try_read_ready()? else {
+                break;
+            };
+            if is_wheel_event(&next) {
+                let next_outcome = self.apply_event_at(Some(next), state, Some(now_fn()));
+                if next_outcome.is_some() {
+                    outcome = next_outcome;
+                }
+            } else if matches!(next, Event::Mouse(_)) && state.ignores_non_wheel_mouse() {
+                let _ = self.apply_event_at(Some(next), state, Some(now_fn()));
+            } else if state.is_busy_without_ask() && !matches!(next, Event::Resize(_, _)) {
+                let next_outcome = self.apply_event_at(Some(next), state, Some(now_fn()));
+                if next_outcome.is_some() {
+                    outcome = next_outcome;
+                    break;
+                }
+            } else {
+                self.pending_event = Some(next);
+                break;
+            }
+        }
+        Ok(outcome)
     }
 
     fn apply_event_at(
@@ -1454,12 +1515,22 @@ fn run_terminal(
                 timeout = timeout.min(wait);
             }
         }
-        let event = if event::poll(timeout)? {
+        let event = if let Some(pending) = driver.take_pending_event() {
+            Some(pending)
+        } else if event::poll(timeout)? {
             Some(event::read()?)
         } else {
             None
         };
-        let Some(outcome) = driver.apply_event_at(event, &mut state, Some(Instant::now())) else {
+        let Some(outcome) =
+            driver.apply_event_with_coalescing(event, &mut state, Instant::now, || {
+                if event::poll(Duration::ZERO)? {
+                    Ok::<Option<Event>, io::Error>(Some(event::read()?))
+                } else {
+                    Ok(None)
+                }
+            })?
+        else {
             continue;
         };
         match outcome {
